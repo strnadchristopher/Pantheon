@@ -137,6 +137,8 @@ pub struct Activity {
     pub review_error: bool,
     pub expanded: BTreeSet<String>,
     pub unsupported: BTreeSet<ReadKind>,
+    /// The session's `/goal` (session control), not a worker's task.
+    pub goal: crate::goal_status::GoalTrack,
 }
 
 impl Activity {
@@ -302,6 +304,7 @@ pub enum ReadKind {
     Processes,
     Git,
     Review,
+    Control,
 }
 
 macro_rules! read {
@@ -315,6 +318,13 @@ read!(ReadSubagents, "subagent.list", SubagentSnapshot, { pub session_id: String
 read!(ReadProcesses, "process.list", ProcessSnapshot, { pub session_id: String });
 read!(StopSubagent, "subagent.interrupt", StopReceipt, { pub session_id: String, pub subagent_id: String });
 read!(StopProcess, "process.kill", StopReceipt, { pub session_id: String, pub process_id: String });
+read!(ReadControl, "session.control.read", ControlSnapshot, { pub session_id: String });
+
+/// `session.control.read` / `session.control.update`: only the goal is shown here.
+#[derive(Deserialize)]
+pub struct ControlSnapshot {
+    pub control: Value,
+}
 
 #[derive(Deserialize)]
 pub struct SubagentSnapshot {

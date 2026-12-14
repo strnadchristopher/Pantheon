@@ -2318,6 +2318,11 @@ impl Workspace {
             "git": tile.live_activity.git.is_some(),
             "changedFiles": tile.live_activity.git.as_ref().map(|git| git.changed),
             "reviewFiles": tile.live_activity.files.as_ref().map(Vec::len),
+            "goal": tile.live_activity.goal.state(tile.running).map(|goal| json!({
+                "state": goal.key(),
+                "label": tile.live_activity.goal.label(goal),
+                "turns": tile.live_activity.goal.turns(),
+            })),
         });
         state["transcriptScrollOffset"] =
             json!(f32::from(tile.list.logical_scroll_top().offset_in_item));

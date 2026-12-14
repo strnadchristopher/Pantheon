@@ -22,6 +22,8 @@ if "VoiceFixture" not in globals():
     from voice_fixture import CONTINUITY_RESULT, VoiceFixture
 if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
+if "GoalLane" not in globals():
+    from goal_fixture import GoalLane
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -232,6 +234,8 @@ class Fixture:
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
         self.board = ProjectBoardLane(self)
+        # Goal lane fixture: its stage file lives beside the synthetic quota log too.
+        self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -1105,7 +1109,7 @@ class Fixture:
     def request(self, method, p):
         self.composer_log(method, p)
         for handler in (self.composer_request, self.shell_request, self.r5_request, self.home_request,
-                        self.board.request):  # None: not theirs
+                        self.board.request, self.goal.request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -1551,7 +1555,9 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
+        if self.goal.submit(sid, text):
+            pass
+        elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
             self.canvas_pending = sid, part
             self.event(sid, "message.delta", {"text": part, "offset": 0})
@@ -1818,6 +1824,7 @@ def dispatch(fixture, request):
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     fixture.activity_tick()
+    fixture.goal.tick()
     try:
         if "native_plugin" in request:
             reply["result"] = fixture.native_plugin(request["native_plugin"])

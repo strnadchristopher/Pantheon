@@ -12,6 +12,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::activity_state::{
     CARD_LEAVE, Process, Subagent, card_corners, card_title,
 };
+use hermes_desktop_gpui::goal_status::GoalState;
 
 /// One line of text: a session card never grows taller.
 const CARD_HEIGHT: f32 = 30.;
@@ -66,13 +67,15 @@ impl Workspace {
         let key = tile.key;
         // A clean worktree is not news: "0 files changed" stays hidden.
         let git = state.git.as_ref().filter(|git| git.changed > 0);
-        if state.todos.is_empty() && git.is_none() {
+        let goal = state.goal.state(tile.running);
+        if state.todos.is_empty() && git.is_none() && goal.is_none() {
             return div().into_any_element();
         }
         let observed = tile.key == self.active;
         // Hairlines go between rows, never above the first one. Workers are
         // session cards on the input instead (`session_cards`).
-        let above_git = !state.todos.is_empty();
+        let above_todos = goal.is_some();
+        let above_git = above_todos || !state.todos.is_empty();
         column()
             .id(("status-stack", key))
             .w_full()
@@ -83,6 +86,9 @@ impl Workspace {
             .py(px(2.))
             .rounded(px(10.))
             .bg(palette.ink.opacity(0.03))
+            .when_some(goal, |view, goal| {
+                view.child(self.goal_shelf(tile, goal, observed, palette, cx))
+            })
             .when(!state.todos.is_empty(), |view| {
                 let done = state
                     .todos
@@ -105,6 +111,9 @@ impl Workspace {
                 view.child(
                     column()
                         .w_full()
+                        .when(above_todos, |view| {
+                            view.border_t_1().border_color(palette.hairline)
+                        })
                         .child(
                             row().w_full().child(
                                 row()
@@ -356,6 +365,103 @@ impl Workspace {
                 )
             })
             .into_any_element()
+    }
+
+    /// The session's standing `/goal`: the todo row's geometry, its state as
+    /// the leading dot and a muted label; expanding it shows why it holds.
+    fn goal_shelf(
+        &self,
+        tile: &Tile,
+        goal: GoalState,
+        observed: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = tile.key;
+        let track = &tile.live_activity.goal;
+        let open = tile.live_activity.expanded.contains("goal");
+        let color = match goal {
+            GoalState::Active | GoalState::Resumed => palette.online,
+            GoalState::Blocked | GoalState::GaveUp => palette.error,
+            GoalState::Parked | GoalState::Paused | GoalState::WaitingOnYou | GoalState::Checking => {
+                palette.brand_ink
+            }
+        };
+        // A check in flight takes the plan's in-progress glyph; every settled state is a dot.
+        let glyph = if goal == GoalState::Checking {
+            lead(crate::icons::icon("pending", color, 13.))
+        } else {
+            dot(color)
+        };
+        let title = track
+            .goal
+            .as_ref()
+            .map(|goal| goal.title.clone())
+            .unwrap_or_default();
+        let detail = track.detail(goal);
+        column()
+            .w_full()
+            .child(
+                row().w_full().child(
+                    row()
+                        .id(("goal-shelf", key))
+                        .relative()
+                        .min_h(px(36.))
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(6.))
+                        .gap(px(10.))
+                        .rounded(px(6.))
+                        .cursor_pointer()
+                        .when(observed, |view| {
+                            view.children(probe::region(&self.probe, "activity-goal", None))
+                        })
+                        .hover(|style| style.bg(palette.hover))
+                        .child(glyph)
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .flex_1()
+                                .text_size(px(13.))
+                                .text_color(palette.ink.opacity(0.85))
+                                .child(title),
+                        )
+                        .child(
+                            muted(format!("{} · {}", track.label(goal), track.turns()), palette)
+                                .text_size(px(12.)),
+                        )
+                        .child(chevron(open, palette))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.toggle_stack(key, "goal".into(), cx)
+                        })),
+                ),
+            )
+            .when(open, |view| {
+                view.child(
+                    column()
+                        .id(("goal-detail", key))
+                        .relative()
+                        .w_full()
+                        .pl(px(6. + LEAD + 10.))
+                        .pr(px(6.))
+                        .py(px(8.))
+                        .gap(px(8.))
+                        .when(observed, |view| {
+                            view.children(probe::region(&self.probe, "activity-goal-detail", None))
+                        })
+                        .children(detail.into_iter().enumerate().map(|(index, line)| {
+                            div()
+                                .text_size(px(12.))
+                                .text_color(if index == 0 {
+                                    palette.ink.opacity(0.85)
+                                } else {
+                                    palette.muted
+                                })
+                                .child(line)
+                        })),
+                )
+            })
     }
 
     /// The other sessions this chat is running (its workers), as one-line
