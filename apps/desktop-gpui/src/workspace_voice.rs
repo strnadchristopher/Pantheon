@@ -13,7 +13,7 @@ use hermes_desktop_gpui::{
         Replies, Route, Speech, SpokenLine, Update,
     },
     voice_io::Devices,
-    wire::{Event, Message, PromptKind, Steer, Submit, SubmitReply, VoiceTurn},
+    wire::{Event, Message, PromptKind, Steer, Submit, SubmitReply, VoiceAside, VoiceTurn},
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -889,6 +889,8 @@ impl Workspace {
                 session_id: session.clone(),
                 execution_generation: generation,
                 text: text.clone(),
+                // The live voice already answered aloud; the row stays the user's words.
+                voice_aside: Some(VoiceAside::LIVE),
             };
             call.steering = Some(Steering {
                 generation,

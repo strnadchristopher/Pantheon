@@ -100,6 +100,7 @@ impl Workspace {
                     session_id: session,
                     execution_generation: tile.generation,
                     text: text.clone(),
+                    voice_aside: None,
                 },
                 cx,
             )
