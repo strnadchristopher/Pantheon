@@ -157,6 +157,18 @@ This loop continues until you press **Ctrl+B** during recording (exits continuou
 The record key is configurable via `voice.record_key` in `~/.hermes/config.yaml` (default: `ctrl+b`).
 :::
 
+### Choosing the microphone and speaker
+
+By default voice mode uses the system default input and output devices. To pick others, run `/voice status`: it shows the devices in use and lists every audio device by number. Then set either device in `~/.hermes/config.yaml`:
+
+```yaml
+voice:
+  input_device: "USB Microphone"   # device number, or part of its name; null = system default
+  output_device: 3                 # used for beeps, the thinking sound and spoken replies
+```
+
+The setting covers push-to-talk recording, barge-in listening and the full-duplex listener, in the classic CLI and the TUI. Each one records at the device's own sample rate, so a microphone that refuses 16 kHz still works. If a configured name matches no device, `/voice status` shows `NOT FOUND` with the reason. The wake word has its own `wake_word.input_device`. On macOS, Hermes plays sound through `afplay` (PortAudio output raises a media-library permission prompt there), so `output_device` applies to recording only; elsewhere an MP3/OGG reply is decoded with ffmpeg so it plays on the chosen speaker too.
+
 ### Silence Detection
 
 Two-stage algorithm detects when you've finished speaking:
@@ -193,7 +205,7 @@ stt:
 | `elevenlabs` | Scribe v2 realtime | `ELEVENLABS_API_KEY` |
 | plugin | `TranscriptionProvider.streaming_capable` | Plugins opt in with `open_stream_session()` |
 
-Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral and DeepInfra keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
+Live transcription covers CLI and TUI voice mode and Desktop dictation. Local whisper, Groq, Mistral, DeepInfra and Gemini keep using the file path. If a live session can't open, or fails mid-recording, Hermes transcribes the recording as usual, so turning this on never loses a take.
 
 ### Streaming TTS
 
@@ -514,7 +526,7 @@ stt:
                                     # transcript followed by a
                                     # "[User sent audio: <path>]" line, so the
                                     # recording stays reachable after STT succeeds
-  provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra"
+  provider: "local"                  # "local" (free) | "groq" | "openai" | "mistral" | "xai" | "elevenlabs" | "deepinfra" | "gemini"; unset = autodetect
   language: "en"                     # global hint for every provider; set "" to auto-detect
   local:
     model: "base"                    # tiny, base, small, medium, large-v3, turbo
@@ -591,7 +603,7 @@ Provider priority (automatic fallback): **local** > **groq** > **openai**
 
 ### Long recordings and upload limits
 
-Cloud providers cap a single request: OpenAI and Groq accept 25 MB, Mistral 500 MB (60 minutes), xAI 500 MB and ElevenLabs just under 5 GB. Some OpenAI models also have a practical length limit per request: about 7.5 minutes for `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` (their 2,000-token output ceiling) and 10 minutes for `whisper-1` (so each request finishes inside the default 60 s timeout). When a voice note, audio attachment or voice-mode recording is over the active provider's limit, Hermes first re-encodes it to compact 16 kHz mono AAC, which fits most recordings into one request. If it is still too large, Hermes splits it at pauses, transcribes the pieces in order and joins the text. Local providers have no upload limit and are never split. ffmpeg is required for both steps.
+Cloud providers cap a single request: OpenAI and Groq accept 25 MB, Mistral 500 MB (60 minutes), xAI 500 MB, Gemini 70 MB and ElevenLabs just under 5 GB. Some OpenAI models also have a practical length limit per request: about 7.5 minutes for `gpt-4o-transcribe` and `gpt-4o-mini-transcribe` (their 2,000-token output ceiling) and 10 minutes for `whisper-1` (so each request finishes inside the default 60 s timeout). When a voice note, audio attachment or voice-mode recording is over the active provider's limit, Hermes first re-encodes it to compact 16 kHz mono AAC, which fits most recordings into one request. If it is still too large, Hermes splits it at pauses, transcribes the pieces in order and joins the text. Local providers have no upload limit and are never split. ffmpeg is required for both steps.
 
 ### TTS Provider Comparison
 
