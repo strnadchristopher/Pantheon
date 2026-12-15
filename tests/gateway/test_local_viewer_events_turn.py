@@ -638,8 +638,9 @@ def test_subagent_roster_survives_a_parent_rebuild():
     NEW parent object while a background child keeps running under the old one. subagent.list follows
     the conversation (durable owner id in this session's lineage, same session DB file), so the dock
     keeps the child; another conversation or another profile's DB never sees it."""
+    import threading
     import weakref
-    from gateway.session_ancillary import subagent_records
+    from gateway.session_ancillary import _project, subagent_records
     from agent.subagents.registry import _register_subagent, _unregister_subagent
 
     class Parent:
@@ -652,15 +653,26 @@ def test_subagent_roster_survives_a_parent_rebuild():
     old.session_id, old._session_db = 'conv-1', db('/p/a/state.db')
     rebuilt = Parent()
     rebuilt.session_id, rebuilt._session_db = 'conv-1', db('/p/a/state.db')
-    child = SimpleNamespace(_delegate_parent_ref=weakref.ref(old), _session_db=db('/p/a/state.db'))
+    child = SimpleNamespace(session_id='child-transcript', _delegate_parent_ref=weakref.ref(old),
+                            _session_db=db('/p/a/state.db'))
     other_profile = SimpleNamespace(_delegate_parent_ref=weakref.ref(old), _session_db=db('/p/b/state.db'))
     other_conv = SimpleNamespace(_delegate_parent_ref=weakref.ref(old), _session_db=db('/p/a/state.db'))
-    _register_subagent({'subagent_id': 'live-child', 'agent': child, 'owner_agent_session_id': 'conv-1'})
+    _register_subagent({'subagent_id': 'live-child', 'agent': child,
+                        'owner_agent_session_id': 'conv-1', 'status': 'running'})
     _register_subagent({'subagent_id': 'other-profile', 'agent': other_profile, 'owner_agent_session_id': 'conv-1'})
     _register_subagent({'subagent_id': 'other-conv', 'agent': other_conv, 'owner_agent_session_id': 'conv-2'})
     try:
         assert [r['subagent_id'] for r in subagent_records(rebuilt)] == ['live-child']
-        # Read-only projection only: the control/tail path (no lineage) still sees nothing for the new parent.
+        route = 'route'
+        store = SimpleNamespace(_lock=threading.Lock(), _entries={route: SimpleNamespace(session_id='conv-1')})
+        authority = SimpleNamespace(
+            persistence=rebuilt._session_db, agent=lambda ref: rebuilt,
+            runner=SimpleNamespace(session_store=store),
+            sessions={'conv-1': SimpleNamespace(route=route, source=SimpleNamespace(platform=Platform.TELEGRAM))})
+        rows = _project(authority, SimpleNamespace(session_id='conv-1'), {}, 'subagents',
+                        stored={'conv-1'}, target='conv-1')['subagents']
+        assert [(row['subagent_id'], row['child_session_id'], row['status'], row['accepting_steer'])
+                for row in rows] == [('live-child', 'child-transcript', 'running', False)]
         assert subagent_records(rebuilt, include_fallback_evicted=False) == []
     finally:
         for sid in ('live-child', 'other-profile', 'other-conv'):

@@ -299,6 +299,7 @@ pub struct Tile {
     /// Talk was pressed while dictating: the call starts once the words land.
     pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
+    pub(crate) composer_top: Rc<Cell<Pixels>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -481,6 +482,7 @@ impl Tile {
             live_words: None,
             talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
+            composer_top: Rc::new(Cell::new(px(0.))),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),
@@ -3223,9 +3225,12 @@ The quick brown fox jumps over the lazy dog.
         }
         if matches!(
             event.kind.as_str(),
-            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.complete"
+            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.start" | "subagent.complete"
         ) {
             self.refresh_status_stack(key, cx);
+        }
+        if event.kind == "subagent.start" {
+            self.poll_child_session(key, cx);
         }
     }
 

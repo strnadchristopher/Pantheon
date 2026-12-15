@@ -10,11 +10,45 @@ Verifies that:
 
 import io
 import sys
+from types import SimpleNamespace
 import pytest
 from unittest.mock import MagicMock
 
 from agent.display import KawaiiSpinner
 from agent.subagents.spawn import _build_child_progress_callback
+
+
+def test_continued_child_progress_uses_the_rosters_new_run_timestamp(monkeypatch):
+    from agent.subagents import child_run, registry
+    from tui_gateway.tool_progress import _subagent_payload
+
+    events = []
+    parent = SimpleNamespace(
+        session_id="parent",
+        tool_progress_callback=lambda kind, name, preview, args, **fields: events.append(
+            _subagent_payload(kind, name, preview, fields, show_reasoning=False, args=args)
+        ),
+    )
+    for epoch in (10.0, 20.0):
+        monkeypatch.setattr(child_run, "time", SimpleNamespace(time=lambda: epoch))
+        identity = {"session_id": "same-transcript"}
+        child = SimpleNamespace(_subagent_id="continued-child", _progress_identity_ref=identity)
+        relay = _build_child_progress_callback(0, "Keep working", parent, subagent_id=child._subagent_id,
+                                               session_ref=identity)
+        child_run._register_child(child, parent, "Keep working", owner_session_id="parent",
+                                  owner_transport=object(), owner_session_record={})
+        try:
+            relay("subagent.start")
+            relay("subagent.complete", status="completed")
+            record = next(row for row in registry.list_active_subagents() if row["subagent_id"] == child._subagent_id)
+            assert [event["started_at"] for event in events[-2:]] == [record["started_at"]] * 2
+        finally:
+            registry._unregister_subagent(child._subagent_id, agent=child)
+
+    assert [(event["child_session_id"], event["started_at"]) for event in events] == [
+        ("same-transcript", 10.0), ("same-transcript", 10.0),
+        ("same-transcript", 20.0), ("same-transcript", 20.0),
+    ]
 
 
 # =========================================================================

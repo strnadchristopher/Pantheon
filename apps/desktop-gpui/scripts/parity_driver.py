@@ -69,8 +69,20 @@ class ClientMessage(c.Structure):
                 ("format", c.c_int), ("data", ClientMessageData)]
 
 
+class SelectionRequest(c.Structure):
+    _fields_ = [("type", c.c_int), ("serial", c.c_ulong), ("send_event", c.c_int),
+                ("display", c.c_void_p), ("owner", c.c_ulong), ("requestor", c.c_ulong),
+                ("selection", c.c_ulong), ("target", c.c_ulong), ("property", c.c_ulong),
+                ("time", c.c_ulong)]
+
+
+class SelectionNotify(c.Structure):
+    _fields_ = [field for field in SelectionRequest._fields_ if field[0] != "owner"]
+
+
 class XEvent(c.Union):
-    _fields_ = [("client", ClientMessage), ("padding", c.c_long * 24)]
+    _fields_ = [("client", ClientMessage), ("request", SelectionRequest),
+                ("selection", SelectionNotify), ("padding", c.c_long * 24)]
 
 
 class X11:
@@ -89,6 +101,11 @@ class X11:
             (self.lib, "XSetInputFocus", i, [d, w, i, w]),
             (self.lib, "XInternAtom", w, [d, c.c_char_p, i]),
             (self.lib, "XSendEvent", i, [d, w, i, c.c_long, c.POINTER(XEvent)]),
+            (self.lib, "XCreateSimpleWindow", w, [d, w, i, i, u, u, u, w, w]),
+            (self.lib, "XDestroyWindow", i, [d, w]),
+            (self.lib, "XSetSelectionOwner", i, [d, w, w, w]),
+            (self.lib, "XCheckTypedWindowEvent", i, [d, w, i, c.POINTER(XEvent)]),
+            (self.lib, "XChangeProperty", i, [d, w, w, w, i, i, c.c_char_p, i]),
             (self.lib, "XMoveResizeWindow", i, [d, w, i, i, u, u]),
             (self.lib, "XStringToKeysym", w, [c.c_char_p]),
             (self.lib, "XKeysymToKeycode", c.c_ubyte, [d, w]),
@@ -151,6 +168,52 @@ class X11:
             ClientMessageData((c.c_long * 5)(self.lib.XInternAtom(self.display, b"WM_DELETE_WINDOW", 0), 0)))
         require(self.lib.XSendEvent(self.display, window, False, 0, c.byref(event)), "X11 close request failed")
         self.lib.XSync(self.display, False)
+
+    def drop_file(self, window, x, y, path):
+        """Offer a real text/uri-list selection to the GPUI platform file-drop path."""
+        self.move_in_client(window, x, y)
+        root = self.lib.XDefaultRootWindow(self.display)
+        source = self.lib.XCreateSimpleWindow(self.display, root, 0, 0, 1, 1, 0, 0, 0)
+
+        def atom(name):
+            return self.lib.XInternAtom(self.display, name, False)
+
+        def send(event):
+            require(self.lib.XSendEvent(self.display, window, False, 0, c.byref(event)),
+                    "X11 file drop event failed")
+            self.lib.XFlush(self.display)
+
+        def message(name, *values):
+            event = XEvent()
+            event.client = ClientMessage(33, 0, 1, self.display, window, atom(name), 32,
+                                         ClientMessageData((c.c_long * 5)(source, *values)))
+            send(event)
+
+        event = XEvent()
+        try:
+            selection, uri_list = atom(b"XdndSelection"), atom(b"text/uri-list")
+            self.lib.XSetSelectionOwner(self.display, selection, source, 0)
+            message(b"XdndEnter", 5 << 24, uri_list)
+            root_x, root_y = self.point(window, x, y)
+            message(b"XdndPosition", 0, (root_x << 16) | root_y, 0, atom(b"XdndActionCopy"))
+            eventually(lambda: self.lib.XCheckTypedWindowEvent(self.display, source, 30, c.byref(event)),
+                       bool, "GPUI did not request the offered file")
+            request = event.request
+            require(request.requestor == window and request.selection == selection
+                    and request.target == uri_list and request.property, "unexpected file selection request")
+            data = (path.as_uri() + "\r\n").encode()
+            self.lib.XChangeProperty(self.display, window, request.property, uri_list, 8, 0, data, len(data))
+            reply = XEvent()
+            reply.selection = SelectionNotify(31, 0, 1, self.display, window, selection,
+                                              uri_list, request.property, request.time)
+            send(reply)
+            message(b"XdndDrop")
+            finished = atom(b"XdndFinished")
+            eventually(lambda: self.lib.XCheckTypedWindowEvent(self.display, source, 33, c.byref(event))
+                       and event.client.message_type == finished, bool, "GPUI did not finish the drop")
+        finally:
+            self.lib.XDestroyWindow(self.display, source)
+            self.lib.XFlush(self.display)
 
     def mapped(self, window):
         state = command("xwininfo", "-id", hex(window))
