@@ -332,7 +332,8 @@ impl Workspace {
                             let icon = match &item.action {
                                 MenuAction::Rename => Some("edit"),
                                 MenuAction::Projects => Some("folder"),
-                                MenuAction::Pin(_) => Some("bookmark"),
+                                MenuAction::Pin(true) => Some("pin"),
+                                MenuAction::Pin(false) => Some("unpin"),
                                 MenuAction::Archive => Some("archive"),
                                 MenuAction::Delete => Some("cross"),
                                 MenuAction::Back => Some("chevron-left"),

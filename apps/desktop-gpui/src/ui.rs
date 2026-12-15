@@ -2378,6 +2378,7 @@ impl Workspace {
         state["evidence"] = self.evidence_observation(cx);
         state["checkpoint"] = self.checkpoint_observation(cx);
         state["contextUse"] = self.context_observation();
+        state["nextPrompt"] = self.next_prompt_observation();
         state["upstream"] = self.upstream_observation();
         state["activityStack"] = json!({
             "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),

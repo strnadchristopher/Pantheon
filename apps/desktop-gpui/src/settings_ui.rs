@@ -304,6 +304,28 @@ impl Workspace {
                     }))
                     .into_any_element(),
                 );
+                rows.push(
+                    switch(
+                        "setting-suggest-next",
+                        "Suggest my next message",
+                        self.ui_settings.suggest_next,
+                        palette,
+                    )
+                    .description(
+                        "After a reply, an empty message box shows a likely follow-up. Tab or → \
+                         takes it. Each guess is one small helper-model call on the last exchange.",
+                    )
+                    .probe(probe::region(&self.probe, "setting-suggest-next", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.suggest_next = !app.ui_settings.suggest_next;
+                        if !app.ui_settings.suggest_next {
+                            app.clear_next_prompt_ghosts(cx);
+                        }
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
                 let this = cx.entity().downgrade();
                 rows.push(
                     row()

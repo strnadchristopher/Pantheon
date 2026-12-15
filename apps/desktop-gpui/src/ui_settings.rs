@@ -216,6 +216,9 @@ pub struct UiSettings {
     /// builds that predate it ignore an unknown key but would reject an unknown item.
     #[serde(default)]
     pub context_meter: bool,
+    /// The composer's predicted next prompt after a reply (one small helper call per reply).
+    #[serde(default = "yes")]
+    pub suggest_next: bool,
 }
 
 impl Default for UiSettings {
@@ -237,6 +240,7 @@ impl Default for UiSettings {
             update_channel: None,
             backend_update_channel: None,
             context_meter: false,
+            suggest_next: true,
         }
     }
 }

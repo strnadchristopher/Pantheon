@@ -293,6 +293,10 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Indent, _, cx| {
+                // Tab in an empty draft takes the predicted next prompt, as other chat apps do.
+                if this.text.is_empty() && this.accept_ghost(cx) {
+                    return;
+                }
                 if !this.single_line
                     && let Some(edit) = smart::indent(&this.text, this.selection(), false)
                 {

@@ -141,6 +141,26 @@ reads it, opening the other's chat from the sidebar reads it); and the composer'
 landing with an explicit Start. By hand: watch an In Progress card's step line change during a
 real turn.
 
+## Revive features
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_REVIVE_ONLY=1` after the native build
+(or pass the variable to `scripts/shell_acceptance.py`). The synthetic lane
+(`scripts/revive_fixture.py`) answers `session.suggest_next` and logs every call to
+`revive-calls.jsonl` beside the private quota log. Flag files there: `suggest-unknown` (an owner
+without the method, answered with its real `-32601`) and `suggest-none` (no guess).
+
+The journey checks, through real controls:
+
+- **Pin**: hovering a row paints its Pin inside the row; Pin moves the chat under Pinned and
+  Unpin reverses it.
+- **Next prompt**: one `session.suggest_next` per settled reply, carrying only the session and
+  the reply it follows; the guess paints where the placeholder is and is never in the draft;
+  typing hides it, emptying the draft shows it again; Tab takes it without sending; the
+  Settings → Chats opt-out stops the calls; an owner without the method is asked once.
+
+`revive-*.png` pair with `revive-*.json`. By hand on Archie: hover a sidebar row in Light, Dark
+and Walglass (the actions fit beside a long title).
+
 ## Windows type comparison
 
 On a synthetic Windows desktop, use an unchanged background, window size,
