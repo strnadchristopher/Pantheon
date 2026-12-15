@@ -22,7 +22,7 @@ def submit_activity(fixture, sid, text):
     return False
 
 
-def start_activity_worker(fixture, parent, ident, goal, title, row):
+def start_activity_worker(fixture, parent, ident, goal, title, row, parent_id=None):
     child_sid = f"activity-{ident}"
     fixture.sessions[child_sid] = {"title": title, "source": "subagent", "parent": parent, "running": False, "seq": 0,
                                 "generation": 0, "prompts": [], "messages": [
@@ -30,6 +30,8 @@ def start_activity_worker(fixture, parent, ident, goal, title, row):
                                     {"role": "assistant", "text": "Working on it.", "row_id": 930002 + 2 * row}]}
     child = {"subagent_id": ident, "goal": goal, "child_session_id": child_sid, "model": "Mock",
              "status": "running", "accepting_steer": True, "started_at": time.time() - 12}
+    if parent_id:
+        child["parent_id"] = parent_id
     fixture.activity["children"][ident] = child
     fixture.event(parent, "subagent.start", child)
 
@@ -145,7 +147,8 @@ def finish_tracker(fixture, sid):
 
 
 def start_review_worker(fixture, sid):
-    start_activity_worker(fixture, sid, "reviewer", "Inspect the final UI", "UI review", 2)
+    # A nested Thrall: the reader delegated this review.
+    start_activity_worker(fixture, sid, "reviewer", "Inspect the final UI", "UI review", 2, parent_id="reader")
 
 
 def finish_tools(fixture, sid):

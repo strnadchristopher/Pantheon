@@ -196,7 +196,6 @@ impl Workspace {
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
         let progress = self.turn_progress(tile);
-        let cards = self.session_cards(tile, palette, cx);
         column()
             .relative()
             .w_full()
@@ -368,8 +367,8 @@ impl Workspace {
                     ),
             )
             .child(
-                // Home task cards sit flush against the input's top edge.
-                column().w_full().children(cards).child(
+                // The textbox is just a textbox: Thralls live in the activity roster.
+                column().w_full().child(
                     column()
                         .w_full()
                         .relative()

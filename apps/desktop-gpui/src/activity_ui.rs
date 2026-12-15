@@ -44,7 +44,7 @@ impl Workspace {
             .session
             .as_ref()
             .and_then(|session| self.activity.get(&session.session_id));
-        let children = tile.live_activity.active_subagents().count();
+        let children = self.thrall_count(tile);
         if sample.is_none()
             && !tile.running
             && children == 0
@@ -212,7 +212,7 @@ impl Workspace {
             evidence.push("No activity details yet".into());
         }
 
-        let children = tile.live_activity.active_subagents().count();
+        let children = self.thrall_count(tile);
         let has_children = children > 0;
         let height = if panel.evidence {
             (72. + 36. * tile.live_activity.processes.len() as f32 + 23. * evidence.len() as f32)
@@ -319,9 +319,13 @@ impl Workspace {
                         .children(evidence.into_iter().map(|line| muted(line, palette)))
                     })
                     .when(!panel.evidence, |body| {
-                        body.children(self.subagent_pills(tile, palette, cx))
+                        body.children(self.thrall_rows(tile, palette, cx))
                             .when(!has_children, |body| {
-                                body.child(muted("No active Thralls", palette))
+                                body.child(
+                                    muted("No active Thralls. Finished work is in the transcript.", palette)
+                                        .relative()
+                                        .children(probe::region(&self.probe, "activity-thralls-empty", None)),
+                                )
                             })
                     }),
             );

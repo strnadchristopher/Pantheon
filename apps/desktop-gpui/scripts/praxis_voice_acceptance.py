@@ -62,10 +62,8 @@ def turn_activity(window, out, log):
             and abs(track_right - editor_right) <= 2, "progress is not on the input's top border")
     require(estimate_top == track_top and estimate_left == track_left and estimate_right < track_right,
             "live estimate does not occupy part of the composer's top border")
-    if "session-cards" in live:
-        card_left, _, card_right, card_bottom = apply_rect(live["session-cards"])
-        require(abs(card_bottom - editor_top) <= 2 and abs(card_left - editor_left) <= 2
-                and abs(card_right - editor_right) <= 2, "worker cards are detached from the editor")
+    require("session-cards" not in live and not any(k.startswith("session-card/") for k in live),
+            "Thrall tabs docked above the composer")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
                         "the running turn shows no tool line")["anchors"]
     summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]

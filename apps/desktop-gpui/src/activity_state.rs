@@ -25,6 +25,10 @@ pub struct Subagent {
     /// The child session's stored title, when the roster carries one.
     #[serde(deserialize_with = "null_string")]
     pub title: String,
+    /// The worker that spawned this one (nested delegation); empty for a
+    /// child of the session itself.
+    #[serde(deserialize_with = "null_string")]
+    pub parent_id: String,
     #[serde(deserialize_with = "null_string")]
     pub model: String,
     #[serde(deserialize_with = "null_string")]
@@ -188,6 +192,9 @@ impl Activity {
         if !incoming.model.is_empty() {
             previous.model = incoming.model;
         }
+        if !incoming.parent_id.is_empty() {
+            previous.parent_id = incoming.parent_id;
+        }
         if !incoming.child_session_id.is_empty()
             && incoming.child_session_id != previous.child_session_id
         {
@@ -263,6 +270,49 @@ impl Activity {
 
     pub fn active_subagents(&self) -> impl Iterator<Item = &Subagent> {
         self.subagents.values().filter(|child| child.active())
+    }
+
+    /// Active workers in roster order with their nesting level: oldest
+    /// first, each followed by the workers it spawned. A worker whose
+    /// parent is no longer active is shown at the top level.
+    pub fn thrall_tree(&self) -> Vec<(&Subagent, usize)> {
+        let mut active: Vec<_> = self.active_subagents().collect();
+        active.sort_by(|a, b| {
+            a.started_at
+                .unwrap_or(f64::MAX)
+                .total_cmp(&b.started_at.unwrap_or(f64::MAX))
+                .then_with(|| a.subagent_id.cmp(&b.subagent_id))
+        });
+        let ids: BTreeSet<&str> = active.iter().map(|child| child.subagent_id.as_str()).collect();
+        let mut out = Vec::with_capacity(active.len());
+        let mut placed = BTreeSet::new();
+        fn place<'a>(
+            child: &'a Subagent,
+            level: usize,
+            active: &[&'a Subagent],
+            placed: &mut BTreeSet<&'a str>,
+            out: &mut Vec<(&'a Subagent, usize)>,
+        ) {
+            if !placed.insert(child.subagent_id.as_str()) {
+                return;
+            }
+            out.push((child, level));
+            for sub in active.iter().filter(|sub| sub.parent_id == child.subagent_id) {
+                place(sub, level + 1, active, placed, out);
+            }
+        }
+        for child in active.iter().filter(|child| {
+            child.parent_id.is_empty()
+                || child.parent_id == child.subagent_id
+                || !ids.contains(child.parent_id.as_str())
+        }) {
+            place(child, 0, &active, &mut placed, &mut out);
+        }
+        // A parent cycle has no root; keep every worker visible regardless.
+        for child in &active {
+            place(child, 0, &active, &mut placed, &mut out);
+        }
+        out
     }
 
     pub fn reconcile_subagents(&mut self, snapshot: &SubagentSnapshot) {
@@ -374,12 +424,6 @@ pub fn subagent_parent<'a>(
 ) -> Option<&'a str> {
     let parent = parent_session_id.filter(|id| !id.trim().is_empty());
     (source == Some("subagent") || parent.is_some()).then_some(parent.unwrap_or(""))
-}
-
-/// Which top corners of card `index` (of `count`) are rounded: only the
-/// row's two outer ends. Cards meet each other and the input square.
-pub fn card_corners(index: usize, count: usize) -> (bool, bool) {
-    (index == 0, index + 1 == count)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -985,11 +1029,39 @@ mod tests {
     }
 
     #[test]
-    fn only_the_rows_outer_top_corners_are_rounded() {
-        assert_eq!(card_corners(0, 1), (true, true));
-        assert_eq!(card_corners(0, 2), (true, false));
-        assert_eq!(card_corners(1, 2), (false, true));
-        assert_eq!(card_corners(1, 3), (false, false));
+    fn thralls_nest_under_their_parent_oldest_first() {
+        let mut state = Activity::default();
+        for (id, parent, at) in [
+            ("late", "", 30.),
+            ("leaf", "mid", 25.),
+            ("root", "", 10.),
+            ("mid", "root", 20.),
+            ("orphan", "gone", 15.),
+        ] {
+            state.subagent_event(
+                "subagent.start",
+                &json!({"subagent_id": id, "parent_id": parent, "started_at": at, "goal": id}),
+            );
+        }
+        state.subagent_event("subagent.start", &json!({"subagent_id": "done", "started_at": 1.}));
+        state.subagent_event("subagent.complete", &json!({"subagent_id": "done", "status": "completed"}));
+        let tree: Vec<_> = state
+            .thrall_tree()
+            .into_iter()
+            .map(|(child, level)| (child.subagent_id.as_str(), level))
+            .collect();
+        assert_eq!(
+            tree,
+            [("root", 0), ("mid", 1), ("leaf", 2), ("orphan", 0), ("late", 0)]
+        );
+        // Later patches without a parent keep the nesting.
+        state.subagent_event("subagent.progress", &json!({"subagent_id": "mid", "text": "x"}));
+        assert_eq!(state.subagents["mid"].parent_id, "root");
+        // A cycle never hides a worker.
+        let mut cyclic = Activity::default();
+        cyclic.subagent_event("subagent.start", &json!({"subagent_id": "a", "parent_id": "b"}));
+        cyclic.subagent_event("subagent.start", &json!({"subagent_id": "b", "parent_id": "a"}));
+        assert_eq!(cyclic.thrall_tree().len(), 2);
     }
 
     #[test]
