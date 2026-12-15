@@ -246,6 +246,8 @@ pub struct Tile {
     pub title: String,
     pub draft: Entity<Editor>,
     pub pane_focus: FocusHandle,
+    /// The header's close button, so it can be named and focused.
+    pub close_focus: FocusHandle,
     pub pane_focused: bool,
     pub effort_focus: FocusHandle,
     pub stop_focus: FocusHandle,
@@ -416,6 +418,7 @@ impl Tile {
             _selection_subscriptions: [subscription, media, copy, view],
             editing_message: None,
             pane_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle(),
             pane_focused: false,
             effort_focus: cx.focus_handle(),
             stop_focus: cx.focus_handle(),
@@ -1087,6 +1090,9 @@ pub struct Workspace {
     pub notifications_focus: FocusHandle,
     pub tiling_menu_focus: FocusHandle,
     pub close_focus: FocusHandle,
+    /// The chat header's Show sidebar and right-sidebar buttons.
+    pub(crate) show_sidebar_focus: FocusHandle,
+    pub(crate) rightbar_toggle_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
     /// The last full page-1 `session.list` reply and its etag.
@@ -1252,6 +1258,8 @@ impl Workspace {
             notifications_focus: cx.focus_handle(),
             tiling_menu_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
+            show_sidebar_focus: cx.focus_handle(),
+            rightbar_toggle_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
             rows_etag: None,

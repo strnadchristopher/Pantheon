@@ -269,6 +269,9 @@ impl Workspace {
                     .and_then(crate::icons::canonical)
                     .map(|name| crate::icons::icon(name, palette.muted, 12.)),
             )
+            .when_some(node.tooltip.clone(), |chip, tip| {
+                chip.tooltip(crate::shell_widgets::tooltip(tip, palette))
+            })
             .child(text);
         let Some(action) = action else {
             return Some(chip.into_any_element());
