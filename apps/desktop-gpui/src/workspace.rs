@@ -1252,6 +1252,7 @@ pub struct Workspace {
     /// `setup.status` answered before `runtime.describe` was accepted (the pipelined handshake).
     pending_setup: Option<Readiness>,
     pub identity: Option<Identity>,
+    preconnect: Option<Result<(Gateway, async_channel::Receiver<Incoming>), String>>,
     gateway: Option<Gateway>,
     runtime: Option<Runtime>,
     connection: u64,
@@ -1274,6 +1275,7 @@ impl Workspace {
         probe: Option<crate::probe::Probe>,
         portal_art: bool,
         highlight_worker: Option<std::path::PathBuf>,
+        preconnect: Option<Result<(Gateway, async_channel::Receiver<Incoming>), String>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let highlighting = Some({
@@ -1429,6 +1431,7 @@ impl Workspace {
             pending_setup: None,
             identity: None,
             native: plugin_ui::Native::default(),
+            preconnect,
             gateway: None,
             runtime: None,
             connection: 0,
@@ -1570,7 +1573,15 @@ The quick brown fox jumps over the lazy dog.
                 return;
             }
         };
-        match Gateway::launch(&self.launch) {
+        let launched = if self.launch.remote.is_none() {
+            self.preconnect
+                .take()
+                .unwrap_or_else(|| Gateway::launch(&self.launch))
+        } else {
+            self.preconnect = None;
+            Gateway::launch(&self.launch)
+        };
+        match launched {
             Ok((gateway, frames)) => {
                 self.gateway = Some(gateway);
                 self.poll_activity(generation, cx);
@@ -2014,10 +2025,9 @@ The quick brown fox jumps over the lazy dog.
                     return;
                 }
                 self.identity = Some(identity);
-                self.bind_native(cx);
-                // The handshake goes out at once rather than one round trip at a time: the gateway
-                // answers these three on its serial lane, in this order, and a refused step
-                // disconnects before a later answer is used (`pending_setup`).
+                // The handshake goes out first so the sidebar paints immediately; native plugin
+                // inventory (`plugins.manage`) starts in `setup_ready` after `session.list` so it
+                // never head-of-line blocks cold start on the gateway's serial RPC lane.
                 self.call(
                     Operation::Capabilities,
                     Capabilities {
@@ -2480,9 +2490,7 @@ The quick brown fox jumps over the lazy dog.
                 self.models.bind_scope(catalog_owner);
                 self.restore_workspace_state(cx);
                 self.runtime = Some(runtime);
-                self.reconnect_routines(cx);
-                self.pantheon_connected(cx);
-                self.refresh_upstream(cx);
+                self.mark_pantheon_supported();
                 if let Some(status) = self.pending_setup.take() {
                     self.setup_ready(status, cx);
                 } else if !self
@@ -2503,6 +2511,13 @@ The quick brown fox jumps over the lazy dog.
         if !self.configured {
             self.transition_boot(Boot::Setup);
         }
+        // Sidebar rows go out first on the serial RPC lane so cold start reaches interactive
+        // before slower background inventory calls (`projects.*`, `upstream.status`,
+        // `profiles.list`, `plugins.manage`).
+        self.refresh_list(false, cx);
+        self.reconnect_routines(cx);
+        self.pantheon_connected(cx);
+        self.refresh_upstream(cx);
         self.call(
             Operation::LandingProfile,
             Profiles {
@@ -2510,7 +2525,7 @@ The quick brown fox jumps over the lazy dog.
             },
             cx,
         );
-        self.refresh_list(false, cx);
+        self.bind_native(cx);
         self.refresh_inbox(cx);
         self.check_backend_update(false, cx);
         if self.configured {

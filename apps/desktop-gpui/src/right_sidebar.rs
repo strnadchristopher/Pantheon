@@ -363,63 +363,101 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                     }
                 }
             }
-            let text = message.text();
-            for (block, content) in markdown::parse(&text).into_iter().enumerate() {
-                if let MdBlock::Code { lang, text } = content {
-                    if text.trim().is_empty() {
-                        continue;
+            if items.len() < 200 {
+                let text = message.text_str();
+                let may_have_code = text.contains("```")
+                    || text.contains("~~~")
+                    || text.starts_with("    ")
+                    || text.starts_with('\t')
+                    || text.contains("\n    ")
+                    || text.contains("\n\t");
+                if may_have_code {
+                    for (block, content) in markdown::parse(&text).into_iter().enumerate() {
+                        if let MdBlock::Code { lang, text } = content {
+                            if text.trim().is_empty() {
+                                continue;
+                            }
+                            let language = if lang.is_empty() { "text".into() } else { lang };
+                            items.push(Artifact {
+                                id: format!("code:{index}:{block}"),
+                                title: format!("{} snippet", language),
+                                meta: format!(
+                                    "{} · {} · in this chat",
+                                    language,
+                                    byte_size(text.len())
+                                ),
+                                output: Output::Code { language, text },
+                            });
+                            if items.len() >= 200 {
+                                break;
+                            }
+                        }
                     }
-                    let language = if lang.is_empty() { "text".into() } else { lang };
-                    items.push(Artifact {
-                        id: format!("code:{index}:{block}"),
-                        title: format!("{} snippet", language),
-                        meta: format!("{} · {} · in this chat", language, byte_size(text.len())),
-                        output: Output::Code { language, text },
-                    });
+                }
+                if items.len() < 200
+                    && (text.contains("](") || text.contains("]:") || text.contains('<'))
+                {
+                    // Parse Markdown image/file links structurally; code fences are excluded.
+                    let mut code = false;
+                    for event in Parser::new(&text) {
+                        match event {
+                            Event::Start(Tag::CodeBlock(_)) => code = true,
+                            Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
+                            Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })
+                                if !code =>
+                            {
+                                let path = dest_url.to_string();
+                                let relative_file = !path.contains(':')
+                                    && !path.starts_with('#')
+                                    && path.rsplit_once('.').is_some();
+                                if relative_file
+                                    || path.starts_with(['/', '.'])
+                                    || path.starts_with("https://")
+                                    || path.starts_with("data:image/")
+                                {
+                                    let output = file_output(path.clone());
+                                    files.entry(path.clone()).or_insert(Artifact {
+                                        id: path.clone(),
+                                        title: short_name(&path),
+                                        meta: "File · in this chat".into(),
+                                        output,
+                                    });
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if items.len() < 200 && text.contains("MEDIA:") {
+                    for line in text.lines() {
+                        if let Some(path) = line.trim().strip_prefix("MEDIA:") {
+                            let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
+                            if !path.is_empty() {
+                                files.entry(path.clone()).or_insert(Artifact {
+                                    id: path.clone(),
+                                    title: short_name(&path),
+                                    meta: "File · in this chat".into(),
+                                    output: file_output(path),
+                                });
+                            }
+                        }
+                    }
                 }
             }
-            // Parse Markdown image/file links structurally; code fences are excluded.
-            let mut code = false;
-            for event in Parser::new(&text) {
-                match event {
-                    Event::Start(Tag::CodeBlock(_)) => code = true,
-                    Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
-                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })
-                        if !code =>
-                    {
-                        let path = dest_url.to_string();
-                        let relative_file = !path.contains(':')
-                            && !path.starts_with('#')
-                            && path.rsplit_once('.').is_some();
-                        if relative_file
-                            || path.starts_with(['/', '.'])
-                            || path.starts_with("https://")
-                            || path.starts_with("data:image/")
-                        {
-                            let output = file_output(path.clone());
+        } else if message.role == "tool" && items.len() < 200 {
+            let text = message.text_str();
+            if text.contains("MEDIA:") {
+                for line in text.lines() {
+                    if let Some(path) = line.trim().strip_prefix("MEDIA:") {
+                        let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
+                        if !path.is_empty() {
                             files.entry(path.clone()).or_insert(Artifact {
                                 id: path.clone(),
                                 title: short_name(&path),
                                 meta: "File · in this chat".into(),
-                                output,
+                                output: file_output(path),
                             });
                         }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        if message.role == "tool" || message.role == "assistant" {
-            for line in message.text().lines() {
-                if let Some(path) = line.trim().strip_prefix("MEDIA:") {
-                    let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
-                    if !path.is_empty() {
-                        files.entry(path.clone()).or_insert(Artifact {
-                            id: path.clone(),
-                            title: short_name(&path),
-                            meta: "File · in this chat".into(),
-                            output: file_output(path),
-                        });
                     }
                 }
             }

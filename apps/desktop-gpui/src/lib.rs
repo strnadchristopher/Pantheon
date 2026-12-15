@@ -1,5 +1,6 @@
 pub mod frontend_switch;
 pub mod gateway;
+mod local_attach;
 pub mod local_runtime;
 pub mod machines;
 pub mod native_update;
