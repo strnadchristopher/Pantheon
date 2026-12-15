@@ -61,10 +61,8 @@ def turn_activity(window, out, log):
             and abs(track_right - editor_right) <= 2, "the activity edge is not on the input's top border")
     from activity_edge_acceptance import check_flow, check_idle
     check_flow(window, out)
-    if "session-cards" in live:
-        card_left, _, card_right, card_bottom = apply_rect(live["session-cards"])
-        require(abs(card_bottom - editor_top) <= 2 and abs(card_left - editor_left) <= 2
-                and abs(card_right - editor_right) <= 2, "worker cards are detached from the editor")
+    require("session-cards" not in live and not any(k.startswith("session-card/") for k in live),
+            "Thrall tabs docked above the composer")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
                         "the running turn shows no tool line")["anchors"]
     summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]

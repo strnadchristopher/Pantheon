@@ -1553,7 +1553,7 @@ impl Workspace {
                     let title = task.title.to_owned();
                     let link = button(
                         SharedString::from(format!("home-task-{msg_ix}-{}", session)),
-                        "Open session",
+                        "Open Thrall",
                         palette,
                     )
                     .on_click(cx.listener(move |app, _, window, cx| {
@@ -2482,6 +2482,9 @@ impl Workspace {
         });
         state["activityStack"] = json!({
             "subagents": tile.live_activity.active_subagents().count(),
+            "thralls": self.thrall_count(tile),
+            "thrallTree": tile.live_activity.thrall_tree().into_iter()
+                .map(|(child, level)| json!([child.subagent_id, level])).collect::<Vec<_>>(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
             "cards": tile.live_activity.active_subagents().map(|child| json!({
                 "id": child.subagent_id,

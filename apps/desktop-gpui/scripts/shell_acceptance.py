@@ -279,12 +279,21 @@ def activity_journey(window, out, log):
     open_tracker()
     window.wait(lambda f: "session-card/reviewer" in f["anchors"], "a third worker did not add a card")
     time.sleep(0.25)
-    check_session_cards(window.read(), ["reader", "reviewer", "tester"])
+    frame = window.read()
+    check_session_cards(frame, ["reader", "reviewer", "tester"])
+    require(frame["state"]["activityStack"]["thrallTree"] == [["reader", 0], ["reviewer", 1], ["tester", 0]],
+            f"nested Thrall is not under its parent: {frame['state']['activityStack']['thrallTree']}")
+    reader, reviewer = (apply_rect(frame["anchors"][f"session-card/{i}"]) for i in ("reader", "reviewer"))
+    require(14 <= reviewer[0] - reader[0] <= 18 and reader[3] < reviewer[1],
+            f"nested Thrall is not indented directly under its parent: {reader} vs {reviewer}")
     capture("activity-three-subagents.png")
     window.click("activity-stop-subagent-reader")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 2, "subagent stop was not confirmed")
     time.sleep(0.25)
-    check_session_cards(window.read(), ["reviewer", "tester"])
+    # The reviewer's parent stopped: it moves to the top level, after the older tester.
+    check_session_cards(window.read(), ["tester", "reviewer"])
+    require(window.read()["state"]["activityStack"]["thrallTree"] == [["tester", 0], ["reviewer", 0]],
+            "a Thrall whose parent stopped did not move to the top level")
     capture("activity-subagent-stopped.png")
     # A pill follows its worker in the parent's pane.
     state = window.read()["state"]

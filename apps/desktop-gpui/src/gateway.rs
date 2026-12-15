@@ -527,7 +527,7 @@ fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
 fn old_gateway_home_refusal_explains_how_to_open_home() {
     let frame = br#"{"jsonrpc":"2.0","id":1,"error":{"code":4001,"message":"invalid_params","data":{"reason":"invalid_params","fields":["home","display_only","include_inventory"]}}}"#;
     let hint = Mutex::new(HashMap::from([(1, ReplyHint::Snapshot("session.resume"))]));
-    let expected = "This gateway does not support Home. Update the gateway to open it.";
+    let expected = "This gateway does not support Oracle. Update the gateway to open it.";
     for hints in [None, Some(&hint)] {
         assert!(matches!(decode_with_hints(frame, false, hints).unwrap(),
             Some(Incoming::Reply { reply: Reply::Refused(reason), .. }) if reason == expected));
@@ -548,7 +548,7 @@ fn refused_from_error(error: &Value) -> Reply {
             .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("home")))
     {
         return Reply::Refused(
-            "This gateway does not support Home. Update the gateway to open it.".into(),
+            "This gateway does not support Oracle. Update the gateway to open it.".into(),
         );
     }
     // The one free-text reason that crosses: a refused transcription, as one short line.

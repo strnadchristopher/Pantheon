@@ -237,7 +237,7 @@ impl Workspace {
         let mut body = column()
             .gap(px(8.))
             .min_w_0()
-            .child(muted("Home updates", palette).text_size(crate::theme::scaled(12.)))
+            .child(muted("Oracle updates", palette).text_size(crate::theme::scaled(12.)))
             .child(
                 row().flex_wrap().gap(px(4.)).children(
                     [
