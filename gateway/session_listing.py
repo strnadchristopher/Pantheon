@@ -123,6 +123,17 @@ def _prefetch_batch_bindings(authority, store, rows, rule, legacy_row):
     return batch_fn(owners), set(owners)
 
 
+def _picker_cursor_binding(workspace, query, include_hidden, chats_only, picker, archived):
+    if archived not in {'exclude', 'only', 'include'}:
+        raise AuthorityRefusal('invalid_params', field='archived')
+    return (
+        workspace, query, include_hidden,
+        *(('chats_only',) if chats_only else ()),
+        *(('picker',) if picker else ()),
+        *(('archived', archived) if archived != 'exclude' else ()),
+    )
+
+
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
                            query=None, cursor=None, chats_only=False, archived='exclude'):
     """Offer legacy local rows only to the same native transport that may resume them.
@@ -141,14 +152,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    if archived not in {'exclude', 'only', 'include'}:
-        raise AuthorityRefusal('invalid_params', field='archived')
-    binding = (
-        workspace, query, include_hidden,
-        *(('chats_only',) if chats_only else ()),
-        *(('picker',) if picker else ()),
-        *(('archived', archived) if archived != 'exclude' else ()),
-    )
+    binding = _picker_cursor_binding(workspace, query, include_hidden, chats_only, picker, archived)
     offset = _decode_cursor(cursor, binding) if cursor is not None else 0
     if not _native_reader(authority, actor):
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
