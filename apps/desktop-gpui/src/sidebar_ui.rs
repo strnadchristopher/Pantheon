@@ -222,8 +222,7 @@ impl Workspace {
                         )
                         .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                 )
-                .children(self.home_sidebar(palette, cx))
-                .children(self.projects_menu(palette, cx))
+                // Search sits directly above Home; render order is also Tab order.
                 .when(online && !archived_view, |column| {
                     column.child(self.sidebar_search_field(palette, cx))
                 })
@@ -235,7 +234,9 @@ impl Workspace {
                             .child(div().size(px(5.)).rounded_full().bg(palette.muted))
                             .child(muted(self.machine_status(), palette).text_size(crate::theme::scaled(12.))),
                     )
-                }),
+                })
+                .children(self.home_sidebar(palette, cx))
+                .children(self.projects_menu(palette, cx)),
         )
         .child(
             column()
