@@ -311,6 +311,9 @@ impl Workspace {
             .when(leading, |header| {
                 header.child(
                     icon_button("show-sidebar".into(), "layout-sidebar-left")
+                        // The only way back to the sidebar by mouse: give it a
+                        // resting fill so it reads as a button, not decoration.
+                        .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
                         .children(probe::region(&self.probe, "show-sidebar", None))
                         .tooltip(tooltip_with(
                             "Show sidebar",
