@@ -223,6 +223,8 @@ struct ClosedTranscript {
 }
 
 const CLOSED_TRANSCRIPTS: usize = 8;
+/// Shown when the eight-tile layout is full instead of silently ignoring the request.
+pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats open. Close one to start another.";
 
 pub(crate) enum ThreadItem {
     Updates,
@@ -1065,6 +1067,8 @@ pub struct Workspace {
     /// The current status line (boot recovery shows it as the reason). It is
     /// never painted on the stage: every value lands in `errors`.
     pub banner: Option<String>,
+    /// The tile whose header says the layout is full, after a refused open.
+    pub(crate) layout_full_notice: Option<u64>,
     pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
@@ -1230,6 +1234,7 @@ impl Workspace {
             reconnect_attempts: 0,
             outage_since: None,
             banner: None,
+            layout_full_notice: None,
             errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
@@ -3358,8 +3363,46 @@ The quick brown fox jumps over the lazy dog.
         );
     }
 
+    /// The layout already holds eight chats: say so in the active chat's header
+    /// (not the error log, and not the composer, which a full layout squeezes
+    /// out of view) instead of doing nothing.
+    pub(crate) fn layout_full(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.layout_count() < 8 {
+            return false;
+        }
+        self.layout_full_notice = Some(self.active);
+        cx.notify();
+        true
+    }
+
+    /// New chat reuses a blank, never-saved tile already in the layout rather
+    /// than stacking empty panes; Ctrl+Alt+Enter (`new_tile`) always splits.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.layout_count() >= 8 {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        let blank = self
+            .tabs
+            .iter()
+            .filter(|tile| tile.stored.is_none() && tile.session.is_none())
+            .filter(|tile| !self.is_board_tile(tile.key))
+            .filter(|tile| self.is_blank_tile(tile, cx))
+            // Prefer the tile the user is already looking at.
+            .max_by_key(|tile| tile.key == self.active)
+            .map(|tile| tile.key);
+        if let Some(key) = blank {
+            self.select(key, window, cx);
+            self.focus_draft(window, cx);
+            return;
+        }
+        self.new_tile(window, cx);
+    }
+
+    pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        if self.layout_full(cx) {
             return;
         }
         let key = self.blank_tile(cx);
@@ -3446,6 +3489,12 @@ The quick brown fox jumps over the lazy dog.
             .tabs
             .iter()
             .find(|tile| !self.is_board_tile(tile.key))?;
+        (self.layout_count() == 1 && self.is_blank_tile(tile, cx)).then_some(tile.key)
+    }
+
+    /// A layout tile holding no user work at all: nothing typed, attached,
+    /// sent, running, loading or known in its history.
+    fn is_blank_tile(&self, tile: &Tile, cx: &App) -> bool {
         let state = hermes_desktop_gpui::workspace_lifecycle::EmptyNavigationTab {
             draft: &tile.draft.read(cx).text,
             messages: tile.messages.len(),
@@ -3487,7 +3536,7 @@ The quick brown fox jumps over the lazy dog.
                 || tile.canonical_bot_chat
                 || tile.is_updates(),
         };
-        state.replaceable(self.layout_count()).then_some(tile.key)
+        state.replaceable(1)
     }
 
     pub(super) fn select_navigation(
@@ -3573,7 +3622,10 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.layout_count() >= 8 {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        if self.layout_full(cx) {
             return;
         }
         if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
@@ -3607,6 +3659,8 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
         }
         let tile = self.tabs.remove(index);
+        // There is room again, so "8 chats open" is no longer true.
+        self.layout_full_notice = None;
         if in_flight {
             self.closing.push(tile);
         } else {
@@ -4153,10 +4207,6 @@ The quick brown fox jumps over the lazy dog.
                 .0
                 .insert(page, Err("Gateway unavailable".into()));
         }
-    }
-
-    pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_chat(window, cx);
     }
 
     fn create_tile(&mut self, key: u64, text: Option<(String, bool)>, cx: &mut Context<Self>) {
