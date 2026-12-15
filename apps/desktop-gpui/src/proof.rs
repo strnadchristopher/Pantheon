@@ -1,7 +1,7 @@
 //! Proof of work: what a chat changed and checked, read only from recorded evidence.
 //!
 //! A check is a test or build command the agent ran through a terminal tool. Its outcome is
-//! the exit code the tool recorded; without one it is "no recorded result", never a pass.
+//! the exit code attributable to that check; without one it is "no recorded result", never a pass.
 //! A check that passed before later file edits is flagged, because it no longer covers them.
 use crate::{
     activity_state::{Todo, result_failed, tool_input},
@@ -27,7 +27,7 @@ pub enum Outcome {
     /// A non-zero exit code, or a tool error without one.
     Failed(Option<i64>),
     Running,
-    /// The tool row carries no exit code or error.
+    /// The tool row carries no result attributable to the check.
     Unrecorded,
 }
 
@@ -116,12 +116,55 @@ fn result(message: &Message) -> Value {
         .unwrap_or_else(|| serde_json::from_str(&message.text()).unwrap_or(Value::Null))
 }
 
-fn outcome(message: &Message) -> Outcome {
+/// A terminal result covers the whole shell command. A successful `cd … && check`
+/// also establishes the check's status, but other lists and pipelines can mask it.
+fn check_status_is_attributable(command: &str, succeeded: bool) -> bool {
+    let command = command.trim();
+    let mut chars = command.char_indices().peekable();
+    let mut quote = None;
+    let mut stage_start = 0;
+    while let Some((index, ch)) = chars.next() {
+        match (quote, ch) {
+            (Some(q), ch) if q == ch => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => {
+                chars.next();
+            }
+            (_, '`') => return false,
+            (_, '$') if chars.peek().is_some_and(|&(_, next)| next == '(') => return false,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '&') if chars.peek().is_some_and(|&(_, next)| next == '&') => {
+                if !succeeded || !command[stage_start..index].trim_start().starts_with("cd ") {
+                    return false;
+                }
+                chars.next();
+                stage_start = index + 2;
+            }
+            // File descriptor redirects such as 2>&1 and &>file keep one exit status.
+            (None, '<' | '>') if chars.peek().is_some_and(|&(_, next)| next == '&') => {
+                chars.next();
+            }
+            (None, '&') if chars.peek().is_some_and(|&(_, next)| next == '>') => {
+                chars.next();
+            }
+            (None, '|' | ';' | '\n' | '&' | '(' | ')' | '#') => return false,
+            _ => {}
+        }
+    }
+    quote.is_none()
+}
+
+fn outcome(message: &Message, command: &str) -> Outcome {
     if message.tool_status.as_deref() == Some("running") {
         return Outcome::Running;
     }
     let value = result(message);
-    if let Some(code) = value["exit_code"].as_i64() {
+    let code = value["exit_code"].as_i64();
+    if !check_status_is_attributable(command, code == Some(0)) {
+        return Outcome::Unrecorded;
+    }
+    if let Some(code) = code {
         return if code == 0 { Outcome::Passed } else { Outcome::Failed(Some(code)) };
     }
     if message.tool_status.as_deref() == Some("failed")
@@ -180,7 +223,7 @@ fn scan(messages: &[Message]) -> (Vec<Check>, Vec<usize>) {
         let check = Check {
             command: key.clone(),
             kind,
-            outcome: outcome(&messages[index]),
+            outcome: outcome(&messages[index], command),
             index,
             runs: 1,
             edited_after: false,
@@ -394,6 +437,44 @@ mod tests {
         assert_eq!((proof.passed(), proof.failed()), (0, 1));
         assert_eq!(proof.headline(), "1 file changed · 1 check failed");
         assert_eq!(proof.checks[0].output, "error TS2304");
+    }
+
+    #[test]
+    fn compound_shell_status_does_not_supply_a_check_verdict() {
+        for (command, code) in [
+            ("pytest || true", 0),
+            ("pytest | tee results.log", 0),
+            ("pytest; true", 0),
+            ("pytest & wait", 0),
+            (r"pytest \>& wait", 0),
+            ("pytest\ntrue", 0),
+            ("pytest && false", 1),
+            ("cd missing && pytest", 1),
+        ] {
+            let messages = rows(json!([
+                call("a", "terminal", json!({"command": command})),
+                result("a", json!({"output": "recorded output", "exit_code": code})),
+            ]));
+            let proof = proof(&messages, false, Changes::Files(1), &[]);
+            assert_eq!(proof.checks.len(), 1, "{command}");
+            assert_eq!(proof.checks[0].status(), "Tests · no recorded result", "{command}");
+            assert_eq!(proof.checks[0].output, "recorded output", "{command}");
+            assert_eq!((proof.passed(), proof.failed()), (0, 0), "{command}");
+        }
+    }
+
+    #[test]
+    fn quoted_operators_and_redirections_keep_the_check_verdict() {
+        let messages = rows(json!([
+            call("a", "terminal", json!({"command": "cd 'test dir' && pytest -k 'x|y' 2>&1"})),
+            result("a", json!({"exit_code": 0})),
+            call("b", "terminal", json!({"command": "pytest -k \"x;y\" > results.log"})),
+            result("b", json!({"exit_code": 1})),
+        ]));
+        let found = checks(&messages);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].outcome, Outcome::Passed);
+        assert_eq!(found[1].outcome, Outcome::Failed(Some(1)));
     }
 
     #[test]
