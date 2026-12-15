@@ -77,7 +77,10 @@ class ReviveLane:
     def suggest(self, method, p):
         if self.flag("suggest-unknown", keep=True):
             # The owner's own verdict for a method it does not serve (gateway/session_controls.py).
-            error = ValueError("unknown_method")
+            class UnknownMethod(ValueError):
+                rpc_error: dict[str, object]
+
+            error = UnknownMethod("unknown_method")
             error.rpc_error = {"code": -32601,
                                "message": f"unknown method: {method} — not available on this Hermes backend",
                                "data": {"reason": "unknown_method"}}

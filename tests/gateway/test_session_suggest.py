@@ -1,6 +1,9 @@
 """``session.suggest_next`` on the canonical owner: bounded, echoed, quiet when there is nothing to follow."""
 from agent import next_prompt
-from tests.gateway.test_session_assist import create, env, rpc, run
+from tests.gateway import test_session_assist
+from tests.gateway.test_session_assist import create, rpc, run
+
+env = test_session_assist.env
 
 
 def test_a_chat_without_a_reply_gets_no_guess_and_no_helper_call(env, monkeypatch):
