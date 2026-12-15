@@ -32,8 +32,8 @@ from terminal_backends.environment_output import (
     ProcessHandle, RawTextWatch, _finalize_wait_result, _new_output_collector, _start_drain_thread,
 )
 from terminal_backends.environment_session_env import (
-    _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _cwd_fallback_marker, _cwd_marker, _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker,
-    _wrap_command_script,
+    _SHELL_ENV_NAME_RE, _SNAP_TMP_SUFFIX, _command_may_mutate_env, _cwd_fallback_marker, _cwd_marker,
+    _pipe_marker, _snapshot_bootstrap_script, _split_cwd_marker, _wrap_command_script,
 )
 from terminal_backends.environment_processes import LongLivedProcessMixin
 from terminal_backends.environment_wait import _WaitTrace
@@ -285,6 +285,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         self._pipe_marker = _pipe_marker(self._session_id)
         self._cwd_fallback_marker = _cwd_fallback_marker(self._session_id)
         self._snapshot_ready = False
+        self._snapshot_callables: frozenset[str] | None = None
         self._snapshot_passthrough_names: set[str] = set()
         # True when login bash is unusable (e.g. broken Git-for-Windows startup)
         # so execute() must fall back to non-login ``bash -c``, not ``bash -l``.
@@ -457,6 +458,20 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         chain = [self._task_snapshot_path(t) for t in _shell_state_chain.get()]
         return [*chain, self._snapshot_path] if chain else [self._snapshot_path]
 
+    def _should_persist_env_for_command(self, command: str, own_snap: str) -> bool:
+        """Whether ``_wrap_command`` needs to re-dump exported shell variables after *command*.
+        Skips the multi-fork re-dump when the snapshot file already exists and *command* provably
+        cannot mutate exported variables (external commands / pure builtins not shadowed by
+        snapshot functions or aliases)."""
+        if not (self._snapshot_ready and self._persist_env):
+            return False
+        callables = getattr(self, "_snapshot_callables", None)
+        if callables is None:
+            return True
+        if own_snap != self._snapshot_path and not os.path.exists(own_snap):
+            return True
+        return _command_may_mutate_env(command, callables)
+
     def _wrap_command(self, command: str, cwd: str, *, cwd_fallback: bool = False) -> str:
         """Full bash script: source snapshot, cd, run, re-dump env, emit CWD markers.
         ``cwd_fallback`` lets the ``cd`` walk up from a missing *cwd* (see ``execute``)."""
@@ -466,7 +481,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             command,
             passthrough_names=self._snapshot_excluded_passthrough_names(),
             snapshot_ready=self._snapshot_ready,
-            persist_env=self._persist_env,
+            persist_env=self._should_persist_env_for_command(command, own),
             pipe_marker=self._pipe_marker,
             seed_snaps=seeds,
             cwd_fallback_marker=self._cwd_fallback_marker if cwd_fallback else "",

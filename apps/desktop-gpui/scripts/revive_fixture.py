@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import time
+from typing import Any
 
 # A 1×1 baseline JPEG (the widely used minimal one). The journey checks the decode and lease path;
 # Noah's run confirms it paints (see UI-ACCEPTANCE.md, "Revive features").
@@ -36,7 +37,8 @@ class ReviveLane:
         self.on = os.environ.get("PARITY_REVIVE_ONLY") == "1" or os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1"
         self.flags = log_path.parent if log_path else None
         self.calls = log_path.with_name("revive-calls.jsonl") if log_path else None
-        self.lease = {"holder": "agent", "viewer_hash": None, "since": time.time(), "epoch": 1, "reason": ""}
+        self.lease: dict[str, Any] = {"holder": "agent", "viewer_hash": None, "since": time.time(), "epoch": 1,
+                                      "reason": ""}
         self.running = False
         self.viewers: set[str] = set()
 
@@ -103,8 +105,10 @@ class ReviveLane:
         if name == "status":
             return {"type": "exec", "output": "Synthetic status: 3 turns, mock-model"}
         if name == "restart":
-            if p.get("session_id") not in self.fixture.sessions or p.get("arg"):
+            if p.get("session_id") not in self.fixture.sessions or p.get("arg") not in (None, "", "--force"):
                 raise ValueError("invalid_params")
+            if p.get("arg") == "--force":
+                return {"type": "exec", "output": "Force restarting: 1 running chat interrupted; it continues after the restart."}
             return {"type": "exec", "output": "Restart requested"}
         if name == "explain":
             return {"type": "prefill", "message": "Explain the last reply in two sentences"}

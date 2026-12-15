@@ -228,6 +228,8 @@ def copy_config_tree(value: Any) -> Any:
         return {k: copy_config_tree(v) for k, v in value.items()}
     if t is list:
         return [copy_config_tree(item) for item in value]
+    if t is tuple:
+        return tuple(copy_config_tree(item) for item in value)
     if t in _SCALAR_CONFIG_TYPES:
         return value
     return copy.deepcopy(value)

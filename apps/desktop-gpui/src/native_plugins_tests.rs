@@ -1218,3 +1218,33 @@ fn python_icons_and_json_survive_the_wire_without_accepting_asset_paths() {
     assert!(h.views[&key].error.is_some());
     assert!(h.render(&key).walk().any(|n| n.kind == Kind::Json));
 }
+
+#[test]
+fn a_later_reply_pasting_an_open_board_address_refetches_it() {
+    // Reply 1 drew board 3830a5e7; reply 2 updated it in place and pasted the same tag.
+    let board = ViewKey::new("hermes-genui", "blocks", "3830a5e7", Some("s1".into()));
+    let other = ViewKey::new("hermes-genui", "blocks", "4a1b2c3d", Some("s1".into()));
+    let open = BTreeSet::from([board.clone()]);
+    let is_open = |k: &ViewKey| open.contains(k);
+    let seen = BTreeMap::from([(board.clone(), 1)]);
+    // A second occurrence (streaming or settled) refetches; a fresh address just opens.
+    let now = BTreeMap::from([(board.clone(), 2), (other.clone(), 1)]);
+    assert_eq!(
+        directive_scan(&seen, &now, is_open),
+        (vec![other.clone()], vec![board.clone()])
+    );
+    // Rescanning the same transcript (every stream frame) refetches nothing.
+    assert_eq!(
+        directive_scan(&now, &now, |k| k == &board || k == &other),
+        (vec![], vec![])
+    );
+    // A transcript leaving and coming back (tab reopened, history rehydrated) refetches.
+    let gone = BTreeMap::new();
+    assert_eq!(
+        directive_scan(&gone, &seen, is_open),
+        (vec![], vec![board.clone()])
+    );
+    // Distinct boards (fresh ids per round) never disturb each other.
+    let rounds = BTreeMap::from([(board.clone(), 1), (other.clone(), 1)]);
+    assert_eq!(directive_scan(&rounds, &rounds, |_| true), (vec![], vec![]));
+}

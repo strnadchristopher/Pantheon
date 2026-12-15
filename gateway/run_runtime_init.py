@@ -28,6 +28,14 @@ class GatewayRuntimeInitMixin:
         # only stops launchd times. See _load_launchd_exit_timeout().
         self._stop_requested_by_signal = False
         self._launchd_exit_timeout_s = self._load_launchd_exit_timeout(self._restart_drain_timeout)
+        self._stop_budget_supervisor = "launchd" if self._launchd_exit_timeout_s is not None else None
+        if self._launchd_exit_timeout_s is None:
+            # systemd SIGKILLs at TimeoutStopSec just the same; the attribute holds whichever
+            # supervisor's live stop budget applies (see gateway.restart._stop_budget_margins).
+            self._launchd_exit_timeout_s = self._load_systemd_stop_timeout(  # ty: ignore[missing-attribute]
+                self._restart_drain_timeout)
+            if self._launchd_exit_timeout_s is not None:
+                self._stop_budget_supervisor = "systemd"
         self._restart_after_turn_timeout = self._load_restart_after_turn_timeout()
         self._cron_drain_timeout = self._load_cron_drain_timeout()
         self._signal_interrupt_grace_timeout = self._load_signal_interrupt_grace_timeout()

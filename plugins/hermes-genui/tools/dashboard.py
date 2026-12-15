@@ -3,10 +3,14 @@ sections, each naming a source (calendar.today, assistant.bills, weather.Seattle
 This tool only saves the spec; the plugin puts the board together from live data whenever Today is opened.
 """
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from ..core.dashboard import spec as specs
 from ..core.live import resolve
@@ -75,7 +79,12 @@ def apply(params: dict, root: Path | None = None, client: httpx.Client | None = 
     if problems:
         return "Not saved. Fix these and call dashboard again:\n" + "\n".join(f"- {p}" for p in problems)
     spec = json.loads(json.dumps(spec))  # a copy we can fill in
-    with (httpx.Client(timeout=10) if client is None else _Borrowed(client)) as http:
+    if client is None:
+        import httpx
+        http_ctx = httpx.Client(timeout=10)
+    else:
+        http_ctx = _Borrowed(client)
+    with http_ctx as http:
         problem = _resolve(spec["sections"], http)
     if problem:
         return f"Not saved: {problem}."

@@ -652,7 +652,9 @@ pub fn root(platform: Platform) -> Result<PathBuf> {
 }
 
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
-    let mut prepared = prepare_staged_with(root, platform, release, prepare_payload)?;
+    let mut prepared = prepare_staged_with(root, platform, release, |r, p, s, u, release| {
+        prepare_payload(r, p, s, u, release, &|_| {})
+    })?;
     prepared.publish()?;
     Ok(prepared)
 }
@@ -711,20 +713,40 @@ fn prepare_staged_with(
     Ok(prepared)
 }
 
+/// The real stage a preparation has reached. The Updates bar shows it; checking is a preflight
+/// before either, and "restart needed" is the prepared result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Phase {
+    /// Fetching the archive (and verifying its size and SHA-256), or fetching the beta source.
+    Downloading = 1,
+    /// Unpacking and verifying the archive, or building the beta source.
+    Installing = 2,
+}
+
 fn prepare_payload(
     root: &Path,
     platform: Platform,
     stage: &Path,
     unpacked: &Path,
     release: &Release,
+    phase: &(dyn Fn(Phase) + Sync),
 ) -> Result<()> {
     match &release.asset {
-        Some(asset) => prepare_archive(platform, stage, unpacked, asset),
-        None => beta::build(root, platform, stage, unpacked, &release.identity),
+        Some(asset) => prepare_archive(platform, stage, unpacked, asset, phase),
+        None => beta::build(root, platform, stage, unpacked, &release.identity, &|| {
+            phase(Phase::Installing)
+        }),
     }
 }
 
-fn prepare_archive(platform: Platform, stage: &Path, unpacked: &Path, asset: &Asset) -> Result<()> {
+fn prepare_archive(
+    platform: Platform,
+    stage: &Path,
+    unpacked: &Path,
+    asset: &Asset,
+    phase: &(dyn Fn(Phase) + Sync),
+) -> Result<()> {
     let archive = stage.join("download.archive");
     let mut output = fs::File::create(&archive).map_err(|e| e.to_string())?;
     let mut response = agent(600)
@@ -734,6 +756,7 @@ fn prepare_archive(platform: Platform, stage: &Path, unpacked: &Path, asset: &As
     verify_download(response.body_mut().as_reader(), &mut output, asset)?;
     output.sync_all().map_err(|e| e.to_string())?;
     drop(output);
+    phase(Phase::Installing);
     match platform {
         Platform::Windows => extract_zip(&archive, unpacked),
         Platform::Linux => extract_tar_gz(&archive, unpacked),
@@ -766,9 +789,20 @@ pub fn apply(release: &Release) -> Result<PreparedUpdate> {
 
 /// Download and verify a release for the native UI before it is ready to restart.
 pub fn prepare_update(release: &Release) -> Result<PreparedUpdate> {
+    prepare_update_with(release, &|_| {})
+}
+
+/// [`prepare_update`], reporting each real stage as it starts.
+pub fn prepare_update_with(
+    release: &Release,
+    phase: &(dyn Fn(Phase) + Sync),
+) -> Result<PreparedUpdate> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
-    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, prepare_payload)?;
+    phase(Phase::Downloading);
+    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, |r, p, s, u, release| {
+        prepare_payload(r, p, s, u, release, phase)
+    })?;
     prepared.release_preparation_lock()?;
     Ok(prepared)
 }
