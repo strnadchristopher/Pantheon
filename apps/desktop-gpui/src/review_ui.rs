@@ -39,13 +39,13 @@ impl Workspace {
                 .flex_none()
                 .child(
                     div()
-                        .text_size(px(14.5))
+                        .text_size(crate::theme::scaled(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(branch.to_owned()),
                 )
                 .child(
                     muted(format!("{} · base {base}", shortened(&data.cwd)), palette)
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .line_clamp(1),
                 ),
         );
@@ -93,7 +93,7 @@ impl Workspace {
             if parent != last_parent && !parent.is_empty() {
                 tree = tree.child(
                     muted(parent.to_owned(), palette)
-                        .text_size(px(11.))
+                        .text_size(crate::theme::scaled(11.))
                         .px(px(8.))
                         .pt(px(12.))
                         .pb(px(5.)),
@@ -120,19 +120,19 @@ impl Workspace {
                     ))
                     .child(
                         muted(file.status.clone(), palette)
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .w(px(12.)),
                     )
-                    .child(row_title(name.to_owned()).text_size(px(12.)))
+                    .child(row_title(name.to_owned()).text_size(crate::theme::scaled(12.)))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .text_color(palette.online)
                             .child(format!("+{}", file.added)),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .text_color(palette.error)
                             .child(format!("−{}", file.removed)),
                     )
@@ -174,7 +174,7 @@ impl Workspace {
                         r.child(
                             button("rightbar-stage", "Stage file", palette)
                                 .children(probe::region(&self.probe, "rightbar-stage", None))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .when(!busy, |b| {
                                     b.on_click(cx.listener(move |app, _, _, cx| {
                                         app.right_mutation("stage", path.clone(), cx)
@@ -185,7 +185,7 @@ impl Workspace {
                     .child(
                         button("rightbar-revert", "Revert…", palette)
                             .children(probe::region(&self.probe, "rightbar-revert", None))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .when(!busy, |b| {
                                 let path = file.path.clone();
                                 b.on_click(cx.listener(move |app, _, _, cx| {
@@ -210,7 +210,7 @@ impl Workspace {
                     .child(
                         muted(format!("Discard uncommitted changes to {path}?"), palette)
                             .text_color(palette.error)
-                            .text_size(px(12.)),
+                            .text_size(crate::theme::scaled(12.)),
                     )
                     .child(
                         row()
@@ -267,7 +267,7 @@ impl Workspace {
                     } else {
                         button("rightbar-commit-open", "Commit staged changes…", palette)
                             .children(probe::region(&self.probe, "rightbar-commit-open", None))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .when(!busy, |b| {
                                 b.on_click(cx.listener(|app, _, window, cx| {
                                     let editor =
@@ -288,7 +288,7 @@ impl Workspace {
                         r.child(
                             button("rightbar-commit", "Commit", palette)
                                 .children(probe::region(&self.probe, "rightbar-commit", None))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .when(
                                     !busy
                                         && data
@@ -314,7 +314,7 @@ impl Workspace {
                     "Review available · actions pause while the agent works",
                     palette,
                 )
-                .text_size(px(11.))
+                .text_size(crate::theme::scaled(11.))
                 .px(px(20.))
                 .pb(px(12.)),
             );

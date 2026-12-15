@@ -172,7 +172,7 @@ impl Workspace {
             .children(crate::probe::region(&self.probe, "upstream-briefing", None))
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(crate::theme::scaled(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Upstream briefing"),
             )
@@ -256,7 +256,7 @@ impl Workspace {
                 .px(px(5.))
                 .py(px(2.))
                 .rounded(px(3.))
-                .text_size(px(11.))
+                .text_size(crate::theme::scaled(11.))
                 .text_color(color)
                 .bg(color.opacity(0.12))
                 .child(label)
@@ -273,7 +273,7 @@ impl Workspace {
                 .when(!pending, |badges| badges.child(chip(group.state.label(), palette.brand_ink))))
             .child(muted(group.why.clone(), palette))
             .when(!group.files.is_empty(), |card| {
-                card.child(muted(group.files.join(" · "), palette).font_family("JetBrains Mono").text_size(px(11.)))
+                card.child(muted(group.files.join(" · "), palette).font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)))
             })
             .when(!pending, |card| card.child(muted(group.reason.clone(), palette)))
             .children({

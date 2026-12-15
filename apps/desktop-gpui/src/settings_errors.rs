@@ -46,7 +46,7 @@ impl Workspace {
                             },
                             p,
                         )
-                        .text_size(px(12.)),
+                        .text_size(crate::theme::scaled(12.)),
                     )
                     .child(
                         button("clear-errors", "Clear", p)
@@ -54,7 +54,7 @@ impl Workspace {
                             .mr(px(-9.))
                             .h(px(28.))
                             .rounded(px(6.))
-                            .text_size(px(13.))
+                            .text_size(crate::theme::scaled(13.))
                             .children(probe::region(&self.probe, "clear-errors", None))
                             .on_click(cx.listener(|app, _, _, cx| {
                                 app.errors.clear();
@@ -146,8 +146,8 @@ fn error_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
-                .line_height(px(20.))
+                .text_size(crate::theme::scaled(13.))
+                .line_height(crate::theme::scaled(20.))
                 .text_color(p.ink)
                 .child(entry.message.clone()),
         )
@@ -169,7 +169,7 @@ fn error_row(
                                 .rounded_full()
                                 .bg(p.error.opacity(0.14))
                                 .text_color(p.error)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(format!("×{}", entry.count)),
                         )
@@ -180,7 +180,7 @@ fn error_row(
                         .w(px(AGE_SLOT))
                         .flex()
                         .justify_end()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(p.muted)
                         .child(ago(now.saturating_duration_since(entry.last_seen))),
                 )

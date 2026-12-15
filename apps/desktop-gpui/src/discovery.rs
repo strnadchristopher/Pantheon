@@ -30,8 +30,8 @@ fn column() -> Div {
 pub fn eyebrow(text: &'static str, palette: Palette) -> Div {
     div()
         .font_family("JetBrains Mono")
-        .text_size(px(landing::CAPTION))
-        .line_height(px(landing::CAPTION * 1.6))
+        .text_size(crate::theme::scaled(landing::CAPTION))
+        .line_height(crate::theme::scaled(landing::CAPTION * 1.6))
         .text_color(palette.ink.opacity(if palette.dark { 0.60 } else { 0.64 }))
         .child(text)
 }
@@ -40,8 +40,8 @@ pub fn title(text: &'static str) -> Div {
     div()
         .font_family("Oswald")
         .font_weight(FontWeight::LIGHT)
-        .text_size(px(landing::DISPLAY_SIZE))
-        .line_height(px(landing::DISPLAY_LINE))
+        .text_size(crate::theme::scaled(landing::DISPLAY_SIZE))
+        .line_height(crate::theme::scaled(landing::DISPLAY_LINE))
         .child(text)
 }
 
@@ -54,8 +54,8 @@ fn control(id: &'static str, text: &'static str, palette: Palette, primary: bool
         .h(px(44.))
         .px(px(16.))
         .rounded(px(6.))
-        .text_size(px(landing::BODY))
-        .line_height(px(21.))
+        .text_size(crate::theme::scaled(landing::BODY))
+        .line_height(crate::theme::scaled(21.))
         .font_weight(FontWeight::SEMIBOLD)
         .when(primary, |button| {
             button.bg(palette.brand).text_color(palette.on_brand)
@@ -81,8 +81,8 @@ fn control(id: &'static str, text: &'static str, palette: Palette, primary: bool
 fn mono_description(text: &'static str, palette: Palette) -> Div {
     div()
         .font_family("JetBrains Mono")
-        .text_size(px(landing::BODY))
-        .line_height(px(landing::BODY * 1.2))
+        .text_size(crate::theme::scaled(landing::BODY))
+        .line_height(crate::theme::scaled(landing::BODY * 1.2))
         .text_color(palette.ink.opacity(if palette.dark { 0.64 } else { 0.72 }))
         .child(text)
 }
@@ -107,13 +107,13 @@ impl Workspace {
                 .child(column().px(px(landing::LEADING_INSET)).gap(px(landing::HEADING_GAP))
                     .child(title(if style { "Make it yours" } else { landing::WELCOME }).relative()
                                 .children(probe::region(&self.probe, "welcome-heading", None)))
-                    .child(div().text_size(px(landing::BODY)).line_height(px(21.))
+                    .child(div().text_size(crate::theme::scaled(landing::BODY)).line_height(crate::theme::scaled(21.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.ink.opacity(if palette.dark { 0.70 } else { 0.80 }))
                         .child(landing::WELCOME_SUBTITLE)))
                 .when(style || !crate::mvp::MVP, |card| card.child(if style { self.welcome_style(palette, cx) } else { self.welcome_places(palette, cx) }))
                 .child(column().gap(px(if style { 8. } else { 4. })).px(px(landing::LEADING_INSET))
-                    .child(div().text_size(px(landing::BODY)).line_height(px(21.)).font_weight(FontWeight::MEDIUM)
+                    .child(div().text_size(crate::theme::scaled(landing::BODY)).line_height(crate::theme::scaled(21.)).font_weight(FontWeight::MEDIUM)
                         .text_color(palette.ink.opacity(if palette.dark { 0.70 } else { 0.80 }))
                         .child(if style { "Ready to get started?" } else { "Select your style" }))
                     .child(mono_description(if style { "Click anywhere in the nav to close. Find this again in notifications." }
@@ -198,8 +198,8 @@ impl Workspace {
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(landing::BODY))
-                                            .line_height(px(21.))
+                                            .text_size(crate::theme::scaled(landing::BODY))
+                                            .line_height(crate::theme::scaled(21.))
                                             .font_weight(if chosen {
                                                 FontWeight::SEMIBOLD
                                             } else {

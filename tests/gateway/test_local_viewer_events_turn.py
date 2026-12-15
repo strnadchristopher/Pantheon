@@ -298,7 +298,7 @@ async def test_service_tier_is_a_session_scoped_fast_override(tmp_path, monkeypa
         await connection.close()
 
 
-def test_completion_payload_forwards_billing_failure_and_response_flags():
+def test_completion_payload_forwards_billing_failure_and_response_flags(tmp_path):
     """TUI-6: ``message.complete`` carries ``billing``, ``failure_reason``, ``warning``, ``response_previewed`` and ``response_transformed`` from the turn result on local-viewer turns only."""
     from agent.billing_links import build_billing_block
     from gateway.session import SessionSource
@@ -325,7 +325,8 @@ def test_completion_payload_forwards_billing_failure_and_response_flags():
 
     runner = _gateway_runner()
     live = SimpleNamespace(tool_progress_mode=None)
-    authority = SimpleNamespace(sessions={'sid': live}, profile_id='p', adopt_agent=lambda *a: None)
+    authority = SimpleNamespace(sessions={'sid': live}, profile_id='p', adopt_agent=lambda *a: None,
+                                persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path), state_meta={}))
     ctx = TurnContext(
         source=SessionSource(platform=Platform.LOCAL, chat_id='sid', user_id='u'),
         message='hi', history=[], session_id='sid', session_key='key', user_config={},

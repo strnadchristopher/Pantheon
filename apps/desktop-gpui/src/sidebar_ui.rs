@@ -216,7 +216,7 @@ impl Workspace {
                             div()
                                 .ml_auto()
                                 .font_family("JetBrains Mono")
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .text_color(palette.muted)
                                 .child(shortcut("N")),
                         )
@@ -230,7 +230,7 @@ impl Workspace {
                             .gap(px(8.))
                             .px(px(4.))
                             .child(div().size(px(5.)).rounded_full().bg(palette.muted))
-                            .child(muted(self.machine_status(), palette).text_size(px(12.))),
+                            .child(muted(self.machine_status(), palette).text_size(crate::theme::scaled(12.))),
                     )
                 }),
         )
@@ -257,7 +257,7 @@ impl Workspace {
                                 muted("No chats yet", palette)
                                     .px(px(10.))
                                     .py(px(8.))
-                                    .text_size(px(12.)),
+                                    .text_size(crate::theme::scaled(12.)),
                             )
                         })
                         .children(self.archived_entry(palette, cx))
@@ -402,7 +402,7 @@ impl Workspace {
                 .w_full()
                 .flex_none()
                 .rounded(px(8.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .text_color(palette.muted)
                 .children(probe::region(&self.probe, "sidebar-archived", None))
                 .child(crate::icons::icon("archive", palette.muted, ICON))
@@ -440,7 +440,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .text_size(px(14.5))
+                        .text_size(crate::theme::scaled(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.ink)
                         .child("Archived"),
@@ -457,7 +457,7 @@ impl Workspace {
                 .flex_none()
                 .px(px(10.))
                 .py(px(8.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .into_any_element()
         };
         if let Some(error) = &archived.error {
@@ -468,7 +468,7 @@ impl Workspace {
                 button("archived-retry", "Try again", palette)
                     .flex_none()
                     .mx(px(4.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .on_click(cx.listener(|app, _, _, cx| app.list_archived(false, cx)))
                     .into_any_element(),
             );
@@ -488,7 +488,7 @@ impl Workspace {
             rows.push(
                 button("archived-more", "Load more", palette)
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .on_click(cx.listener(|app, _, _, cx| app.list_archived(true, cx)))
                     .into_any_element(),
             );
@@ -622,7 +622,7 @@ impl Workspace {
                         .max_w(relative(0.55))
                         .line_clamp(1)
                         .text_ellipsis()
-                        .text_size(px(11.5))
+                        .text_size(crate::theme::scaled(11.5))
                         .text_color(palette.error)
                         .child(note),
                 )

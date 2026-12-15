@@ -7,6 +7,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::native_plugins::{Area, Contribution};
 use hermes_desktop_gpui::tiling::{Direction, Layout};
+use hermes_desktop_gpui::ui_settings::TextSize;
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -28,6 +29,7 @@ enum Command {
     ResetLayout,
     ArchiveCurrent,
     ShowArchived,
+    SetTextSize(TextSize),
 }
 
 use Command::*;
@@ -135,6 +137,10 @@ const GROUPS: &[(&str, &[Row])] = &[
         &[
             ("Change theme", Some(APPEARANCE)),
             ("Change color mode…", Some(APPEARANCE)),
+            ("Text size: Small", Some(SetTextSize(TextSize::Small))),
+            ("Text size: Default", Some(SetTextSize(TextSize::Default))),
+            ("Text size: Large", Some(SetTextSize(TextSize::Large))),
+            ("Text size: Larger", Some(SetTextSize(TextSize::Larger))),
             ("Pets", None),
             ("Generate a pet", None),
         ],
@@ -201,6 +207,10 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Toggle sidebar", Some(ToggleSidebar)),
             ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Toggle status bar", Some(ToggleStatus)),
+            ("Text size: Small", Some(SetTextSize(TextSize::Small))),
+            ("Text size: Default", Some(SetTextSize(TextSize::Default))),
+            ("Text size: Large", Some(SetTextSize(TextSize::Large))),
+            ("Text size: Larger", Some(SetTextSize(TextSize::Larger))),
         ],
     ),
 ];
@@ -348,6 +358,7 @@ impl Workspace {
         let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
         let targets = self.palette_targets(&query);
         let selected = self.palette_index(&query, targets.len());
+        let nothing_to_run = targets.is_empty();
         // Flat children, so `scroll_to_item` indices match: headers count as items.
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut target = 0usize;
@@ -357,7 +368,7 @@ impl Workspace {
                 .px(px(10.))
                 .pt(px(10.))
                 .pb(px(4.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.muted)
                 .child(label)
@@ -394,7 +405,7 @@ impl Workspace {
                     .children(shortcut_hint(label).map(|keys| {
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .font_family("Geist Mono")
                             .child(keys)
@@ -493,6 +504,29 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // Titles only match here; History searches what was said in every chat.
+        // Shown whenever Enter has nothing else to run, and highlighted because Enter runs it.
+        if nothing_to_run && !query.is_empty() {
+            rows.push(
+                list_row("palette-search-history", true, palette)
+                    .pl(row_pad)
+                    .pr(px(10.))
+                    .justify_between()
+                    .gap(px(12.))
+                    .children(crate::probe::region(&self.probe, "palette-search-history", None))
+                    .children(crate::probe::region(&self.probe, "palette-selected", None))
+                    .child(div().min_w_0().truncate().child("Search all chats"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("Enter"),
+                    )
+                    .on_click(cx.listener(|app, _, w, cx| app.palette_search_history(w, cx)))
+                    .into_any_element(),
+            );
+        }
 
         rows
     }
@@ -515,7 +549,18 @@ impl Workspace {
                     self.open_stored(sid, title, window, cx);
                 }
             }
+        } else if !query.is_empty() {
+            self.palette_search_history(window, cx);
         }
+    }
+
+    /// Nothing matched a title: carry the typed words into full History search.
+    fn palette_search_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.palette_input.read(cx).text.trim().to_owned();
+        self.search
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        // Opening History runs its search with the text just placed there.
+        self.show(Overlay::History, window, cx);
     }
 
     fn run_palette(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -551,6 +596,7 @@ impl Workspace {
                 self.set_tile_layout(self.tiling_preferences.layouts[0], cx);
             }
             PickLayout(layout) => self.set_tile_layout(layout, cx),
+            SetTextSize(size) => self.set_text_size(size, window, cx),
             ArchiveCurrent => {
                 if let Some(sid) = self.tile().stored.clone() {
                     self.archive_session(sid, true, cx);

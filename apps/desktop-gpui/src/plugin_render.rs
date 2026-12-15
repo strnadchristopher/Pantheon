@@ -58,8 +58,8 @@ impl Workspace {
                 .min_h(px(42.))
                 .px(px(14.))
                 .py(px(9.))
-                .text_size(px(13.))
-                .line_height(px(18.))
+                .text_size(crate::theme::scaled(13.))
+                .line_height(crate::theme::scaled(18.))
                 .border_t_1()
                 .border_color(palette.ink.opacity(0.07)),
             Kind::TableHead => row()
@@ -74,11 +74,11 @@ impl Workspace {
             _ => column().gap(px(4.)).min_w_0(),
         }
         .text_color(palette.ink.opacity(0.86))
-        .text_size(px(13.5))
-        .line_height(px(20.))
+        .text_size(crate::theme::scaled(13.5))
+        .line_height(crate::theme::scaled(20.))
         .when(within == 2, |head| {
-            head.text_size(px(10.5))
-                .line_height(px(14.))
+            head.text_size(crate::theme::scaled(10.5))
+                .line_height(crate::theme::scaled(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(palette.muted)
         });
@@ -265,8 +265,8 @@ impl Workspace {
                     .py(px(6.))
                     .px(px(13.))
                     .rounded(px(10.))
-                    .text_size(px(13.))
-                    .line_height(px(16.))
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(16.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.ink)
                     // Secondary actions hug their label on a faint raised fill.
@@ -283,7 +283,7 @@ impl Workspace {
                             .py(px(3.))
                             .px(px(7.))
                             .rounded(px(7.))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .font_weight(FontWeight::NORMAL)
                             .text_color(palette.muted)
                     })
@@ -292,7 +292,7 @@ impl Workspace {
                             .min_h(px(36.))
                             .px(px(0.))
                             .font_weight(FontWeight::NORMAL)
-                            .text_size(px(13.5))
+                            .text_size(crate::theme::scaled(13.5))
                             .when(on, |row| row.text_color(palette.muted))
                             .when(tabular, |row| row.min_h(px(22.)).py(px(0.)))
                     })
@@ -355,7 +355,7 @@ impl Workspace {
                                 div()
                                     .w(px(30.))
                                     .text_right()
-                                    .text_size(px(12.5))
+                                    .text_size(crate::theme::scaled(12.5))
                                     .text_color(palette.ink.opacity(0.86))
                                     .child(node.text.clone()),
                             ),
@@ -369,14 +369,14 @@ impl Workspace {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(crate::theme::scaled(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.ink)
                                         .child(node.text.clone()),
                                 )
                                 .children(share.map(|s| {
                                     mono(div())
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.muted)
                                         .child(format!("{:.0}%", s * 100.))
                                 })),
@@ -411,8 +411,8 @@ impl Workspace {
             Kind::Title => {
                 root = root
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(20.))
-                    .line_height(px(26.))
+                    .text_size(crate::theme::scaled(20.))
+                    .line_height(crate::theme::scaled(26.))
                     .text_color(palette.ink)
                     .child(node.text.clone())
             }
@@ -420,8 +420,8 @@ impl Workspace {
                 root = root
                     .pt(px(4.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(11.))
-                    .line_height(px(14.))
+                    .text_size(crate::theme::scaled(11.))
+                    .line_height(crate::theme::scaled(14.))
                     .text_color(palette.muted)
                     .child(node.text.to_uppercase())
             }
@@ -477,8 +477,8 @@ impl Workspace {
             Kind::Heading => {
                 root = root
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(14.))
-                    .line_height(px(20.))
+                    .text_size(crate::theme::scaled(14.))
+                    .line_height(crate::theme::scaled(20.))
                     .text_color(palette.ink)
                     .child(node.text.clone())
             }
@@ -499,8 +499,8 @@ impl Workspace {
             }
             Kind::Metric => {
                 root = root
-                    .text_size(px(26.))
-                    .line_height(px(28.))
+                    .text_size(crate::theme::scaled(26.))
+                    .line_height(crate::theme::scaled(28.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.ink)
                     .child(node.text.clone())
@@ -508,8 +508,8 @@ impl Workspace {
             Kind::Muted => {
                 root = root
                     .text_color(palette.muted)
-                    .text_size(px(12.))
-                    .line_height(px(16.))
+                    .text_size(crate::theme::scaled(12.))
+                    .line_height(crate::theme::scaled(16.))
                     .child(node.text.clone())
             }
             Kind::Error => {
@@ -517,7 +517,7 @@ impl Workspace {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .text_color(palette.error)
                     .child(div().size(px(6.)).rounded(px(3.)).bg(palette.error))
                     .child(node.text.clone())

@@ -223,20 +223,29 @@ impl Editor {
     }
 
     fn font_size(&self) -> Pixels {
+        let scale = hermes_desktop_gpui::ui_settings::text_scale();
         if self.single_line || self.compact_landing {
-            TEXT
+            TEXT * scale
         } else {
-            px(hermes_desktop_gpui::landing::CHAT_TEXT)
+            px(hermes_desktop_gpui::landing::CHAT_TEXT * scale)
         }
     }
 
     fn line_height(&self) -> Pixels {
-        if self.compact_landing {
+        let scale = hermes_desktop_gpui::ui_settings::text_scale();
+        let line = if self.compact_landing {
             COMPACT_LINE
         } else if self.single_line {
             LINE
         } else {
             px(hermes_desktop_gpui::landing::CHAT_LINE)
+        };
+        // A scaled line is snapped up to whole pixels so the composer's box
+        // (whole pixels) never falls a fraction short and shows a scrollbar.
+        if scale == 1.0 {
+            line
+        } else {
+            (line * scale).ceil()
         }
     }
     pub fn new(
