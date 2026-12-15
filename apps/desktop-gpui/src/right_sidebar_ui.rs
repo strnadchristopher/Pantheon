@@ -680,7 +680,7 @@ impl Workspace {
                         button(id, label, palette)
                             .h(px(32.))
                             .px(px(if tight { 4. } else { 8. }))
-                            .text_size(px(if tight { 12. } else { 14. }))
+                            .text_size(crate::theme::scaled(if tight { 12. } else { 14. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink)
                     };
@@ -697,7 +697,7 @@ impl Workspace {
                     let refresh = if tight {
                         right_icon("rightbar-refresh", "retry", "Refresh changes", palette, cx)
                     } else {
-                        button("rightbar-refresh", "Refresh", palette).text_size(px(12.))
+                        button("rightbar-refresh", "Refresh", palette).text_size(crate::theme::scaled(12.))
                     };
                     header.child(
                         refresh
@@ -742,7 +742,7 @@ impl Workspace {
         panel = panel.when(tab != RightTab::Routines, |panel| {
             panel.child(
                 muted(self.tile().title.clone(), palette)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .px(px(20.))
                     .pb(px(14.))
                     .line_clamp(1)

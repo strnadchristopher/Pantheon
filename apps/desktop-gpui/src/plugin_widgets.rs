@@ -85,8 +85,8 @@ pub(super) fn badge(text: &str, tone: &str, palette: Palette) -> Div {
         .bg(color
             .unwrap_or(palette.ink)
             .opacity(if color.is_some() { 0.14 } else { 0.07 }))
-        .text_size(px(11.))
-        .line_height(px(14.))
+        .text_size(crate::theme::scaled(11.))
+        .line_height(crate::theme::scaled(14.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(color.unwrap_or(palette.muted))
         .child(text.to_string())
@@ -198,8 +198,8 @@ fn stat(
     let line = if tone == 0 { accent(palette) } else { color };
     let small = |text: &str| {
         div()
-            .text_size(px(15.))
-            .line_height(px(22.))
+            .text_size(crate::theme::scaled(15.))
+            .line_height(crate::theme::scaled(22.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.muted)
             .child(text.to_string())
@@ -216,8 +216,8 @@ fn stat(
                 .gap(px(8.))
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(crate::theme::scaled(12.))
+                        .line_height(crate::theme::scaled(16.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.muted)
                         .child(label.to_string()),
@@ -244,8 +244,8 @@ fn stat(
                         }))
                         .child(
                             div()
-                                .text_size(px(11.))
-                                .line_height(px(14.))
+                                .text_size(crate::theme::scaled(11.))
+                                .line_height(crate::theme::scaled(14.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color)
                                 .child(delta.trim_start_matches(['+', '-']).to_string()),
@@ -260,16 +260,16 @@ fn stat(
                 .when(!prefix.is_empty(), |r| {
                     r.child(
                         div()
-                            .text_size(px(30.))
-                            .line_height(px(34.))
+                            .text_size(crate::theme::scaled(30.))
+                            .line_height(crate::theme::scaled(34.))
                             .text_color(palette.ink.opacity(0.45))
                             .child(prefix.to_string()),
                     )
                 })
                 .child(
                     div()
-                        .text_size(px(30.))
-                        .line_height(px(34.))
+                        .text_size(crate::theme::scaled(30.))
+                        .line_height(crate::theme::scaled(34.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.ink)
                         .child(value.to_string()),
@@ -451,8 +451,8 @@ pub(super) fn chart(
                 .gap(px(7.))
                 .child(
                     div()
-                        .text_size(px(14.))
-                        .line_height(px(20.))
+                        .text_size(crate::theme::scaled(14.))
+                        .line_height(crate::theme::scaled(20.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.ink)
                         .child(title.to_string()),
@@ -460,7 +460,7 @@ pub(super) fn chart(
                 .when(!unit.is_empty(), |r| {
                     r.child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(crate::theme::scaled(11.5))
                             .text_color(palette.muted)
                             .child(unit.to_string()),
                     )
@@ -485,8 +485,8 @@ pub(super) fn chart(
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .line_height(px(20.))
+                                .text_size(crate::theme::scaled(11.5))
+                                .line_height(crate::theme::scaled(20.))
                                 .text_color(palette.muted)
                                 .child(name),
                         )
@@ -496,7 +496,7 @@ pub(super) fn chart(
     if values.is_empty() {
         return card(palette).p(px(16.)).gap(px(8.)).child(header).child(
             div()
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.muted)
                 .child("No chart data"),
         );
@@ -513,8 +513,8 @@ pub(super) fn chart(
                 .right(px(0.))
                 .top(px(PLOT * i as f32 / ticks as f32 - 7.))
                 .text_right()
-                .text_size(px(10.))
-                .line_height(px(14.))
+                .text_size(crate::theme::scaled(10.))
+                .line_height(crate::theme::scaled(14.))
                 .text_color(palette.muted.opacity(0.85))
                 .child(compact(hi - step * i as f64))
         }));
@@ -559,8 +559,8 @@ pub(super) fn chart(
                                         bar.child(
                                             div()
                                                 .whitespace_nowrap()
-                                                .text_size(px(10.))
-                                                .line_height(px(12.))
+                                                .text_size(crate::theme::scaled(10.))
+                                                .line_height(crate::theme::scaled(12.))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(palette.ink.opacity(0.72))
                                                 .child(compact(v)),
@@ -657,8 +657,8 @@ pub(super) fn chart(
             .children((0..5).map(|i| div().child(labels[i * (labels.len() - 1) / 4].clone())))
     }
     .pt(px(8.))
-    .text_size(px(11.))
-    .line_height(px(14.))
+    .text_size(crate::theme::scaled(11.))
+    .line_height(crate::theme::scaled(14.))
     .text_color(palette.muted);
     card(palette).p(px(16.)).gap(px(18.)).child(header).child(
         div()
@@ -689,8 +689,8 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
     };
     let quiet = |text: &str| {
         div()
-            .text_size(px(12.))
-            .line_height(px(17.))
+            .text_size(crate::theme::scaled(12.))
+            .line_height(crate::theme::scaled(17.))
             .text_color(palette.muted)
             .child(text.to_string())
     };
@@ -703,8 +703,8 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
                 .children(glyph.map(|name| icon(name, palette.muted, 14.)))
                 .child(
                     div()
-                        .text_size(px(13.5))
-                        .line_height(px(20.))
+                        .text_size(crate::theme::scaled(13.5))
+                        .line_height(crate::theme::scaled(20.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.ink)
                         .child(title.clone()),
@@ -722,7 +722,7 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
         .when(!value.is_empty(), |t| {
             t.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(crate::theme::scaled(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.ink)
                     .child(value.clone()),
@@ -740,8 +740,8 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
                     .w(px(40.))
                     .text_right()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_size(px(12.))
-                    .line_height(px(20.))
+                    .text_size(crate::theme::scaled(12.))
+                    .line_height(crate::theme::scaled(20.))
                     .text_color(palette.muted)
                     .child(lead.clone()),
             )
@@ -811,8 +811,8 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
                                 .py(px(2.))
                                 .bg(bad(palette).opacity(0.16))
                                 .text_center()
-                                .text_size(px(9.5))
-                                .line_height(px(13.))
+                                .text_size(crate::theme::scaled(9.5))
+                                .line_height(crate::theme::scaled(13.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(bad(palette))
                                 .child(sub.clone()),
@@ -821,8 +821,8 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
                     .child(
                         div()
                             .py(px(if sub.is_empty() { 10. } else { 3. }))
-                            .text_size(px(if sub.is_empty() { 12. } else { 17. }))
-                            .line_height(px(22.))
+                            .text_size(crate::theme::scaled(if sub.is_empty() { 12. } else { 17. }))
+                            .line_height(crate::theme::scaled(22.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.ink)
                             .child(lead.clone()),
@@ -845,7 +845,7 @@ fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {
                         .size(px(24.))
                         .justify_center()
                         .rounded(px(8.))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .when(top, |b| {
                             b.bg(fade(160., color, color.opacity(0.75)))
@@ -937,8 +937,8 @@ fn meter(
                         .gap(px(12.))
                         .child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
+                                .text_size(crate::theme::scaled(12.))
+                                .line_height(crate::theme::scaled(16.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.muted)
                                 .child(label.to_string()),
@@ -950,7 +950,7 @@ fn meter(
                                 .px(px(8.))
                                 .rounded_full()
                                 .bg(color.opacity(0.14))
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(color)
                                 .child(format!("{:.0}%", s * 100.))
@@ -962,8 +962,8 @@ fn meter(
                         .gap(px(6.))
                         .child(
                             div()
-                                .text_size(px(24.))
-                                .line_height(px(28.))
+                                .text_size(crate::theme::scaled(24.))
+                                .line_height(crate::theme::scaled(28.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
                                 .child(shown.to_string()),
@@ -971,8 +971,8 @@ fn meter(
                         .child(
                             div()
                                 .pb(px(3.))
-                                .text_size(px(12.5))
-                                .line_height(px(16.))
+                                .text_size(crate::theme::scaled(12.5))
+                                .line_height(crate::theme::scaled(16.))
                                 .text_color(palette.muted)
                                 .child(format!("of {goal}")),
                         ),
@@ -996,8 +996,8 @@ fn meter(
                                     .when(at >= 0.3, |l| l.right(relative(1. - at)).pr(px(3.)))
                                     .when(at < 0.3, |l| l.left(relative(at)).pl(px(5.)))
                                     .whitespace_nowrap()
-                                    .text_size(px(10.5))
-                                    .line_height(px(14.))
+                                    .text_size(crate::theme::scaled(10.5))
+                                    .line_height(crate::theme::scaled(14.))
                                     .text_color(palette.muted)
                                     .child(m.label.clone())
                             })),
@@ -1009,8 +1009,8 @@ fn meter(
                 segments.iter().enumerate().map(|(i, s)| {
                     row()
                         .gap(px(6.))
-                        .text_size(px(12.))
-                        .line_height(px(16.))
+                        .text_size(crate::theme::scaled(12.))
+                        .line_height(crate::theme::scaled(16.))
                         .child(
                             div()
                                 .size(px(8.))
@@ -1054,16 +1054,16 @@ fn streak(count: &str, unit: &str, days: &[Day], palette: Palette) -> Div {
                         column()
                             .child(
                                 div()
-                                    .text_size(px(26.))
-                                    .line_height(px(28.))
+                                    .text_size(crate::theme::scaled(26.))
+                                    .line_height(crate::theme::scaled(28.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.ink)
                                     .child(count.to_string()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
-                                    .line_height(px(16.))
+                                    .text_size(crate::theme::scaled(12.))
+                                    .line_height(crate::theme::scaled(16.))
                                     .text_color(palette.muted)
                                     .child(unit.to_string()),
                             ),
@@ -1092,8 +1092,8 @@ fn streak(count: &str, unit: &str, days: &[Day], palette: Palette) -> Div {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .line_height(px(14.))
+                            .text_size(crate::theme::scaled(10.5))
+                            .line_height(crate::theme::scaled(14.))
                             .when(day.today, |l| {
                                 l.font_weight(FontWeight::SEMIBOLD).text_color(palette.ink)
                             })
@@ -1124,16 +1124,16 @@ fn week(days: &[Day], palette: Palette) -> Div {
             })
             .child(
                 div()
-                    .text_size(px(10.))
-                    .line_height(px(13.))
+                    .text_size(crate::theme::scaled(10.))
+                    .line_height(crate::theme::scaled(13.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if day.today { color } else { palette.muted })
                     .child(day.label.to_uppercase()),
             )
             .child(
                 div()
-                    .text_size(px(15.))
-                    .line_height(px(20.))
+                    .text_size(crate::theme::scaled(15.))
+                    .line_height(crate::theme::scaled(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.ink)
                     .child(day.sub.clone()),
@@ -1161,7 +1161,7 @@ fn heat(
         div()
             .flex_none()
             .w(px(52.))
-            .text_size(px(12.5))
+            .text_size(crate::theme::scaled(12.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.ink)
             .child(text)
@@ -1177,8 +1177,8 @@ fn heat(
                     div()
                         .flex_1()
                         .text_center()
-                        .text_size(px(10.5))
-                        .line_height(px(16.))
+                        .text_size(crate::theme::scaled(10.5))
+                        .line_height(crate::theme::scaled(16.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.muted)
                         .child(c.to_uppercase())
@@ -1200,7 +1200,7 @@ fn heat(
                         .h(px(38.))
                         .justify_center()
                         .rounded(px(9.))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .font_weight(FontWeight::MEDIUM)
                         .when(v.is_some(), |cell| {
                             cell.bg(color.opacity(0.10 + 0.5 * strength))
@@ -1293,24 +1293,24 @@ fn weather(
                             column()
                                 .child(
                                     div()
-                                        .text_size(px(12.))
-                                        .line_height(px(16.))
+                                        .text_size(crate::theme::scaled(12.))
+                                        .line_height(crate::theme::scaled(16.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.ink.opacity(0.7))
                                         .child(place.to_string()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(52.))
-                                        .line_height(px(58.))
+                                        .text_size(crate::theme::scaled(52.))
+                                        .line_height(crate::theme::scaled(58.))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(palette.ink)
                                         .child(format!("{temp}°")),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
-                                        .line_height(px(18.))
+                                        .text_size(crate::theme::scaled(13.5))
+                                        .line_height(crate::theme::scaled(18.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(palette.ink.opacity(0.86))
                                         .child(condition.to_string()),
@@ -1326,10 +1326,10 @@ fn weather(
                         row()
                             .flex_none()
                             .gap(px(4.))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(crate::theme::scaled(10.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(palette.muted)
                                     .child(label.to_string()),
@@ -1405,8 +1405,8 @@ fn note(text: &str, tone: &str, palette: Palette) -> Div {
                 .flex_1()
                 .min_w_0()
                 .pt(px(3.))
-                .text_size(px(13.5))
-                .line_height(px(20.))
+                .text_size(crate::theme::scaled(13.5))
+                .line_height(crate::theme::scaled(20.))
                 .text_color(palette.ink.opacity(0.92))
                 .child(text.to_string()),
         )

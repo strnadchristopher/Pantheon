@@ -61,7 +61,7 @@ impl Workspace {
             .child(
                 div()
                     .font_family("Oswald")
-                    .text_size(px(32.))
+                    .text_size(crate::theme::scaled(32.))
                     .child("Library"),
             )
             .child(muted(format!("{} items", rows.len()), palette))
@@ -139,7 +139,7 @@ impl Workspace {
                         .child(
                             div()
                                 .font_family("Oswald")
-                                .text_size(px(32.))
+                                .text_size(crate::theme::scaled(32.))
                                 .child(self.library.collection()),
                         )
                         .child(

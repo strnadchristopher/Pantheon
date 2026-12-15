@@ -265,7 +265,7 @@ impl Workspace {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.line)
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .text_color(ink)
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -316,7 +316,7 @@ impl Workspace {
                     .bg(palette.elevated)
                     .border_1()
                     .border_color(palette.line)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(color)
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -352,7 +352,7 @@ impl Workspace {
                 .when(loading, |scrim| {
                     scrim.child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(crate::theme::scaled(13.))
                             .text_color(white().opacity(0.72))
                             .child("Loading image…"),
                     )

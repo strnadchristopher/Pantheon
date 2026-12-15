@@ -363,7 +363,7 @@ impl Workspace {
                         .child(crate::brand::eye(palette.ink, 24.))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(crate::theme::scaled(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
                                 .child("Home"),
@@ -394,7 +394,7 @@ impl Workspace {
                         None,
                     ))
                 })
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .font_weight(FontWeight::MEDIUM),
             )
             .when(
@@ -505,7 +505,7 @@ impl Workspace {
                 .min_w(px(0.))
                 .max_w(relative(0.5))
                 .gap(px(4.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .children(probe::region(
                     &self.probe,
                     format!("subagent-header/{key}"),

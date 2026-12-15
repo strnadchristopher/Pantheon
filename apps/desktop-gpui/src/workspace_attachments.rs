@@ -326,7 +326,7 @@ impl Workspace {
                             format!("{}{status}", image.name),
                             palette,
                         )
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(if error.is_some() {
                             palette.error
                         } else {
@@ -356,7 +356,7 @@ impl Workspace {
                             .justify_center()
                             .relative()
                             .child(crate::icons::icon("close", palette.muted, 12.))
-                            .text_size(px(14.))
+                            .text_size(crate::theme::scaled(14.))
                             .children(probe::region(
                                 &self.probe,
                                 format!("composer-attachment-remove/{key}-{id}"),

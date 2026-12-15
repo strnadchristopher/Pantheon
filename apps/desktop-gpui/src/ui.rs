@@ -151,7 +151,7 @@ fn heading(label: impl Into<SharedString>, size: f32) -> Div {
     div()
         .font_family("Oswald")
         .font_weight(FontWeight::LIGHT)
-        .text_size(px(size))
+        .text_size(crate::theme::scaled(size))
         .child(label.into())
 }
 
@@ -181,7 +181,7 @@ pub(crate) fn button(
         .h(px(30.))
         .px(px(9.))
         .rounded(px(3.))
-        .text_size(px(14.))
+        .text_size(crate::theme::scaled(14.))
         .cursor_pointer()
         // GPUI accepts one hover refinement per element. Callers can set its base style.
         .hover(move |style| style.bg(palette.hover))
@@ -240,7 +240,7 @@ pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_color(palette.muted)
-        .text_size(px(13.))
+        .text_size(crate::theme::scaled(13.))
         .child(text.into())
 }
 
@@ -265,7 +265,7 @@ pub(crate) fn list_row(id: impl Into<ElementId>, selected: bool, p: Palette) -> 
         .px(px(12.))
         .gap(px(8.))
         .rounded(px(7.))
-        .text_size(px(14.))
+        .text_size(crate::theme::scaled(14.))
         .text_color(p.ink)
         .cursor_pointer()
         .when(selected, |r| {
@@ -679,7 +679,7 @@ impl Workspace {
                             .justify_center()
                             .bg(palette.brand)
                             .text_color(palette.on_brand)
-                            .text_size(px(9.))
+                            .text_size(crate::theme::scaled(9.))
                             .children(probe::region(&self.probe, "updateBadge", None))
                             .child(self.update_count().to_string()),
                     )
@@ -804,7 +804,7 @@ impl Workspace {
                         .h(px(26.))
                         .px(px(10.))
                         .pt(px(4.))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .into_any_element(),
                 );
             }
@@ -921,7 +921,7 @@ impl Workspace {
                             .h(px(if first { 26. } else { 38. }))
                             .px(px(10.))
                             .pt(px(if first { 4. } else { 16. }))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .into_any_element(),
                     );
                 }
@@ -1325,7 +1325,7 @@ impl Workspace {
                                         }))
                                         .child(
                                             div()
-                                                .line_height(px(if first {
+                                                .line_height(crate::theme::scaled(if first {
                                                     14. * 1.43
                                                 } else {
                                                     21.
@@ -1765,14 +1765,14 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(crate::theme::scaled(11.5))
                                     .text_color(palette.muted)
                                     .child("Sent to the model"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .line_height(px(19.))
+                                    .text_size(crate::theme::scaled(13.))
+                                    .line_height(crate::theme::scaled(19.))
                                     .text_color(palette.ink.opacity(0.72))
                                     .child(sent),
                             ),
@@ -1796,7 +1796,7 @@ impl Workspace {
                                     .px(px(6.))
                                     .rounded(px(5.))
                                     .cursor_pointer()
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.muted)
                                     .hover(move |s| s.bg(palette.hover))
                                     .children(probe.map(|p| {
@@ -1899,13 +1899,13 @@ impl Workspace {
                         row()
                             .gap(px(6.))
                             .px(px(12.))
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .when(!failed, |cue| {
                                 cue.absolute().right(px(12.)).bottom(px(-14.))
                             })
                             .child(
                                 muted(if failed { "Send failed" } else { "Sending…" }, palette)
-                                    .text_size(px(11.)),
+                                    .text_size(crate::theme::scaled(11.)),
                             )
                             .when_some(
                                 tile.optimistic
@@ -1914,7 +1914,7 @@ impl Workspace {
                                 |cue, send| {
                                     cue.child(
                                         muted(send.attachment_names.join(" · "), palette)
-                                            .text_size(px(11.))
+                                            .text_size(crate::theme::scaled(11.))
                                             .max_w(px(180.))
                                             .truncate(),
                                     )
@@ -1951,7 +1951,7 @@ impl Workspace {
                     .when(failed, |bubble| {
                         bubble.children(tile.notice.clone().map(|notice| {
                             muted(notice, palette)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .max_w(px(420.))
                                 .px(px(12.))
                         }))
@@ -2182,7 +2182,7 @@ impl Workspace {
                                         .px(px(24.))
                                         .pb(px(8.))
                                         .justify_between()
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.muted)
                                         .child("Editing message · sending replaces later replies")
                                         .child(
@@ -2404,6 +2404,7 @@ impl Workspace {
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
+        state["textSize"] = self.ui_settings.text_size.label().into();
         state["navigationTabs"] = json!(
             self.tabs
                 .iter()
@@ -2612,7 +2613,7 @@ impl Workspace {
                             .border_color(palette.hairline)
                             .child(
                                 div()
-                                    .text_size(px(16.))
+                                    .text_size(crate::theme::scaled(16.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(label),
                             )
@@ -2865,7 +2866,7 @@ fn render_transcript_block_with_fade(
                     .h(px(24.))
                     .mb(px(8.))
                     .pr(px(30.))
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .text_color(palette.muted)
                     .child({
                         let label = language
@@ -2876,7 +2877,7 @@ fn render_transcript_block_with_fade(
                             button(("code-artifacts", binding.key.1), label, palette)
                                 .h(px(24.))
                                 .px(px(4.))
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .tooltip(crate::shell_widgets::tooltip(
                                     "View in Artifacts",
                                     palette,
@@ -2944,7 +2945,7 @@ fn message_action_button(
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .text_size(px(14.))
+        .text_size(crate::theme::scaled(14.))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
@@ -2969,7 +2970,7 @@ fn code_copy_button(
         .justify_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(15.))
+        .text_size(crate::theme::scaled(15.))
         .text_color(palette.muted)
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
         .tooltip(crate::shell_widgets::tooltip("Copy", palette))
@@ -3148,8 +3149,8 @@ pub(crate) fn render_md_block(
                     div()
                         .w(px(18.))
                         .flex_none()
-                        .text_size(px(landing::CHAT_TEXT))
-                        .line_height(px(landing::CHAT_LINE))
+                        .text_size(crate::theme::scaled(landing::CHAT_TEXT))
+                        .line_height(crate::theme::scaled(landing::CHAT_LINE))
                         .text_color(palette.muted)
                         // Task-list markers draw as icons, not ☑/☐ font glyphs.
                         .map(|lead| match marker.as_str() {
@@ -3294,7 +3295,7 @@ pub(crate) fn render_md_block(
                         }),
                 ))
                 .when(!alt.is_empty(), |v| {
-                    v.child(muted(alt.clone(), palette).text_size(px(12.)))
+                    v.child(muted(alt.clone(), palette).text_size(crate::theme::scaled(12.)))
                 })
         }
         crate::markdown::MdBlock::Media { path, settled } => {
@@ -3335,7 +3336,7 @@ pub(crate) fn render_md_block(
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.line)
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.ink)
                 .cursor_pointer()
                 .children(probe.map(|p| p.region("selection-copy", None)))
@@ -3452,8 +3453,8 @@ fn render_message(
                             6.,
                         ))
                         .rounded(px(6.))
-                        .text_size(px(landing::CHAT_TEXT))
-                        .line_height(px(landing::CHAT_LINE))
+                        .text_size(crate::theme::scaled(landing::CHAT_TEXT))
+                        .line_height(crate::theme::scaled(landing::CHAT_LINE))
                         .when_some(
                             message.display_kind.as_deref().and_then(|kind| match kind {
                                 "composer_steered" => Some("Steered"),
@@ -3462,7 +3463,7 @@ fn render_message(
                                 _ => None,
                             }),
                             |bubble, status| {
-                                bubble.child(muted(status, palette).text_size(px(12.)))
+                                bubble.child(muted(status, palette).text_size(crate::theme::scaled(12.)))
                             },
                         )
                         .children(blocks.iter().enumerate().map(|(ix, block)| {
@@ -3515,8 +3516,8 @@ fn render_message(
                             // The footer centers the timer next to 14 px action icons with 6 px block padding.
                             .h(px(26.))
                             .px(px(2.))
-                            .text_size(px(12.))
-                            .line_height(px(20.))
+                            .text_size(crate::theme::scaled(12.))
+                            .line_height(crate::theme::scaled(20.))
                             .text_color(palette.muted)
                             .gap(px(5.))
                             .child(crate::icons::icon("clock", palette.muted, 12.))
@@ -3534,7 +3535,7 @@ fn render_message(
                 div()
                     .max_h(px(130.))
                     .overflow_hidden()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .text_color(palette.muted)
                     .child(text),
             ),
@@ -3574,6 +3575,7 @@ impl Render for Workspace {
         self.errors
             .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
+        self.sync_text_size(window);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
@@ -3711,7 +3713,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(backdrop)
             .font_family("Geist")
-            .text_size(px(14.))
+            .text_size(crate::theme::scaled(14.))
             .text_color(palette.ink)
             .track_focus(&self.focus)
             .key_context("Workspace")
@@ -4044,7 +4046,7 @@ impl Render for Workspace {
                                     .bg(palette.elevated)
                                     .border_1()
                                     .border_color(palette.line)
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.ink)
                                     .children(probe::region(&self.probe, "status-menu", None))
                                     .on_mouse_down_out(cx.listener(|app, _, _, cx| {
@@ -4234,7 +4236,7 @@ impl Render for ThreadView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(18.))
+                            .text_size(crate::theme::scaled(18.))
                             .text_color(palette.ink)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.hover))

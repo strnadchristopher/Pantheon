@@ -199,7 +199,7 @@ impl RenderOnce for MediaBlock {
                             .opacity(if palette.dark { 0.045 } else { 0.035 }))
                         .border_1()
                         .border_color(palette.ink.opacity(0.06))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(palette.muted)
                         .child(crate::icons::icon("image", palette.muted, 14.))
                         .child("Loading image…"),
@@ -253,7 +253,7 @@ impl RenderOnce for MediaBlock {
                             .gap(px(2.))
                             .child(
                                 div()
-                                    .text_size(px(13.))
+                                    .text_size(crate::theme::scaled(13.))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(palette.ink)
                                     .truncate()
@@ -261,7 +261,7 @@ impl RenderOnce for MediaBlock {
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.muted)
                                     .child(note),
                             )
@@ -316,7 +316,7 @@ impl RenderOnce for MediaBlock {
 fn caption(name: SharedString, palette: Palette) -> impl IntoElement {
     row()
         .gap(px(5.))
-        .text_size(px(12.))
+        .text_size(crate::theme::scaled(12.))
         .text_color(palette.muted)
         .child(crate::icons::icon("image", palette.muted, 12.))
         .child(div().truncate().child(name))

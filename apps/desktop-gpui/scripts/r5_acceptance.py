@@ -472,6 +472,70 @@ def release_channel(window, out):
 
 
 @step
+def text_size(window, out):
+    """One app-wide text size, live: Larger from the palette, Small from Settings,
+    then Default again with every measured size back where it started."""
+    from shell_acceptance import reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+    window.click("stored:synthetic-096")
+    window.wait(lambda f: f["state"].get("session") == "synthetic-096" and f["state"]["messages"],
+                "the chat did not open")
+    window.click("draft")
+    window.ids.type_ascii("Text size")
+    window.state(draft="Text size", textSize="Default")
+
+    def sizes():
+        frame = window.wait(lambda f: (f["anchors"].get("draft", {}).get("text") or {}).get("size")
+                            and "new-chat-label" in f["anchors"], "draft text or New chat label missing")
+        _, top, _, bottom = apply_rect(frame["anchors"]["new-chat-label"])
+        # The one-line draft fits its box: no fractional overflow (and no scrollbar).
+        _, box_top, _, box_bottom = apply_rect(frame["anchors"]["draft"])
+        content = frame["anchors"]["editor-state/draft"]["text"]["contentHeight"] / 64
+        require(content <= box_bottom - box_top + 0.01, f"draft content {content} overflows {box_bottom - box_top}")
+        return {"draft": frame["anchors"]["draft"]["text"]["size"] / 64, "label": bottom - top}
+
+    base = sizes()
+    shot(window, out, "text-size-default")
+    # Ctrl+K is Link inside a composer holding text; Ctrl+P opens the palette from anywhere.
+    window.ids.key("p", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("text size larger")
+    window.wait(lambda f: "palette-selected" in f["anchors"], "no Text size: Larger row")
+    window.ids.key("Return")
+    window.state(overlay=None, textSize="Larger")
+    time.sleep(0.3)
+    larger = sizes()
+    require(abs(larger["draft"] - base["draft"] * 1.2) < 0.05, f"draft text did not scale: {base} -> {larger}")
+    require(larger["label"] > base["label"], f"the sidebar label did not grow: {base} -> {larger}")
+    shot(window, out, "text-size-larger")
+    window.click("sidebar-settings")
+    window.click("text-size-small")
+    window.state(textSize="Small")
+    shot(window, out, "text-size-settings")
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    time.sleep(0.3)
+    small = sizes()
+    require(small["draft"] < base["draft"] and small["label"] < base["label"], f"Small is not smaller: {small}")
+    shot(window, out, "text-size-small")
+    window.click("sidebar-settings")
+    window.click("text-size-default")
+    window.state(textSize="Default")
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    time.sleep(0.3)
+    require(sizes() == base, f"Default did not restore the sizes: {base}")
+    (out / "r5-text-size.json").write_text(json.dumps({"default": base, "larger": larger, "small": small}),
+                                           encoding="utf-8")
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.state(draft="")
+    reset_journey_chat(window)
+
+
+@step
 def projects_settings(window, out):
     """Settings → Projects: create (40-character name), color, instructions, delete; Helper model."""
     window.click("sidebar-settings")
