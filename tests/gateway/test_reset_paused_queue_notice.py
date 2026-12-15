@@ -1,8 +1,8 @@
 """/new on a chat paused on a lost turn says what it leaves behind, and the way back works (#145177).
 
-A gateway restart mid-turn fences the turn ``unknown`` and pauses the chat's queue; messages sent
-while paused stay saved behind it. ``/new`` moves the chat to a fresh conversation and keeps those
-messages saved on the old one (test_native_pause_notice pins that), so the reset reply has to say
+A gateway restart mid-turn fences the turn ``unknown`` and leaves previously queued messages
+behind it. ``/new`` moves the chat to a fresh conversation and keeps those messages on the old one,
+so the reset reply has to say
 how many were left and how to run them: ``/resume`` the old conversation, then ``/discard``.
 """
 from contextlib import closing
@@ -83,14 +83,15 @@ def test_new_on_a_paused_chat_names_the_saved_messages_and_resume_discard_runs_t
             send('WARM_HISTORY', 'terminal')
             send('BLOCK_STARTED', 'started')
             assert model.blocked.wait(20), diagnostic()
+            send('SAVED_ONE', 'queued')
+            send('SAVED_TWO', 'queued')
             proc.kill()
             assert proc.wait(timeout=10) == -9
         model.release.set()
         with daemon(root, home, env, barrier=False) as (proc, _desc):
             wait_for(lambda: rows()['BLOCK_STARTED']['status'] == 'unknown', diagnostic)
             paused = rows()['BLOCK_STARTED']['session']
-            send('AFTER_CRASH_ONE', 'queued')
-            send('AFTER_CRASH_TWO', 'queued')
+            assert [rows()[name]['status'] for name in ('SAVED_ONE', 'SAVED_TWO')] == ['queued', 'queued']
             before = len(bot.sent)
             push('/new')
             wait_for(lambda: any('Confirm /new' in t for t in sent_texts()[before:]), diagnostic)
@@ -101,15 +102,15 @@ def test_new_on_a_paused_chat_names_the_saved_messages_and_resume_discard_runs_t
             # The reset reply names what it left behind and the way back.
             assert LEFT_MARKER in reset_reply and '2 message' in reset_reply, reset_reply
             assert f'/resume {paused}' in reset_reply and '/discard' in reset_reply, reset_reply
-            assert rows()['AFTER_CRASH_ONE']['status'] == 'queued'
+            assert rows()['SAVED_ONE']['status'] == 'queued'
             # Control: the fresh conversation answers, and a /new with nothing paused says nothing extra.
             send('AFTER_RESET', 'terminal')
             # The way back the reply names works from the chat: resume, discard, and the saved run.
             push(f'/resume {paused}')
             wait_for(lambda: any('Resumed' in t or 'resumed' in t for t in sent_texts()), diagnostic)
             push('/discard')
-            wait_for(lambda: rows()['AFTER_CRASH_TWO']['status'] == 'terminal', diagnostic)
-            wait_for(lambda: any('RECOVERY_ACK_AFTER_CRASH_TWO' in t for t in sent_texts()), diagnostic)
+            wait_for(lambda: rows()['SAVED_TWO']['status'] == 'terminal', diagnostic)
+            wait_for(lambda: any('RECOVERY_ACK_SAVED_TWO' in t for t in sent_texts()), diagnostic)
             assert rows()['BLOCK_STARTED']['status'] != 'unknown'
             before = len(bot.sent)
             push('/new')

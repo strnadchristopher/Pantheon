@@ -16,6 +16,7 @@ Covers:
 
 import asyncio
 import base64
+import errno
 import hashlib
 import hmac
 import json
@@ -1116,6 +1117,18 @@ class TestInsecureNoAuthSafetyRail:
             assert result is True
         finally:
             await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('code, parked', [(errno.EADDRINUSE, True), (errno.EAGAIN, False)])
+async def test_webhook_parks_an_occupied_address_but_keeps_transient_retries(monkeypatch, code, parked):
+    adapter = _make_adapter(host="127.0.0.1", port=8644)
+    monkeypatch.setattr(adapter, "_reload_dynamic_routes", lambda: None)
+    monkeypatch.setattr("gateway.platforms.webhook.start_tcp_site", AsyncMock(side_effect=OSError(code, "bind failed")))
+    assert await adapter.connect() is False
+    assert adapter.has_fatal_error is parked
+    assert adapter.fatal_error_retryable is not parked
+    assert adapter._runner is None
 
 
 class TestDualStackBind:

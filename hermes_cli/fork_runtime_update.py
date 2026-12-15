@@ -254,9 +254,13 @@ def _cutover(root, build):
         _wait_for_idle(root)
         if release._read_selection(root)["current"] != build:
             raise ValueError("The selected backend release changed. Check again.")
+        _systemctl("stop", *services.UNITS)
         try:
-            _systemctl("stop", *services.UNITS)
             change("apply", build)
+        except services.ServiceRestoreError:
+            # The journal still owns the interrupted handoff. Starting either
+            # service now could run a mismatched pair or hide it until reboot.
+            raise
         except _FAILURES:
             _systemctl("start", *services.UNITS)
             raise

@@ -421,6 +421,65 @@ def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_
 
 
 @pytest.mark.platforms("linux")
+def test_cutover_leaves_units_stopped_until_interrupted_restore_is_recovered(tmp_path, fake_units, monkeypatch):
+    from hermes_cli import fork_runtime_update as update
+
+    _, effective, state = fake_units
+    previous = "20261207.0131-aaaaaaaaaaaa"
+    build = "b" * 40
+    services.services(tmp_path, "apply", previous)
+    previous_argv = effective.copy()
+    release._atomic_json(tmp_path / "selection.json", {"current": build, "previous": previous})
+    state["active"] = set(services.UNITS)
+    events = []
+
+    def systemctl(action, *units):
+        assert units == tuple(services.UNITS)
+        events.append(action)
+        state["active"] = set(units) if action == "start" else set()
+
+    command, write = services._user_command, services._write_dropin
+    dashboard = services._systemd_dir() / "hermes-dashboard.service.d" / services.DROPIN
+    original_dashboard = dashboard.read_text()
+    lose_reload_reply = fail_restore_write = True
+
+    def user_command(program, *args):
+        nonlocal lose_reload_reply
+        result = command(program, *args)
+        if args == ("daemon-reload",) and lose_reload_reply:
+            lose_reload_reply = False
+            raise subprocess.TimeoutExpired(["systemctl", "daemon-reload"], 15)
+        return result
+
+    def write_dropin(path, contents):
+        nonlocal fail_restore_write
+        if path == dashboard and contents == original_dashboard and fail_restore_write:
+            fail_restore_write = False
+            raise OSError("injected interrupted restore")
+        write(path, contents)
+
+    monkeypatch.setattr(services, "_user_command", user_command)
+    monkeypatch.setattr(services, "_write_dropin", write_dropin)
+    monkeypatch.setattr(update, "_systemctl", systemctl)
+    monkeypatch.setattr(update.time, "sleep", lambda _: None)
+    monkeypatch.setattr(update, "_active_work", list)
+
+    with pytest.raises((ValueError, OSError)) as failure:
+        update._cutover(tmp_path, build)
+    assert events == ["stop"] and not state["active"]
+    assert "rollback" in str(failure.value)
+    assert dashboard.read_text() != original_dashboard
+    with pytest.raises(ValueError, match="interrupted service change"):
+        update._cutover(tmp_path, build)
+    assert events == ["stop", "stop"] and not state["active"]
+
+    services.services(tmp_path, "rollback")
+    assert effective == previous_argv
+    assert dashboard.read_text() == original_dashboard
+    assert release._read_selection(tmp_path)["current"] == build
+
+
+@pytest.mark.platforms("linux")
 def test_cutover_worker_uses_an_independent_systemd_user_unit(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from hermes_cli import fork_runtime_update as update
