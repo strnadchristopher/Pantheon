@@ -117,7 +117,7 @@ def test_briefing_records_conflict_paths_take_checks_and_checkout_readiness(fork
 def test_a_ledger_without_recorded_evidence_reads_as_unrecorded_and_older_readers_ignore_it(fork):
     import json
 
-    intake, remote, repo = fork
+    intake, remote, _repo = fork
     commit(remote, "shared.txt", "source\n", "fix: repair shared bug (#3)")
     [group] = intake.scan(use_llm=False)
     data = json.loads(intake.ledger_path.read_text())
