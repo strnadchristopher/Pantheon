@@ -148,3 +148,29 @@ def test_a_fresh_config_turned_unreadable_keeps_the_last_good_settings(frozen_no
         path.chmod(0o600)
         (managed / 'config.yaml').chmod(0o600)
         invalidate_managed_cache()
+
+
+def test_absent_config_readonly_is_cached_and_invalidates_on_create(tmp_path, monkeypatch):
+    """When neither user nor managed config.yaml exists, load_config_readonly still hits the cache
+    and invalidates immediately when either file is created."""
+    from hermes_cli.config import get_config_path, load_config_readonly
+    from hermes_cli.managed_scope import invalidate_managed_cache
+
+    managed = tmp_path / "managed_absent"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    invalidate_managed_cache()
+
+    path = get_config_path()
+    assert not path.exists()
+
+    first = load_config_readonly()
+    second = load_config_readonly()
+    assert first is second
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write(path, 9)
+    third = load_config_readonly()
+    assert third is not first
+    assert third["model"]["base_url"] == "http://127.0.0.1:9/v1"
+    invalidate_managed_cache()
