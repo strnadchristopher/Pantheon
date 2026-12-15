@@ -290,6 +290,18 @@ def palette_no_match(window, out):
                 "clicking Search all chats did not open History")
     window.ids.key("Escape")
     window.ready()
+    # A phrase found only in the stored assistant reply also returns the chat.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("brass sundial")
+    window.wait(lambda f: "palette-search-history" in f["anchors"] and selected_in_view(f),
+                "no highlighted History route for a phrase from a reply")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "History did not return the chat by its reply text")
+    shot(window, out, "palette-history-message-search")
+    window.ids.key("Escape")
+    window.ready()
     (out / "r5-palette-controls.json").write_text(json.dumps({
         "paletteInput": {"ax": field["ax"], "rect": apply_rect(field)},
         "searchAllChats": apply_rect(frame["anchors"]["palette-search-history"]),
