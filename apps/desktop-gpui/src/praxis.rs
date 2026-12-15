@@ -159,35 +159,12 @@ pub fn thinking_open(expand_setting: bool, flipped: bool) -> bool {
     expand_setting != flipped
 }
 
-/// How far along the live turn is, for the composer's top-border meter.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Progress {
-    /// Nothing to estimate from: an indeterminate sweep.
-    Unknown,
-    /// A fraction in `[0, LIVE_CEILING]`.
-    Estimate(f32),
-    /// The turn has ended.
-    Complete,
-}
-
-/// A live turn never draws a full bar: the last stretch belongs to the
-/// moment the turn actually ends.
-pub const LIVE_CEILING: f32 = 0.92;
-
-/// The estimate comes only from the agent's own task list (`done` of
-/// `total` items settled). Without one the meter is indeterminate rather
-/// than inventing a number, and while the turn is live it never completes,
-/// even when every listed task is done.
-pub fn progress(live: bool, done: usize, total: usize) -> Progress {
-    if !live {
-        return Progress::Complete;
-    }
-    if total == 0 {
-        return Progress::Unknown;
-    }
-    let fraction = done.min(total) as f32 / total as f32;
-    // A small floor so a started list reads as started.
-    Progress::Estimate((0.04 + fraction * (LIVE_CEILING - 0.04)).min(LIVE_CEILING))
+/// Whether the composer's top edge shows the turn's activity flow: from the
+/// send until the turn ends. A pending send counts (the turn is on its way);
+/// a failed send does not, and neither does an idle, finished or cancelled
+/// turn. It never claims how far along the work is.
+pub fn activity_lit(running: bool, pending_send: bool, send_failed: bool) -> bool {
+    running || (pending_send && !send_failed)
 }
 
 #[cfg(test)]
@@ -322,21 +299,15 @@ mod tests {
     }
 
     #[test]
-    fn progress_is_honest_and_never_completes_early() {
-        assert_eq!(progress(true, 0, 0), Progress::Unknown);
-        assert_eq!(progress(false, 0, 0), Progress::Complete);
-        let Progress::Estimate(start) = progress(true, 0, 4) else {
-            panic!()
-        };
-        let Progress::Estimate(half) = progress(true, 2, 4) else {
-            panic!()
-        };
-        let Progress::Estimate(all) = progress(true, 4, 4) else {
-            panic!()
-        };
-        assert!(start > 0. && start < half && half < all);
-        // Every task done but the turn still live: short of full.
-        assert!(all <= LIVE_CEILING && all < 1.);
-        assert_eq!(progress(true, 9, 4), progress(true, 4, 4));
+    fn activity_edge_follows_the_turn_and_goes_dark_when_it_ends() {
+        // Sending, then running: lit.
+        assert!(activity_lit(false, true, false));
+        assert!(activity_lit(true, false, false));
+        assert!(activity_lit(true, true, false));
+        // Idle, completed or cancelled (no longer running, nothing pending): dark.
+        assert!(!activity_lit(false, false, false));
+        // A send that failed before the turn started: dark.
+        assert!(!activity_lit(false, true, true));
+        assert!(!activity_lit(false, false, true));
     }
 }

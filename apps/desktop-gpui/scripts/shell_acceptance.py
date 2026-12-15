@@ -212,7 +212,9 @@ def activity_journey(window, out, log):
     frame = window.wait(lambda f: "transcript-thinking-live" in f["anchors"] or "transcript-thinking" in f["anchors"],
                         "the running turn shows no thinking row")
     anchors = frame["anchors"]
-    require("turn-progress" in anchors, "the running turn has no top-border progress")
+    require("turn-progress" in anchors, "the running turn has no top-border activity edge")
+    from activity_edge_acceptance import check_flow, check_idle
+    check_flow(window, out)
     require(any(k.startswith("tool-line/") for k in anchors), "the running turn shows no tool line")
     require(not any(k.startswith("transcript-thinking-text/") for k in anchors), "thinking opened with the setting off")
     capture("running-turn-thinking-collapsed.png")
@@ -334,7 +336,7 @@ def activity_journey(window, out, log):
     window.wait(lambda f: height(f, "activity-result") < 70, "report did not collapse")
     time.sleep(0.15)
     # A settled tool line unfolds its call's details inline; a second click folds them.
-    require("turn-progress" not in window.read()["anchors"], "the progress border outlived the turn")
+    check_idle(window, out)
     line = next(k for k in window.read()["anchors"] if k.startswith("tool-line/"))
     window.click(line)
     window.wait(lambda f: any(k.startswith("transcript-tool-body/") for k in f["anchors"]),
