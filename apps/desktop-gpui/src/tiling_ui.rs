@@ -2,8 +2,8 @@ use crate::{
     probe,
     shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
-    ui::{button, muted, row},
-    workspace::Workspace,
+    ui::{button, muted, row, row_title},
+    workspace::{TILE_LIMIT_NOTICE, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -253,6 +253,46 @@ impl Workspace {
         let leading = !self.classic
             && !self.shell.sidebar_docked
             && self.shell.leading_tile.get() == Some(key);
+        let name = crate::ui::pantheon_ui::chat_name(
+            project.as_ref(),
+            if bot && (self.is_home(tile) || title == "Bot Chat") {
+                String::new()
+            } else {
+                title
+            },
+            if active { palette.ink } else { palette.muted },
+            palette,
+        )
+        .when(project.is_some(), |name| {
+            name.children(probe::region(
+                &self.probe,
+                format!("project-header/{key}"),
+                None,
+            ))
+        })
+        .text_size(crate::theme::scaled(13.))
+        .font_weight(FontWeight::MEDIUM);
+        let identity = if self.layout_full_notice == Some(key) && self.layout_count() >= 8 {
+            // The notice shares the title's flexible space, leaving the actions their full size.
+            row()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(18.))
+                .line_height(px(18.))
+                .overflow_hidden()
+                .children(probe::region(&self.probe, "layout-full-notice", None))
+                .child(
+                    row_title(format!("Full · {TILE_LIMIT_NOTICE}"))
+                        .id(("layout-full-notice", key as usize))
+                        .text_size(crate::theme::scaled(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink)
+                        .tooltip(tooltip_with(TILE_LIMIT_NOTICE, None::<&str>, palette)),
+                )
+        } else {
+            name
+        };
         let icon_button = |id: ElementId, icon: &'static str| {
             button(id, "", palette)
                 .relative()
@@ -311,7 +351,20 @@ impl Workspace {
             .when(leading, |header| {
                 header.child(
                     icon_button("show-sidebar".into(), "layout-sidebar-left")
-                        .children(probe::region(&self.probe, "show-sidebar", None))
+                        // The only way back to the sidebar by mouse: give it a
+                        // resting fill so it reads as a button, not decoration.
+                        .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
+                        .track_focus(&self.show_sidebar_focus)
+                        .children(probe::region(
+                            &self.probe,
+                            "show-sidebar",
+                            Some(probe::Control {
+                                role: "button",
+                                name: "Show sidebar".into(),
+                                focus: self.show_sidebar_focus.clone(),
+                                disabled: false,
+                            }),
+                        ))
                         .tooltip(tooltip_with(
                             "Show sidebar",
                             Some(if cfg!(target_os = "macos") {
@@ -350,7 +403,7 @@ impl Workspace {
                         .child(crate::brand::eye(palette.ink, 24.))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(crate::theme::scaled(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
                                 .child("Home"),
@@ -363,35 +416,20 @@ impl Workspace {
                 )
             })
             .children(self.subagent_lineage(tile, palette, cx))
-            .child(
-                crate::ui::pantheon_ui::chat_name(
-                    project.as_ref(),
-                    if bot && (self.is_home(tile) || title == "Bot Chat") {
-                        String::new()
-                    } else {
-                        title
-                    },
-                    if active { palette.ink } else { palette.muted },
-                    palette,
-                )
-                .when(project.is_some(), |name| {
-                    name.children(probe::region(
-                        &self.probe,
-                        format!("project-header/{key}"),
-                        None,
-                    ))
-                })
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM),
-            )
-            // Computer use: the agent's screen, on the active chat's header only.
+            .child(identity)
             .when(active, |header| header.children(self.screen_button(palette, cx)))
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
+                    .track_focus(&tile.close_focus)
                     .children(probe::region(
                         &self.probe,
                         format!("tile-close-{key}"),
-                        None,
+                        Some(probe::Control {
+                            role: "button",
+                            name: "Close chat".into(),
+                            focus: tile.close_focus.clone(),
+                            disabled: false,
+                        }),
                     ))
                     .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
                     .on_click(cx.listener(move |app, _, w, cx| {
@@ -408,7 +446,17 @@ impl Workspace {
                 |header| {
                     header.child(
                         icon_button("rightbar-toggle".into(), "layout-sidebar-right")
-                            .children(probe::region(&self.probe, "rightbar-toggle", None))
+                            .track_focus(&self.rightbar_toggle_focus)
+                            .children(probe::region(
+                                &self.probe,
+                                "rightbar-toggle",
+                                Some(probe::Control {
+                                    role: "button",
+                                    name: "Show right sidebar".into(),
+                                    focus: self.rightbar_toggle_focus.clone(),
+                                    disabled: false,
+                                }),
+                            ))
                             .tooltip(tooltip_with(
                                 "Artifacts, changes and routines",
                                 Some(if cfg!(target_os = "macos") {
@@ -464,7 +512,7 @@ impl Workspace {
                 .min_w(px(0.))
                 .max_w(relative(0.5))
                 .gap(px(4.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .children(probe::region(
                     &self.probe,
                     format!("subagent-header/{key}"),

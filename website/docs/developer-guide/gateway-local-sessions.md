@@ -202,15 +202,15 @@ listener keeps working.
   {session_id, archived}` as the `sidebar` mutation.
   The stored scope also pages and searches (`gateway/session_listing.py`); runtimes that serve this
   advertise `session-list-cursor-v1` in `runtime.describe.capabilities`:
-  - `query`: only conversations whose title or id contains this text (case-insensitive; a title
-    also matches with `-`, `_`, `.` and spaces removed, and every segment of a compression chain
-    counts). The same rule as `hermes sessions list --search`. It must be 1 to 200 characters and
-    not only spaces.
+  - A `query` matches title or ID substrings case-insensitively across compression segments.
+    Titles also match with `-`, `_`, `.` and spaces removed. With the message index available,
+    the stored list also matches literal phrases in visible user and assistant text across the
+    conversation's compression chain. Supply 1 to 200 characters, including at least one non-space character.
   - Each stored result carries `next_cursor`: an opaque string when more rows may follow, `null` when
     the listing is exhausted. A last page may be empty. Send it back as `cursor` to read the next
     page. The live scope is not paged: its result carries no `next_cursor`.
-  - A cursor is valid only with the `workspace`, `query` and `include_hidden` of the call that
-    returned it; `limit` and `picker` may change between pages. Any other cursor, a cursor this
+  - A cursor is bound to the `workspace`, `query`, `include_hidden`, `picker`, `chats_only` and
+    `archived` filters of the call that returned it. The `limit` may change between pages. Any other cursor, a cursor this
     method did not issue, or `query` / `cursor` with the live scope or with `title` answers
     `invalid_params`.
   - On an unchanged store, following `next_cursor` to `null` lists every conversation once, in the

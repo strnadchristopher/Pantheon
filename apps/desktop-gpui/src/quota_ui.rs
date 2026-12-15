@@ -120,7 +120,7 @@ impl Workspace {
         let now = now();
         let message = |text: String, key: &'static str| {
             muted(text, palette)
-                .text_size(px(12.5))
+                .text_size(crate::theme::scaled(12.5))
                 .p(px(8.))
                 .children(probe::region(&self.probe, key, None))
         };
@@ -186,7 +186,7 @@ impl Workspace {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(14.5))
+                    .text_size(crate::theme::scaled(14.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(account.label.clone()),
             )
@@ -229,7 +229,7 @@ impl Workspace {
             .gap(px(5.))
             .child(
                 muted(gauge.span.caption(), palette)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .font_weight(FontWeight::MEDIUM),
             )
             .child(
@@ -244,7 +244,7 @@ impl Workspace {
                     .child(ring(gauge.fill, fill, track))
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(crate::theme::scaled(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink)
                             .child(gauge.value),
@@ -253,7 +253,7 @@ impl Workspace {
             )
             .child(
                 muted(gauge.note, palette)
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .h(px(15.))
                     .line_clamp(1),
             )

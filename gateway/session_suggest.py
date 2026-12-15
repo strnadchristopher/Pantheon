@@ -30,13 +30,13 @@ def _text(content) -> str:
     return ''
 
 
-def _last_exchange(authority, session_id: str) -> tuple[str, str]:
+def _last_exchange(authority, session_id: str, after: str) -> tuple[str, str]:
     """``(last user text, the reply after it)``, or empties when the newest row is not a reply."""
     from persistence.conversation.messages import TranscriptRead
     store = authority_persistence(authority)
     rows = store.messages.read_transcript(session_id, TranscriptRead(limit=6, latest=True, include_lineage=True))
     rows = [r for r in rows if r.role in ('user', 'assistant')]
-    if not rows or rows[-1].role != 'assistant':
+    if not rows or rows[-1].role != 'assistant' or str(rows[-1].id) != after:
         return '', ''
     reply = _text(rows[-1].content)
     user = next((_text(r.content) for r in reversed(rows) if r.role == 'user'), '')
@@ -63,7 +63,7 @@ async def suggest_next(connection, ref, params) -> dict:
 
     def run():
         with owner_scope(authority):
-            user, reply = _last_exchange(authority, ref.session_id)
+            user, reply = _last_exchange(authority, ref.session_id, after)
             if not reply.strip():
                 return None
             config = profile_config(authority)

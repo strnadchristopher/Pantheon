@@ -63,7 +63,7 @@ fn primary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> S
         .h(px(32.))
         .px(px(14.))
         .rounded(px(8.))
-        .text_size(px(13.))
+        .text_size(crate::theme::scaled(13.))
         .font_weight(FontWeight::MEDIUM)
         .bg(palette.brand)
         .text_color(palette.on_brand)
@@ -77,7 +77,7 @@ fn secondary(id: impl Into<ElementId>, label: &'static str, palette: Palette) ->
         .h(px(32.))
         .px(px(12.))
         .rounded(px(8.))
-        .text_size(px(13.))
+        .text_size(crate::theme::scaled(13.))
         .border_color(palette.line)
 }
 
@@ -138,7 +138,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(10.))
             .rounded(px(8.))
-            .text_size(px(13.))
+            .text_size(crate::theme::scaled(13.))
             .text_color(palette.ink.opacity(0.85))
             .children(probe::region(&self.probe, "projects-menu", None))
             .child(
@@ -202,7 +202,7 @@ impl Workspace {
                         .pr(px(10.))
                         .gap(px(10.))
                         .rounded(px(8.))
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .when(selected, |item| item.bg(palette.selected))
                         .children(probe::region(
                             &self.probe,
@@ -280,7 +280,7 @@ impl Workspace {
                                 .h(px(28.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-retry", None))
                                 .on_click(cx.listener(|app, _, _, cx| app.load_projects(cx)))
                         }))
@@ -290,7 +290,7 @@ impl Workspace {
                                 .h(px(28.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-menu-new", None))
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     app.show(Overlay::Appearance, window, cx);
@@ -415,7 +415,7 @@ impl Workspace {
             }))
             .child(
                 row_title(project.map_or_else(|| "Projects".to_owned(), |p| p.name.clone()))
-                    .text_size(px(14.))
+                    .text_size(crate::theme::scaled(14.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.ink),
             )
@@ -445,7 +445,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family("JetBrains Mono")
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.muted)
                     .child(repo)
             }))
@@ -540,7 +540,7 @@ impl Workspace {
                             .px(px(8.))
                             .gap(px(10.))
                             .rounded(px(6.))
-                            .text_size(px(13.))
+                            .text_size(crate::theme::scaled(13.))
                             .children(probe::region(
                                 &self.probe,
                                 format!("board-project:{}", project.name),
@@ -570,7 +570,7 @@ impl Workspace {
                 .gap(px(12.))
                 .px(px(BOARD_PAD))
                 .py(px(8.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .child(div().text_color(palette.error).child(if board.loaded {
                     format!("Board not refreshed · {error}")
                 } else {
@@ -721,7 +721,7 @@ impl Workspace {
                     )
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(crate::theme::scaled(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.ink)
                             .child(status.label()),
@@ -729,7 +729,7 @@ impl Workspace {
                     .when(!cards.is_empty(), |header| {
                         header.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.muted)
                                 .child(cards.len().to_string()),
                         )
@@ -738,7 +738,7 @@ impl Workspace {
                         header.child(div().flex_1())
                     })
                     // Every open pull request that GitHub says can merge, after one confirmation.
-                    .when(status == Status::Done && mergeable > 0 && self.boards.merge_all.is_none(), |header| {
+                    .when(status == Status::Done && mergeable > 0 && self.boards.can_begin_merge_all(), |header| {
                         header.child(
                             button("board-merge-all", "", palette)
                                 .relative()
@@ -763,7 +763,7 @@ impl Workspace {
                                 .h(px(24.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.muted)
                                 .children(probe::region(&self.probe, "board-clear-done", None))
                                 .tooltip(tooltip(
@@ -941,7 +941,7 @@ impl Workspace {
             .gap(px(6.))
             .rounded(px(8.))
             .max_w(px(220.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .text_color(palette.muted)
             .when(self.boards.composer_menu, |pill| pill.bg(palette.selected))
             .children(probe::region(&self.probe, "board-composer-model", None))
@@ -982,7 +982,7 @@ impl Workspace {
                                 .min_w_0()
                                 .max_h(px(160.))
                                 .py(px(4.))
-                                .text_size(px(14.))
+                                .text_size(crate::theme::scaled(14.))
                                 .child(editor),
                         )
                         .child(pill)
@@ -1027,7 +1027,7 @@ impl Workspace {
                 .px(px(8.))
                 .gap(px(8.))
                 .rounded(px(6.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .children(probe::region(
                     &self.probe,
                     format!("board-composer-option:{label}"),
@@ -1249,8 +1249,8 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
+                            .text_size(crate::theme::scaled(14.))
+                            .line_height(crate::theme::scaled(20.))
                             .line_clamp(2)
                             .text_color(if empty { palette.muted } else { palette.ink })
                             .when(unread, |title| title.font_weight(FontWeight::SEMIBOLD))
@@ -1283,8 +1283,8 @@ impl Workspace {
                         .gap(px(8.))
                         .child(div().flex_1().min_w_0().children(meta.map(|(text, color)| {
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(12.))
+                                .line_height(crate::theme::scaled(17.))
                                 .line_clamp(2)
                                 .text_color(color)
                                 .child(text)
@@ -1292,8 +1292,8 @@ impl Workspace {
                         .children(age.map(|age| {
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(11.))
+                                .line_height(crate::theme::scaled(17.))
                                 .text_color(palette.muted.opacity(0.8))
                                 .children(probe::region(
                                     &self.probe,
@@ -1442,7 +1442,7 @@ impl Workspace {
                         .border_1()
                         .border_color(palette.line)
                         .rounded(px(8.))
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .children(probe::region(&self.probe, "board-card-menu", None))
                         .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                             app.close_board_card_menu(cx);
@@ -1511,8 +1511,8 @@ impl Workspace {
                         .children(probe::region(&self.probe, "board-ghost", None))
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .line_height(px(20.))
+                                .text_size(crate::theme::scaled(14.))
+                                .line_height(crate::theme::scaled(20.))
                                 .line_clamp(2)
                                 .text_color(palette.ink)
                                 .child(view.title),
@@ -1641,7 +1641,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .children(probe::region(&self.probe, "board-panel-status", None))
                             .child(status_line),
@@ -1659,8 +1659,8 @@ impl Workspace {
             .when(!todo, |header| {
                 header.child(
                     div()
-                        .text_size(px(15.))
-                        .line_height(px(22.))
+                        .text_size(crate::theme::scaled(15.))
+                        .line_height(crate::theme::scaled(22.))
                         .font_weight(FontWeight::MEDIUM)
                         .line_clamp(2)
                         .text_color(palette.ink)
@@ -1669,15 +1669,15 @@ impl Workspace {
             })
             .children(dates.map(|dates| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.muted)
                     .children(probe::region(&self.probe, "board-panel-dates", None))
                     .child(dates)
             }))
             .children(detail.map(|detail| {
                 div()
-                    .text_size(px(13.))
-                    .line_height(px(19.))
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(19.))
                     .line_clamp(4)
                     .text_color(if view.status == Status::NeedsYou {
                         palette.ink
@@ -1689,7 +1689,7 @@ impl Workspace {
             }))
             .children(view.note.clone().map(|note| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .children(probe::region(&self.probe, "board-panel-note", None))
                     .child(note)
@@ -1771,8 +1771,8 @@ impl Workspace {
                     .children(probe::region(&self.probe, "board-merge", None))
                     .child(
                         div()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
+                            .text_size(crate::theme::scaled(14.))
+                            .line_height(crate::theme::scaled(20.))
                             .text_color(palette.ink)
                             .child(format!(
                                 "Merge {} #{} into {}?",
@@ -1782,7 +1782,7 @@ impl Workspace {
                     .child(
                         div()
                             .font_family("JetBrains Mono")
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .text_color(palette.muted)
                             .child(format!("Head {short}")),
                     )
@@ -1833,7 +1833,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(crate::theme::scaled(13.))
                                 .text_color(palette.ink)
                                 .child(format!("{} #{} → {}", pr.repo, pr.number, pr.base)),
                         )
@@ -1844,7 +1844,7 @@ impl Workspace {
                                 .h(px(24.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.brand_ink)
                                 .children(probe::region(&self.probe, "board-pr-open", None))
                                 .tooltip(tooltip(url.clone(), palette))
@@ -1854,8 +1854,8 @@ impl Workspace {
                 .when(!pr.detail.is_empty(), |block| {
                     block.child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(crate::theme::scaled(12.))
+                            .line_height(crate::theme::scaled(17.))
                             .text_color(if pr.mergeable {
                                 palette.muted
                             } else {
@@ -1923,7 +1923,7 @@ impl Workspace {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.error)
                                         .child(format!("Not saved · {reason}")),
                                 )
@@ -1934,7 +1934,7 @@ impl Workspace {
                                         .h(px(24.))
                                         .px(px(8.))
                                         .rounded(px(6.))
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .children(probe::region(
                                             &self.probe,
                                             "board-save-retry",
@@ -1973,7 +1973,7 @@ impl Workspace {
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .text_color(palette.muted)
                     .children(probe::region(&self.probe, "board-waiting", None))
                     .child(match view.pending {
@@ -1983,8 +1983,8 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(px(14.))
-                    .line_height(px(21.))
+                    .text_size(crate::theme::scaled(14.))
+                    .line_height(crate::theme::scaled(21.))
                     .text_color(palette.ink.opacity(0.8))
                     .child(view.card.body.clone()),
             )
@@ -2027,7 +2027,7 @@ impl Workspace {
                     .mx(px(10.))
                     .h(px(28.))
                     .rounded(px(6.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .children(probe::region(&self.probe, "setting-open-prs-retry", None))
                     .on_click(cx.listener(|app, _, _, cx| app.read_board_settings(None, cx)))
                     .into_any_element(),
@@ -2037,7 +2037,7 @@ impl Workspace {
             rows.push(
                 div()
                     .px(px(10.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .child(note.clone())
                     .into_any_element(),
@@ -2063,7 +2063,7 @@ impl Workspace {
             .filter(|fields| fields.project == project)?;
         let label = |text: &'static str| {
             div()
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.muted)
                 .child(text)
         };
@@ -2076,7 +2076,7 @@ impl Workspace {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(palette.line)
-                .text_size(px(13.5))
+                .text_size(crate::theme::scaled(13.5))
                 .children(probe::region(&self.probe, name, None))
                 .child(editor)
         };
@@ -2115,7 +2115,7 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.error)
                             .child(format!("Couldn't load · {reason}")),
                     )
@@ -2125,7 +2125,7 @@ impl Workspace {
                             .h(px(24.))
                             .px(px(8.))
                             .rounded(px(6.))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .children(probe::region(&self.probe, "project-board-retry", None))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.read_board_settings(Some(retry.clone()), cx)
@@ -2134,7 +2134,7 @@ impl Workspace {
                     .into_any_element()
             }
             _ => muted("Loading…", palette)
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .into_any_element(),
         };
         Some(
@@ -2174,14 +2174,14 @@ impl Workspace {
                                         },
                                         palette,
                                     )
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                 })),
                         )
                         .child(choice),
                 )
                 .children(self.boards.settings_note.get(project).map(|note| {
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(palette.error)
                         .children(probe::region(&self.probe, "project-board-note", None))
                         .child(note.clone())

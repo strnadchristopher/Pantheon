@@ -335,7 +335,7 @@ impl Workspace {
                         .flex_none()
                         .w(px(66.))
                         .whitespace_nowrap()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(palette.ink)
                         .child(label),
                 )

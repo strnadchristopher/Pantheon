@@ -51,7 +51,7 @@ impl Render for SessionDragPreview {
             .border_1()
             .border_color(palette.brand_ink.opacity(0.5))
             .shadow_md()
-            .text_size(px(12.5))
+            .text_size(crate::theme::scaled(12.5))
             .child(
                 div()
                     .flex_none()
@@ -140,7 +140,7 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(ink)
                         .child(name.to_owned()),
                 ),
@@ -270,7 +270,7 @@ impl Workspace {
                             .px(px(8.))
                             .min_w_0()
                             .h(px(18.))
-                            .line_height(px(18.))
+                            .line_height(crate::theme::scaled(18.))
                             .line_clamp(1)
                             .text_ellipsis()
                     }),
@@ -361,16 +361,13 @@ impl Workspace {
                         div()
                             .absolute()
                             .right(px(8.))
+                            .max_w(relative(1.))
                             .bottom(px(2.))
                             .child(self.activity_bar(tile, palette, cx)),
-                    )
-                    .when(self.activity_open == Some(key), |view| {
-                        view.child(self.activity_popover(tile, palette, cx))
-                    }),
+                    ),
             )
             .child(
-                // Session cards are the only thing docked above the input,
-                // flush on its top edge.
+                // Home task cards sit flush against the input's top edge.
                 column().w_full().children(cards).child(
                     column()
                         .w_full()
@@ -448,8 +445,8 @@ impl Workspace {
                                     column()
                                         .font_family(family)
                                         .font_weight(FontWeight::NORMAL)
-                                        .text_size(px(hermes_desktop_gpui::landing::CHAT_TEXT))
-                                        .line_height(px(hermes_desktop_gpui::landing::CHAT_LINE))
+                                        .text_size(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_TEXT))
+                                        .line_height(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_LINE))
                                         .child(
                                             div().text_color(palette.ink).child(
                                                 "Bright letters on glass. Il1 O0 Wm 0123456789",
@@ -520,7 +517,7 @@ impl Workspace {
                                             .px_0()
                                             .justify_center()
                                             .gap(px(6.))
-                                            .text_size(px(12.5))
+                                            .text_size(crate::theme::scaled(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ink)
                                             .when(!compact && !tile.interrupting, |key| {

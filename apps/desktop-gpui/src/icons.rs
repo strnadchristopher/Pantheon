@@ -185,12 +185,12 @@ pub(crate) fn contact_sheet(palette: crate::theme::Palette) -> gpui::Div {
                         .flex()
                         .gap(px(10.))
                         .items_center()
-                        .text_size(px(15.))
+                        .text_size(crate::theme::scaled(15.))
                         .text_color(palette.ink)
                         .child("Pantheon icons")
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.muted)
                                 .child(format!("{} glyphs · 16px grid · 1.5 stroke", SET.len())),
                         ),
@@ -220,9 +220,9 @@ pub(crate) fn contact_sheet(palette: crate::theme::Palette) -> gpui::Div {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(crate::theme::scaled(11.))
                                         .text_color(palette.muted)
-                                        .when(name.len() > 14, |label| label.text_size(px(10.)))
+                                        .when(name.len() > 14, |label| label.text_size(crate::theme::scaled(10.)))
                                         .child(*name),
                                 )
                         }))

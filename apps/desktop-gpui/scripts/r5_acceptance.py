@@ -228,6 +228,88 @@ def tile_keys(window, out):
 
 
 @step
+def palette_no_match(window, out):
+    """Ctrl+K: the row Enter runs is highlighted and in view as you type; with no title
+    match, a highlighted "Search all chats" row carries the words into History."""
+    from shell_acceptance import reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+
+    def selected_in_view(frame):
+        anchors = frame["anchors"]
+        if "palette-selected" not in anchors or "paletteInput" not in anchors:
+            return False
+        _, top, _, bottom = apply_rect(anchors["palette-selected"])
+        return top >= apply_rect(anchors["paletteInput"])[3] and bottom <= apply_rect(anchors["palette"])[3]
+
+    window.ids.key("k", "Control_L")
+    frame = window.wait(lambda f: f["state"]["overlay"] == "palette"
+                        and ((f["anchors"].get("paletteInput") or {}).get("ax") or {}).get("focused"),
+                        "Ctrl+K did not focus the palette field")
+    field = frame["anchors"]["paletteInput"]
+    require(field["ax"]["name"] == "Search chats, views, and actions",
+            f"palette field is announced as {field['ax']['name']!r}")
+    shot(window, out, "palette-open")
+    # Wrap to the last row so the list scrolls, then type: the first match is the target.
+    window.ids.key("Up")
+    time.sleep(0.2)
+    window.ids.type_ascii("e")
+    frame = window.wait(selected_in_view, "the row Enter runs is not highlighted in view after typing")
+    shot(window, out, "palette-typed", park=False)
+    window.ids.key("BackSpace")
+    window.ids.type_ascii("flip")
+    window.wait(selected_in_view, "no highlighted row for 'flip'")
+    shot(window, out, "palette-typed-flip", park=False)
+    flipped = window.read()["state"]["flipped"]
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] is None and f["state"]["flipped"] != flipped,
+                "Enter did not run the highlighted Flip layout row")
+    window.click("flip")
+    window.state(flipped=flipped)
+    # Nothing matches a title: one highlighted way on, and Enter takes it.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("synthetic-001")
+    frame = window.wait(lambda f: "palette-search-history" in f["anchors"] and selected_in_view(f),
+                        "no highlighted Search all chats row for an unmatched query")
+    require(apply_rect(frame["anchors"]["palette-selected"]) == apply_rect(frame["anchors"]["palette-search-history"]),
+            "the highlight is not on Search all chats")
+    shot(window, out, "palette-no-match", park=False)
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "History did not search for the palette's words")
+    shot(window, out, "palette-history-search")
+    window.ids.key("Escape")
+    window.ready()
+    # The same row by mouse.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("synthetic-001")
+    window.click("palette-search-history")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "clicking Search all chats did not open History")
+    window.ids.key("Escape")
+    window.ready()
+    # A phrase found only in the stored assistant reply also returns the chat.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("brass sundial")
+    window.wait(lambda f: "palette-search-history" in f["anchors"] and selected_in_view(f),
+                "no highlighted History route for a phrase from a reply")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "History did not return the chat by its reply text")
+    shot(window, out, "palette-history-message-search")
+    window.ids.key("Escape")
+    window.ready()
+    (out / "r5-palette-controls.json").write_text(json.dumps({
+        "paletteInput": {"ax": field["ax"], "rect": apply_rect(field)},
+        "searchAllChats": apply_rect(frame["anchors"]["palette-search-history"]),
+    }), encoding="utf-8")
+    reset_journey_chat(window)
+
+
+@step
 def session_list(window, out):
     """Projects, read ink, the Active group and the row menu, with the hostile cases."""
     from shell_acceptance import reset_journey_chat
@@ -402,6 +484,70 @@ def release_channel(window, out):
 
 
 @step
+def text_size(window, out):
+    """One app-wide text size, live: Larger from the palette, Small from Settings,
+    then Default again with every measured size back where it started."""
+    from shell_acceptance import reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+    window.click("stored:synthetic-096")
+    window.wait(lambda f: f["state"].get("session") == "synthetic-096" and f["state"]["messages"],
+                "the chat did not open")
+    window.click("draft")
+    window.ids.type_ascii("Text size")
+    window.state(draft="Text size", textSize="Default")
+
+    def sizes():
+        frame = window.wait(lambda f: (f["anchors"].get("draft", {}).get("text") or {}).get("size")
+                            and "new-chat-label" in f["anchors"], "draft text or New chat label missing")
+        _, top, _, bottom = apply_rect(frame["anchors"]["new-chat-label"])
+        # The one-line draft fits its box: no fractional overflow (and no scrollbar).
+        _, box_top, _, box_bottom = apply_rect(frame["anchors"]["draft"])
+        content = frame["anchors"]["editor-state/draft"]["text"]["contentHeight"] / 64
+        require(content <= box_bottom - box_top + 0.01, f"draft content {content} overflows {box_bottom - box_top}")
+        return {"draft": frame["anchors"]["draft"]["text"]["size"] / 64, "label": bottom - top}
+
+    base = sizes()
+    shot(window, out, "text-size-default")
+    # Ctrl+K is Link inside a composer holding text; Ctrl+P opens the palette from anywhere.
+    window.ids.key("p", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("text size larger")
+    window.wait(lambda f: "palette-selected" in f["anchors"], "no Text size: Larger row")
+    window.ids.key("Return")
+    window.state(overlay=None, textSize="Larger")
+    time.sleep(0.3)
+    larger = sizes()
+    require(abs(larger["draft"] - base["draft"] * 1.2) < 0.05, f"draft text did not scale: {base} -> {larger}")
+    require(larger["label"] > base["label"], f"the sidebar label did not grow: {base} -> {larger}")
+    shot(window, out, "text-size-larger")
+    window.click("sidebar-settings")
+    window.click("text-size-small")
+    window.state(textSize="Small")
+    shot(window, out, "text-size-settings")
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    time.sleep(0.3)
+    small = sizes()
+    require(small["draft"] < base["draft"] and small["label"] < base["label"], f"Small is not smaller: {small}")
+    shot(window, out, "text-size-small")
+    window.click("sidebar-settings")
+    window.click("text-size-default")
+    window.state(textSize="Default")
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    time.sleep(0.3)
+    require(sizes() == base, f"Default did not restore the sizes: {base}")
+    (out / "r5-text-size.json").write_text(json.dumps({"default": base, "larger": larger, "small": small}),
+                                           encoding="utf-8")
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.state(draft="")
+    reset_journey_chat(window)
+
+
+@step
 def projects_settings(window, out):
     """Settings → Projects: create (40-character name), color, instructions, delete; Helper model."""
     window.click("sidebar-settings")
@@ -523,6 +669,60 @@ def looks(window, out):
     window.resize("narrow")
     shot(window, out, "narrow-dark")
     window.resize("wide")
+    reset_journey_chat(window)
+
+
+@step
+def footer_chips(window, out):
+    """Footer approvals and quota chips say what they are; the hidden sidebar's way
+    back reads as a button; header buttons carry names. Sizes and names are dumped."""
+    from shell_acceptance import QUOTA_CHIPS, reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+    frame = window.wait(lambda f: "footer-approval" in f["anchors"] and all(n in f["anchors"] for n in QUOTA_CHIPS),
+                        "footer chips did not paint")
+    controls = {}
+
+    def record(frame, name):
+        anchor = frame["anchors"][name]
+        left, top, right, bottom = apply_rect(anchor)
+        controls[name] = {"ax": anchor["ax"], "size": [right - left, bottom - top]}
+        return controls[name]
+
+    approval = record(frame, "footer-approval")
+    require(approval["ax"] and approval["ax"]["name"].startswith("Approvals: "),
+            f"approvals chip is announced as {approval['ax']}")
+    require(approval["size"][1] >= 24, f"approvals chip is {approval['size'][1]}px tall")
+    strip = apply_rect(frame["anchors"]["status-bar"])
+    require(strip[3] - strip[1] <= 40, "the footer grew to fit the chip")
+    controls["status-bar"] = {"size": [strip[2] - strip[0], strip[3] - strip[1]]}
+    hover(window, "footer-approval", settle=0.9)
+    shot(window, out, "footer-approval-hover", park=False)
+    for chip in QUOTA_CHIPS:
+        record(frame, chip)
+    hover(window, QUOTA_CHIPS[0], settle=0.9)
+    shot(window, out, "footer-quota-hover", park=False)
+    hover(window, QUOTA_CHIPS[1], settle=0.9)
+    shot(window, out, "footer-quota-codex-hover", park=False)
+
+    # The sidebar hidden: one clear, named way back.
+    window.click("hide-sidebar")
+    frame = window.wait(lambda f: "show-sidebar" in f["anchors"], "Show sidebar did not appear")
+    time.sleep(0.4)
+    frame = window.read()
+    key = frame["state"]["navigationTabs"][0]["key"]
+    for name, expected in (("show-sidebar", "Show sidebar"), (f"tile-close-{key}", "Close chat"),
+                           ("rightbar-toggle", "Show right sidebar")):
+        control = record(frame, name)
+        require((control["ax"] or {}).get("name") == expected, f"{name} is announced as {control['ax']}")
+        require(min(control["size"]) >= 24, f"{name} is only {control['size']}")
+    shot(window, out, "sidebar-hidden")
+    hover(window, "show-sidebar", settle=0.9)
+    shot(window, out, "show-sidebar-hover", park=False)
+    window.click("show-sidebar")
+    window.wait(lambda f: "hide-sidebar" in f["anchors"] and "show-sidebar" not in f["anchors"],
+                "Show sidebar did not bring the sidebar back")
+    (out / "r5-footer-controls.json").write_text(json.dumps(controls, indent=1), encoding="utf-8")
     reset_journey_chat(window)
 
 

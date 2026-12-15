@@ -18,6 +18,24 @@ def test_a_chat_without_a_reply_gets_no_guess_and_no_helper_call(env, monkeypatc
     run(go(), env)
 
 
+def test_suggest_only_for_the_requested_latest_reply(env, monkeypatch):
+    asked = []
+    monkeypatch.setattr(next_prompt, 'suggest', lambda _, user, reply, **kw: asked.append((user, reply)) or 'go')
+
+    async def go():
+        sid = await create(env)
+        messages = test_session_assist.authority_persistence(env['authority']).messages
+        test_session_assist.persist_turn(env, sid, 'first', 'A', at=100)
+        old = str(messages.latest_row_id(sid, role='assistant'))
+        test_session_assist.persist_turn(env, sid, 'second', 'B', at=102)
+        latest = str(messages.latest_row_id(sid, role='assistant'))
+        stale = await rpc(env, 'session.suggest_next', session_id=sid, after=old)
+        assert stale['suggestion'] is None and not asked
+        current = await rpc(env, 'session.suggest_next', session_id=sid, after=latest)
+        assert current['suggestion'] == 'go' and asked == [('second', 'B')]
+    run(go(), env)
+
+
 def test_the_request_shape_is_checked(env):
     async def go():
         sid = await create(env)

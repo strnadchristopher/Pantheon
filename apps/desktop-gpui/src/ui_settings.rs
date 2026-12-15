@@ -151,6 +151,55 @@ impl Backdrop {
     }
 }
 
+/// One text size for the whole app: labels, the conversation and the
+/// composer scale together; layout stays put.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextSize {
+    Small,
+    Large,
+    Larger,
+    /// Unknown future values fall back to the default size.
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
+impl TextSize {
+    pub const ALL: [TextSize; 4] = [Self::Small, Self::Default, Self::Large, Self::Larger];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Default => "Default",
+            Self::Large => "Large",
+            Self::Larger => "Larger",
+        }
+    }
+
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.9,
+            Self::Default => 1.0,
+            Self::Large => 1.1,
+            Self::Larger => 1.2,
+        }
+    }
+}
+
+/// The scale every painted text size is multiplied by, as `f32` bits (1.0).
+static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// The current app-wide text scale.
+pub fn text_scale() -> f32 {
+    f32::from_bits(TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Sets the app-wide text scale; true when it changed (so layouts must be redone).
+pub fn set_text_scale(scale: f32) -> bool {
+    TEXT_SCALE.swap(scale.to_bits(), std::sync::atomic::Ordering::Relaxed) != scale.to_bits()
+}
+
 /// How strongly the veil darkens (or, in Light, pales) an artwork, in
 /// percent. Higher reads more calmly; lower shows more of the painting.
 pub const VEIL_DEFAULT: u8 = 62;
@@ -203,6 +252,9 @@ pub struct UiSettings {
     /// Sidebar grouping: by date (the original) or by project.
     #[serde(default)]
     pub session_grouping: SessionGrouping,
+    /// The app-wide text size.
+    #[serde(default)]
+    pub text_size: TextSize,
     /// The release channel this app updates from. Unset follows the installed build's own
     /// channel (`native_update::installed_channel`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -240,6 +292,7 @@ impl Default for UiSettings {
             enhance_prompts: true,
             expand_thinking: false,
             session_grouping: SessionGrouping::Date,
+            text_size: TextSize::Default,
             update_channel: None,
             backend_update_channel: None,
             context_meter: false,
@@ -384,6 +437,23 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["expandThinking"], true);
         assert!(UiSettings::from_value(value).expand_thinking);
+    }
+
+    #[test]
+    fn text_size_defaults_and_round_trips() {
+        assert_eq!(UiSettings::default().text_size, TextSize::Default);
+        // A document saved before the setting existed, or by a newer build, keeps the default.
+        let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert_eq!(old.text_size, TextSize::Default);
+        let newer = UiSettings::from_value(serde_json::json!({"textSize": "huge"}));
+        assert_eq!(newer.text_size, TextSize::Default);
+        let mut settings = UiSettings::default();
+        settings.text_size = TextSize::Larger;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["textSize"], "larger");
+        assert_eq!(UiSettings::from_value(value).text_size, TextSize::Larger);
+        assert!(TextSize::ALL.windows(2).all(|w| w[0].scale() < w[1].scale()));
+        assert_eq!(TextSize::Default.scale(), 1.0);
     }
 
     #[test]

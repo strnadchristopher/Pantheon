@@ -27,3 +27,17 @@ def test_desktop_subagent_steer_and_stop_reach_only_this_sessions_children(tmp_p
                                   'stop': {'found': False, 'subagent_id': 'sibling'}}, receipt
     assert receipt['delivered'] == {'owned': [['check owned'], 1], 'sibling': [[], 0]}, receipt
     assert receipt['late']['status'] == 'rejected', receipt
+
+
+def test_rebuilt_parent_roster_does_not_offer_control_of_read_only_child(monkeypatch):
+    from gateway import session_ancillary as api
+
+    owned, previous = object(), object()
+    def owners(authority, ref, *, include_fallback_evicted=False, stored=None):
+        agents = [owned, previous] if include_fallback_evicted else [owned]
+        return None, [{'agent': agent, 'accepting_steer': True} for agent in agents]
+
+    monkeypatch.setattr(api, '_require_current_route', lambda *args, **kwargs: None)
+    monkeypatch.setattr(api, '_owner_objects', owners)
+    result = api._project(None, None, {}, 'subagents')
+    assert [row['accepting_steer'] for row in result['subagents']] == [True, False]
