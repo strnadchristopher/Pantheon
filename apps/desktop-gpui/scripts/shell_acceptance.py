@@ -1255,6 +1255,12 @@ def focused_chat_journey(window, out, log):
         code_wrap_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
         return True
+    if os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1":
+        from genui_rounds_acceptance import journey as genui_rounds
+        reset_journey_chat(window)
+        genui_rounds(window, out, log)
+        window.png(out / "shell-quota-refreshed.png")
+        return True
     if os.environ.get("PARITY_GOAL_ONLY") == "1":
         from goal_acceptance import journey as goal
         reset_journey_chat(window)
@@ -1761,7 +1767,7 @@ def main():
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
-                 "PARITY_GOAL_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
+                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
                  "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
