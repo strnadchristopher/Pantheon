@@ -110,8 +110,15 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             seed_messages(store, sid, {'role': 'user', 'content': event.text})
             child_started.set()
             await release.wait()
-            answer = 'The sample is missing.' if fails else 'The sample passed.'
+            answer = 'The sample is missing.' if fails else (
+                '**Sample verified**, PR opened.\n\nThe sample passed. Details: https://example.invalid/log')
             if not fails:
+                pr = 'https://github.com/Example/Packaging/pull/12'
+                seed_messages(store, sid, {'role': 'assistant', 'content': None, 'tool_calls': [
+                    {'id': 'pr', 'type': 'function', 'function': {
+                        'name': 'terminal', 'arguments': json.dumps({'command': 'gh pr create --fill'})}}]},
+                    {'role': 'tool', 'tool_call_id': 'pr', 'tool_name': 'terminal',
+                     'content': json.dumps({'output': f'Creating pull request\n{pr}\n', 'exit_code': 0})})
                 # A successful answer alone waits for review. Declare the finished board task
                 # just as the agent does through desktop_project complete.
                 await asyncio.to_thread(project_board_sessions.complete_from_agent, authority, sid)
@@ -183,6 +190,15 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             assert all(row['role'] == 'assistant' and row['display_metadata']['home_task']['session'] == sid
                        for row in notices)
             assert ('The sample is missing.' if fails else 'The sample passed.') in notices[-1]['content']
+            outcome = notices[-1]['display_metadata']['home_task']
+            assert outcome['outcome'] == ('attention' if fails else 'completed')
+            if fails:
+                assert outcome['recap'] == 'The sample is missing' and 'pr' not in outcome
+            else:
+                # A recap the reply opened with, plain; the pull request its own call opened.
+                assert outcome['recap'] == 'Sample verified, PR opened'
+                assert outcome['pr'] == 'https://github.com/Example/Packaging/pull/12'
+            assert 'outcome' not in notices[0]['display_metadata']['home_task']
         assert task_runs == [sid]
         board = await rpc(viewer, 'projects.board.list', project_id=pid)
         assert board['cards'][0]['status'] == ('needs_you' if fails else 'done')
@@ -245,3 +261,26 @@ async def test_ordinary_hidden_and_restricted_inputs_have_no_dispatch_tool(tmp_p
         await restricted.close()
         await viewer.close()
         close_stores_under(tmp_path)
+
+
+@pytest.mark.parametrize('response, expected', [
+    ('Sidebar reordered, PR #86 opened.\n\n**Verification:** tests pass.', 'Sidebar reordered, PR #86 opened'),
+    ('## Result: **Search** moved above `Home`. The rest follows.', 'Search moved above Home'),
+    ('- Recap: [Docs](https://x.invalid) updated', 'Docs updated'),
+    ('::blocks{id=ab12}\n\nBuild fixed on Archie.', 'Build fixed on Archie'),
+    ('I looked at every row of the sidebar, compared it against the requested order and then moved the search entry '
+     'above the home entry, which required changes in three files and a fixture.', None),
+    ('Done.', None),
+    ('**Done.** Search moved above Home. Tests pass.', 'Search moved above Home'),
+    ('[SILENT]', None),
+    ('', None),
+])
+def test_recap_is_a_whole_plain_line_or_nothing(response, expected):
+    assert dispatch.recap(response) == expected
+
+
+@pytest.mark.parametrize('status, outcome', [(None, 'not_started'), ('unknown', 'unconfirmed')])
+def test_unsettled_tasks_report_a_non_success_outcome(status, outcome):
+    row = None if status is None else SimpleNamespace(status=status)
+    phase, text, details = dispatch._notice(None, 'sid', {'phase': 'started'}, row, {})
+    assert phase == 'finished' and details == {'outcome': outcome} and 'completed' not in text

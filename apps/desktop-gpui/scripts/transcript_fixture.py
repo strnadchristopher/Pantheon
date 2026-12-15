@@ -83,7 +83,15 @@ HOME_ATTENTION = "The release review routine found a failing packaging check. Pl
 HOME_TASK = "home-packaging-task"
 HOME_TASK_TITLE = "Investigate packaging check"
 HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
-HOME_TASK_RESULT = "Investigate packaging check — Task completed. The synthetic packaging check passes."
+HOME_TASK_RESULT = ("Investigate packaging check — Task completed. **Done.** The synthetic packaging check passes. "
+                    "PR: https://github.com/example/pantheon/pull/86 — verified with the fixture build.")
+HOME_TASK_RECAP = "Packaging check fixed · PR #86 opened"
+HOME_TASK_PR = "https://github.com/example/pantheon/pull/86"
+HOME_STOPPED = "home-stopped-task"
+HOME_STOPPED_TITLE = ("Reconcile the release feed signatures across every desktop channel "
+                      "and rebuild the update manifest for the beta testers")
+HOME_STOPPED_RESULT = (f"{HOME_STOPPED_TITLE} — The task stopped before its outcome could be confirmed. "
+                       "Open it to review before retrying.")
 
 
 def seed_home(fixture, sid, title, text=None):
@@ -109,7 +117,10 @@ def home_request(fixture, method, p):
         if fixture.sessions[HOME_TASK]["running"] and release.exists():
             release.unlink()
             fixture.complete(HOME_TASK, "The synthetic packaging check passes.")
-            home_task_notice(fixture, "finished", HOME_TASK_RESULT)
+            # An older-format notice (text only) for a task that never confirmed an outcome.
+            home_task_notice(fixture, "finished", HOME_STOPPED_RESULT, sid=HOME_STOPPED, title=HOME_STOPPED_TITLE)
+            home_task_notice(fixture, "finished", HOME_TASK_RESULT, outcome="completed",
+                             recap=HOME_TASK_RECAP, pr=HOME_TASK_PR)
     if method != "session.resume":
         return None
     if p.get("home") is True:
@@ -137,10 +148,10 @@ def submit_home_task(fixture, sid, text):
     return True
 
 
-def home_task_notice(fixture, phase, text):
+def home_task_notice(fixture, phase, text, sid=HOME_TASK, title=HOME_TASK_TITLE, **outcome):
     fixture.append_message(HOME, "assistant", text)
     fixture.sessions[HOME]["messages"][-1]["display_metadata"] = {
-        "home_task": {"session": HOME_TASK, "title": HOME_TASK_TITLE, "phase": phase},
+        "home_task": {"session": sid, "title": title, "phase": phase, **outcome},
     }
     fixture.event(HOME, "session.updated", {"transcript_changed": True})
 

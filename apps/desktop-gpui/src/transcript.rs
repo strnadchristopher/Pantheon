@@ -89,6 +89,228 @@ impl<'a> HomeTask<'a> {
     }
 }
 
+/// Where a dispatched task stands, as its notice reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Started,
+    Blocked,
+    Completed,
+    Attention,
+    /// The run ended before its outcome could be confirmed.
+    Unconfirmed,
+    NotStarted,
+    /// An older notice that finished without a recognizable outcome.
+    Finished,
+}
+
+impl TaskState {
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Started => "Task started",
+            Self::Blocked => "Needs your input",
+            Self::Completed => "Task completed",
+            Self::Attention => "Needs attention",
+            Self::Unconfirmed => "Outcome unconfirmed",
+            Self::NotStarted => "Couldn't start",
+            Self::Finished => "Task finished",
+        }
+    }
+
+    /// What the card says when there is no recap to show.
+    pub fn fallback(self) -> Option<&'static str> {
+        match self {
+            Self::Blocked => Some("Waiting for your answer in its session."),
+            Self::Unconfirmed => {
+                Some("It stopped before its outcome could be confirmed. Review it before retrying.")
+            }
+            Self::NotStarted => Some("The task could not be started."),
+            Self::Attention => Some("It ended without completing. The report is in its session."),
+            Self::Started | Self::Completed | Self::Finished => None,
+        }
+    }
+
+    pub fn succeeded(self) -> bool {
+        self == Self::Completed
+    }
+}
+
+/// A pull request the task opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub url: String,
+    pub number: u64,
+}
+
+impl PullRequest {
+    pub fn parse(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix("https://github.com/")?;
+        let mut parts = rest.split('/');
+        let (owner, repo, pull) = (parts.next()?, parts.next()?, parts.next()?);
+        let digits: String = parts.next()?.chars().take_while(char::is_ascii_digit).collect();
+        if owner.is_empty() || repo.is_empty() || pull != "pull" || digits.is_empty() {
+            return None;
+        }
+        let number = digits.parse().ok()?;
+        Some(Self {
+            url: format!("https://github.com/{owner}/{repo}/pull/{number}"),
+            number,
+        })
+    }
+}
+
+/// Everything a task notice card shows, from the notice's structured outcome. Older notices
+/// carried only text: their outcome is read from the gateway's fixed headings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskNotice {
+    pub session: String,
+    pub title: String,
+    pub state: TaskState,
+    pub recap: Option<String>,
+    pub pr: Option<PullRequest>,
+}
+
+const RECAP_MAX: usize = 96;
+const NOT_CONFIRMED: &str = "stopped before its outcome could be confirmed";
+
+impl TaskNotice {
+    pub fn from_message(message: &Message) -> Option<Self> {
+        let task = HomeTask::from_notice(message)?;
+        let meta = &message.display_metadata["home_task"];
+        let text = message.text();
+        let body = text
+            .strip_prefix(task.title)
+            .and_then(|rest| rest.trim_start().strip_prefix('—'))
+            .unwrap_or(&text)
+            .trim();
+        let (legacy, summary) = legacy_outcome(task.phase, body);
+        let state = match meta["outcome"].as_str() {
+            Some("completed") => TaskState::Completed,
+            Some("attention") => TaskState::Attention,
+            Some("unconfirmed") => TaskState::Unconfirmed,
+            Some("not_started") => TaskState::NotStarted,
+            _ => legacy,
+        };
+        let structured = meta["outcome"].is_string();
+        let recap = match meta["recap"].as_str() {
+            Some(line) => plain(line).filter(|line| !line.is_empty()),
+            // A structured notice without a recap has none; an old one may lead with one.
+            None if !structured && matches!(state, TaskState::Completed | TaskState::Attention) => {
+                recap(summary)
+            }
+            None => None,
+        };
+        let pr = match meta["pr"].as_str() {
+            Some(url) => PullRequest::parse(url),
+            None if !structured => summary
+                .match_indices("https://github.com/")
+                .find_map(|(at, _)| PullRequest::parse(&summary[at..])),
+            None => None,
+        };
+        Some(Self {
+            session: task.session.to_owned(),
+            title: task.title.to_owned(),
+            state,
+            recap,
+            pr,
+        })
+    }
+}
+
+fn legacy_outcome<'a>(phase: &str, body: &'a str) -> (TaskState, &'a str) {
+    match phase {
+        "started" => return (TaskState::Started, ""),
+        "blocked" => return (TaskState::Blocked, ""),
+        _ => {}
+    }
+    if let Some(rest) = body.strip_prefix("Task completed.") {
+        (TaskState::Completed, rest.trim())
+    } else if let Some(rest) = body.strip_prefix("Task needs attention.") {
+        (TaskState::Attention, rest.trim())
+    } else if body.contains(NOT_CONFIRMED) {
+        (TaskState::Unconfirmed, "")
+    } else if body.contains("could not be started") {
+        (TaskState::NotStarted, "")
+    } else {
+        (TaskState::Finished, "")
+    }
+}
+
+/// Text without Markdown emphasis, code ticks, headings, link targets or bare URLs. A GenUI
+/// directive or media line has no text to show.
+fn plain(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    if text.starts_with("::") || text.starts_with("MEDIA:") {
+        return None;
+    }
+    let text = text.trim_start_matches('#').trim_start();
+    let text = ["- ", "* ", "+ ", "> "]
+        .iter()
+        .find_map(|marker| text.strip_prefix(marker))
+        .unwrap_or(text);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
+            continue;
+        }
+        if let Some(label_end) = rest.strip_prefix('[').and_then(|r| r.find("](")) {
+            let after = &rest[label_end + 3..];
+            if let Some(close) = after.find(')') {
+                out.push_str(&rest[1..label_end + 1]);
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        if !matches!(ch, '*' | '`') {
+            out.push(ch);
+        }
+        rest = &rest[ch.len_utf8()..];
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(
+        joined
+            .trim_matches(|c: char| matches!(c, ' ' | ':' | ';' | ',' | '-' | '—' | '–'))
+            .to_owned(),
+    )
+}
+
+/// The first whole, short sentence of an older notice's squashed reply, or nothing.
+/// One-word openers ("Done.") are skipped, and a long or truncated sentence is never cut.
+fn recap(summary: &str) -> Option<String> {
+    let truncated = summary.ends_with('…');
+    let text = plain(summary)?;
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    for (at, ch) in text.char_indices() {
+        let next = &text[at + ch.len_utf8()..];
+        if matches!(ch, '.' | '!' | '?')
+            && next.starts_with(' ')
+            && next[1..].starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+        {
+            sentences.push((&text[start..at], false));
+            start = at + 2;
+        }
+    }
+    sentences.push((text[start..].trim_end_matches('.'), truncated));
+    let (sentence, cut) = sentences
+        .into_iter()
+        .map(|(s, cut)| {
+            let s = s
+                .split_once(": ")
+                .filter(|(label, _)| {
+                    matches!(
+                        label.to_ascii_lowercase().as_str(),
+                        "recap" | "result" | "summary" | "outcome" | "status" | "done"
+                    )
+                })
+                .map_or(s, |(_, rest)| rest);
+            (s.trim(), cut)
+        })
+        .find(|(s, _)| s.split_whitespace().count() >= 2)?;
+    (!cut && sentence.chars().count() <= RECAP_MAX).then(|| sentence.to_owned())
+}
+
 pub fn active_home_tasks(messages: &[Message]) -> Vec<HomeTask<'_>> {
     let mut seen = std::collections::HashSet::new();
     let mut active: Vec<_> = messages
@@ -520,6 +742,81 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn notice(text: &str, task: serde_json::Value) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "role": "assistant", "text": text, "display_metadata": {"home_task": task}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn task_notice_reads_the_structured_outcome() {
+        let row = notice(
+            "Move Search above Home — Task completed. **Done.** Long report https://github.com/o/r/pull/3",
+            serde_json::json!({"session": "s1", "title": "Move Search above Home", "phase": "finished",
+                "outcome": "completed", "recap": "Sidebar reordered, PR #86 opened",
+                "pr": "https://github.com/strnadchristopher/Pantheon/pull/86"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(card.session, "s1");
+        assert_eq!(card.state, TaskState::Completed);
+        assert_eq!(card.state.status(), "Task completed");
+        assert_eq!(card.recap.as_deref(), Some("Sidebar reordered, PR #86 opened"));
+        let pr = card.pr.unwrap();
+        assert_eq!((pr.number, pr.url.as_str()), (86, "https://github.com/strnadchristopher/Pantheon/pull/86"));
+    }
+
+    #[test]
+    fn structured_notice_without_recap_or_pr_never_borrows_the_prose() {
+        let row = notice(
+            "Fix build — Task completed. Fixed it. See https://github.com/o/r/pull/3",
+            serde_json::json!({"session": "s", "title": "Fix build", "phase": "finished", "outcome": "completed"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!((card.recap, card.pr), (None, None));
+    }
+
+    #[test]
+    fn stopped_task_reads_as_not_completed() {
+        let text = "Ship it — The task stopped before its outcome could be confirmed. Open it to review before retrying.";
+        for task in [
+            serde_json::json!({"session": "s", "title": "Ship it", "phase": "finished"}),
+            serde_json::json!({"session": "s", "title": "Ship it", "phase": "finished", "outcome": "unconfirmed"}),
+        ] {
+            let card = TaskNotice::from_message(&notice(text, task)).unwrap();
+            assert_eq!(card.state, TaskState::Unconfirmed);
+            assert!(!card.state.succeeded());
+            assert_eq!(card.state.status(), "Outcome unconfirmed");
+            assert!(card.state.fallback().unwrap().contains("Review it before retrying"));
+            assert_eq!(card.recap, None);
+        }
+    }
+
+    #[test]
+    fn older_notices_keep_a_clean_whole_sentence_and_their_pr() {
+        let legacy = |body: &str| {
+            TaskNotice::from_message(&notice(
+                &format!("Move Search — {body}"),
+                serde_json::json!({"session": "s", "title": "Move Search", "phase": "finished"}),
+            ))
+            .unwrap()
+        };
+        let card = legacy(
+            "Task completed. **Done.** Search now sits above `Home` in the sidebar. PR: https://github.com/a/b/pull/86 — verified on Archie.",
+        );
+        assert_eq!(card.state, TaskState::Completed);
+        assert_eq!(card.recap.as_deref(), Some("Search now sits above Home in the sidebar"));
+        assert_eq!(card.pr.map(|pr| pr.number), Some(86));
+        // A reply cut at the notice's length limit, or one long sentence, has no recap.
+        let long = legacy(&format!("Task completed. {}…", "word ".repeat(40)));
+        assert_eq!(long.recap, None);
+        let failed = legacy("Task needs attention. The sample is missing.");
+        assert_eq!(failed.state, TaskState::Attention);
+        assert_eq!(failed.recap.as_deref(), Some("The sample is missing"));
+        assert_eq!(legacy("Task started.").state, TaskState::Finished);
+        assert_eq!(legacy("The task could not be started.").state, TaskState::NotStarted);
+    }
 
     #[test]
     fn home_replay_keeps_words_controls_and_task_links() {

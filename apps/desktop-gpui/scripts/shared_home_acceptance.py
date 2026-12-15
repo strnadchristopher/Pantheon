@@ -1,8 +1,10 @@
 """Real GPUI shared Home: assistant attention, ordinary reply, no auxiliary Home UI."""
 import json
+import time
 
-from transcript_fixture import FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK, HOME_TASK_PROMPT, HOME_TASK_RESULT
-from parity_driver import require
+from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_STOPPED, HOME_TASK,
+                                HOME_TASK_PR, HOME_TASK_PROMPT, HOME_TASK_RESULT)
+from parity_driver import apply_rect, require
 
 
 def check_home_history(frame):
@@ -11,6 +13,50 @@ def check_home_history(frame):
     require(frame['state']['transcriptItems'] == 2, 'Home has an extra transcript scroll item')
     require('home-thread-boundary' not in frame['anchors'], 'the historical Home marker painted')
     require(not any(key.startswith('praxis-') for key in frame['anchors']), 'the removed activity dock painted')
+
+
+def reveal_in_transcript(window, name):
+    """Wheel the focused transcript until a control sits fully inside its viewport."""
+    for _ in range(20):
+        frame = window.wait(lambda f: name in f['anchors'] and 'transcript-viewport' in f['anchors'],
+                            f'{name} not painted')
+        left, top, right, bottom = apply_rect(frame['anchors'][name])
+        _l, view_top, _r, view_bottom = apply_rect(frame['anchors']['transcript-viewport'])
+        if top >= view_top and bottom <= view_bottom:
+            return
+        window.ids.move_in_client(window.window, round((left + right) / 2), round((view_top + view_bottom) / 2))
+        wheel = 5 if bottom > view_bottom else 4  # X11 wheel: 5 scrolls down, 4 up
+        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, wheel, True, 0)
+        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, wheel, False, 0)
+        window.ids.lib.XFlush(window.ids.display)
+        time.sleep(0.2)
+    raise RuntimeError(f'{name} never scrolled into the transcript')
+
+
+def task_notice_cards(window, out):
+    """The outcome cards: the PR opens in the browser and Open session reaches the task."""
+    done, stopped = f'finished/{HOME_TASK}', f'finished/{HOME_STOPPED}'
+    frame = window.wait(lambda f: {f'task-notice/{stopped}', f'task-notice/{done}'} <= f['anchors'].keys(),
+                        'the outcome cards did not paint')
+    anchors = frame['anchors']
+    for key in (f'task-notice/{done}', f'task-notice-pr/{done}', f'task-notice-open/{done}',
+                f'task-notice-open/{stopped}'):
+        require(key in anchors, f'{key} did not paint')
+    require(f'task-notice-pr/{stopped}' not in anchors, 'the stopped task showed a PR it never opened')
+    left, _top, right, _bottom = anchors[f'task-notice/{done}']['rect']
+    require((right - left) / 64 <= 461, f'the outcome card is not compact: {(right - left) / 64}px')
+    window.png(out / 'task-notice-cards-stopped.png')
+    reveal_in_transcript(window, f'task-notice/{done}')
+    window.png(out / 'task-notice-cards.png')
+    opened = out / 'opened-urls'
+    window.click(f'task-notice-pr/{done}')
+    window.wait(lambda _f: opened.exists() and HOME_TASK_PR in opened.read_text(),
+                'the PR link did not open in the browser')
+    reveal_in_transcript(window, f'task-notice-open/{done}')
+    window.click(f'task-notice-open/{done}')
+    window.state(home=False, session=HOME_TASK)
+    window.click('noah-home')
+    window.wait(lambda f: f'task-notice/{done}' in f['anchors'], 'Home did not return to the outcome cards')
 
 
 def journey(window, out, log):
@@ -104,6 +150,7 @@ def journey(window, out, log):
     require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
     window.png(out / 'shared-home-task-outcome.png')
+    task_notice_cards(window, out)
 
     window.click('sidebar-settings')
     window.click('settings-tab-1')
