@@ -26,6 +26,8 @@ from hermes_platform.resolver import locate_command
 
 JOB = "update-job.json"
 LOG = "update-job.log"
+# Held by the worker for its whole run. The OS drops it when the worker exits, however it exits.
+RUN_LOCK = "run.lock"
 WAITING = "Waiting for active work to finish"
 # A job that has not recorded its own pid yet is still starting.
 START_GRACE = 30
@@ -39,10 +41,81 @@ _ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "XDG_CONFIG_HOME", "XDG_DATA_H
                 "HERMES_FORK_CHANNEL")
 
 
-def _alive(job):
+class WorkerRunning(Exception):
+    """A live worker holds the run lock."""
+
+
+def _unlock(stream):
+    if sys.platform == "win32":
+        import msvcrt
+
+        stream.seek(0)
+        msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(stream, fcntl.LOCK_UN)
+
+
+def _try_lock(stream):
+    """Take an exclusive lock on ``stream`` without waiting. False when another holder has it."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        stream.seek(0)
+        try:
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    import fcntl
+
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+@contextmanager
+def _run_lock(root):
+    """Hold the job's run lock for a worker's lifetime, or raise if a live worker holds it."""
+    path = root / "job" / RUN_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.open("a+b") as stream:
+        if not _try_lock(stream):
+            raise WorkerRunning
+        try:
+            yield  # the OS also releases it if the process dies
+        finally:
+            _unlock(stream)
+
+
+def _run_lock_held(root):
+    """True while a live worker holds the run lock. Probing never removes or breaks it."""
+    path = root / "job" / RUN_LOCK
+    try:
+        stream = path.open("a+b")
+    except OSError:
+        return False
+    with stream:
+        if not _try_lock(stream):
+            return True
+        # Acquiring proves there is no holder; give the probe straight back.
+        _unlock(stream)
+        return False
+
+
+def _alive(job, root):
     pid = job.get("pid")
     if not isinstance(pid, int) or pid <= 0:
         return time.time() - float(job.get("started_at") or 0) < START_GRACE
+    if job.get("run_lock"):
+        # A recorded pid alone outlives its worker: after a reboot, container restart or pid
+        # wrap another process can own it, which left updates "in progress" forever. The OS
+        # lock is released whenever the worker exits, so it is the authority for these jobs.
+        return _run_lock_held(root)
+    # Jobs started before the run lock existed can only be judged by their pid.
     return _pid_exists(pid)
 
 
@@ -64,7 +137,7 @@ def read_job(root):
         return None
     if not isinstance(job, dict) or job.get("state") not in ("running", "done", "failed"):
         return None
-    if job["state"] == "running" and not _alive(job):
+    if job["state"] == "running" and not _alive(job, root):
         job.update(state="failed", error=job.get("error") or "The update stopped before it finished.")
     if job["state"] == "failed":
         job["log"] = _tail(root / LOG, 20)
@@ -77,14 +150,17 @@ def _update_job(root, **fields):
     release._atomic_json(root / JOB, {**job, **fields})
 
 
-def _start(root, action, name, candidate):
-    """Record and launch one job. A running job is never replaced."""
+def _start(root, action, name, candidate, *, requested=False):
+    """Record and launch one job. A running job is never replaced.
+
+    ``requested`` is a click: it stages again at once instead of waiting out a failure's delay.
+    """
     with release.locked(root / "job"):
         current = read_job(root)
         if current is not None:
             if current["state"] == "running":
                 return current
-            if action == "stage" and current["build"] == candidate.build:
+            if action == "stage" and current["build"] == candidate.build and not requested:
                 if current["state"] == "done" and release._read_selection(root)["current"] == candidate.build:
                     return current
                 if (current["state"] == "failed"
@@ -92,8 +168,11 @@ def _start(root, action, name, candidate):
                     return current
         run_id = str(time.time_ns())
         job = {"action": action, "channel": name, "build": candidate.build, "commit": candidate.commit,
-               "run_id": run_id,
+               "run_id": run_id, "run_lock": True,
                "state": "running", "pid": None, "started_at": time.time(), "error": None}
+        if action == "stage":
+            # The stage the worker has reached: downloading, then installing (see _stage).
+            job["phase"] = "downloading"
         release._atomic_json(root / JOB, job)
         try:
             _spawn(root, action, name, candidate.build, run_id)
@@ -115,6 +194,49 @@ def _active_work():
     from hermes_cli.web_routers.update_wait import collect_update_active_work
 
     return collect_update_active_work()
+
+
+def _describe(work):
+    """Short lines naming the work a restart would interrupt, for the desktop to show."""
+    lines = []
+    for unit in work[:8]:
+        unit = unit if isinstance(unit, dict) else {}
+        title = str(unit.get("title") or "").strip()
+        kind = str(unit.get("kind") or "work").replace("_", " ")
+        lines.append(f"{title} ({kind})" if title else f"Running {kind}")
+    if len(work) > 8:
+        lines.append(f"…and {len(work) - 8} more")
+    return lines
+
+
+def start_stage(name, build):
+    """POST /api/hermes/fork-runtime/stage: download and install the release Update backend checked.
+
+    The channel is resolved again here, so a release published after the check is reported as
+    ``moved`` instead of staging the stale one. Nothing restarts: the result is Restart needed.
+    """
+    from hermes_cli.version_info import get_code_identity
+
+    root = release.release_root().resolve()
+    try:
+        job = read_job(root)
+        if job is not None and job["state"] == "running":
+            return _started(job, "stage", name, build)
+        try:
+            newest = release.latest(name)
+        except _FAILURES as exc:
+            return {"ok": False, "check_failed": True, "message": f"Could not check Pantheon {name}: {exc}"}
+        if newest.build != build:
+            return {"ok": False, "moved": True, "build": newest.build,
+                    "message": "A newer backend release was published. Checking again."}
+        if get_code_identity().get("sha") == newest.commit:
+            return {"ok": False, "current": True, "message": "The backend is already up to date."}
+        selected = release._selected_release(root)
+        if selected == newest:
+            return {"ok": True, "build": build}  # already staged and selected: Restart needed
+        return _started(_start(root, "stage", name, newest, requested=True), "stage", name, build)
+    except _FAILURES as exc:
+        return {"ok": False, "message": f"Could not start the backend download: {exc}"}
 
 
 def cutover_problem():
@@ -149,13 +271,29 @@ def start_update(name, build):
             return {"ok": False, "message": "The selected backend release changed. Check again."}
         if get_code_identity().get("sha") == candidate.commit:
             return {"ok": False, "message": "The backend is already up to date."}
-        if _active_work():
-            return {"ok": False, "waiting": True, "message": WAITING}
+        # Resolve the channel again instead of trusting the check the button was drawn from:
+        # a newer release must be staged first, and an unreadable feed cuts nothing over.
+        if _superseded(candidate, release.latest(name)):
+            return {"ok": False, "moved": True,
+                    "message": "A newer backend release was published. It downloads on the next check."}
+        if work := _active_work():
+            # Never restart over live work: say what is running and let the desktop wait or cancel.
+            return {"ok": False, "waiting": True, "message": WAITING, "active": _describe(work)}
         if reason := cutover_problem():
             return {"ok": False, "message": reason}
         return _started(_start(root, action, name, candidate), action, name, build)
     except _FAILURES as exc:
         return {"ok": False, "message": f"Could not start the backend update: {exc}"}
+
+
+def _superseded(selected, newest):
+    """True when the feed now offers a release that should replace the staged one."""
+    if newest == selected:
+        return False
+    if selected.is_beta or newest.is_beta:
+        return True
+    # Stable may hold a newer explicitly selected build than its manifest; only newer wins.
+    return newest.build[:13] > selected.build[:13]
 
 
 def _started(job, action, name, build):
@@ -201,12 +339,17 @@ def _spawn(root, action, name, build, run_id):
 def _stage(root, name, build):
     candidate = release.latest(name)
     if candidate.build != build:
-        raise ValueError("The release feed moved since the check. The next check downloads the new release.")
+        raise ValueError("The release feed moved since the check. Check again to download the new release.")
     selection = release._read_selection(root)
     print(f"Downloading and building {build}", flush=True)
-    release.stage(root, candidate)
+
+    def reached(phase):
+        print(phase.capitalize(), flush=True)
+        _update_job(root, phase=phase)
+
+    release.stage(root, candidate, on_phase=reached)
     if release.latest(name) != candidate:
-        raise ValueError("The release feed moved while staging. The next check downloads the new release.")
+        raise ValueError("The release feed moved while staging. Check again to download the new release.")
     if selection["current"] != candidate.build:
         release.activate(root, candidate.build, expected_selection=selection)
     print(f"Selected {build}", flush=True)
@@ -308,23 +451,30 @@ def _cutover(root, build):
 
 
 def run_job(root, action, name, build, run_id):
-    with release.locked(root / "job"):
-        job = read_job(root)
-        if (not job or job["state"] != "running" or job["pid"] is not None
-                or (job["action"], job["channel"], job["build"], job["run_id"]) != (action, name, build, run_id)):
-            return 1
-        _update_job(root, pid=os.getpid())
     try:
-        if action == "stage":
-            _stage(root, name, build)
-        else:
-            _cutover(root, build)
-    except _FAILURES as exc:
-        print(f"Failed: {exc}", flush=True)
-        _update_job(root, state="failed", error=str(exc), finished_at=time.time())
+        with _run_lock(root):
+            with release.locked(root / "job"):
+                job = read_job(root)
+                if (not job or job["state"] != "running" or job["pid"] is not None
+                        or (job["action"], job["channel"], job["build"], job["run_id"])
+                        != (action, name, build, run_id)):
+                    return 1
+                # Claimed under both locks: from here the held run lock proves this worker lives.
+                _update_job(root, pid=os.getpid())
+            try:
+                if action == "stage":
+                    _stage(root, name, build)
+                else:
+                    _cutover(root, build)
+            except _FAILURES as exc:
+                print(f"Failed: {exc}", flush=True)
+                _update_job(root, state="failed", error=str(exc), finished_at=time.time())
+                return 1
+            _update_job(root, state="done", error=None, finished_at=time.time())
+            return 0
+    except WorkerRunning:
+        # A live worker already holds the run lock; never run a second one beside it.
         return 1
-    _update_job(root, state="done", error=None, finished_at=time.time())
-    return 0
 
 
 def main(argv=None):

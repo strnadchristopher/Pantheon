@@ -1,5 +1,7 @@
 //! The Updates popup: one status line and one button each for the backend and this app.
-//! Updates download as soon as they are detected; the button only cuts over and restarts.
+//! Both buttons check their channel first, then download and install with a three-stage bar
+//! (Downloading → Installing → Restart needed), then offer the restart. The backend restart
+//! names any work it would interrupt and waits for it instead of cutting over.
 use super::{Operation, Workspace};
 use crate::{
     theme::Palette,
@@ -8,7 +10,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::Reply,
-    native_update::{Channel, UPDATE_BUSY, next_check_delay},
+    native_update::{Channel, Phase, UPDATE_BUSY, next_check_delay},
     wire::Method,
 };
 use std::time::{Duration, Instant};
@@ -20,6 +22,8 @@ const GIVE_UP: Duration = Duration::from_secs(15 * 60);
 #[derive(serde::Serialize)]
 struct ForkRuntimeCheck {
     channel: &'static str,
+    /// false: only report. The release downloads when Update backend is pressed.
+    stage: bool,
 }
 
 impl Method for ForkRuntimeCheck {
@@ -41,11 +45,35 @@ impl Method for ForkRuntimeUpdate {
     type Reply = UpdateStarted;
 }
 
+/// Downloads and installs the release the click's check resolved; never restarts.
+#[derive(Clone, serde::Serialize)]
+struct ForkRuntimeStage {
+    channel: &'static str,
+    build: String,
+}
+
+impl Method for ForkRuntimeStage {
+    const NAME: &'static str = "/api/hermes/fork-runtime/stage";
+    const HTTP_POST: bool = true;
+    type Reply = UpdateStarted;
+}
+
 #[derive(serde::Deserialize)]
 struct UpdateStarted {
     ok: bool,
     #[serde(default)]
     waiting: bool,
+    /// The work a restart would interrupt, when `waiting`.
+    #[serde(default)]
+    active: Vec<String>,
+    /// The click's check found the backend already current.
+    #[serde(default)]
+    current: bool,
+    #[serde(default)]
+    check_failed: bool,
+    /// The channel resolved a newer release than the one staged: check again, don't cut over.
+    #[serde(default)]
+    moved: bool,
     #[serde(default)]
     message: Option<String>,
 }
@@ -67,6 +95,13 @@ enum JobState {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
+enum JobPhase {
+    Downloading,
+    Installing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 enum JobAction {
     Stage,
     Cutover,
@@ -80,6 +115,9 @@ struct Job {
     state: JobState,
     #[serde(default)]
     waiting: bool,
+    /// How far a stage got; older backends report none (shown as Downloading).
+    #[serde(default)]
+    phase: Option<JobPhase>,
     #[serde(default)]
     error: Option<String>,
     #[serde(default)]
@@ -149,10 +187,15 @@ impl ForkRuntimeStatus {
 pub(crate) enum View {
     Checking,
     UpToDate(Option<String>),
+    /// A release the background check found; nothing is downloaded until Update app.
+    Available(String),
     Downloading(String),
+    Installing(String),
     Ready(String),
     Waiting,
     Updating,
+    /// The click's check found nothing newer.
+    Current(Option<String>),
     Failed {
         summary: String,
         details: Vec<String>,
@@ -167,7 +210,11 @@ impl View {
             View::Checking => format!("Checking for {lower} updates…"),
             View::UpToDate(Some(commit)) => format!("{subject} up to date · {commit}"),
             View::UpToDate(None) => format!("{subject} up to date"),
+            View::Current(Some(commit)) => format!("Checked: {lower} is up to date · {commit}"),
+            View::Current(None) => format!("Checked: {lower} is up to date"),
+            View::Available(build) => format!("{subject} update available: {build}"),
             View::Downloading(build) => format!("Downloading {lower} update: {build}"),
+            View::Installing(build) => format!("Installing {lower} update: {build}"),
             View::Ready(build) => format!("{subject} update ready: {build}"),
             View::Waiting => "Waiting for active work to finish".into(),
             View::Updating => format!("Updating {lower}…"),
@@ -179,8 +226,10 @@ impl View {
     fn key(&self) -> &'static str {
         match self {
             View::Checking => "checking",
-            View::UpToDate(_) => "up-to-date",
+            View::UpToDate(_) | View::Current(_) => "up-to-date",
+            View::Available(_) => "available",
             View::Downloading(_) => "downloading",
+            View::Installing(_) => "installing",
             View::Ready(_) => "ready",
             View::Waiting => "waiting",
             View::Updating => "updating",
@@ -188,9 +237,6 @@ impl View {
         }
     }
 
-    fn can_update(&self) -> bool {
-        matches!(self, View::Ready(_) | View::Failed { retry: true, .. })
-    }
 }
 
 /// A commit shows as its short hash, a Stable build as its date stamp.
@@ -210,9 +256,20 @@ pub(crate) struct State {
     checking: bool,
     checked_channel: Option<Channel>,
     next_check: Option<Instant>,
-    /// Update backend was pressed and waits for active work to finish.
+    /// Update backend was pressed: the channel check that precedes the download is running.
+    preflight: bool,
+    /// The download request is in flight, or accepted and awaiting the check that shows its job.
+    staging: bool,
+    accepted: bool,
+    /// The click's check found the backend already current.
+    current: bool,
+    /// How many times the feed moved under one click; a click follows it at most twice.
+    moved: u8,
+    /// Restart backend was pressed and waits for active work to finish.
     requested: Option<ForkRuntimeUpdate>,
     waiting_for_idle: bool,
+    /// The work the backend said a restart would interrupt.
+    active: Vec<String>,
     /// The cutover request is in flight.
     starting: bool,
     /// The cutover runs; checks poll until the backend reports its result.
@@ -249,6 +306,9 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
     if state.waiting_for_idle && state.requested.is_some() {
         return View::Waiting;
     }
+    if state.preflight {
+        return View::Checking;
+    }
     if state.updating.is_some()
         || state.starting
         || status.is_some_and(ForkRuntimeStatus::cutover_running)
@@ -264,6 +324,22 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
     }
     if state.requested.is_some() {
         return View::Waiting;
+    }
+    let staging_job = |job: &Job| {
+        let build = short_build(&job.build);
+        match job.phase {
+            Some(JobPhase::Installing) => View::Installing(build),
+            _ => View::Downloading(build),
+        }
+    };
+    if state.staging {
+        return status
+            .and_then(|status| status.job.as_ref())
+            .filter(|job| job.action == JobAction::Stage && job.state == JobState::Running)
+            .map_or_else(
+                || View::Downloading(status.and_then(ForkRuntimeStatus::target).map(short_build).unwrap_or_default()),
+                staging_job,
+            );
     }
     let Some(status) = status else {
         return match reply {
@@ -288,8 +364,8 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
             retry: status.handoff_required,
         };
     }
-    if status.staging() {
-        return View::Downloading(short_build(&job.expect("staging job").build));
+    if status.staging() && job.is_some_and(|job| job.state == JobState::Running) {
+        return staging_job(job.expect("staging job"));
     }
     if status.check_failed {
         return View::Failed {
@@ -298,23 +374,69 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
             retry: false,
         };
     }
+    let running = status.running_commit.as_deref().map(short_build);
     match status.target() {
         Some(target) if status.handoff_required => View::Ready(short_build(target)),
-        Some(_) => View::Failed {
-            summary: "Backend update unavailable".into(),
-            details: vec![status.message.clone()],
-            retry: false,
+        // Offered, not downloaded: Update backend checks again and then downloads it.
+        Some(target) => View::Available(short_build(target)),
+        None if state.current => View::Current(running),
+        None => View::UpToDate(running),
+    }
+}
+
+/// Which stage the backend's failure belongs to.
+fn backend_failed_at(status: Option<&Result<ForkRuntimeStatus, String>>) -> Option<u8> {
+    let job = status?.as_ref().ok()?.job.as_ref()?;
+    (job.state == JobState::Failed).then_some(match (job.action, job.phase) {
+        (JobAction::Cutover, _) => 2,
+        (JobAction::Stage, Some(JobPhase::Installing)) => 1,
+        (JobAction::Stage, _) => 0,
+    })
+}
+
+/// The backend bar. Restart needed is reached when the release is staged; Waiting and the
+/// cutover itself keep it there (the cutover's own failure marks that stage).
+pub(crate) fn backend_bar(view: &View, failed_at: Option<u8>) -> Option<Bar> {
+    let bar = |done, active, failed| Some(Bar { done, active, failed });
+    match view {
+        View::Downloading(_) => bar(0, Some(0), None),
+        View::Installing(_) => bar(1, Some(1), None),
+        View::Ready(_) | View::Waiting | View::Updating => bar(3, None, None),
+        View::Failed { .. } => match failed_at? {
+            2 => bar(2, None, Some(2)),
+            stage => bar(stage, None, Some(stage)),
         },
-        None => View::UpToDate(status.running_commit.as_deref().map(short_build)),
+        _ => None,
+    }
+}
+
+/// The Update backend button. Waiting can be cancelled; nothing restarts without a click.
+pub(crate) fn backend_button(view: &View) -> (&'static str, bool) {
+    match view {
+        View::Checking => ("Checking…", false),
+        View::Downloading(_) => ("Downloading…", false),
+        View::Installing(_) => ("Installing…", false),
+        View::Ready(_) => ("Restart backend", true),
+        View::Waiting => ("Cancel restart", true),
+        View::Updating => ("Restarting…", false),
+        View::Failed { retry: true, .. } => ("Restart backend", true),
+        View::Failed { .. } => ("Try again", true),
+        View::Available(_) => ("Update backend", true),
+        View::UpToDate(_) | View::Current(_) => ("Check for updates", true),
     }
 }
 
 /// The app update facts the view needs (the prepared update itself cannot be built in tests).
+#[derive(Default)]
 pub(crate) struct AppFacts<'a> {
     pub build: Option<&'a str>,
     pub ready: bool,
     pub busy: bool,
+    pub phase: Option<Phase>,
     pub waiting: bool,
+    /// Update app was pressed and the channel is being checked.
+    pub preflight: bool,
+    /// The background watch is checking.
     pub checking: bool,
     pub error: Option<&'a str>,
     pub check_error: Option<&'a str>,
@@ -325,34 +447,87 @@ pub(crate) fn app_view(app: AppFacts) -> View {
     if app.waiting {
         return View::Waiting;
     }
+    if app.preflight {
+        return View::Checking;
+    }
+    if app.busy {
+        return match app.phase {
+            Some(Phase::Installing) => View::Installing(build()),
+            _ => View::Downloading(build()),
+        };
+    }
     if let Some(error) = app.error {
         let busy = error == UPDATE_BUSY;
         return View::Failed {
             summary: if busy {
                 "App update busy"
+            } else if app.ready {
+                "Couldn't restart into the update"
             } else {
                 "App update failed"
             }
             .into(),
             details: vec![error.to_owned()],
-            retry: app.ready || (busy && app.build.is_some()),
+            // Retrying checks the channel again, so every failure can be retried.
+            retry: true,
         };
     }
     if app.ready {
         return View::Ready(build());
     }
-    // A detected release downloads at once; until then it reads as downloading too.
-    if app.busy || app.build.is_some() {
-        return View::Downloading(build());
-    }
-    match app.check_error {
-        Some(error) => View::Failed {
+    if let Some(error) = app.check_error {
+        return View::Failed {
             summary: "Couldn't check for app updates".into(),
             details: vec![error.to_owned()],
-            retry: false,
-        },
+            retry: true,
+        };
+    }
+    match app.build {
+        Some(_) => View::Available(build()),
         None if app.checking => View::Checking,
         None => View::UpToDate(None),
+    }
+}
+
+/// Which of Downloading → Installing → Restart needed the bar marks. Checking is a preflight
+/// and up to date has nothing to show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Bar {
+    /// Segments completed (0..=3).
+    pub done: u8,
+    /// The segment in progress, when one is.
+    pub active: Option<u8>,
+    /// The segment that failed.
+    pub failed: Option<u8>,
+}
+
+pub(crate) fn app_bar(view: &View, ready: bool, failed_at: Option<Phase>) -> Option<Bar> {
+    let bar = |done, active, failed| Some(Bar { done, active, failed });
+    match view {
+        View::Downloading(_) => bar(0, Some(0), None),
+        View::Installing(_) => bar(1, Some(1), None),
+        View::Ready(_) | View::Waiting => bar(3, None, None),
+        View::Failed { .. } if ready => bar(2, None, Some(2)),
+        View::Failed { .. } => match failed_at? {
+            Phase::Downloading => bar(0, None, Some(0)),
+            Phase::Installing => bar(1, None, Some(1)),
+        },
+        _ => None,
+    }
+}
+
+/// The Update app button: its label, and whether it does anything now.
+pub(crate) fn app_button(view: &View, ready: bool) -> (&'static str, bool) {
+    match view {
+        View::Checking => ("Checking…", false),
+        View::Downloading(_) => ("Downloading…", false),
+        View::Installing(_) => ("Installing…", false),
+        View::Ready(_) => ("Restart to update", true),
+        View::Waiting => ("Waiting for work…", false),
+        View::Failed { .. } if ready => ("Restart to update", true),
+        View::Failed { .. } => ("Try again", true),
+        View::Available(_) => ("Update app", true),
+        View::UpToDate(_) | View::Current(_) | View::Updating => ("Check for updates", true),
     }
 }
 
@@ -391,6 +566,9 @@ impl Workspace {
             state.checked_channel = None;
             state.next_check = None;
             state.starting = false;
+            // A reconnect drops the in-flight download request; the job's own state
+            // (polled below) carries on from the backend.
+            state.staging = false;
         }
         if state.checking
             || self.gateway.is_none()
@@ -405,12 +583,107 @@ impl Workspace {
         state.check_epoch = state.epoch;
         let request = ForkRuntimeCheck {
             channel: channel_arg(channel),
+            stage: false,
         };
         self.backend_update.checking = self.call(Operation::BackendCheck, request, cx);
         if !self.backend_update.checking && self.backend_update.updating.is_none() {
+            self.backend_update.preflight = false;
             self.backend_update.status =
                 Some(Err("Gateway connection cannot accept the check".into()));
         }
+    }
+
+    /// The backend button: check then download, restart, or stop waiting to restart.
+    fn backend_action(&mut self, cx: &mut Context<Self>) {
+        match backend_view(&self.backend_update, self.backend_status()) {
+            View::Ready(_) | View::Failed { retry: true, .. } => self.apply_backend_update(cx),
+            View::Waiting => {
+                let state = &mut self.backend_update;
+                if !state.starting {
+                    state.requested = None;
+                    state.waiting_for_idle = false;
+                    state.active.clear();
+                }
+                cx.notify();
+            }
+            View::Available(_) | View::Failed { .. } | View::UpToDate(_) | View::Current(_) => {
+                self.check_backend_before_download(cx)
+            }
+            View::Checking | View::Downloading(_) | View::Installing(_) | View::Updating => {}
+        }
+    }
+
+    /// Update backend: never trust the offer on screen. Check the channel again; its answer
+    /// decides whether anything downloads (finish_backend_check).
+    fn check_backend_before_download(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.backend_update;
+        if state.preflight || state.staging {
+            return; // a double click
+        }
+        state.preflight = true;
+        state.current = false;
+        state.moved = 0;
+        state.error = None;
+        state.details = false;
+        // Discard any check already in flight: it may predate the click.
+        state.epoch += 1;
+        self.check_backend_update(true, cx);
+        cx.notify();
+    }
+
+    fn start_backend_stage(&mut self, build: String, cx: &mut Context<Self>) {
+        let request = ForkRuntimeStage {
+            channel: channel_arg(self.backend_update_channel()),
+            build,
+        };
+        self.backend_update.staging = self.call(Operation::BackendStage, request, cx);
+        if !self.backend_update.staging {
+            self.backend_update.error = Some("Gateway connection cannot accept the update".into());
+        }
+    }
+
+    pub(super) fn finish_backend_stage(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let state = &mut self.backend_update;
+        let started = reply.decode::<ForkRuntimeStage>();
+        match started {
+            Ok(started) if started.ok => {
+                // The job runs on the backend; checks follow its phases. Keep `staging` until
+                // that check lands so the bar never drops back to Update backend meanwhile.
+                state.accepted = true;
+                state.epoch += 1;
+                self.check_backend_update(true, cx);
+                self.tick_backend_updates(cx);
+            }
+            Ok(started) if started.moved && state.moved < 2 => {
+                // Published between the check and the download: check again, then take it.
+                state.staging = false;
+                state.moved += 1;
+                state.preflight = true;
+                state.epoch += 1;
+                self.check_backend_update(true, cx);
+            }
+            Ok(started) if started.current => {
+                state.staging = false;
+                state.current = true;
+                state.epoch += 1;
+                self.check_backend_update(true, cx);
+            }
+            Ok(started) => {
+                state.staging = false;
+                state.error = Some(started.message.unwrap_or_else(|| {
+                    if started.check_failed {
+                        "Couldn't check for backend updates.".into()
+                    } else {
+                        "The backend refused the download.".into()
+                    }
+                }));
+            }
+            Err(error) => {
+                state.staging = false;
+                state.error = Some(error);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn finish_backend_check(&mut self, reply: Reply, cx: &mut Context<Self>) {
@@ -457,9 +730,33 @@ impl Workspace {
             }
             poll |= status.staging();
         }
+        // The accepted download's job is in this answer (the check was sent after it).
+        if state.accepted {
+            state.accepted = false;
+            state.staging = false;
+        }
+        let download = if state.preflight {
+            state.preflight = false;
+            match &reply {
+                Ok(status) if !status.check_failed && !status.handoff_required => {
+                    // Nothing newer: say so instead of offering a download.
+                    state.current = status.available.is_none();
+                    status.available.clone().filter(|_| {
+                        !status.job.as_ref().is_some_and(|job| job.state == JobState::Running)
+                    })
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        poll |= download.is_some();
         // The backend restarts during a cutover; keep its last answer meanwhile.
         if !(state.updating.is_some() && reply.is_err()) {
             state.status = Some(reply);
+        }
+        if let Some(build) = download {
+            self.start_backend_stage(build, cx);
         }
         if poll {
             self.tick_backend_updates(cx);
@@ -495,6 +792,7 @@ impl Workspace {
         state.error = None;
         state.details = false;
         state.waiting_for_idle = false;
+        state.active.clear();
         state.requested = Some(request);
         self.start_backend_update(cx);
         self.tick_backend_updates(cx);
@@ -526,6 +824,7 @@ impl Workspace {
                     return;
                 };
                 state.epoch += 1;
+                state.active.clear();
                 state.updating = Some(request.build);
                 state.deadline = Some(Instant::now() + GIVE_UP);
                 self.check_backend_update(true, cx);
@@ -533,6 +832,7 @@ impl Workspace {
             // The backend has turns in flight: keep waiting.
             Ok(started) if started.waiting => {
                 state.waiting_for_idle = true;
+                state.active = started.active;
                 if state
                     .requested
                     .as_ref()
@@ -540,6 +840,12 @@ impl Workspace {
                 {
                     state.requested = None;
                 }
+            }
+            // The click's fresh check found a newer release: refresh so it stages instead.
+            Ok(started) if started.moved => {
+                state.requested = None;
+                state.error = None;
+                self.check_backend_update(true, cx);
             }
             Ok(started) => {
                 state.requested = None;
@@ -578,7 +884,8 @@ impl Workspace {
     }
 
     fn tick_backend_update(&mut self, cx: &mut Context<Self>) -> bool {
-        let staging = matches!(self.backend_status(), Some(Ok(status)) if status.staging());
+        let staging = self.backend_update.accepted
+            || matches!(self.backend_status(), Some(Ok(status)) if status.staging());
         let state = &mut self.backend_update;
         if state.requested.is_none() && state.updating.is_none() && !staging {
             state.ticking = false;
@@ -609,27 +916,36 @@ impl Workspace {
         let mut rows = Vec::new();
 
         let backend = backend_view(&self.backend_update, self.backend_status());
+        let failed_at = backend_failed_at(self.backend_status())
+            .or(self.backend_update.error.as_ref().map(|_| 2).filter(|_| {
+                matches!(self.backend_status(), Some(Ok(status)) if status.handoff_required)
+            }));
         rows.push(self.update_card(
             "Backend",
             "update-backend",
             &backend,
-            "Update backend",
+            backend_button(&backend),
+            backend_bar(&backend, failed_at),
+            self.backend_waiting_lines(&backend),
             self.backend_update.details,
-            |app, cx| app.apply_backend_update(cx),
+            |app, cx| app.backend_action(cx),
             |app| &mut app.backend_update.details,
             palette,
             cx,
         ));
 
         let app = &self.native_update;
+        let ready = app.ready.is_some();
         let view = app_view(AppFacts {
             build: app
                 .release
                 .as_ref()
                 .map(|release| release.identity.build_id.as_str()),
-            ready: app.ready.is_some(),
+            ready,
             busy: app.busy,
+            phase: app.phase,
             waiting: app.waiting,
+            preflight: app.preflight,
             checking: app.checking,
             error: app.error.as_deref(),
             check_error: app.check_error.as_deref(),
@@ -638,9 +954,11 @@ impl Workspace {
             "App",
             "update-app",
             &view,
-            "Update app",
+            app_button(&view, ready),
+            app_bar(&view, ready, app.failed_at),
+            Vec::new(),
             app.details,
-            |app, cx| app.install_native_update(cx),
+            |app, cx| app.update_native_app(cx),
             |app| &mut app.native_update.details,
             palette,
             cx,
@@ -677,6 +995,17 @@ impl Workspace {
         rows
     }
 
+    /// While Restart backend waits: what is still running, here and on the backend.
+    fn backend_waiting_lines(&self, view: &View) -> Vec<String> {
+        if *view != View::Waiting {
+            return Vec::new();
+        }
+        waiting_lines(
+            &self.backend_update.active,
+            self.tabs.iter().filter(|tile| tile.prevents_update_restart()).count(),
+        )
+    }
+
     /// One status line and action, with a disclosure for failure details.
     #[allow(clippy::too_many_arguments)]
     fn update_card(
@@ -684,14 +1013,15 @@ impl Workspace {
         title: &'static str,
         id: &'static str,
         view: &View,
-        label: &'static str,
+        (label, enabled): (&'static str, bool),
+        bar: Option<Bar>,
+        notes: Vec<String>,
         details_open: bool,
         update: fn(&mut Self, &mut Context<Self>),
         details: fn(&mut Self) -> &mut bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let enabled = view.can_update();
         let failure = match view {
             View::Failed { details, .. } if !details.is_empty() => Some(details.clone()),
             _ => None,
@@ -724,12 +1054,26 @@ impl Workspace {
                             .flex_none()
                             .relative()
                             .children(crate::probe::region(&self.probe, id, None))
-                            .when(!enabled, |b| b.opacity(0.5))
+                            .when(!enabled, |b| b.opacity(0.5).cursor_default())
                             .when(enabled, |b| {
                                 b.on_click(cx.listener(move |app, _, _, cx| update(app, cx)))
                             }),
                     ),
             )
+            .when_some(bar, |card, bar| {
+                card.child(stage_bar(id, bar, palette, &self.probe))
+            })
+            .when(!notes.is_empty(), |card| {
+                card.child(
+                    column()
+                        .gap(px(2.))
+                        .relative()
+                        .children(crate::probe::region(&self.probe, format!("{id}-active"), None))
+                        .children(notes.into_iter().map(|line| {
+                            muted(line, palette).text_size(crate::theme::scaled(12.))
+                        })),
+                )
+            })
             .when_some(failure, |card, lines| {
                 let toggle = format!("{id}-details");
                 card.child(
@@ -775,6 +1119,138 @@ impl Workspace {
     }
 }
 
+/// Restarting would interrupt work, so the restart waits; say exactly what for.
+fn waiting_lines(active: &[String], local: usize) -> Vec<String> {
+    let chats = match local {
+        0 => None,
+        1 => Some("1 chat here is mid-turn".to_owned()),
+        n => Some(format!("{n} chats here are mid-turn")),
+    };
+    if active.is_empty() {
+        return vec![match chats {
+            Some(chats) => format!("Restarts when it can: {chats}."),
+            None => "Restarts when the backend's running work finishes.".into(),
+        }];
+    }
+    let mut lines = vec!["Restarts when this work finishes:".to_owned()];
+    lines.extend(active.iter().map(|line| format!("• {line}")));
+    lines.extend(chats.map(|chats| format!("• {chats}")));
+    lines
+}
+
+const STAGES: [&str; 3] = ["Downloading", "Installing", "Restart needed"];
+
+/// Downloading → Installing → Restart needed. A finished segment fills once as its stage
+/// ends; the running one carries a soft travelling glint instead of an invented percentage.
+fn stage_bar(id: &'static str, bar: Bar, palette: Palette, probe: &Option<crate::probe::Probe>) -> AnyElement {
+    let still = crate::shell_widgets::reduced_motion();
+    let ink = palette.brand_ink;
+    let segments = (0..3u8).map(|ix| {
+        let done = ix < bar.done;
+        let active = bar.active == Some(ix);
+        let failed = bar.failed == Some(ix);
+        let track = div()
+            .relative()
+            .h(px(4.))
+            .w_full()
+            .rounded_full()
+            .overflow_hidden()
+            .bg(palette.ink.opacity(if palette.dark { 0.12 } else { 0.08 }));
+        let fill = || div().absolute().top_0().left_0().h_full().rounded_full();
+        let track = if done {
+            let solid = fill().bg(ink);
+            // The stage just finished: grow into place once (keyed by how far the bar got).
+            track.child(if still {
+                solid.w_full().into_any_element()
+            } else {
+                solid
+                    .with_animation(
+                        SharedString::from(format!("{id}-fill-{ix}")),
+                        Animation::new(Duration::from_millis(if ix == 2 { 420 } else { 280 }))
+                            .with_easing(ease_out_quint()),
+                        |el, t| el.w(relative(t)),
+                    )
+                    .into_any_element()
+            })
+        } else if failed {
+            track.child(fill().w_full().bg(palette.error.opacity(0.75)))
+        } else if active && still {
+            track.child(fill().w_full().bg(ink.opacity(0.4)))
+        } else if active {
+            track.bg(ink.opacity(0.16)).child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h_full()
+                    .w(relative(0.4))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(ink.opacity(0.), 0.),
+                        linear_color_stop(ink.opacity(0.9), 1.),
+                    ))
+                    .with_animation(
+                        SharedString::from(format!("{id}-glint-{ix}")),
+                        Animation::new(Duration::from_millis(1300))
+                            .repeat()
+                            .with_easing(ease_in_out),
+                        |el, t| el.left(relative(-0.4 + 1.4 * t)),
+                    ),
+            )
+        } else {
+            track
+        };
+        let current = active || failed || (ix == 2 && bar.done == 3);
+        let label = div()
+            .text_size(crate::theme::scaled(11.))
+            .text_color(if failed {
+                palette.error
+            } else if current {
+                palette.ink
+            } else {
+                palette.muted
+            })
+            .when(current, |l| l.font_weight(FontWeight::MEDIUM))
+            .child(if done && ix < 2 {
+                format!("✓ {}", STAGES[ix as usize])
+            } else {
+                STAGES[ix as usize].to_owned()
+            });
+        let state = if failed {
+            "failed"
+        } else if done {
+            "done"
+        } else if active {
+            "active"
+        } else {
+            "pending"
+        };
+        column()
+            .flex_1()
+            .min_w_0()
+            .gap(px(5.))
+            .relative()
+            .child(track)
+            .child(label)
+            .children(crate::probe::region(
+                probe,
+                format!("{id}-stage-{ix}-{state}"),
+                None,
+            ))
+    });
+    let row = row().gap(px(6.)).pt(px(4.)).items_start().children(segments);
+    // Arriving at Restart needed lifts the whole bar once: a small, finished-feeling beat.
+    if bar.done == 3 && !still {
+        row.with_animation(
+            SharedString::from(format!("{id}-arrive")),
+            Animation::new(Duration::from_millis(520)).with_easing(ease_out_quint()),
+            |el, t| el.opacity(0.55 + 0.45 * t),
+        )
+        .into_any_element()
+    } else {
+        row.into_any_element()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,7 +1290,17 @@ mod tests {
             "job": {"action": "stage", "build": COMMIT, "state": "running"},
         }));
         assert_eq!(view(&idle, &staging), View::Downloading("0123456".into()));
-        assert!(!view(&idle, &staging).can_update());
+        assert_eq!(backend_button(&view(&idle, &staging)), ("Downloading…", false));
+        let installing = status(serde_json::json!({
+            "available": COMMIT, "message": "",
+            "job": {"action": "stage", "build": COMMIT, "state": "running", "phase": "installing"},
+        }));
+        assert_eq!(view(&idle, &installing), View::Installing("0123456".into()));
+        // Offered but not downloaded: the click checks first.
+        let offered = status(serde_json::json!({"available": COMMIT, "message": ""}));
+        assert_eq!(view(&idle, &offered), View::Available("0123456".into()));
+        assert_eq!(backend_button(&view(&idle, &offered)), ("Update backend", true));
+        assert_eq!(backend_bar(&view(&idle, &offered), None), None);
 
         let ready = status(serde_json::json!({
             "current": COMMIT, "handoff_required": true, "message": "",
@@ -823,7 +1309,7 @@ mod tests {
         let shown = view(&idle, &ready);
         assert_eq!(shown, View::Ready("0123456".into()));
         assert_eq!(shown.line("Backend"), "Backend update ready: 0123456");
-        assert!(shown.can_update());
+        assert_eq!(backend_button(&shown), ("Restart backend", true));
 
         let failed = status(serde_json::json!({
             "current": COMMIT, "handoff_required": true, "message": "",
@@ -851,7 +1337,12 @@ mod tests {
             view(&idle, &stage_failed).line("Backend"),
             "Backend update download failed"
         );
-        assert!(!view(&idle, &stage_failed).can_update());
+        assert_eq!(backend_button(&view(&idle, &stage_failed)), ("Try again", true));
+        assert_eq!(
+            backend_failed_at(stage_failed.as_ref()),
+            Some(0),
+            "a stage with no phase failed while downloading"
+        );
 
         // An older failure does not hide a newer staged release.
         let moved = status(serde_json::json!({
@@ -912,6 +1403,78 @@ mod tests {
             "job": {"action": "cutover", "build": COMMIT, "state": "running", "waiting": true},
         }));
         assert_eq!(view(&updating, &busy), View::Waiting);
+        assert_eq!(backend_button(&View::Waiting), ("Cancel restart", true));
+        assert_eq!(backend_button(&View::Updating), ("Restarting…", false));
+    }
+
+    #[test]
+    fn backend_click_checks_first_and_reports_what_it_found() {
+        let offered = status(serde_json::json!({"available": COMMIT}));
+        let checking = State {
+            preflight: true,
+            ..State::default()
+        };
+        // Checking is a preflight: no bar, button disabled.
+        assert_eq!(view(&checking, &offered), View::Checking);
+        assert_eq!(backend_bar(&View::Checking, None), None);
+        assert_eq!(backend_button(&View::Checking), ("Checking…", false));
+        // The download request is in flight before the job shows up: already Downloading.
+        let requested = State {
+            staging: true,
+            ..State::default()
+        };
+        assert_eq!(view(&requested, &offered), View::Downloading("0123456".into()));
+        // The click's check found nothing newer.
+        let current = State {
+            current: true,
+            ..State::default()
+        };
+        let none = status(serde_json::json!({"running_commit": COMMIT}));
+        assert_eq!(
+            view(&current, &none).line("Backend"),
+            "Checked: backend is up to date · 0123456"
+        );
+    }
+
+    #[test]
+    fn backend_bar_follows_the_job() {
+        let at = |done, active, failed| Some(Bar { done, active, failed });
+        assert_eq!(backend_bar(&View::Downloading("x".into()), None), at(0, Some(0), None));
+        assert_eq!(backend_bar(&View::Installing("x".into()), None), at(1, Some(1), None));
+        for view in [View::Ready("x".into()), View::Waiting, View::Updating] {
+            assert_eq!(backend_bar(&view, None), at(3, None, None));
+        }
+        let failed = View::Failed {
+            summary: String::new(),
+            details: vec![],
+            retry: false,
+        };
+        assert_eq!(backend_bar(&failed, Some(1)), at(1, None, Some(1)));
+        assert_eq!(backend_bar(&failed, Some(2)), at(2, None, Some(2)));
+        assert_eq!(backend_bar(&failed, None), None);
+        let parse = |json| Some(Ok(serde_json::from_value::<ForkRuntimeStatus>(json).unwrap()));
+        let cutover = parse(serde_json::json!({
+            "job": {"action": "cutover", "build": COMMIT, "state": "failed"}}));
+        assert_eq!(backend_failed_at(cutover.as_ref()), Some(2));
+        let install = parse(serde_json::json!({
+            "job": {"action": "stage", "build": COMMIT, "state": "failed", "phase": "installing"}}));
+        assert_eq!(backend_failed_at(install.as_ref()), Some(1));
+    }
+
+    #[test]
+    fn waiting_names_the_work_a_restart_would_interrupt() {
+        assert_eq!(
+            waiting_lines(&["Refactor the sidebar (agent turn)".into()], 2),
+            [
+                "Restarts when this work finishes:",
+                "• Refactor the sidebar (agent turn)",
+                "• 2 chats here are mid-turn"
+            ]
+        );
+        assert_eq!(
+            waiting_lines(&[], 1),
+            ["Restarts when it can: 1 chat here is mid-turn."]
+        );
     }
 
     #[test]
@@ -940,59 +1503,84 @@ mod tests {
     }
 
     #[test]
-    fn app_downloads_then_offers_restart() {
-        let facts = |build, ready, busy| AppFacts {
-            build,
-            ready,
-            busy,
-            waiting: false,
-            checking: false,
-            error: None,
-            check_error: None,
-        };
-        assert_eq!(app_view(facts(None, false, false)), View::UpToDate(None));
+    fn app_button_follows_the_real_state() {
         let build = Some("20261211.0715-bbbbbbbbbbbb");
+        let shown = |facts: AppFacts| {
+            let ready = facts.ready;
+            let view = app_view(facts);
+            let (label, enabled) = app_button(&view, ready);
+            (view, label, enabled)
+        };
+        // Nothing found: the button checks; it never claims a download.
         assert_eq!(
-            app_view(facts(build, false, true)),
-            View::Downloading("20261211.0715".into())
+            shown(AppFacts::default()),
+            (View::UpToDate(None), "Check for updates", true)
         );
-        let ready = app_view(facts(build, true, false));
-        assert_eq!(ready.line("App"), "App update ready: 20261211.0715");
-        assert!(ready.can_update());
+        // A background check only offers; nothing downloads until the click.
         assert_eq!(
-            app_view(AppFacts {
-                waiting: true,
-                ..facts(build, true, false)
-            }),
-            View::Waiting
+            shown(AppFacts { build, ..AppFacts::default() }),
+            (View::Available("20261211.0715".into()), "Update app", true)
         );
-        assert!(matches!(
-            app_view(AppFacts {
-                error: Some("checksum"),
-                ..facts(build, false, false)
-            }),
-            View::Failed { retry: false, .. }
-        ));
-        assert!(matches!(
-            app_view(AppFacts {
-                error: Some("restart failed"),
-                ..facts(build, true, false)
-            }),
-            View::Failed { retry: true, .. }
-        ));
-        assert!(matches!(
-            app_view(AppFacts {
-                error: Some(UPDATE_BUSY),
-                ..facts(build, false, false)
-            }),
-            View::Failed { retry: true, .. }
-        ));
-        assert!(matches!(
-            app_view(AppFacts {
-                check_error: Some("offline"),
-                ..facts(None, false, false)
-            }),
-            View::Failed { retry: false, .. }
-        ));
+        // The click's preflight wins over a stale offer and blocks a second click.
+        assert_eq!(
+            shown(AppFacts { build, preflight: true, ..AppFacts::default() }),
+            (View::Checking, "Checking…", false)
+        );
+        let busy = |phase| AppFacts { build, busy: true, phase, ..AppFacts::default() };
+        assert_eq!(
+            shown(busy(Some(Phase::Downloading))),
+            (View::Downloading("20261211.0715".into()), "Downloading…", false)
+        );
+        assert_eq!(
+            shown(busy(Some(Phase::Installing))),
+            (View::Installing("20261211.0715".into()), "Installing…", false)
+        );
+        let ready = shown(AppFacts { build, ready: true, ..AppFacts::default() });
+        assert_eq!(ready, (View::Ready("20261211.0715".into()), "Restart to update", true));
+        assert_eq!(ready.0.line("App"), "App update ready: 20261211.0715");
+        assert_eq!(
+            shown(AppFacts { build, ready: true, waiting: true, ..AppFacts::default() }),
+            (View::Waiting, "Waiting for work…", false)
+        );
+        // Failures are retryable; a ready update retries the restart, others check again.
+        let (view, label, enabled) =
+            shown(AppFacts { build, error: Some("checksum"), ..AppFacts::default() });
+        assert!(matches!(view, View::Failed { retry: true, .. }));
+        assert_eq!((label, enabled), ("Try again", true));
+        let (view, label, _) = shown(AppFacts {
+            build,
+            ready: true,
+            error: Some("restart failed"),
+            ..AppFacts::default()
+        });
+        assert_eq!(view.line("App"), "Couldn't restart into the update");
+        assert_eq!(label, "Restart to update");
+        let (view, label, _) =
+            shown(AppFacts { build, error: Some(UPDATE_BUSY), ..AppFacts::default() });
+        assert_eq!(view.line("App"), "App update busy");
+        assert_eq!(label, "Try again");
+        let (view, label, _) =
+            shown(AppFacts { check_error: Some("offline"), ..AppFacts::default() });
+        assert_eq!(view.line("App"), "Couldn't check for app updates");
+        assert_eq!(label, "Try again");
+    }
+
+    #[test]
+    fn bar_has_three_stages_and_checking_is_not_one() {
+        let b = "x".to_owned();
+        let bar = |done, active, failed| Some(Bar { done, active, failed });
+        assert_eq!(app_bar(&View::Checking, false, None), None);
+        assert_eq!(app_bar(&View::UpToDate(None), false, None), None);
+        assert_eq!(app_bar(&View::Available(b.clone()), false, None), None);
+        assert_eq!(app_bar(&View::Downloading(b.clone()), false, None), bar(0, Some(0), None));
+        assert_eq!(app_bar(&View::Installing(b.clone()), false, None), bar(1, Some(1), None));
+        assert_eq!(app_bar(&View::Ready(b.clone()), true, None), bar(3, None, None));
+        assert_eq!(app_bar(&View::Waiting, true, None), bar(3, None, None));
+        let failed = View::Failed { summary: String::new(), details: vec![], retry: true };
+        assert_eq!(app_bar(&failed, false, Some(Phase::Downloading)), bar(0, None, Some(0)));
+        assert_eq!(app_bar(&failed, false, Some(Phase::Installing)), bar(1, None, Some(1)));
+        assert_eq!(app_bar(&failed, true, None), bar(2, None, Some(2)));
+        // A failed check never started a stage.
+        assert_eq!(app_bar(&failed, false, None), None);
     }
 }

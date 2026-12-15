@@ -1012,6 +1012,7 @@ enum Operation {
     OpenUpdates(u64),
     BackendCheck,
     BackendApply,
+    BackendStage,
     PluginCatalog,
     PluginInstallCreate(String),
     PluginInstallSubmit(String),
@@ -1951,6 +1952,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
+                        | Operation::BackendStage
                         | Operation::PluginCatalog
                         | Operation::PluginInstallCreate(_)
                         | Operation::PluginInstallSubmit(_)
@@ -2158,6 +2160,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
             Operation::BackendCheck => self.finish_backend_check(reply, cx),
             Operation::BackendApply => self.finish_backend_apply(reply, cx),
+            Operation::BackendStage => self.finish_backend_stage(reply, cx),
             Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
             Operation::PluginInstallCreate(name) => {
                 self.finish_plugin_install_create(name, reply, cx)

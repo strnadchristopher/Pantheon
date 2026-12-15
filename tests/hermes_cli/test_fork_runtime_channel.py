@@ -127,7 +127,7 @@ async def test_native_runtime_check_uses_the_requested_feed_and_running_identity
     await client.get(route, params={"channel": name})
     assert len(spawned) == 1
 
-    def build_runtime(store, candidate):
+    def build_runtime(store, candidate, **_):
         assert candidate.build == build
         directory = store / "releases" / build
         directory.mkdir(parents=True)
@@ -148,7 +148,7 @@ async def test_native_runtime_check_uses_the_requested_feed_and_running_identity
     assert pending["job"]["state"] == "done"
 
     assert (await client.post(action, json=request_body)).json() == {
-        "ok": False, "waiting": True, "message": "Waiting for active work to finish",
+        "ok": False, "waiting": True, "message": "Waiting for active work to finish", "active": ["Running work"],
     }
     assert len(spawned) == 1
     active.clear()
@@ -173,7 +173,8 @@ async def test_native_runtime_check_uses_the_requested_feed_and_running_identity
     assert applied["available"] is None
     assert applied["job"]["state"] == "done"
     assert not (await client.post(action, json=request_body)).json()["ok"]
-    assert requests == [fork.FEEDS[name]] * 5
+    # Five checks, plus a fresh resolve for each cutover request that got past its checks.
+    assert requests == [fork.FEEDS[name]] * 7
 
 
 @pytest.mark.anyio
@@ -189,7 +190,7 @@ async def test_failed_stage_retries_in_the_background_after_a_delay(tmp_path, mo
     spawned = []
     monkeypatch.setattr(update, "_spawn", lambda *args: spawned.append(args))
 
-    def fail(*args):
+    def fail(*args, **_):
         raise ValueError("Build failed")
 
     monkeypatch.setattr(fork, "stage", fail)
