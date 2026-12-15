@@ -19,6 +19,14 @@ class UpstreamGroup(Result):
     state: State
     reason: str
     pantheon_commit: str | None
+    #: The Pantheon commit the scan's conflict check ran against.
+    base: str = ""
+    #: Paths the dry cherry-pick left unmerged; ``None`` when the scan did not record them.
+    conflict_files: list[str] | None = None
+    #: A take's review branch and the focused test commands that passed there (``[]``: no
+    #: matching suite ran); ``None`` when not recorded.
+    review_branch: str | None = None
+    checks: list[str] | None = None
 
 
 class UpstreamStatus(Result):
@@ -26,6 +34,9 @@ class UpstreamStatus(Result):
     count: int
     scanned_at: str | None
     groups: list[UpstreamGroup]
+    #: The scanned checkout's HEAD now; a group whose ``base`` differs was checked against an
+    #: older tree. ``None`` when it could not be read.
+    head: str | None = None
 
 
 class UpstreamAction(ProfileParams):

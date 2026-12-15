@@ -19221,6 +19221,158 @@
         "title": "CurrentSubscription",
         "type": "object"
       },
+      "DecisionActParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "enum": [
+              "dismiss",
+              "restore"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "revision",
+          "action"
+        ],
+        "title": "DecisionActParams",
+        "type": "object"
+      },
+      "DecisionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/ProjectDecision"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "DecisionResult",
+        "type": "object"
+      },
+      "DecisionSaveParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "rationale": {
+            "default": "",
+            "title": "Rationale",
+            "type": "string"
+          },
+          "revision": {
+            "default": 0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "decision"
+        ],
+        "title": "DecisionSaveParams",
+        "type": "object"
+      },
+      "DecisionsListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "include_dismissed": {
+            "default": false,
+            "title": "Include Dismissed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "DecisionsListParams",
+        "type": "object"
+      },
+      "DecisionsListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectDecision"
+            },
+            "title": "Decisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decisions"
+        ],
+        "title": "DecisionsListResult",
+        "type": "object"
+      },
       "DelegationPauseParams": {
         "additionalProperties": false,
         "properties": {
@@ -36206,6 +36358,62 @@
           "revision"
         ],
         "title": "ProjectCard",
+        "type": "object"
+      },
+      "ProjectDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "rationale": {
+            "title": "Rationale",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          },
+          "dismissed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissed At"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "decision",
+          "rationale",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ProjectDecision",
         "type": "object"
       },
       "ProjectFacts": {
@@ -53338,6 +53546,53 @@
               }
             ],
             "title": "Pantheon Commit"
+          },
+          "base": {
+            "default": "",
+            "title": "Base",
+            "type": "string"
+          },
+          "conflict_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Conflict Files"
+          },
+          "review_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Review Branch"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checks"
           }
         },
         "required": [
@@ -53390,6 +53645,18 @@
             },
             "title": "Groups",
             "type": "array"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Head"
           }
         },
         "required": [
@@ -57215,6 +57482,60 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BoardSettings"
+        }
+      }
+    },
+    {
+      "name": "projects.decisions.act",
+      "summary": "Dismiss a decision, or restore a dismissed one. Repeating the current state is a no-op.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DecisionActParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionResult"
+        }
+      }
+    },
+    {
+      "name": "projects.decisions.list",
+      "summary": "A project's recorded decisions, most recently changed first; dismissed ones on request.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DecisionsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionsListResult"
+        }
+      }
+    },
+    {
+      "name": "projects.decisions.save",
+      "summary": "Record a decision with its rationale, or correct an active one at its revision.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DecisionSaveParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionResult"
         }
       }
     },

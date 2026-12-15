@@ -18,6 +18,7 @@ from . import (
     profiles_vault_complete_foreign_subagents,
     projects_pets,
     project_board,
+    project_decisions,
     prompt_voice,
     server_requests,
     sessions,
