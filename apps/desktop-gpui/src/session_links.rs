@@ -1,0 +1,204 @@
+//! `@session:` references in transcript text, shown by their session's title.
+//! The workspace owns the lookups: it drains `wanted` and records what each
+//! token resolves to; the text element only reads the answers.
+use super::{Operation, Workspace};
+use gpui::{App, BorrowAppContext as _, Context, Global, Window};
+use hermes_desktop_gpui::{
+    gateway::Reply,
+    markdown::Style,
+    session_ref::{self, Shown},
+    wire::List,
+};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
+
+pub(crate) const UNAVAILABLE: &str = "Session unavailable";
+
+#[derive(Default)]
+pub(crate) struct SessionLinks {
+    shown: HashMap<String, Shown>,
+    wanted: BTreeSet<String>,
+}
+impl Global for SessionLinks {}
+
+impl SessionLinks {
+    pub(crate) fn take_wanted(cx: &mut App) -> BTreeSet<String> {
+        if cx
+            .try_global::<Self>()
+            .is_none_or(|links| links.wanted.is_empty())
+        {
+            return BTreeSet::new();
+        }
+        cx.update_global(|links: &mut Self, _| std::mem::take(&mut links.wanted))
+    }
+
+    pub(crate) fn record(answers: Vec<(String, Shown)>, cx: &mut App) {
+        if !answers.is_empty() {
+            cx.update_global(|links: &mut Self, _| links.shown.extend(answers));
+        }
+    }
+
+    /// The title a resolved reference to `id` showed, for opening its tile.
+    pub(crate) fn title(id: &str, cx: &App) -> Option<String> {
+        cx.try_global::<Self>()?
+            .shown
+            .iter()
+            .find_map(|(token, shown)| match shown {
+                Shown::Open(title) if session_ref::parts(token).is_some_and(|(_, at)| at == id) => {
+                    Some(title.clone())
+                }
+                _ => None,
+            })
+    }
+}
+
+type Line = (
+    String,
+    Vec<(Range<usize>, Style)>,
+    Vec<(Range<usize>, String)>,
+);
+
+/// `text` with its references swapped for titles, or `None` when it has none.
+/// Tokens never seen before are queued for the workspace to resolve.
+pub(crate) fn present(
+    text: &str,
+    spans: &[(Range<usize>, Style)],
+    links: &[(Range<usize>, String)],
+    cx: &mut App,
+) -> Option<Line> {
+    if !links
+        .iter()
+        .any(|(_, url)| url.starts_with(session_ref::PREFIX))
+    {
+        return None;
+    }
+    let state = cx.default_global::<SessionLinks>();
+    let mut missing = Vec::new();
+    let line = session_ref::present(
+        text,
+        spans,
+        links,
+        |token| match state.shown.get(token) {
+            Some(shown) => shown.clone(),
+            None => {
+                if !state.wanted.contains(token) {
+                    missing.push(token.to_owned());
+                }
+                Shown::Pending
+            }
+        },
+        // Openable references are links like any other; the rest stay quiet text.
+        |style, open| {
+            if open {
+                Style {
+                    link: true,
+                    ..style
+                }
+            } else {
+                Style {
+                    italic: true,
+                    link: false,
+                    ..style
+                }
+            }
+        },
+    );
+    if !missing.is_empty() {
+        cx.update_global(|links: &mut SessionLinks, _| links.wanted.extend(missing));
+    }
+    Some(line)
+}
+
+/// Opens a clicked reference through the workspace's stored-chat path.
+pub(crate) fn open(id: String, window: &mut Window, cx: &mut App) {
+    if let Some(Some(app)) = window.root::<Workspace>() {
+        app.update(cx, |app, cx| app.open_session_link(id, window, cx));
+    }
+}
+
+impl Workspace {
+    /// Answers newly seen references: other profiles and chats the window
+    /// already lists resolve at once; the rest ask the stored listing by id.
+    pub(super) fn resolve_session_links(&mut self, cx: &mut Context<Self>) {
+        let wanted = SessionLinks::take_wanted(cx);
+        let mut answers = Vec::new();
+        for token in wanted {
+            let Some((profile, id)) = session_ref::parts(&token) else {
+                answers.push((token, Shown::Unavailable(UNAVAILABLE.into())));
+                continue;
+            };
+            let shown = if let Some(profile) = profile.filter(|profile| {
+                self.profile_name
+                    .as_deref()
+                    .is_some_and(|mine| mine != *profile)
+            }) {
+                Shown::Unavailable(format!("Session in {profile}"))
+            } else if let Some(title) = self.known_session_title(id) {
+                Shown::Open(title.to_owned())
+            } else if self.call(
+                Operation::SessionLink(token.clone()),
+                List {
+                    scope: "stored",
+                    picker: false,
+                    chats_only: false,
+                    limit: 20,
+                    cursor: None,
+                    query: Some(id.to_owned()),
+                    compact: self.compact_wire_supported(),
+                    if_none_match: None,
+                },
+                cx,
+            ) {
+                Shown::Pending
+            } else {
+                // Not connected: the next paint of the reference asks again.
+                continue;
+            };
+            answers.push((token, shown));
+        }
+        if !answers.is_empty() {
+            SessionLinks::record(answers, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn finish_session_link(
+        &mut self,
+        token: String,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let id = session_ref::parts(&token).map_or("", |(_, id)| id);
+        let shown = reply
+            .decode::<List>()
+            .ok()
+            .and_then(|page| {
+                page.sessions
+                    .into_iter()
+                    .find(|row| row.session_id == id || row.resolved_id.as_deref() == Some(id))
+            })
+            .map_or_else(
+                || Shown::Unavailable(UNAVAILABLE.into()),
+                |row| Shown::Open(row.display_title()),
+            );
+        SessionLinks::record(vec![(token, shown)], cx);
+        cx.notify();
+    }
+
+    /// A clicked reference opens like a sidebar row.
+    pub(crate) fn open_session_link(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let title = self
+            .known_session_title(&id)
+            .map(str::to_owned)
+            .or_else(|| SessionLinks::title(&id, cx))
+            .unwrap_or_else(|| session_ref::PENDING_LABEL.into());
+        self.open_stored(id, title, window, cx);
+    }
+}

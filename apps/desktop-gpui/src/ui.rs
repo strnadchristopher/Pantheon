@@ -3402,6 +3402,12 @@ fn render_stream_message(
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
 ) -> Div {
+    // A reference still arriving would paint its raw id, then jump to a title.
+    let visible = if fade {
+        hermes_desktop_gpui::session_ref::settled_prefix(visible)
+    } else {
+        visible
+    };
     if visible.is_empty() {
         return div();
     }
