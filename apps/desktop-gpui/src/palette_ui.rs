@@ -7,6 +7,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::native_plugins::{Area, Contribution};
 use hermes_desktop_gpui::tiling::{Direction, Layout};
+use hermes_desktop_gpui::ui_settings::TextSize;
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -28,6 +29,7 @@ enum Command {
     ResetLayout,
     ArchiveCurrent,
     ShowArchived,
+    SetTextSize(TextSize),
 }
 
 use Command::*;
@@ -135,6 +137,10 @@ const GROUPS: &[(&str, &[Row])] = &[
         &[
             ("Change theme", Some(APPEARANCE)),
             ("Change color mode…", Some(APPEARANCE)),
+            ("Text size: Small", Some(SetTextSize(TextSize::Small))),
+            ("Text size: Default", Some(SetTextSize(TextSize::Default))),
+            ("Text size: Large", Some(SetTextSize(TextSize::Large))),
+            ("Text size: Larger", Some(SetTextSize(TextSize::Larger))),
             ("Pets", None),
             ("Generate a pet", None),
         ],
@@ -201,6 +207,10 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Toggle sidebar", Some(ToggleSidebar)),
             ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Toggle status bar", Some(ToggleStatus)),
+            ("Text size: Small", Some(SetTextSize(TextSize::Small))),
+            ("Text size: Default", Some(SetTextSize(TextSize::Default))),
+            ("Text size: Large", Some(SetTextSize(TextSize::Large))),
+            ("Text size: Larger", Some(SetTextSize(TextSize::Larger))),
         ],
     ),
 ];
@@ -358,7 +368,7 @@ impl Workspace {
                 .px(px(10.))
                 .pt(px(10.))
                 .pb(px(4.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.muted)
                 .child(label)
@@ -395,7 +405,7 @@ impl Workspace {
                     .children(shortcut_hint(label).map(|keys| {
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .font_family("Geist Mono")
                             .child(keys)
@@ -586,6 +596,7 @@ impl Workspace {
                 self.set_tile_layout(self.tiling_preferences.layouts[0], cx);
             }
             PickLayout(layout) => self.set_tile_layout(layout, cx),
+            SetTextSize(size) => self.set_text_size(size, window, cx),
             ArchiveCurrent => {
                 if let Some(sid) = self.tile().stored.clone() {
                     self.archive_session(sid, true, cx);

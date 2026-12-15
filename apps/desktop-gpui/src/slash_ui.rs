@@ -298,7 +298,7 @@ impl Workspace {
                 .when(!chosen, |row| row.hover(|row| row.bg(palette.hover)))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(palette.ink)
                         .truncate()
@@ -307,7 +307,7 @@ impl Workspace {
                 .when(!item.description().is_empty(), |row| {
                     row.child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .truncate()
                             .child(item.description().to_owned()),
@@ -343,7 +343,7 @@ impl Workspace {
                     .px(px(10.))
                     .pt(px(4.))
                     .pb(px(2.))
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .text_color(palette.muted)
                     .child("Skills"),
             )

@@ -25,7 +25,7 @@ impl Workspace {
             .when(items.is_empty(), |list| {
                 list.child(
                     muted("No artifacts in this chat yet.", palette)
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .p(px(8.)),
                 )
             })
@@ -75,7 +75,7 @@ impl Workspace {
                             .gap(px(5.))
                             .child(
                                 row_title(item.title.clone())
-                                    .text_size(px(14.5))
+                                    .text_size(crate::theme::scaled(14.5))
                                     .font_weight(FontWeight::SEMIBOLD),
                             )
                             .child(
@@ -87,7 +87,7 @@ impl Workspace {
                                     },
                                     palette,
                                 )
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .line_clamp(1),
                             ),
                     )
@@ -119,7 +119,7 @@ impl Workspace {
             .border_color(palette.line)
             .child(
                 row_title(title.clone())
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .font_weight(FontWeight::SEMIBOLD),
             );
         if let Preview::Text { text, .. } = preview {
@@ -127,7 +127,7 @@ impl Workspace {
             heading = heading.child(
                 button("rightbar-copy", "Copy", palette)
                     .children(probe::region(&self.probe, "rightbar-copy", None))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
                     }),
@@ -152,7 +152,7 @@ impl Workspace {
                             },
                             palette,
                         )
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if app.launch.remote.is_some() {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
@@ -191,7 +191,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .when_some(note.clone(), |c, n| {
-                        c.child(muted(n, palette).px(px(20.)).pb(px(8.)).text_size(px(11.)))
+                        c.child(muted(n, palette).px(px(20.)).pb(px(8.)).text_size(crate::theme::scaled(11.)))
                     })
                     .child(
                         uniform_list(
@@ -226,7 +226,7 @@ impl Workspace {
                                             .px(px(20.))
                                             .bg(bg)
                                             .font_family("JetBrains Mono")
-                                            .text_size(px(11.))
+                                            .text_size(crate::theme::scaled(11.))
                                             .text_color(ink)
                                             .whitespace_nowrap()
                                             .child(highlight_line(line, &language, palette))
@@ -282,12 +282,12 @@ impl Workspace {
                     .object_fit(ObjectFit::Contain)
                     .with_loading(move || {
                         muted("Loading image…", palette)
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .into_any_element()
                     })
                     .with_fallback(move || {
                         muted("Image unavailable. Select the artifact to retry.", palette)
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .into_any_element()
                     })
                     .rounded(px(8.)),
@@ -296,7 +296,7 @@ impl Workspace {
             Preview::Metric { value, .. } => div()
                 .p(px(20.))
                 .font_family("JetBrains Mono")
-                .text_size(px(22.))
+                .text_size(crate::theme::scaled(22.))
                 .child(value.clone())
                 .into_any_element(),
             Preview::File { path, .. } => {
@@ -313,7 +313,7 @@ impl Workspace {
                             if remote { "Copy path" } else { "Open file" },
                             palette,
                         )
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .on_click(cx.listener(move |app, _, _, cx| {
                             if remote {
                                 cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
@@ -327,7 +327,7 @@ impl Workspace {
                         |r| {
                             r.child(
                                 button("rightbar-reveal-file", "Show in folder", palette)
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .on_click(cx.listener(move |app, _, _, cx| {
                                         app.open_right_file(&reveal_path, true, cx)
                                     })),

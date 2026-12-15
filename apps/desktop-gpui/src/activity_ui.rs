@@ -69,7 +69,7 @@ impl Workspace {
                     .h(px(24.))
                     .rounded_full()
                     .bg(palette.elevated)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .child(
                         div()
                             .size(px(6.))

@@ -170,7 +170,7 @@ pub fn render_background_result(
                 .hover(move |style| style.bg(palette.hover))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .text_color(if failed { palette.error } else { palette.muted })
                         .child(crate::icons::icon(
                             if failed { "cross" } else { "check" },
@@ -183,11 +183,11 @@ pub fn render_background_result(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .text_color(palette.muted)
                         .child(title),
                 )
-                .child(muted(meta, palette).text_size(px(12.)))
+                .child(muted(meta, palette).text_size(crate::theme::scaled(12.)))
                 .child(disclosure(open, palette))
                 .on_click(
                     cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),

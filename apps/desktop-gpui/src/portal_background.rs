@@ -108,8 +108,8 @@ pub(crate) fn backdrop_tile(
         .child(
             div()
                 .px(px(3.))
-                .text_size(px(12.))
-                .line_height(px(16.))
+                .text_size(crate::theme::scaled(12.))
+                .line_height(crate::theme::scaled(16.))
                 .truncate()
                 .text_color(if chosen { palette.ink } else { palette.muted })
                 .when(chosen, |name| name.font_weight(FontWeight::MEDIUM))

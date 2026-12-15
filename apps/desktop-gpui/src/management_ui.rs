@@ -662,7 +662,7 @@ impl Workspace {
             .child(
                 div()
                     .font_family("Oswald")
-                    .text_size(px(36.))
+                    .text_size(crate::theme::scaled(36.))
                     .child("Capabilities"),
             )
             .child(muted(
@@ -787,7 +787,7 @@ impl Workspace {
             .child(
                 div()
                     .font_family("Oswald")
-                    .text_size(px(36.))
+                    .text_size(crate::theme::scaled(36.))
                     .child("Connections"),
             )
             .child(muted(
@@ -936,7 +936,7 @@ impl Workspace {
             .child(
                 div()
                     .font_family("Oswald")
-                    .text_size(px(32.))
+                    .text_size(crate::theme::scaled(32.))
                     .child("Agents"),
             )
             .child(self.management_button("new-agent", "+ New agent", Form::NewAgent, palette, cx))
@@ -963,7 +963,7 @@ impl Workspace {
         {
             detail = detail
                 .child(
-                    div().font_family("Oswald").text_size(px(36.)).child(
+                    div().font_family("Oswald").text_size(crate::theme::scaled(36.)).child(
                         agent
                             .display_name
                             .clone()
@@ -1100,7 +1100,7 @@ impl Workspace {
             .gap(px(16.))
             .child(
                 div()
-                    .text_size(px(if routine { 18. } else { 32. }))
+                    .text_size(crate::theme::scaled(if routine { 18. } else { 32. }))
                     .when(!routine, |title| title.font_family("Oswald"))
                     .child(title),
             )
