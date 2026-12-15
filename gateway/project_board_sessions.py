@@ -54,12 +54,55 @@ async def create_task_chat(authority, actor, request_id, project, *, client_loca
 
 
 def named_card(authority, card):
-    """Project the current session name without changing the saved task or its revision."""
+    """Project the current session name (and, In Progress, its latest step) without changing the
+    saved task or its revision."""
     if card['session_id'] and card['status'] != 'todo':
         session = authority_persistence(authority).sessions.get(card['session_id'])
         if session and session.title and session.title.strip():
-            return dict(card, title=session.title)
+            card = dict(card, title=session.title)
+    if card['session_id'] and card['status'] == 'running':
+        try:
+            activity = latest_action(authority, card['session_id'])
+        except Exception:  # health: allow BLE001 -- a card never fails over its activity line
+            logger.debug('board activity read failed for %s', card['session_id'], exc_info=True)
+            activity = None
+        if activity:
+            card = dict(card, activity=activity)
     return card
+
+
+_ACTIVITY_TAIL = 12  # transcript rows read for an In Progress card's latest step
+_ACTIVITY_CHARS = 120
+_ACTIVITY_KEYS = ('command', 'path', 'file_path', 'query', 'url', 'pattern', 'goal', 'name', 'action')
+
+
+def _step(name, arguments):
+    """``Tool · its leading argument``: one line of what the chat just did."""
+    label = (name or 'tool').replace('_', ' ')
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else (arguments or {})
+    except ValueError:
+        args = {}
+    lead = next((str(args[key]) for key in _ACTIVITY_KEYS if isinstance(args, dict) and args.get(key)), '')
+    lead = ' '.join(lead.split())
+    line = f'{label} · {lead}' if lead else label
+    return line if len(line) <= _ACTIVITY_CHARS else line[:_ACTIVITY_CHARS - 1] + '…'
+
+
+def latest_action(authority, sid):
+    """The chat's most recent tool step from a bounded transcript tail, else its latest reply line."""
+    rows = authority_persistence(authority).messages.read_transcript(
+        sid, TranscriptRead(limit=_ACTIVITY_TAIL, latest=True, include_lineage=True))
+    for message in reversed(rows):
+        if message.role == 'assistant' and message.tool_calls:
+            calls = list(_calls(message.tool_calls).values())
+            if calls:
+                return _step(*calls[-1])
+        if message.role == 'tool' and message.tool_name:
+            return _step(message.tool_name, '{}')
+        if message.role == 'user':
+            return None  # the turn has not taken a step yet
+    return None
 
 
 def recover_routing(authority):
@@ -358,6 +401,20 @@ def _waiting_question(authority, sid, seq):
     return memo[(sid, seq)]
 
 
+_SILENCE_PREFIX = re.compile(r'^\s*\[(?:SILENT|静默|沉默|审核)\]\s*[:\-–—]?\s*', re.IGNORECASE)
+
+
+def card_detail(text):
+    """The line a card shows under its title: the reply without silence markers. A reply that is
+    only a marker, or nothing, gives ``None``; the autonomous lane's ``[SILENT] nothing new`` prefix
+    and a marker closing a real reply are control tokens, not something to read."""
+    from gateway.response_filters import strip_trailing_silence_marker
+    if not isinstance(text, str) or is_intentional_silence_response(text):
+        return None
+    cleaned = _SILENCE_PREFIX.sub('', strip_trailing_silence_marker(text) or '').strip()
+    return cleaned[:240] or None
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
@@ -394,7 +451,8 @@ def session_projection(authority, row, link=None):
     if row['attempt'] and admission.seq <= row['prior_seq']:
         return cleared
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
-    summary = str(result.get('error') or result.get('final_response') or admission.outcome or admission.status)[:240]
+    summary = card_detail(result.get('error') or result.get('final_response')) or str(
+        admission.outcome or admission.status)[:240]
     if not successful:
         return dict(status='needs_you', detail=summary, **cleared)
     if declared:
