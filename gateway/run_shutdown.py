@@ -2110,9 +2110,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             timeout = effective_stop_drain_timeout(self)
             if timeout < self._restart_drain_timeout:
                 logger.warning(
-                    "Shutdown drain capped to %.0fs (configured %.0fs) to fit the live launchd exit "
-                    "timeout of %.0fs — launchd SIGKILLs past it",
-                    timeout, self._restart_drain_timeout, self._launchd_exit_timeout_s,
+                    "Shutdown drain capped to %.0fs (configured %.0fs) to fit the live %s stop budget of %.0fs",
+                    timeout, self._restart_drain_timeout, getattr(self, "_stop_budget_supervisor", None) or "launchd",
+                    self._launchd_exit_timeout_s,
                 )
             await GatewayRunner._stop_drain_active_work(self, timeout, ctx)
             if ctx.timed_out:

@@ -8,11 +8,13 @@ unit, so stopping the gateway and dashboard leaves the restart worker running.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import httpx
@@ -129,7 +131,7 @@ def cutover_problem():
     stopped = [unit.name for unit in units if unit.state != "active"]
     if stopped:
         return f"Start {' and '.join(stopped)} before updating the backend."
-    return None
+    return services.preflight_apply(release.release_root().resolve())
 
 
 def start_update(name, build):
@@ -245,15 +247,43 @@ def _wait_for_idle(root):
     _update_job(root, waiting=False)
 
 
+SWITCHING = "switching"
+# Longest a cutover can legitimately hold the services down: idle wait + two stop budgets + verify.
+SWITCHING_TTL = IDLE_TIMEOUT + 2 * 180 + VERIFY_TIMEOUT + 60
+
+
+@contextmanager
+def _deadman_hold(root):
+    """Tell a host dead-man (``<root>/switching``) that the services are down on purpose.
+
+    A dead-man that only sees failed health checks cannot tell a cutover's stop from a crash: on
+    2026-12-15 it counted the cutover's own stop as three failures and switched releases underneath
+    it. The marker names this pid and a deadline so a crashed cutover cannot silence it forever.
+    """
+    marker = root / SWITCHING
+    release._atomic_json(marker, {"pid": os.getpid(), "until": time.time() + SWITCHING_TTL,
+                                  "reason": "cutover"})
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            marker.unlink()
+
+
 def _cutover(root, build):
     from hermes_cli import fork_runtime_services as services
 
     # Let the reply that started this job reach the desktop before its connection drops.
     time.sleep(1)
-    with services.service_session(root, interactive=False) as change:
+    with services.service_session(root, interactive=False) as change, contextlib.ExitStack() as hold:
         _wait_for_idle(root)
         if release._read_selection(root)["current"] != build:
             raise ValueError("The selected backend release changed. Check again.")
+        # Refuse while everything is still running: apply's own journal check only runs once
+        # both services are down, so failing there costs every session in flight.
+        if reason := services.preflight_apply(root):
+            raise ValueError(reason)
+        hold.enter_context(_deadman_hold(root))  # from the stop until verified or restored
         try:
             _systemctl("stop", *services.UNITS)
             change("apply", build)

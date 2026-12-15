@@ -621,6 +621,27 @@ class GatewayConfigLoadersMixin:
             )
         return exit_timeout
 
+    @staticmethod
+    def _load_systemd_stop_timeout(drain_timeout: float) -> Optional[float]:
+        """Read the live systemd ``TimeoutStopSec`` this unit runs under, if any (None = fail-open).
+
+        The leash and drain must fit inside it measured from SIGTERM, not from when the loop gets
+        round to the handler; see :data:`gateway.restart.SYSTEMD_WATCHDOG_DUMP_MARGIN_S`.
+        """
+        from gateway.restart import (SYSTEMD_STOP_HEADROOM_S, read_systemd_timeout_stop_s,
+                                     resolve_launchd_capped_drain)
+        budget = read_systemd_timeout_stop_s()
+        if budget is None:
+            return None
+        effective = resolve_launchd_capped_drain(drain_timeout, budget, cleanup_reserve_s=SYSTEMD_STOP_HEADROOM_S)
+        if effective < drain_timeout:
+            logger.warning(
+                "restart_drain_timeout=%.0fs does not fit systemd TimeoutStopSec=%.0fs with %.0fs teardown "
+                "headroom; signal-driven stops will drain at most %.0fs (raise TimeoutStopSec to keep it).",
+                drain_timeout, budget, SYSTEMD_STOP_HEADROOM_S, effective,
+            )
+        return budget
+
     @classmethod
     def _load_env_or_agent_cfg_timeout(cls, env_var: str, cfg_key: str, parse, default: float) -> float:
         """Env var (non-empty) else ``agent.<cfg_key>``; warn once when a supplied value fails to parse.
