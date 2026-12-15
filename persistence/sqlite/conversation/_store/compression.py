@@ -34,11 +34,11 @@ _WORKER_PARENT_SQL = ("((COALESCE(parent.created_source, '') = 'subagent' OR COA
 # A chat's continuation is never a row its subagent created; a worker's own segments continue each other
 # (compression copies ``created_source`` from the parent, so a subagent parent's continuation is one too).
 _SUBAGENT_CHILD_CLAUSE = f"AND NOT (NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
-_CHAIN_STEP_SQL = f"""
+_CHAIN_STEP_TEMPLATE = f"""
                     SELECT child.id
                     FROM sessions parent
                     JOIN sessions child ON child.parent_session_id = parent.id
-                    WHERE parent.id = ?
+                    WHERE parent.id = {{parent_id}}
                       AND parent.end_reason = 'compression'
                       AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
@@ -58,7 +58,10 @@ _CHAIN_STEP_SQL = f"""
                     """
 # A reader never migrates, so a store from before ``created_source`` lacks the column; none of its rows can
 # then be subagent-created without the ``_delegate_from`` marker the step already excludes.
+_CHAIN_STEP_SQL = _CHAIN_STEP_TEMPLATE.format(parent_id="?")
 _CHAIN_STEP_SQL_WITHOUT_CREATED = _CHAIN_STEP_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")
+_CHAIN_STEP_FOR_SEGMENT_SQL = _CHAIN_STEP_TEMPLATE.format(parent_id="segment.parent_session_id")
+_CHAIN_STEP_FOR_SEGMENT_WITHOUT_CREATED_SQL = _CHAIN_STEP_FOR_SEGMENT_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")
 
 
 def _cooldown_row(exists: bool, cooldown_until, error) -> dict[str, Any]:

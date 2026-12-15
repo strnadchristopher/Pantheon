@@ -48,6 +48,7 @@ from persistence.conversation.sessions import (
     SessionWindow,
     SkillScaffoldedSession,
 )
+from session_rules.history_search import has_searchable_chat_phrase
 from session_rules.legacy_local import same_owner
 
 from .._authority import authority_state
@@ -229,7 +230,7 @@ class SessionListingMixin:
         return any(
             row.message.role == "user"
             and row.message.display_kind != "hidden"
-            and row.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTED)
+            and row.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTION_ARCHIVED)
             for row in transcript.rows
         )
 
@@ -327,7 +328,9 @@ class SessionListingMixin:
             compact=compact,
         )
 
-    def _chain_matches(self, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery) -> bool:
+    def _chain_matches(
+        self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any], query: SessionQuery,
+    ) -> bool:
         """The ``id_query`` and ``search_text`` filters: the row's own id or any id of its forward compression chain matches (search also matches titles, and a punctuation-stripped title)."""
         id_needle = (query.id_query or "").strip().lower()
         search = (query.search_text or "").strip().lower()
@@ -337,7 +340,28 @@ class SessionListingMixin:
         if id_needle and not any(id_needle in ascii_lower(member["session_id"]) for member in members):
             return False
         compact = re.sub(r"[\W_]+", "", search)
-        return not search or any(_text_matches(member, search, compact) for member in members)
+        if not search or any(_text_matches(member, search, compact) for member in members):
+            return True
+        if not query.search_message_content:
+            return False
+        needle = (query.search_text or "").strip().casefold()
+        transcripts = self._transcripts(scope)
+        for sid in self._forward_chain(scope, table, row["session_id"]):
+            if (table[sid]["source"] in query.exclude_sources
+                    or (table[sid]["hidden"] and not (query.include_hidden or query.archived_only))
+                    or (table[sid]["archived"] and not (query.include_archived or query.archived_only))):
+                continue
+            transcript = transcripts.get(sid)
+            if transcript is None:
+                continue
+            for item in transcript.rows:
+                msg = item.message
+                if item.visibility in (RowVisibility.ACTIVE, RowVisibility.COMPACTION_ARCHIVED) and has_searchable_chat_phrase({
+                    "role": msg.role, "content": msg.content, "display_kind": msg.display_kind,
+                    "_compressed_summary": msg.compressed_summary, "display_metadata": msg.display_metadata,
+                }, needle):
+                    return True
+        return False
 
     def _effective_last_active(self, scope: ProfileScope, table: Mapping[str, Mapping[str, Any]], row: Mapping[str, Any]) -> Optional[float]:
         """The newest ``last_active`` over the row's forward compression chain; None when no member has one."""
@@ -382,7 +406,7 @@ class SessionListingMixin:
 
         rows = admitted(query)
         if query.order is SessionOrder.LAST_ACTIVE:
-            rows = [row for row in rows if self._chain_matches(table, row, query)]
+            rows = [row for row in rows if self._chain_matches(scope, table, row, query)]
             rows.sort(key=lambda row: (*recency_key(self._effective_last_active(scope, table, row)), row["started_at"], row["session_id"]), reverse=True)
         else:
             rows.sort(key=lambda row: (row["started_at"], row["session_id"]), reverse=True)

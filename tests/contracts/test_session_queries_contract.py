@@ -151,6 +151,23 @@ def test_search_text_matches_title_id_and_compact_title_over_the_chain(backend, 
     assert _search_ids(backend, scope_b, "alpha", order) == set()
 
 
+def test_message_phrase_search_is_opt_in_and_stays_in_scope(backend, scope_a, scope_b):
+    _seed_search(backend, scope_a)
+    store = backend.open(scope_a)
+    store.messages.append(SessionId("tip-x"), _msg("I found a bronze sextant", 3, role="assistant"))
+    store.messages.append(SessionId("s-beta"), NewMessage(
+        role="assistant", content="Here is my answer", reasoning="bronze sextant"))
+    assert _search_ids(backend, scope_a, "bronze sextant") == set()
+
+    query = SessionQuery(search_text="BRONZE SEXTANT", order=SessionOrder.LAST_ACTIVE,
+                         search_message_content=True, require_user_message=True)
+    [entry] = store.sessions.list_sessions(query, SessionWindow(limit=1))
+    assert entry.session.session_id == "tip-x"
+    assert entry.lineage_root_id == "root-x"
+    assert store.sessions.list_sessions(query, SessionWindow(limit=1, offset=1)) == ()
+    assert backend.open(scope_b).sessions.list_sessions(query) == ()
+
+
 # ── persistence.conversation.sessions.SessionRepository.search_by_id ──────────────────────────────────────────────────
 
 
