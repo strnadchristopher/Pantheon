@@ -421,6 +421,19 @@ def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("contents", ["null", "[]"])
+def test_automatic_apply_rejects_non_object_service_journal(tmp_path, monkeypatch, contents):
+    from hermes_cli import fork_runtime_services as services
+
+    journal = tmp_path / "recovery.json"
+    journal.write_text(contents)
+    monkeypatch.setattr(services, "UNITS", ())
+    with pytest.raises(services.ServiceRestoreError, match="interrupted service change"):
+        services._read_service_state("apply", journal, [], False)
+    assert journal.read_text() == contents
+
+
+@pytest.mark.platforms("linux")
 def test_cutover_leaves_units_stopped_until_interrupted_restore_is_recovered(tmp_path, fake_units, monkeypatch):
     from hermes_cli import fork_runtime_update as update
 

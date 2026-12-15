@@ -286,7 +286,9 @@ def _read_service_state(action, journal, paths, interactive):
         _stopped(units)
         before = [_read_dropin(path) for path in paths]
         before_argv = [list(unit.argv) for unit in units]
-        if has_journal and automatic_apply and (before, before_argv) != (record["after"], record["after_argv"]):
+        if has_journal and automatic_apply and (
+            not isinstance(record, dict) or (before, before_argv) != (record["after"], record["after_argv"])
+        ):
             raise ServiceRestoreError("Roll back the interrupted service change before installing another build")
     except ServiceRestoreError:
         raise
