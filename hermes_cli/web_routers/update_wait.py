@@ -159,6 +159,7 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
     """Query live gateways over the control socket, falling back to verified live ``gateway_state.json``."""
     from gateway.control_socket import query_gateway_control
     from gateway.status import (
+        parse_active_agents,
         read_runtime_status,
         runtime_status_is_stale,
         runtime_status_pid_is_live,
@@ -185,20 +186,29 @@ def _raw_active_work_units(homes: list[Path], root_home: Path) -> list[dict[str,
             record = read_runtime_status(home / "gateway_state.json")
             if not isinstance(record, dict):
                 continue
-            # Only trust fallback state when the recorded gateway process is live and fresh;
-            # a killed/crashed gateway must not leave ghost active work on future pre-flights.
-            if not runtime_status_pid_is_live(record) or runtime_status_is_stale(record):
+            # A killed/crashed gateway must not leave ghost active work on future pre-flights.
+            if not runtime_status_pid_is_live(record):
                 continue
             pid = record.get("pid")
             if isinstance(pid, int) and pid in seen_pids:
                 continue
+            if isinstance(pid, int):
+                seen_pids.add(pid)
+            if runtime_status_is_stale(record):
+                continue
             work = record.get("active_work")
-            if isinstance(work, list):
-                if isinstance(pid, int):
-                    seen_pids.add(pid)
-                for raw in work:
-                    if isinstance(raw, dict):
-                        units.append({**raw, "_gateway_profile": fallback_profile})
+            listed = [raw for raw in work if isinstance(raw, dict)] if isinstance(work, list) else []
+            if listed:
+                units.extend({**raw, "_gateway_profile": fallback_profile} for raw in listed)
+                continue
+            # The snapshot names individual work only while draining, so an empty list from a
+            # gateway that did not answer says nothing about turns in flight; its agent count does.
+            # Reading it as idle lets an update stop mid-turn sessions on a lagging loop.
+            busy = parse_active_agents(record.get("active_agents"))
+            if busy:
+                units.append({"kind": "gateway", "pid": pid, "_gateway_profile": fallback_profile,
+                              "title": f"Gateway is not answering ({busy} agent(s) running)",
+                              "id": f"gateway:{pid}"})
     return units
 
 

@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# pantheon-switch status            -> active release, known-good, process + turn-readiness health
+# pantheon-switch preflight <id>    -> can release <id> serve a turn with TODAY's config? (read-only)
+# pantheon-switch back              -> roll back to the best compatible release (known-good, else previous)
+# pantheon-switch <release-id>      -> point gateway+dashboard at releases/<id> (refuses incompatible ones)
+#
+# Only touches the two systemd drop-ins. Release directories are never modified or deleted.
+# Every switch keeps the updater's state honest: it records active/previous, and re-baselines the
+# updater's service journal so the next one-click update does not stop the services and then refuse
+# ("Service definitions changed outside this command", 2026-12-15).
+#
+# Env (for tests and other hosts): HERMES_FORK_RUNTIME_ROOT, PANTHEON_GATEWAY_HEALTH_URL,
+# PANTHEON_DASHBOARD_URL, PANTHEON_PREFLIGHT, XDG_CONFIG_HOME, PANTHEON_SWITCH_WAIT_S.
+set -uo pipefail
+RT=${HERMES_FORK_RUNTIME_ROOT:-$HOME/.local/share/hermes-fork-runtime}
+REL=$RT/releases
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+PREFLIGHT=${PANTHEON_PREFLIGHT:-$HERE/release_preflight.py}
+GW_URL=${PANTHEON_GATEWAY_HEALTH_URL:-http://100.67.32.13:8644/health}
+DASH_URL=${PANTHEON_DASHBOARD_URL:-http://127.0.0.1:9120/}
+SYSD=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
+UNITS=(hermes-gateway hermes-dashboard)
+WAIT_S=${PANTHEON_SWITCH_WAIT_S:-120}
+drop() { echo "$SYSD/$1.service.d/90-hermes-fork-runtime.conf"; }
+active() { grep -oE 'releases/[^/"]+' "$(drop hermes-gateway)" 2>/dev/null | head -1 | cut -d/ -f2; }
+readf() { cat "$1" 2>/dev/null | tr -d '[:space:]'; }
+alert() { logger -t pantheon-switch "$*" 2>/dev/null; echo "$*" >&2; }
+
+process_up() {
+  systemctl --user is-active -q hermes-gateway || return 1
+  curl -fsS -m 5 "$GW_URL" >/dev/null 2>&1 || return 1
+  curl -fsS -m 5 -o /dev/null "$DASH_URL" 2>/dev/null || return 1
+}
+# Turn-ready: the release can resolve every provider today's config routes turns to.
+preflight() {
+  local py=$REL/$1/venv/bin/python
+  [ -x "$py" ] || { echo '{"ok": false, "error": "no such release"}'; return 2; }
+  [ -f "$PREFLIGHT" ] || { echo '{"ok": false, "error": "preflight script missing"}'; return 2; }
+  # The verdict only changes with the release (immutable) or the config, so cache it per config
+  # mtime: the dead-man asks every minute and an import of the release is not free on a busy host.
+  local out key cache=$RT/preflight-cache/$1
+  key="$(stat -c %Y "${HERMES_HOME:-$HOME/.hermes}/config.yaml" 2>/dev/null) $(stat -c %Y "$PREFLIGHT" 2>/dev/null)"
+  if [ -f "$cache" ] && [ "$(head -1 "$cache")" = "$key" ]; then
+    out=$(sed -n 2p "$cache")
+  else
+    out=$(cd "${TMPDIR:-/tmp}" && timeout 90 "$py" -I "$PREFLIGHT" 2>/dev/null | tail -1)
+    if grep -q '"ok": ' <<<"$out"; then  # cache verdicts only; a timeout under load is retried
+      mkdir -p "$RT/preflight-cache" && printf '%s\n%s\n' "$key" "$out" > "$cache"
+    else
+      out='{"ok": false, "error": "preflight produced no verdict"}'
+    fi
+  fi
+  echo "$out"
+  grep -q '"ok": true' <<<"$out"  # the verdict, not the exit code: a crash or timeout is a failure
+}
+healthy() { process_up && preflight "$(active)" >/dev/null; }
+
+# Re-baseline the updater's journal to the drop-ins we just wrote.
+rebaseline() {
+  local journal=$SYSD/.hermes-fork-runtime/services.json py
+  [ -f "$journal" ] || return 0
+  py=$REL/$1/venv/bin/python
+  "$py" -I - "$journal" "$1" "$(drop hermes-gateway)" "$(drop hermes-dashboard)" <<'EOF' || alert "could not re-baseline $journal"
+import json, os, re, sys, tempfile
+journal, build, *paths = sys.argv[1:]
+record = json.load(open(journal, encoding="utf-8-sig"))
+texts = [open(p, "rb").read().decode("utf-8") if os.path.exists(p) else None for p in paths]
+if record.get("after") != texts:
+    swap = lambda s: re.sub(r"releases/[^/\"' ]+/", f"releases/{build}/", s)
+    argv = [[swap(a) for a in argv] for argv in record.get("after_argv") or []]
+    # before = after: the journal's old "before" names a release from an earlier updater run, and
+    # an updater rollback to it would be as unproven as the 2026-12-15 known-good was.
+    record.update(build=build, before=texts, after=texts, before_argv=argv, after_argv=argv)
+    record["external_switch"] = True
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(journal)); os.write(fd, json.dumps(record).encode()); os.close(fd)
+    os.replace(tmp, journal)
+EOF
+}
+
+point() {  # point both drop-ins at release $1 and restart
+  local to=$1 from; from=$(active)
+  [ -x "$REL/$to/venv/bin/python" ] || { echo "no such release: $REL/$to" >&2; return 2; }
+  echo "{\"pid\": $$, \"until\": $(( $(date +%s) + WAIT_S + 300 )), \"reason\": \"pantheon-switch $from -> $to\"}" > "$RT/switching"
+  for u in "${UNITS[@]}"; do
+    f=$(drop "$u"); [ -f "$f" ] || continue
+    cp "$f" "$f.prev" && sed -i "s#releases/$from/#releases/$to/#g" "$f"
+  done
+  systemctl --user daemon-reload
+  systemctl --user restart "${UNITS[@]}"
+  [ "$from" != "$to" ] && echo "$from" > "$RT/previous"; echo "$to" > "$RT/active"
+  rebaseline "$to"
+}
+wait_healthy() {  # $1 = release; process up then turn-ready
+  local deadline=$(( $(date +%s) + WAIT_S ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do process_up && break; sleep 3; done
+  process_up && preflight "$1" >/dev/null
+}
+done_switching() { rm -f "$RT/switching"; }
+
+# Rollback target: known-good if it can run today's config, else previous, else refuse.
+choose_target() {
+  local cur=$1 cand
+  for cand in "$(readf "$RT/known-good")" "$(readf "$RT/previous")"; do
+    [ -n "$cand" ] && [ "$cand" != "$cur" ] || continue
+    if preflight "$cand" >/dev/null; then echo "$cand"; return 0; fi
+    alert "rollback candidate $cand cannot run the current config: $(preflight "$cand")"
+  done
+  return 1
+}
+
+case "${1:-status}" in
+  status)
+    a=$(active); echo "active:     $a"; echo "known-good: $(readf "$RT/known-good")"; echo "previous:   $(readf "$RT/previous")"
+    if ! process_up; then echo "health:     FAILING (process)"
+    elif ! p=$(preflight "$a"); then echo "health:     FAILING (turn-ready: $p)"
+    else echo "health:     ok"; fi
+    exit 0 ;;
+  preflight)
+    preflight "${2:?release id}"; exit $? ;;
+  back)
+    cur=$(active)
+    to=$(choose_target "$cur") || { alert "no rollback target can run the current config; staying on $cur"; exit 3; }
+    echo "switching Noah back $cur -> $to"; point "$to" || { done_switching; exit 2; }
+    if wait_healthy "$to"; then done_switching; echo "healthy on $to"; exit 0; fi
+    done_switching
+    echo "restarted on $to but health still failing; check: journalctl --user -u hermes-gateway -n 80" >&2; exit 1 ;;
+  *)
+    to=$1; from=$(active)
+    if ! p=$(preflight "$to"); then alert "refusing $to: it cannot run the current config: $p"; exit 3; fi
+    echo "switching Noah $from -> $to"; point "$to" || { done_switching; exit 2; }
+    if wait_healthy "$to"; then done_switching; echo "healthy on $to"; exit 0; fi
+    echo "unhealthy after ${WAIT_S}s, reverting to $from" >&2; point "$from"; wait_healthy "$from"; done_switching; exit 1 ;;
+esac
