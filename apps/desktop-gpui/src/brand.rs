@@ -4,7 +4,7 @@ use gpui::{
 };
 
 pub const NAME: &str = "Pantheon";
-pub const APP_ID: &str = "ai.nous.hermes.gpui";
+pub const APP_ID: &str = hermes_desktop_gpui::windows_identity::APP_USER_MODEL_ID;
 const APP_ICON: &[u8] = include_bytes!("../assets/brand/pantheon-gpui.png");
 /// Decode a bundled PNG through `PngDecoder` alone. `image::load_from_memory` guesses the
 /// format at runtime, which instantiates every decoder GPUI's shared `image` enables (EXR,

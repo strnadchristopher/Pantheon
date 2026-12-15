@@ -5,6 +5,7 @@ pub mod machines;
 pub mod native_update;
 pub mod remote;
 pub mod window_chrome;
+pub mod windows_identity;
 pub mod wire;
 pub mod workflow_reads;
 
