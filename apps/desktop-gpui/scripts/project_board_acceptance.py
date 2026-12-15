@@ -334,7 +334,7 @@ def check_board_settings(window, out):
     window.wait(lambda f: f["state"]["overlay"] is None and board(f)["open"], "Settings did not return to the board")
 
 
-def journey(window, out, log):
+def open_board_and_check_merge_confirmation(window, out, log):
     window.resize("wide")
     # The workspace as the person left it: a chat with unsent words in a second tile.
     frame = window.wait(lambda f: any(k.startswith("stored:") and visible(f, k) for k in f["anchors"]),
@@ -388,6 +388,11 @@ def journey(window, out, log):
     window.wait(lambda f: board(f).get("mergeAll") is None, "Cancel did not drop Merge all")
     shot(window, out, "wide")
 
+    return baseline, frame
+
+
+def journey(window, out, log):
+    baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
     # Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there.
     for _ in range(16):
         window.ids.key("Tab")
