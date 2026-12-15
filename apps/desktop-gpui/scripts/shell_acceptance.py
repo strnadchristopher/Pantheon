@@ -103,15 +103,19 @@ def scroll_rows(window, position, clicks, button=5):
         time.sleep(0.05)
 
 
+def sidebar_list_bounds(frame):
+    """The fixed sidebar header clips the scrollable rows below it."""
+    anchors = frame["anchors"]
+    return apply_rect(anchors["sidebar-fixed-header"])[3], apply_rect(anchors["sidebar"])[3] - 4
+
+
 def reveal_row(window, name):
     """Scroll the sidebar until the row `name` sits fully inside the list, then return its frame."""
     for _ in range(60):
         frame = window.read()
-        _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
-        head = frame["anchors"].get("sidebar-search")
-        top = apply_rect(head)[3] + 6 if head else top + 150
+        top, bottom = sidebar_list_bounds(frame)
         rect = apply_rect(frame["anchors"][name]) if name in frame["anchors"] else None
-        if rect and rect[1] >= top and rect[3] <= bottom - 4:
+        if rect and rect[1] >= top and rect[3] <= bottom:
             return frame
         # Rows above the list's top scroll up into view; anything else is further down.
         scroll_rows(window, (170, 400), 2, button=4 if rect and rect[1] < top else 5)
@@ -731,10 +735,9 @@ def shell_hover(window, name, settle=1.2):
 
 def shell_visible_rows(frame, prefix="stored:synthetic-"):
     """Chat rows fully inside the sidebar's scroll viewport, top first."""
-    _, _, _, bottom = apply_rect(frame["anchors"]["sidebar"])
-    _, _, _, top = apply_rect(frame["anchors"]["sidebar-fixed-header"])
+    top, bottom = sidebar_list_bounds(frame)
     found = {name: apply_rect(rect) for name, rect in frame["anchors"].items() if name.startswith(prefix)}
-    visible = [name for name, rect in found.items() if rect[1] >= top and rect[3] <= bottom - 4]
+    visible = [name for name, rect in found.items() if rect[1] >= top and rect[3] <= bottom]
     require(visible, "no chat row is visible in the sidebar")
     return sorted(visible, key=lambda name: found[name][1])
 
