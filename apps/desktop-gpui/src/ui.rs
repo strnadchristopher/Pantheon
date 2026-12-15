@@ -1106,17 +1106,24 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
-            .child(if has_thread {
-                self.conversation(tile, palette, cx)
+            .child(if let Some(child) = &tile.child_session {
+                self.child_session_body(tile, child, palette, cx).into_any_element()
+            } else if has_thread {
+                self.conversation(tile, palette, cx).into_any_element()
             } else {
-                self.landing(tile, header.map(|(index, _, _)| index), palette, cx)
+                self.landing(tile, header.map(|(index, _, _)| index), palette, cx).into_any_element()
+            })
+            .when_some(self.activity_open.filter(|panel| panel.tile == key), |body, panel| {
+                body.child(self.activity_popover(tile, panel, palette, cx))
             });
         column()
             .id(("chat-surface", key))
-            .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
-                app.attach_paths(key, paths.paths().to_vec(), cx);
-                cx.stop_propagation();
-            }))
+            .when(tile.child_session.is_none(), |view| {
+                view.on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
+                    app.attach_paths(key, paths.paths().to_vec(), cx);
+                    cx.stop_propagation();
+                }))
+            })
             .track_focus(&tile.pane_focus)
             .relative()
             .flex_1()
@@ -2411,16 +2418,27 @@ impl Workspace {
                 .map(|tab| json!({
                     "key": tab.key, "session": tab.stored, "draft": tab.draft.read(cx).text,
                     "messages": tab.messages.len(), "running": tab.running,
+                    "childDraftFocused": tab.child_session.as_ref()
+                        .is_some_and(|child| child.draft.read(cx).focus.is_focused(window)),
                     "refreshing": tab.refreshing, "attachments": tab.images.len(),
                     "outbox": tab.outbox.len(), "submission": format!("{:?}", tab.submission),
                 }))
                 .collect::<Vec<_>>()
         );
         state["shell"] = self.shell_observation();
+        state["childSession"] = tile.child_session.as_ref().map_or(serde_json::Value::Null, |child| {
+            json!({
+                "id": child.id, "session": child.session, "running": child.running,
+                "canSteer": self.boot == Boot::Ready && child.can_steer(tile),
+                "messages": child.rows.iter().map(Message::text).collect::<Vec<_>>(),
+                "feedback": child.feedback, "draft": child.draft.read(cx).text,
+                "draftFocused": child.draft.read(cx).focus.is_focused(window),
+            })
+        });
         state["activityStack"] = json!({
-            "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
+            "subagents": tile.live_activity.active_subagents().count(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
-            "cards": tile.live_activity.session_cards().into_iter().map(|child| json!({
+            "cards": tile.live_activity.active_subagents().map(|child| json!({
                 "id": child.subagent_id,
                 "title": self.session_card_title(child),
                 "session": child.child_session_id,
@@ -3394,7 +3412,7 @@ fn render_stream_message(
         }))
 }
 
-fn render_message(
+pub(crate) fn render_message(
     message: &Message,
     cached_blocks: Option<&[crate::markdown::MdBlock]>,
     palette: Palette,
@@ -3721,8 +3739,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &NewChat, w, cx| a.new_chat(w, cx)))
             .on_action(cx.listener(|a, _: &NewTile, w, cx| a.new_tile(w, cx)))
             .on_action(cx.listener(|a, _: &CloseChat, w, cx| {
-                if a.current_overlay().is_some() {
+                if a.current_overlay().is_some() || a.activity_open.is_some() {
                     a.dismiss(w, cx);
+                } else if a.tile().child_session.is_some() {
+                    a.close_child_session(a.active, w, cx);
                 } else if a.board_open() {
                     // Never a workspace tile from under the board: its panel, then the board.
                     a.board_escape(w, cx);
@@ -3753,6 +3773,8 @@ impl Render for Workspace {
                 if a.current_overlay().is_none()
                     && a.pantheon.menu.is_none()
                     && a.pantheon.renaming.is_none()
+                    && a.activity_open.is_none()
+                    && a.tile().child_session.is_none()
                     && a.board_escape(w, cx)
                 {
                     return;

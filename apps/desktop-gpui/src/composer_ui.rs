@@ -174,6 +174,7 @@ impl Workspace {
             || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
         let width = tile.composer_width.clone();
+        let top = tile.composer_top.clone();
         let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
         let inset = if !landing && self.tight_composer {
@@ -361,16 +362,13 @@ impl Workspace {
                         div()
                             .absolute()
                             .right(px(8.))
+                            .max_w(relative(1.))
                             .bottom(px(2.))
                             .child(self.activity_bar(tile, palette, cx)),
-                    )
-                    .when(self.activity_open == Some(key), |view| {
-                        view.child(self.activity_popover(tile, palette, cx))
-                    }),
+                    ),
             )
             .child(
-                // Session cards are the only thing docked above the input,
-                // flush on its top edge.
+                // Home task cards sit flush against the input's top edge.
                 column().w_full().children(cards).child(
                     column()
                         .w_full()
@@ -378,6 +376,7 @@ impl Workspace {
                         .child(
                             canvas(
                                 move |bounds, window, _| {
+                                    top.set(bounds.top());
                                     let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
                                     width.set(bounds.size.width);
                                     if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {

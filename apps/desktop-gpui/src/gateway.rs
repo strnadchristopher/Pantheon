@@ -25,6 +25,8 @@ const BRIDGE: &str = concat!(
     include_str!("../scripts/gateway_bridge.py")
 );
 const FIXTURE: &str = concat!(
+    include_str!("../scripts/activity_fixture.py"),
+    "\n",
     include_str!("../scripts/transcript_fixture.py"),
     "\n",
     include_str!("../scripts/voice_fixture.py"),

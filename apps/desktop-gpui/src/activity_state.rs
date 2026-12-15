@@ -40,6 +40,7 @@ pub struct Subagent {
     /// `tool_args`), so its card can say "Reading ui.rs" rather than
     /// "Reading a file". Absent from older backends.
     pub tool_args: Option<Value>,
+    pub accepting_steer: Option<bool>,
     pub duration_seconds: Option<f64>,
     pub started_at: Option<f64>,
     #[serde(deserialize_with = "null_values")]
@@ -52,11 +53,13 @@ pub struct Subagent {
     pub stopping: bool,
     #[serde(skip)]
     pub feedback: Option<String>,
-    #[serde(skip)]
-    pub leaving_at: Option<std::time::Instant>,
 }
 
 impl Subagent {
+    pub fn active(&self) -> bool {
+        self.status == "running"
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(
             self.status.as_str(),
@@ -146,7 +149,7 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Patch frames do not erase goal/model/trace, and terminal identities never revive.
+    /// Patches preserve metadata within a run. A newer start or roster row can reopen a settled ID.
     pub fn subagent_event(&mut self, kind: &str, payload: &Value) {
         let Ok(mut incoming) = serde_json::from_value::<Subagent>(payload.clone()) else {
             return;
@@ -158,8 +161,23 @@ impl Activity {
             .subagents
             .entry(incoming.subagent_id.clone())
             .or_default();
-        if previous.terminal() && kind != "subagent.complete" {
+        let run_times = incoming.started_at.zip(previous.started_at);
+        if run_times.is_some_and(|(new, old)| new < old) {
             return;
+        }
+        let starts_run = kind == "subagent.start" || kind == "snapshot" && incoming.active();
+        let newer_run = starts_run
+            && incoming.started_at.is_some()
+            && run_times.is_none_or(|(new, old)| new > old);
+        // Continue reuses the ID. Never let a delayed patch reopen an old run.
+        if previous.terminal() && kind != "subagent.complete" && !newer_run {
+            return;
+        }
+        if newer_run && (previous.terminal() || run_times.is_some()) {
+            *previous = Subagent::default();
+        }
+        if kind == "subagent.start" && incoming.status.is_empty() {
+            incoming.status = "running".into();
         }
         if kind == "subagent.complete" && !incoming.terminal() {
             incoming.status = "failed".into();
@@ -182,7 +200,7 @@ impl Activity {
         if !incoming.status.is_empty() {
             previous.status = incoming.status;
         } else if previous.status == "queued"
-            && matches!(kind, "subagent.start" | "subagent.tool" | "subagent.thinking")
+            && matches!(kind, "subagent.tool" | "subagent.thinking")
         {
             // A queued child that reports work has started.
             previous.status = "running".into();
@@ -194,6 +212,9 @@ impl Activity {
                 "running"
             }
             .into();
+        }
+        if kind == "snapshot" {
+            previous.accepting_steer = incoming.accepting_steer;
         }
         previous.subagent_id = incoming.subagent_id;
         previous
@@ -234,24 +255,33 @@ impl Activity {
             previous.tool_name.clear();
             previous.tool_args = None;
             previous.stopping = false;
-            previous
-                .leaving_at
-                .get_or_insert_with(std::time::Instant::now);
         }
         if kind != "snapshot" {
             self.revision += 1;
         }
     }
 
-    /// The session cards over the composer: live workers, plus ones still
-    /// fading out, in one stable order so a leaving card keeps its place.
-    pub fn session_cards(&self) -> Vec<&Subagent> {
-        self.subagents
-            .values()
-            .filter(|child| {
-                !child.terminal() || child.leaving_at.is_some_and(|at| at.elapsed() < CARD_LEAVE)
-            })
-            .collect()
+    pub fn active_subagents(&self) -> impl Iterator<Item = &Subagent> {
+        self.subagents.values().filter(|child| child.active())
+    }
+
+    pub fn reconcile_subagents(&mut self, snapshot: &SubagentSnapshot) {
+        let ids: BTreeSet<_> = snapshot
+            .subagents
+            .iter()
+            .filter_map(|item| item["subagent_id"].as_str())
+            .collect();
+        // A queued spawn can be absent from the running registry before it starts.
+        // Retire running entries and keep tombstones against delayed events.
+        for (id, child) in &mut self.subagents {
+            if child.active() && !ids.contains(id.as_str()) {
+                child.status = "completed".into();
+                child.stopping = false;
+            }
+        }
+        for item in &snapshot.subagents {
+            self.subagent_event("snapshot", item);
+        }
     }
 
     pub fn todos_event(&mut self, payload: &Value) {
@@ -272,8 +302,6 @@ impl Activity {
     }
 }
 
-/// How long a finished worker's card fades before it leaves the row.
-pub const CARD_LEAVE: std::time::Duration = std::time::Duration::from_millis(180);
 /// Longest fallback label on a session card, in characters.
 pub const CARD_FALLBACK_CHARS: usize = 36;
 
@@ -333,8 +361,8 @@ pub fn card_action(child: &Subagent) -> String {
 /// parent's name (the click target): "Subagent of" + "Release notes", or
 /// "another session" when the parent's title is unknown.
 pub fn parent_label(parent_title: Option<&str>) -> (&'static str, String) {
-    let title = parent_title
-        .and_then(|title| title.lines().map(str::trim).find(|line| !line.is_empty()));
+    let title =
+        parent_title.and_then(|title| title.lines().map(str::trim).find(|line| !line.is_empty()));
     ("Subagent of", title.unwrap_or("another session").to_owned())
 }
 
@@ -375,6 +403,42 @@ read!(ReadProcesses, "process.list", ProcessSnapshot, { pub session_id: String }
 read!(StopSubagent, "subagent.interrupt", StopReceipt, { pub session_id: String, pub subagent_id: String });
 read!(StopProcess, "process.kill", StopReceipt, { pub session_id: String, pub process_id: String });
 read!(ReadControl, "session.control.read", ControlSnapshot, { pub session_id: String });
+
+read!(ReadChildTranscript, "session.transcript", ChildTranscriptPage, {
+    pub session_id: String,
+    pub subagent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+});
+read!(SteerChild, "subagent.steer", ChildSteerReceipt, {
+    pub session_id: String,
+    pub subagent_id: String,
+    pub text: String,
+});
+
+#[derive(Deserialize)]
+pub struct ChildTranscriptPage {
+    pub session_id: String,
+    pub subagent_id: String,
+    pub available: bool,
+    pub running: bool,
+    pub child_session_id: Option<String>,
+    pub rows: Vec<Message>,
+    pub next_cursor: Option<String>,
+    pub reset: bool,
+}
+
+impl ChildTranscriptPage {
+    pub fn matches(&self, session: &str, child: &str) -> bool {
+        self.session_id == session && self.subagent_id == child
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ChildSteerReceipt {
+    pub subagent_id: String,
+    pub status: String,
+}
 
 /// `session.control.read` / `session.control.update`: only the goal is shown here.
 #[derive(Deserialize)]
@@ -606,7 +670,133 @@ mod tests {
     }
 
     #[test]
-    fn terminal_subagent_cannot_be_revived_and_patches_keep_identity() {
+    fn tracker_counts_running_children_through_roster_and_event_transitions() {
+        let mut activity = Activity::default();
+        activity.subagent_event(
+            "subagent.spawn_requested",
+            &json!({"subagent_id": "waiting"}),
+        );
+        activity.subagent_event(
+            "snapshot",
+            &json!({"subagent_id": "live", "status": "running", "accepting_steer": false}),
+        );
+        assert_eq!(
+            activity
+                .active_subagents()
+                .map(|child| child.subagent_id.as_str())
+                .collect::<Vec<_>>(),
+            ["live"],
+        );
+        activity.reconcile_subagents(&SubagentSnapshot {
+            subagents: Vec::new(),
+        });
+        assert_eq!(activity.active_subagents().count(), 0);
+        activity.subagent_event("subagent.start", &json!({"subagent_id": "waiting"}));
+        activity.subagent_event(
+            "subagent.progress",
+            &json!({"subagent_id": "live", "status": "running"}),
+        );
+        assert_eq!(
+            activity
+                .active_subagents()
+                .map(|child| child.subagent_id.as_str())
+                .collect::<Vec<_>>(),
+            ["waiting"],
+        );
+        assert_eq!(activity.subagents["live"].accepting_steer, Some(false));
+    }
+
+    #[test]
+    fn child_read_and_steer_carry_the_parent_and_delegation_id() {
+        let read = ReadChildTranscript {
+            session_id: "parent".into(),
+            subagent_id: "worker".into(),
+            cursor: None,
+        };
+        let steer = SteerChild {
+            session_id: "parent".into(),
+            subagent_id: "worker".into(),
+            text: "Check the sample".into(),
+        };
+        assert_eq!(ReadChildTranscript::NAME, "session.transcript");
+        assert_eq!(SteerChild::NAME, "subagent.steer");
+        assert_eq!(
+            serde_json::to_value(read).unwrap(),
+            json!({"session_id": "parent", "subagent_id": "worker"}),
+        );
+        assert_eq!(
+            serde_json::to_value(steer).unwrap(),
+            json!({"session_id": "parent", "subagent_id": "worker", "text": "Check the sample"}),
+        );
+        let page: ChildTranscriptPage = serde_json::from_value(json!({
+            "session_id": "parent", "subagent_id": "worker", "child_session_id": "durable",
+            "available": true, "running": false, "reset": true, "next_cursor": "opaque",
+            "rows": [{"row_kind": "message", "role": "assistant", "text": "Completed"}],
+        }))
+        .unwrap();
+        assert!(page.matches("parent", "worker"));
+        assert!(!page.matches("parent", "other"));
+        assert!(!page.matches("other", "worker"));
+        assert_eq!(page.rows[0].text(), "Completed");
+    }
+
+    #[test]
+    fn only_newer_roster_runs_revive_completed_children_from_snapshots() {
+        let mut state = Activity::default();
+        state.subagent_event("subagent.complete", &json!({"subagent_id":"a","status":"completed","started_at":10,"accepting_steer":false}));
+        for start in [9, 10, 11] {
+            state.subagent_event(
+                "snapshot",
+                &json!({"subagent_id":"a","status":"running","started_at":start}),
+            );
+            assert_eq!(state.subagents["a"].active(), start > 10);
+        }
+        assert_eq!(state.subagents["a"].accepting_steer, None);
+    }
+
+    #[test]
+    fn continued_child_reopens_on_start_and_ignores_the_prior_runs_completion() {
+        let mut state = Activity::default();
+        state.subagent_event("snapshot", &json!({
+            "subagent_id": "a", "child_session_id": "child", "status": "running",
+            "started_at": 10, "accepting_steer": true, "last_tool": "old_tool",
+        }));
+        let finished = json!({"subagent_id": "a", "status": "completed", "started_at": 10});
+        state.subagent_event("subagent.complete", &finished);
+        for started_at in [10, 11] {
+            state.subagent_event("subagent.start", &json!({
+                "subagent_id": "a", "child_session_id": "child", "started_at": started_at,
+            }));
+            assert_eq!(state.subagents["a"].active(), started_at == 11);
+        }
+        state.subagent_event("subagent.complete", &finished);
+        let child = &state.subagents["a"];
+        assert!(child.active());
+        assert_eq!(child.child_session_id, "child");
+        assert_eq!(child.accepting_steer, None);
+        assert!(child.tool_name.is_empty());
+    }
+
+    #[test]
+    fn only_the_current_roster_grants_steering() {
+        let mut state = Activity::default();
+        let row = |accepting_steer| json!({
+            "subagent_id": "a", "status": "running", "started_at": 10,
+            "accepting_steer": accepting_steer,
+        });
+        state.subagent_event("subagent.start", &row(Some(true)));
+        assert_eq!(state.subagents["a"].accepting_steer, None);
+        state.subagent_event("snapshot", &row(Some(true)));
+        assert_eq!(state.subagents["a"].accepting_steer, Some(true));
+        state.subagent_event("snapshot", &row(Some(false)));
+        state.subagent_event("subagent.progress", &row(Some(true)));
+        assert_eq!(state.subagents["a"].accepting_steer, Some(false));
+        state.subagent_event("snapshot", &row(None));
+        assert_eq!(state.subagents["a"].accepting_steer, None);
+    }
+
+    #[test]
+    fn delayed_start_cannot_revive_child_and_patches_keep_identity() {
         let mut state = Activity::default();
         state.subagent_event(
             "subagent.start",
@@ -666,7 +856,7 @@ mod tests {
     }
 
     #[test]
-    fn session_cards_keep_child_session_and_title_across_patches() {
+    fn roster_preserves_child_session_and_title_across_patches() {
         let mut state = Activity::default();
         state.subagent_event(
             "subagent.start",
@@ -684,14 +874,11 @@ mod tests {
             "subagent.complete",
             &json!({"subagent_id":"c", "goal":"Done", "status":"completed"}),
         );
-        state.subagents.get_mut("c").unwrap().leaving_at =
-            Some(std::time::Instant::now() - CARD_LEAVE * 2);
-        let ids: Vec<_> = state
-            .session_cards()
-            .iter()
+        let visible: Vec<_> = state
+            .active_subagents()
             .map(|card| card.subagent_id.as_str())
             .collect();
-        assert_eq!(ids, ["a", "b"], "a long-finished worker leaves the row");
+        assert_eq!(visible, ["a", "b"], "completed workers leave the roster");
         assert_eq!(state.subagents["b"].child_session_id, "s-b");
         assert_eq!(state.subagents["b"].title, "Lint pass");
     }
@@ -742,7 +929,10 @@ mod tests {
             &json!({"subagent_id":"a", "tool_name":"terminal",
                     "tool_args": {"command": "ssh archie journalctl -u x"}}),
         );
-        assert_eq!(card_action(&state.subagents["a"]), "Reading logs on archie…");
+        assert_eq!(
+            card_action(&state.subagents["a"]),
+            "Reading logs on archie…"
+        );
         // An older backend sends no arguments: still the tool's own wording,
         // never the preview text.
         state.subagent_event(

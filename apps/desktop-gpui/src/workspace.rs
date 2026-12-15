@@ -9,12 +9,12 @@ pub(crate) mod board;
 mod board_ui;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
+#[path = "child_session.rs"]
+pub(crate) mod child_session;
 #[path = "chrome_controls.rs"]
 mod chrome;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
-#[path = "prompt_cap_settings.rs"]
-mod prompt_cap;
 #[path = "composer_effort.rs"]
 mod composer_effort;
 #[path = "workspace_dictation.rs"]
@@ -47,6 +47,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "prompt_cap_settings.rs"]
+mod prompt_cap;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
 #[path = "routine_detail_ui.rs"]
@@ -247,6 +249,7 @@ pub struct Tile {
     picking_attachments: bool,
     pub title: String,
     pub draft: Entity<Editor>,
+    pub(crate) child_session: Option<child_session::View>,
     pub pane_focus: FocusHandle,
     /// The header's close button, so it can be named and focused.
     pub close_focus: FocusHandle,
@@ -284,6 +287,7 @@ pub struct Tile {
     /// Talk was pressed while dictating: the call starts once the words land.
     pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
+    pub(crate) composer_top: Rc<Cell<Pixels>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -427,6 +431,7 @@ impl Tile {
             picking_attachments: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
+            child_session: None,
             selection,
             _selection_subscriptions: [subscription, media, copy, view],
             editing_message: None,
@@ -460,6 +465,7 @@ impl Tile {
             live_words: None,
             talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
+            composer_top: Rc::new(Cell::new(px(0.))),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),
@@ -731,7 +737,9 @@ impl Tile {
         if settled {
             self.animated_from = self.messages.len();
         }
-        let position = self.is_scrolled_up().then(|| self.list.logical_scroll_top());
+        let position = self
+            .is_scrolled_up()
+            .then(|| self.list.logical_scroll_top());
         self.reset_list();
         if let Some(position) = position {
             self.list.scroll_to(position);
@@ -949,6 +957,7 @@ impl Tile {
 
 enum Operation {
     StatusStack(status_stack_state::Request),
+    ChildSession(child_session::Request),
     RightSidebar(right_sidebar::Pending),
     TranscriptImage {
         key: u64,
@@ -1115,7 +1124,7 @@ pub struct Workspace {
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
     active_list_etag: Option<String>,
-    pub activity_open: Option<u64>,
+    pub activity_open: Option<crate::activity_ui::ActivityPanel>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
     pub palette_input: Entity<Editor>,
@@ -1472,6 +1481,9 @@ The quick brown fox jumps over the lazy dog.
         self.active_list_etag = None;
         self.activity_open = None;
         for tile in &mut self.tabs {
+            if let Some(child) = &mut tile.child_session {
+                child.disconnected();
+            }
             tile.live_activity.unsupported.clear();
         }
         self.chrome.reset_connection();
@@ -1581,6 +1593,9 @@ The quick brown fox jumps over the lazy dog.
         self.chrome.reset_connection();
         self.models.reset();
         for tile in &mut self.tabs {
+            if let Some(child) = &mut tile.child_session {
+                child.disconnected();
+            }
             if let Some(send) = &mut tile.optimistic {
                 send.fail(true);
             }
@@ -1874,6 +1889,7 @@ The quick brown fox jumps over the lazy dog.
                 if !matches!(
                     operation,
                     Operation::StatusStack(_)
+                        | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
                         | Operation::PluginCatalog
@@ -1977,6 +1993,7 @@ The quick brown fox jumps over the lazy dog.
     fn route_response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
+            Operation::ChildSession(request) => self.finish_child_session(request, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
                 if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {
@@ -3120,9 +3137,12 @@ The quick brown fox jumps over the lazy dog.
         }
         if matches!(
             event.kind.as_str(),
-            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.complete"
+            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.start" | "subagent.complete"
         ) {
             self.refresh_status_stack(key, cx);
+        }
+        if event.kind == "subagent.start" {
+            self.poll_child_session(key, cx);
         }
     }
 
@@ -3259,6 +3279,7 @@ The quick brown fox jumps over the lazy dog.
             .collect();
         for key in visible_keys {
             self.refresh_status_stack(key, cx);
+            self.poll_child_session(key, cx);
         }
         self.activity.retain(|id, _| session_ids.contains(id));
         for session_id in session_ids {
@@ -3444,6 +3465,7 @@ The quick brown fox jumps over the lazy dog.
             self.claim_retired_tile(key);
         }
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
+            self.activity_open = None;
             self.end_voice(None);
             let mut to_resume = Vec::new();
             for tile in &mut self.tabs {
@@ -3475,6 +3497,11 @@ The quick brown fox jumps over the lazy dog.
     pub fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.current_overlay().is_some() {
             self.dismiss(window, cx);
+            return;
+        }
+        self.activity_open = None;
+        if !forward && self.tile().child_session.is_some() {
+            self.close_child_session(self.active, window, cx);
             return;
         }
         let (from, to) = if forward {
@@ -3656,6 +3683,9 @@ The quick brown fox jumps over the lazy dog.
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
             return;
         };
+        if self.activity_open.is_some_and(|panel| panel.tile == key) {
+            self.activity_open = None;
+        }
         let tile = &self.tabs[index];
         // A send still on its way does not hold the tile open: the tile leaves
         // the layout now and finishes closing once the request settles.
@@ -3870,7 +3900,23 @@ The quick brown fox jumps over the lazy dog.
             self.search_history(false, cx);
             return;
         }
-        if self.current_overlay().is_some() {
+        if self.current_overlay().is_some() || self.activity_open.is_some() {
+            return;
+        }
+        if let Some(key) = self.tabs.iter().find_map(|tile| {
+            let child = tile.child_session.as_ref()?;
+            child
+                .draft
+                .read(cx)
+                .focus
+                .is_focused(window)
+                .then_some(tile.key)
+        }) {
+            self.activate_tile(key, cx);
+            self.steer_child_session(key, cx);
+            return;
+        }
+        if self.tile().child_session.is_some() {
             return;
         }
         if let Some(focused) = self
@@ -4189,12 +4235,19 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn focus_draft(&self, window: &mut Window, cx: &App) {
-        let draft = &self.tile().draft;
+        let tile = self.tile();
+        let draft = tile
+            .child_session
+            .as_ref()
+            .map_or(&tile.draft, |child| &child.draft);
         draft.read(cx).focus.focus(window);
     }
 
     pub fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.current_overlay().is_some() {
+        if self.boot != Boot::Ready
+            || self.current_overlay().is_some()
+            || self.tile().child_session.is_some()
+        {
             return;
         }
         self.tile().draft.update(cx, |editor, cx| {
@@ -4279,6 +4332,7 @@ The quick brown fox jumps over the lazy dog.
 
     pub fn activate_tile(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key {
+            self.activity_open = None;
             self.end_voice(None);
             self.route_back.push(self.active);
             self.route_forward.clear();
@@ -4394,7 +4448,12 @@ The quick brown fox jumps over the lazy dog.
             return;
         }
         if self.activity_open.take().is_some() {
+            self.focus_draft(window, cx);
             cx.notify();
+            return;
+        }
+        if self.current_overlay().is_none() && self.tile().child_session.is_some() {
+            self.close_child_session(self.active, window, cx);
             return;
         }
         if self.boot == Boot::Welcome && self.current_overlay().is_none() {

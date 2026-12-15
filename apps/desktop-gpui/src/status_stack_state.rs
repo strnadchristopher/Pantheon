@@ -330,21 +330,9 @@ impl Workspace {
                 match kind {
                     ReadKind::Subagents => match reply.decode::<ReadSubagents>() {
                         Ok(snapshot) if tile.live_activity.revision == revision => {
-                            let ids: Vec<_> = snapshot
-                                .subagents
-                                .iter()
-                                .filter_map(|item| item["subagent_id"].as_str())
-                                .map(str::to_owned)
-                                .collect();
-                            // A missing worker is no longer live. Keep terminal tombstones against late starts.
-                            for (id, item) in &mut tile.live_activity.subagents {
-                                if !ids.contains(id) && !item.terminal() {
-                                    item.status = "completed".into();
-                                    item.leaving_at = Some(std::time::Instant::now());
-                                }
-                            }
-                            for item in snapshot.subagents {
-                                tile.live_activity.subagent_event("snapshot", &item);
+                            tile.live_activity.reconcile_subagents(&snapshot);
+                            if tile.child_session.as_ref().is_some_and(|view| !view.running) {
+                                self.poll_child_session(key, cx);
                             }
                         }
                         Ok(_) => {}
