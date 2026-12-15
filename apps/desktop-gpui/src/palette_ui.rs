@@ -348,6 +348,7 @@ impl Workspace {
         let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
         let targets = self.palette_targets(&query);
         let selected = self.palette_index(&query, targets.len());
+        let nothing_to_run = targets.is_empty();
         // Flat children, so `scroll_to_item` indices match: headers count as items.
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut target = 0usize;
@@ -493,6 +494,29 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // Titles only match here; History searches what was said in every chat.
+        // Shown whenever Enter has nothing else to run, and highlighted because Enter runs it.
+        if nothing_to_run && !query.is_empty() {
+            rows.push(
+                list_row("palette-search-history", true, palette)
+                    .pl(row_pad)
+                    .pr(px(10.))
+                    .justify_between()
+                    .gap(px(12.))
+                    .children(crate::probe::region(&self.probe, "palette-search-history", None))
+                    .children(crate::probe::region(&self.probe, "palette-selected", None))
+                    .child(div().min_w_0().truncate().child("Search all chats"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("Enter"),
+                    )
+                    .on_click(cx.listener(|app, _, w, cx| app.palette_search_history(w, cx)))
+                    .into_any_element(),
+            );
+        }
 
         rows
     }
@@ -515,7 +539,18 @@ impl Workspace {
                     self.open_stored(sid, title, window, cx);
                 }
             }
+        } else if !query.is_empty() {
+            self.palette_search_history(window, cx);
         }
+    }
+
+    /// Nothing matched a title: carry the typed words into full History search.
+    fn palette_search_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.palette_input.read(cx).text.trim().to_owned();
+        self.search
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        // Opening History runs its search with the text just placed there.
+        self.show(Overlay::History, window, cx);
     }
 
     fn run_palette(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
