@@ -325,18 +325,8 @@ impl Workspace {
                             })
                     }),
             );
-        let content = if crate::shell_widgets::reduced_motion() {
-            content.into_any_element()
-        } else {
-            content
-                .with_animation(
-                    ("activity-panel-enter", key),
-                    Animation::new(std::time::Duration::from_millis(220))
-                        .with_easing(ease_out_quint()),
-                    |panel, t| panel.left(px(380. * (1. - t))),
-                )
-                .into_any_element()
-        };
+        let reduced_motion = crate::shell_widgets::reduced_motion();
+        let input_top = tile.composer_top.clone();
         div()
             .absolute()
             .inset_0()
@@ -351,24 +341,53 @@ impl Workspace {
                     })),
             )
             .child(
-                row()
-                    .absolute()
-                    .left(px(8.))
-                    .right_0()
-                    .bottom(px(44.))
-                    .top(px(8.))
-                    .items_end()
-                    .justify_end()
-                    .overflow_hidden()
-                    .child(
-                        row()
-                            .h_full()
-                            .max_h(px(height))
-                            .w_full()
-                            .max_w(px(388.))
-                            .pr(px(8.))
-                            .child(content),
-                    ),
+                canvas(
+                    move |pane, window, cx| {
+                        // The input is prepainted first, so this follows its actual layout
+                        // even during composer growth and in independently sized panes.
+                        let bottom = input_top.get() - px(8.);
+                        let height = px(height).min(bottom - pane.top() - px(8.));
+                        let width = px(380.).min(pane.size.width - px(16.));
+                        if height <= px(0.) || width <= px(0.) {
+                            return None;
+                        }
+                        let content = if reduced_motion {
+                            content.into_any_element()
+                        } else {
+                            content
+                                .with_animation(
+                                    ("activity-panel-enter", key),
+                                    Animation::new(std::time::Duration::from_millis(220))
+                                        .with_easing(ease_out_quint()),
+                                    |panel, t| panel.left(px(380. * (1. - t))),
+                                )
+                                .into_any_element()
+                        };
+                        let mut frame = row()
+                            .w(width)
+                            .h(height)
+                            .overflow_hidden()
+                            .child(content)
+                            .into_any_element();
+                        frame.prepaint_as_root(
+                            point(pane.right() - px(8.) - width, bottom - height),
+                            size(
+                                AvailableSpace::Definite(width),
+                                AvailableSpace::Definite(height),
+                            ),
+                            window,
+                            cx,
+                        );
+                        Some(frame)
+                    },
+                    |_, content, window, cx| {
+                        if let Some(mut content) = content {
+                            content.paint(window, cx);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
             )
     }
 

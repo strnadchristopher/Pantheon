@@ -99,10 +99,11 @@ def child_session_request(fixture, method, p):
     running = child is not None and child["status"] == "running"
     child_sid = child["child_session_id"] if child else None
     if method == "subagent.steer":
-        if running:
+        accepting = running and child.get("accepting_steer") is True
+        if accepting:
             fixture.append_message(child_sid, "user", p["text"])
             fixture.append_message(child_sid, "assistant", f"{ident} received your message.")
-        return {"subagent_id": ident, "status": "queued" if running else "rejected", "text": p["text"]}
+        return {"subagent_id": ident, "status": "queued" if accepting else "rejected", "text": p["text"]}
     cursor = p.get("cursor")
     binding = f"{sid}/{ident}/"
     if cursor is not None and not cursor.startswith(binding):
@@ -118,6 +119,20 @@ def finish_target(fixture, sid):
     fixture.append_message(child["child_session_id"], "assistant", "Worker 18 finished the sample.")
     child["status"] = "completed"
     fixture.event(sid, "subagent.complete", child)
+
+
+def continue_target(fixture, sid):
+    child = fixture.activity["children"]["worker-18"]
+    child.update(status="running", started_at=time.time())
+    fixture.append_message(child["child_session_id"], "user", "Inspect one more sample.")
+    # The gateway start event identifies the run. The roster supplies steering authority.
+    fixture.event(sid, "subagent.start", {k: v for k, v in child.items()
+                                         if k not in ("status", "accepting_steer")})
+
+
+def make_target_read_only(fixture, sid):
+    fixture.activity["children"]["worker-18"]["accepting_steer"] = False
+    fixture.event(sid, "subagent.roster", {})
 
 
 def finish_tracker(fixture, sid):
@@ -155,6 +170,8 @@ def finish_activity(fixture, sid):
 
 _ACTIVITY_STAGES = {
     "target-finished": finish_target,
+    "target-continued": continue_target,
+    "target-read-only": make_target_read_only,
     "all-finished": finish_tracker,
     "three": start_review_worker,
     "tools-done": finish_tools,

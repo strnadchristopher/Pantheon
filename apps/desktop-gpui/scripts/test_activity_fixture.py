@@ -105,6 +105,39 @@ class ActivityFixture(unittest.TestCase):
         self.assertTrue(final["available"])
         self.assertFalse(final["running"])
 
+    def test_continued_tracker_child_keeps_its_cursor_and_can_become_read_only(self):
+        state = self.make()
+        parent = fixture.SEED
+        activity_fixture.start_session_tracker(state, parent)
+        state.subscriptions.add(parent)
+        params = {"session_id": parent, "subagent_id": "worker-18"}
+        child = state.activity["children"]["worker-18"]
+        initial_start = child["started_at"]
+        activity_fixture.finish_target(state, parent)
+        page = activity_fixture.activity_request(state, "session.transcript", {
+            **params, "cursor": f"{parent}/worker-18/2",
+        })
+        self.assertFalse(page["running"])
+
+        activity_fixture.continue_target(state, parent)
+        event = state.event.call_args.args
+        self.assertEqual(event[:2], (parent, "subagent.start"))
+        self.assertGreater(event[2]["started_at"], initial_start)
+        resumed = activity_fixture.activity_request(state, "session.transcript", {
+            **params, "cursor": page["next_cursor"],
+        })
+        self.assertTrue(resumed["running"])
+        self.assertFalse(resumed["reset"])
+        self.assertEqual(resumed["child_session_id"], page["child_session_id"])
+        self.assertEqual([row["text"] for row in resumed["rows"]], ["Inspect one more sample."])
+
+        activity_fixture.make_target_read_only(state, parent)
+        roster = activity_fixture.activity_request(state, "subagent.list", {"session_id": parent})
+        worker = next(row for row in roster["subagents"] if row["subagent_id"] == "worker-18")
+        self.assertFalse(worker["accepting_steer"])
+        receipt = activity_fixture.activity_request(state, "subagent.steer", {**params, "text": "No delivery"})
+        self.assertEqual(receipt["status"], "rejected")
+
 
 if __name__ == "__main__":
     unittest.main()

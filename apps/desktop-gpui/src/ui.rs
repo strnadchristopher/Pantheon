@@ -2418,6 +2418,8 @@ impl Workspace {
                 .map(|tab| json!({
                     "key": tab.key, "session": tab.stored, "draft": tab.draft.read(cx).text,
                     "messages": tab.messages.len(), "running": tab.running,
+                    "childDraftFocused": tab.child_session.as_ref()
+                        .is_some_and(|child| child.draft.read(cx).focus.is_focused(window)),
                     "refreshing": tab.refreshing, "attachments": tab.images.len(),
                     "outbox": tab.outbox.len(), "submission": format!("{:?}", tab.submission),
                 }))
@@ -2427,6 +2429,7 @@ impl Workspace {
         state["childSession"] = tile.child_session.as_ref().map_or(serde_json::Value::Null, |child| {
             json!({
                 "id": child.id, "session": child.session, "running": child.running,
+                "canSteer": self.boot == Boot::Ready && child.can_steer(tile),
                 "messages": child.rows.iter().map(Message::text).collect::<Vec<_>>(),
                 "feedback": child.feedback, "draft": child.draft.read(cx).text,
                 "draftFocused": child.draft.read(cx).focus.is_focused(window),
