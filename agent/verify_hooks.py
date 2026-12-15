@@ -44,9 +44,9 @@ def coding_verify_guidance(config: Optional[dict[str, Any]] = None) -> Optional[
 def _agent_cfg(config: Optional[dict[str, Any]]) -> dict[str, Any]:
     if config is None:
         try:
-            from hermes_cli.config import load_config
+            from hermes_cli.config import load_config_readonly
 
-            config = load_config()
+            config = load_config_readonly()
         except Exception:
             config = {}
     agent_cfg = config.get("agent") if isinstance(config, dict) else None

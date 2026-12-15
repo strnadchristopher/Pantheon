@@ -53,7 +53,7 @@ from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
-    get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
+    copy_config_tree, get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, FailedConfigRead, _backups_dir_display,
@@ -2067,7 +2067,7 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
 def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:
-        return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
+        return _deep_merge(copy_config_tree(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
 
     # Lock-free fast path for cache hits — same publication contract as `_read_raw_config_impl`
@@ -2081,7 +2081,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
             _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
-                return copy.deepcopy(hit) if want_deepcopy else hit
+                return copy_config_tree(hit) if want_deepcopy else hit
     except Exception:
         # Any surprise here falls through to the locked path, which is the
         # original fully-defensive implementation.
@@ -2096,9 +2096,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         hit = _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
 
-        config = copy.deepcopy(DEFAULT_CONFIG)
+        config = copy_config_tree(DEFAULT_CONFIG)
 
         if user_sig is not None:
             try:

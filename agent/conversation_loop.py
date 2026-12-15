@@ -762,6 +762,16 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
     try:
         from agent.agent_init_session import agent_interface
         store = agent_interface(agent)
+        if persist_tools and store is not None:
+            from agent.tool_snapshot import _record_pinned_snapshot, build_agent_tool_pin
+            try:
+                pin = build_agent_tool_pin(agent)
+                store.sessions.update_system_prompt(
+                    agent.session_id, agent._cached_system_prompt, tool_pin=pin)
+                _record_pinned_snapshot(agent, agent.session_id)
+                return
+            except TypeError:
+                pass  # test doubles without the optional tool_pin kwarg fall through below
         (store.sessions if store is not None else agent._session_db).update_system_prompt(
             agent.session_id, agent._cached_system_prompt)
         if persist_tools:

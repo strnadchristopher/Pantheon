@@ -801,8 +801,8 @@ def _apply_openai_header_policy(agent, client_kwargs: dict[str, Any]) -> None:
     try:
         from agent.custom_entry_pool import custom_runtime_name
         from hermes_cli.config import (apply_custom_provider_extra_headers_to_client_kwargs,
-            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, load_config)
-        _cp_entries = get_compatible_custom_providers(load_config())
+            apply_custom_provider_tls_to_client_kwargs, get_compatible_custom_providers, load_config_readonly)
+        _cp_entries = get_compatible_custom_providers(load_config_readonly())
         _cp_base_url = str(client_kwargs.get("base_url") or agent.base_url or "")
         apply_custom_provider_tls_to_client_kwargs(client_kwargs, _cp_base_url, _cp_entries)
         # Per-provider extra_headers applied last so the most specific config level wins; a named route sends
@@ -1487,8 +1487,8 @@ def config_context_length_for_runtime(agent, config=None) -> Optional[int]:
     the configured default route, so an unrelated runtime never inherits it.
     """
     try:
-        from hermes_cli.config import get_compatible_custom_providers, load_config
-        _agent_cfg = config if isinstance(config, dict) else load_config()
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
+        _agent_cfg = config if isinstance(config, dict) else load_config_readonly()
         if not isinstance(_agent_cfg, dict):
             return None
         _model_section = _agent_cfg.get("model", {})

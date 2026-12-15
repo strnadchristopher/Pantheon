@@ -45,7 +45,7 @@ from ._store.prompt_refresh import count_sessions_with_stored_prompt, prompt_ref
 from ._store.search import search_sessions_by_id
 from ._store.sql_common import _sql_session_last_active
 from ._store.sessions import (
-    INTERNAL_LISTING_SOURCES, _own_profile_name, _parse_model_config,
+    INTERNAL_LISTING_SOURCES, _UNSET_TOOL_PIN, _own_profile_name, _parse_model_config,
     backfill_acp_session_cwd, backfill_null_session_profiles, backfill_repo_roots,
     clear_session_activity_labels, count_empty_sessions, create_session, declared_scope_identity, delete_empty_sessions,
     delete_session, delete_session_if_empty, delete_sessions, discard_unadmitted_session, end_session, get_session,
@@ -614,10 +614,10 @@ class SQLiteSessionRepository:
         with refusals(holder, session_id):
             set_session_yolo(holder, session_id, enabled)
 
-    def update_system_prompt(self, session_id: SessionId, system_prompt: Optional[str]) -> None:
+    def update_system_prompt(self, session_id: SessionId, system_prompt: Optional[str], *, tool_pin: Any = _UNSET_TOOL_PIN) -> None:
         holder = self._store.holder()
         with refusals(holder, session_id):
-            update_system_prompt(holder, session_id, system_prompt)
+            update_system_prompt(holder, session_id, system_prompt, tool_pin=tool_pin)
 
     def request_prompt_refresh(self, session_id: Optional[SessionId] = None) -> int:
         holder = self._store.holder()
