@@ -738,7 +738,7 @@ impl Workspace {
                         header.child(div().flex_1())
                     })
                     // Every open pull request that GitHub says can merge, after one confirmation.
-                    .when(status == Status::Done && mergeable > 0 && self.boards.merge_all.is_none(), |header| {
+                    .when(status == Status::Done && mergeable > 0 && self.boards.can_begin_merge_all(), |header| {
                         header.child(
                             button("board-merge-all", "", palette)
                                 .relative()

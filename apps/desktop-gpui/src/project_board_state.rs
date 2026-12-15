@@ -239,7 +239,36 @@ pub(crate) struct MergeAll {
     pub skipped: usize,
 }
 
+#[test]
+fn finished_batch_only_blocks_its_own_board() {
+    let mut boards = Boards::new();
+    boards.project = Some("other".into());
+    boards.merge_all = Some(MergeAll {
+        project: "source".into(),
+        queue: Vec::new(),
+        confirmed: true,
+        merged: 1,
+        stopped: None,
+        current: Some(("pending".into(), 2)),
+        skipped: 0,
+    });
+    assert!(!boards.can_begin_merge_all());
+    boards.merge_all.as_mut().unwrap().current = None;
+    assert!(boards.can_begin_merge_all());
+    boards.project = Some("source".into());
+    assert!(!boards.can_begin_merge_all());
+}
+
 impl Boards {
+    pub(crate) fn can_begin_merge_all(&self) -> bool {
+        self.merge_all.as_ref().is_none_or(|batch| {
+            batch.confirmed
+                && batch.current.is_none()
+                && batch.queue.is_empty()
+                && self.project.as_deref() != Some(batch.project.as_str())
+        })
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             open: false,
@@ -1474,6 +1503,9 @@ impl Workspace {
     /// Merge all: list exactly what will merge (each PR at the head and base shown now) and
     /// wait for one confirmation. Nothing is sent yet.
     pub(crate) fn begin_merge_all(&mut self, cx: &mut Context<Self>) {
+        if !self.boards.can_begin_merge_all() {
+            return;
+        }
         let Some((project, board)) = self.boards.current() else {
             return;
         };
