@@ -658,7 +658,7 @@ impl Workspace {
                         row()
                             .justify_between()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Upstream"))
-                            .child(muted(format!("{count} new"), palette).text_size(px(12.))),
+                            .child(muted(format!("{count} new"), palette).text_size(crate::theme::scaled(12.))),
                     )
                     .child(muted(
                         "Changes from Nous Research's Hermes are waiting for review.",
@@ -745,7 +745,7 @@ impl Workspace {
                         )
                         .h(px(22.))
                         .px(px(6.))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(palette.muted)
                         .relative()
                         .children(crate::probe::region(&self.probe, toggle, None))
@@ -765,7 +765,7 @@ impl Workspace {
                             .bg(palette.ink.opacity(0.04))
                             .children(lines.into_iter().map(|line| {
                                 muted(line, palette)
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .font_family("JetBrains Mono")
                             })),
                     )

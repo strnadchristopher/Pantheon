@@ -52,6 +52,15 @@ impl Controls {
     }
 }
 
+/// What each approval mode means, for the footer chip's tooltip.
+fn approval_hint(mode: ApprovalMode) -> &'static str {
+    match mode {
+        ApprovalMode::Manual => "Approvals: ask before every risky command",
+        ApprovalMode::Smart => "Approvals: ask only when a command looks risky",
+        ApprovalMode::Off => "Approvals off: commands run without asking",
+    }
+}
+
 fn approval_label(mode: ApprovalMode) -> &'static str {
     match mode {
         ApprovalMode::Manual => "Manual",
@@ -103,7 +112,8 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let label = approval_label(self.chrome.approval?);
+        let mode = self.chrome.approval?;
+        let label = approval_label(mode);
         let disabled = self.boot != Boot::Ready || self.chrome.saving_approval;
         let id = if footer {
             "footer-approval"
@@ -115,33 +125,49 @@ impl Workspace {
         } else {
             (Overlay::Approval, &self.composer_approval_focus)
         };
+        let zap = || crate::theme::icon("zap", "", palette.ink, 12., self.portal_icons);
         let chip = button(id, "", palette)
             .relative()
             .h(px(24.))
-            .px(px(4.))
-            .gap(px(4.))
-            .text_size(px(12.))
-            .child(crate::theme::icon(
-                "zap",
-                "",
-                palette.ink,
-                12.,
-                self.portal_icons,
-            ))
-            .child(div().child(label))
+            .text_size(crate::theme::scaled(12.))
             .when(!footer, |chip| {
-                chip.child(crate::theme::icon(
-                    "chevron-down",
-                    "⌄",
-                    palette.ink.opacity(0.5),
-                    12.,
-                    self.portal_icons,
-                ))
+                chip.px(px(4.))
+                    .gap(px(4.))
+                    .child(zap())
+                    .child(div().child(label))
+                    .child(crate::theme::icon(
+                        "chevron-down",
+                        "⌄",
+                        palette.ink.opacity(0.5),
+                        12.,
+                        self.portal_icons,
+                    ))
             })
+            // The footer chip paints 20px tall but takes clicks across 24px
+            // inside its 1px focus border, and names what it controls instead
+            // of a bare "Off". The negative margin keeps the strip's height.
             .when(footer, |chip| {
-                chip.h(px(20.))
-                    .bg(palette.chip())
+                chip.h(px(26.))
+                    .my(px(-3.))
+                    .px(px(0.))
+                    .bg(gpui::transparent_black())
                     .font_family("JetBrains Mono")
+                    .tooltip(crate::shell_widgets::tooltip(
+                        approval_hint(mode),
+                        palette,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .h(px(20.))
+                            .px(px(4.))
+                            .gap(px(4.))
+                            .rounded(px(4.))
+                            .bg(palette.chip())
+                            .child(zap())
+                            .child(format!("Approvals: {label}")),
+                    )
             })
             .track_focus(focus)
             .children(probe::region(
@@ -149,7 +175,7 @@ impl Workspace {
                 id,
                 Some(probe::Control {
                     role: "button",
-                    name: format!("Approval mode: {label}"),
+                    name: format!("Approvals: {label}"),
                     focus: focus.clone(),
                     disabled,
                 }),
@@ -403,7 +429,7 @@ impl Workspace {
                 .child(
                     column()
                         .child(label)
-                        .child(muted(detail, palette).text_size(px(11.))),
+                        .child(muted(detail, palette).text_size(crate::theme::scaled(11.))),
                 )
                 .on_click(
                     cx.listener(move |app, _, window, cx| app.choose_approval(mode, window, cx)),
@@ -454,7 +480,7 @@ impl Workspace {
         button(SharedString::from(id.clone()), label, palette)
             .relative()
             .flex_shrink_0()
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .track_focus(&focus)
             .children(probe::region(&self.probe, id, None))
             .when(selected, |choice| choice.bg(palette.selected))
@@ -486,8 +512,8 @@ impl Workspace {
             muted(text, palette)
                 .px(px(10.))
                 .pb(px(4.))
-                .text_size(px(12.))
-                .line_height(px(17.))
+                .text_size(crate::theme::scaled(12.))
+                .line_height(crate::theme::scaled(17.))
         };
         match status {
             Some(Ok(style)) => {

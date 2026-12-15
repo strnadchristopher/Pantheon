@@ -202,14 +202,14 @@ impl Workspace {
             )
             .px(px(10.))
             .pb(px(6.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .into_any_element(),
         ];
         if !self.voice_accounts_supported() {
             rows.push(
                 muted("This gateway does not report live voice accounts.", palette)
                     .px(px(10.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .into_any_element(),
             );
             return rows;
@@ -229,11 +229,11 @@ impl Workspace {
             )
             .px(px(10.))
             .pt(px(10.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .into_any_element(),
         );
         if let Some(error) = state.error.clone() {
-            rows.push(muted(error, palette).px(px(10.)).text_size(px(12.)).into_any_element());
+            rows.push(muted(error, palette).px(px(10.)).text_size(crate::theme::scaled(12.)).into_any_element());
         }
         rows
     }
@@ -269,10 +269,10 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(px(13.)).child(engine.name()))
-                    .child(muted(credentials, palette).text_size(px(12.)))
+                    .child(div().text_size(crate::theme::scaled(13.)).child(engine.name()))
+                    .child(muted(credentials, palette).text_size(crate::theme::scaled(12.)))
                     .when(!next.is_empty(), |column| {
-                        column.child(muted(next, palette).text_size(px(12.)))
+                        column.child(muted(next, palette).text_size(crate::theme::scaled(12.)))
                     }),
             )
             .child(div().flex_none().w(px(84. * choices.len() as f32)).child(segmented(
