@@ -234,9 +234,9 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) 
 def _image_generate_parallel_limit() -> int:
     """Configured image-generation parallelism cap (conservative: backend bursts hit rate limits)."""
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.config import load_config_readonly
 
-        cfg = load_config() or {}
+        cfg = load_config_readonly() or {}
         image_gen = cfg.get("image_gen") if isinstance(cfg, dict) else None
         value = image_gen.get("max_parallel_requests") if isinstance(image_gen, dict) else None
     except Exception:
@@ -1633,8 +1633,8 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
     # Resolved before the batch is built so the start-order gate can clamp under the deadline.
     from agent.tool_executor_deadline import batch_deadline
-
-    timeout_s = batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls)
+    timeout_s = (None if any(pc.name in _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS for pc in parsed_calls)
+                 else batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls))
     batch = _ConcurrentBatch(agent, messages, effective_task_id, parsed_calls, timeout_s)
     agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")

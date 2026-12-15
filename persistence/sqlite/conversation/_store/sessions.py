@@ -689,13 +689,22 @@ def update_session_meta(
     )
 
 
-def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
-    """Store the full assembled system prompt snapshot."""
+_UNSET_TOOL_PIN = object()
+
+
+def update_system_prompt(
+    holder: StoreHolder, session_id: str, system_prompt: Optional[str], *, tool_pin: Any = _UNSET_TOOL_PIN,
+) -> None:
+    """Store the full assembled system prompt snapshot (and optional ``tools[]`` pin in one txn)."""
     def _do(conn):
-        conn.execute(
-            "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-            (holder._store_system_prompt(conn, system_prompt), session_id),
-        )
+        prompt_hash = holder._store_system_prompt(conn, system_prompt)
+        if tool_pin is _UNSET_TOOL_PIN:
+            conn.execute("UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
+                         (prompt_hash, session_id))
+        else:
+            pin_hash = holder._store_system_prompt(conn, json.dumps(tool_pin) if tool_pin is not None else None)
+            conn.execute("UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL, tool_names = ? WHERE id = ?",
+                         (prompt_hash, pin_hash, session_id))
         _delete_unreferenced_system_prompts(conn)
     holder._execute_write(_do)
 
