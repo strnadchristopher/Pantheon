@@ -71,6 +71,25 @@ class TestStageAllArgs:
 
 
 class TestStoreNeverStagesItself:
+    def test_a_stale_checkpoint_index_lock_does_not_block_next_operations(self, home_as_workdir):
+        home = home_as_workdir
+        mgr = CheckpointManager(enabled=True, max_snapshots=50)
+        assert mgr.ensure_checkpoint(str(home), "first")
+        first = mgr.list_checkpoints(str(home))[0]["hash"]
+        # Older releases shared this index across operations, including after a killed Git add.
+        lock = _store_path() / "indexes" / f"{_project_hash(str(home))}.lock"
+        lock.parent.mkdir(exist_ok=True)
+        lock.write_text("orphaned lock")
+        (home / "notes.md").write_text("two\n")
+        diff = mgr.diff(str(home), first)
+        assert diff["success"] and "+two" in diff["diff"], diff
+        mgr.new_turn()
+        assert mgr.ensure_checkpoint(str(home), "second")
+        restored = mgr.restore(str(home), first)
+        assert restored["success"], restored
+        assert (home / "notes.md").read_text() == "one\n"
+        assert lock.read_text() == "orphaned lock"
+
     def test_snapshots_exclude_the_store_and_its_lock(self, home_as_workdir):
         home = home_as_workdir
         mgr = CheckpointManager(enabled=True, max_snapshots=50)

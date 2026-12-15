@@ -17,7 +17,7 @@ Storage layout (single shared store, git objects deduplicated across projects)
         store/                          — single bare-ish git repo
             HEAD, config, objects/      — standard git internals (shared)
             refs/hermes/<hash16>        — per-project branch tip
-            indexes/<hash16>            — per-project git index
+            indexes/<hash16>            — legacy indexes (maintenance only)
             projects/<hash16>.json      — {workdir, created_at, last_touch}
             info/exclude                — default excludes (shared)
         .last_prune                     — auto-prune idempotency marker
@@ -83,7 +83,6 @@ _STORE_DIRNAME = "store"
 _REFS_PREFIX = "refs/hermes"
 # Commit-body line carrying a snapshot's exact take time (listings read only the subject).
 TAKEN_AT_TRAILER = "Hermes-Taken-At"
-_INDEXES_DIRNAME = "indexes"
 _PROJECTS_DIRNAME = "projects"
 _LEDGERS_DIRNAME = "ledgers"
 _LEGACY_PREFIX = "legacy-"
@@ -232,7 +231,8 @@ def _store_has_head(store: Path) -> bool:
 
 
 def _index_path(store: Path, dir_hash: str) -> Path:
-    return store / _INDEXES_DIRNAME / dir_hash
+    """Legacy path still used by maintenance and profile renames."""
+    return store / "indexes" / dir_hash
 
 
 def _store_pathspecs(base: Path, working_dir) -> list[str]:
@@ -268,6 +268,19 @@ def _exclude_store_args(base: Path, working_dir) -> list[str]:
     """``-- :(exclude)<base> :(exclude)<lock>`` for git commands, or ``[]`` when not needed."""
     paths = _store_pathspecs(base, working_dir)
     return ["--", *(f":(exclude){p}" for p in paths)] if paths else []
+
+
+def _stage_diff(store: Path, working_dir: str, index_file: Path, dir_hash: str) -> tuple[bool, str]:
+    """Seed the operation's index so ignored tracked files still participate in the diff."""
+    found, commit, _ = _run_git(["rev-parse", "--verify", _ref_name(dir_hash) + "^{commit}"],
+                                 store, working_dir, allowed_returncodes={128})
+    if found:
+        ok, _, err = _run_git(["read-tree", commit], store, working_dir, index_file=index_file)
+        if not ok:
+            return False, err
+    ok, _, err = _run_git(_stage_all_args(store.parent, working_dir), store, working_dir,
+                          timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+    return ok, err
 
 
 def _unstage_store(store: Path, working_dir, index_file: Path) -> None:
@@ -410,8 +423,7 @@ def _git_env(
     * ``GIT_CONFIG_SYSTEM=<os.devnull>`` — ignore ``/etc/gitconfig`` (git 2.32+).
     * ``GIT_CONFIG_NOSYSTEM=1`` — legacy belt-and-suspenders for older git.
 
-    ``index_file``, if given, forces git to use a per-project index under
-    ``store/indexes/<hash>`` so projects don't race on a shared index.
+    ``index_file``, if given, names the operation's disposable index.
     """
     normalized_working_dir = _normalize_path(working_dir)
     # git child with hand-isolated config env; exact preservation — a HOME
@@ -599,7 +611,6 @@ def _init_store(store: Path, working_dir: str) -> Optional[str]:
         return None
 
     store.mkdir(parents=True, exist_ok=True)
-    (store / _INDEXES_DIRNAME).mkdir(exist_ok=True)
     (store / _PROJECTS_DIRNAME).mkdir(exist_ok=True)
 
     # ``git init --bare`` rejects GIT_WORK_TREE, so we can't use _run_git
@@ -989,19 +1000,16 @@ class CheckpointManager:
             return {"success": False, "error": "No checkpoints exist for this directory"}
 
         dir_hash = _project_hash(abs_dir)
-        index_file = _index_path(store, dir_hash)
-
-        # Stage the current tree so the name-only diff sees new files too.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
-        ok, names_out, err = _run_git(
-            ["diff", "--name-only", "-z", commit_hash, "--cached",
-             *_exclude_store_args(store.parent, abs_dir)],
-            store, abs_dir, index_file=index_file,
-        )
-        # Reset the index back to the project ref so it doesn't drift.
-        _run_git(["read-tree", _ref_name(dir_hash)], store, abs_dir,
-                 index_file=index_file, allowed_returncodes={128})
+        with tempfile.TemporaryDirectory(prefix="checkpoint-index-", dir=store) as scratch:
+            index_file = Path(scratch) / "index"
+            ok, err = _stage_diff(store, abs_dir, index_file, dir_hash)
+            if not ok:
+                return {"success": False, "error": f"Could not stage changed files: {err}"}
+            ok, names_out, err = _run_git(
+                ["diff", "--name-only", "-z", commit_hash, "--cached",
+                 *_exclude_store_args(store.parent, abs_dir)],
+                store, abs_dir, index_file=index_file,
+            )
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
@@ -1172,31 +1180,22 @@ class CheckpointManager:
         if not ok:
             return {"success": False, "error": f"Checkpoint '{commit_hash}' not found"}
 
-        dir_hash = _project_hash(abs_dir)
-        index_file = _index_path(store, dir_hash)
+        with tempfile.TemporaryDirectory(prefix="checkpoint-index-", dir=store) as scratch:
+            index_file = Path(scratch) / "index"
+            ok, err = _stage_diff(store, abs_dir, index_file, _project_hash(abs_dir))
+            if not ok:
+                return {"success": False, "error": f"Could not stage changed files: {err}"}
 
-        # Stage current state into the per-project index to compare.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
-
-        # A checkpoint taken before the store was excluded may still contain it; never
-        # report the store as a change against such a checkpoint.
-        store_excludes = _exclude_store_args(store.parent, abs_dir)
-        ok_stat, stat_out, _ = _run_git(
-            ["diff", "--stat", commit_hash, "--cached", *store_excludes],
-            store, abs_dir, index_file=index_file,
-        )
-        ok_diff, diff_out, _ = _run_git(
-            ["diff", commit_hash, "--cached", "--no-color", *store_excludes],
-            store, abs_dir, index_file=index_file,
-        )
-
-        # Reset staged tree back to the project's last checkpoint so the
-        # index doesn't drift out of sync with the ref.
-        ref = _ref_name(dir_hash)
-        _run_git(["read-tree", ref], store, abs_dir,
-                 index_file=index_file,
-                 allowed_returncodes={128})
+            # A checkpoint taken before the store was excluded may still contain it.
+            store_excludes = _exclude_store_args(store.parent, abs_dir)
+            ok_stat, stat_out, _ = _run_git(
+                ["diff", "--stat", commit_hash, "--cached", *store_excludes],
+                store, abs_dir, index_file=index_file,
+            )
+            ok_diff, diff_out, _ = _run_git(
+                ["diff", commit_hash, "--cached", "--no-color", *store_excludes],
+                store, abs_dir, index_file=index_file,
+            )
 
         if not ok_stat and not ok_diff:
             return {"success": False, "error": "Could not generate diff"}
@@ -1262,12 +1261,14 @@ class CheckpointManager:
             return {"success": False, "error": refusal}
 
         try:
-            with store_lock(_resolve_checkpoint_base()):
-                return self._restore(working_dir, commit_hash, file_path, safe)
+            store = _store_path()
+            with (store_lock(store.parent),
+                  tempfile.TemporaryDirectory(prefix="checkpoint-index-", dir=store if store.is_dir() else None) as scratch):
+                return self._restore(working_dir, commit_hash, file_path, safe, Path(scratch) / "index")
         except (PruneError, OSError) as exc:
             return {"success": False, "error": str(exc)}
 
-    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool) -> dict:
+    def _restore(self, working_dir: str, commit_hash: str, file_path: str | None, safe: bool, index_file: Path) -> dict:
         hash_err = _validate_commit_hash(commit_hash)
         if hash_err:
             return {"success": False, "error": hash_err}
@@ -1403,10 +1404,9 @@ class CheckpointManager:
                     }
 
         # Take a pre-rollback snapshot so you can undo the undo.
-        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})", prune=False)
+        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})", index_file, prune=False)
 
         dir_hash = _project_hash(abs_dir)
-        index_file = _index_path(store, dir_hash)
 
         if restore_paths is not None:
             # Split into files present in the checkpoint (checkout) and
@@ -1549,7 +1549,7 @@ class CheckpointManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _take(self, working_dir: str, reason: str, *, prune: bool = True) -> bool:
+    def _take(self, working_dir: str, reason: str, index_file: Path | None = None, *, prune: bool = True) -> bool:
         """Take a snapshot.  Returns True on success."""
         store = _store_path()
 
@@ -1565,35 +1565,19 @@ class CheckpointManager:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             return False
 
+        if index_file is not None:
+            return self._snapshot_index(store, working_dir, reason, index_file, prune=prune)
+        with tempfile.TemporaryDirectory(prefix="checkpoint-index-", dir=store) as scratch:
+            return self._snapshot_index(store, working_dir, reason, Path(scratch) / "index", prune=prune)
+
+    def _snapshot_index(self, store: Path, working_dir: str, reason: str, index_file: Path, *, prune: bool) -> bool:
         dir_hash = _project_hash(working_dir)
-        index_file = _index_path(store, dir_hash)
         ref = _ref_name(dir_hash)
 
-        # Seed the per-project index from the last checkpoint, if any, so the
-        # diff/commit machinery sees only changes since then.  On first call,
-        # clear the index so ``git add -A`` produces a clean tree.
-        if index_file.exists():
-            # Reset index to current ref tip to avoid accumulating stale paths.
-            ok_ref, ref_commit, _ = _run_git(
-                ["rev-parse", "--verify", ref + "^{commit}"],
-                store, working_dir,
-                allowed_returncodes={128},
-            )
-            if ok_ref and ref_commit:
-                _run_git(
-                    ["read-tree", ref_commit],
-                    store, working_dir,
-                    index_file=index_file,
-                    allowed_returncodes={128},
-                )
-            else:
-                try:
-                    index_file.unlink()
-                except OSError:
-                    pass
-        else:
-            # First snapshot for this project.
-            index_file.parent.mkdir(parents=True, exist_ok=True)
+        has_ref, ref_commit, _ = _run_git(["rev-parse", "--verify", ref + "^{commit}"],
+                                          store, working_dir, allowed_returncodes={128})
+        if has_ref and not _run_git(["read-tree", ref_commit], store, working_dir, index_file=index_file)[0]:
+            return False
 
         # Drop entries the old tree carries but this build excludes BEFORE staging: ``add -A``
         # re-reads every tracked path, and a locked browser-profile file would fail it each time.
@@ -1614,13 +1598,6 @@ class CheckpointManager:
         # Compare against the current ref tip (not HEAD — HEAD points to a
         # branch that doesn't exist on a bare store, so ``diff --cached``
         # against HEAD would always show "new file" for every staged path).
-        ok_ref, ref_commit, _ = _run_git(
-            ["rev-parse", "--verify", ref + "^{commit}"],
-            store, working_dir,
-            allowed_returncodes={128},
-        )
-        has_ref = ok_ref and bool(ref_commit)
-
         if has_ref:
             ok_diff, _, _ = _run_git(
                 ["diff-index", "--cached", "--quiet", ref_commit],

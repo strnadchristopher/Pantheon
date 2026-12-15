@@ -44,9 +44,10 @@ class CompactingModel(BaseHTTPRequestHandler):
         if body.get('model') == 'original' and 'SUMMARY_RETAINED_FACTS' in wire and not self.server.blocked.is_set():
             self.server.blocked.set()
             self.server.release.wait(60)
-        # Only the pressure turns are large: the followers must not trigger a second compaction.
+        # Seed two turns before adding large replies, so PRESSURE_1 is history when compaction runs.
+        pressure = str(text).startswith('PRESSURE_') and not str(text).startswith(('PRESSURE_0 ', 'PRESSURE_1 '))
         reply = 'SUMMARY_RETAINED_FACTS' if body.get('model') == 'summary' else (
-            'ACK_' + str(text)[:40] + (' ' + 'historical detail ' * 700 if str(text).startswith('PRESSURE_') else ''))
+            'ACK_' + str(text)[:40] + (' ' + 'historical detail ' * 700 if pressure else ''))
         message = {'role': 'assistant', 'content': reply}
         payload = json.dumps({'id': 'local', 'model': body.get('model'), 'choices': [
             {'index': 0, 'message': message, 'finish_reason': 'stop'}],
@@ -87,8 +88,9 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         'model': {'provider': 'custom', 'default': 'original', 'base_url': url, 'context_length': 64000},
         'auxiliary': {'title_generation': {'enabled': False},
                       'compression': {'provider': 'custom', 'model': 'summary', 'base_url': url}},
+        # A short tail forces an early pressure turn into the summary before we restart.
         'compression': {'protect_first_n': 1, 'protect_last_n': 2, 'threshold_tokens': 12000,
-                        'threshold': 0.5, 'in_place': False},
+                        'threshold': 0.5, 'tail_mode': 'legacy', 'target_ratio': 0.10, 'in_place': False},
         'platform_toolsets': {'cli': []}}))
     (home / 'models_dev_cache.json').write_text(json.dumps({'custom': {'id': 'custom', 'models': {
         name: {'id': name, 'name': name, 'limit': {'context': 64000 if name == 'original' else 1000000,
@@ -140,6 +142,12 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
             compacting = params
             children = rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,))
             assert len(children) == 1, children
+            # Verify the fixture actually cut the test turn before checking recovery against it.
+            assert any(str(c).startswith('PRESSURE_1 ') for _, role, c in transcript(sid) if role == 'user')
+            handoff = transcript(children[0]['id'])
+            assert any('SUMMARY_RETAINED_FACTS' in str(c) for _, _, c in handoff)
+            assert not any(str(c).startswith('PRESSURE_1 ') for _, _, c in handoff), [
+                (role, str(c)[:100]) for _, role, c in handoff]
             receipts = {compacting['input_id']: accepted['admission_id']}
             for name in FOLLOWERS:
                 receipts[name] = (await call(ws, 'prompt.submit', session_id=sid, input_id=name, text=name))['admission_id']
@@ -172,12 +180,17 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
                 assert [r['admission_id'] for r in unknown] == [head], resumed['pending']
                 assert [r['input_id'] for r in resumed['pending'] if r['status'] == 'queued'] == list(FOLLOWERS)
                 assert all(executed(name) == 0 for name in FOLLOWERS)
+                retried = await call(ws, 'prompt.submit', **before['compacting'])
+                assert (retried['admission_id'], retried['status']) == (head, 'unknown')
+                fresh = await call(ws, 'prompt.submit', session_id=sid, input_id='after-restart',
+                                   text='AFTER_RESTART')
+                # The admission of a fresh human input closes the interrupted row atomically.
+                interrupted = next(r for r in admissions() if r['admission_id'] == head)
+                assert (interrupted['status'], interrupted['outcome']) == ('terminal', 'interrupted')
+                assert fresh['admission_id'] != head
             else:
                 assert before['stopped'][before['compacting']['input_id']] == ('terminal', 'interrupted'), before['stopped']
                 assert not unknown, resumed['pending']
-            for lost in unknown:  # The documented operator step (/discard) for a turn lost in flight.
-                await call(ws, 'prompt.resolve_unknown', session_id=sid, admission_id=lost['admission_id'],
-                           execution_generation=lost['execution_generation'])
             await wait_rows(lambda: all(r['status'] == 'terminal' for r in admissions()))
             for input_id, admission_id in before['receipts'].items():
                 text = before['compacting']['text'] if input_id == before['compacting']['input_id'] else input_id
@@ -195,14 +208,22 @@ def test_followers_survive_compression_and_restart_in_order_exactly_once(tmp_pat
         assert order == list(FOLLOWERS), order
         assert executed(compacting['text'][:12]) == before['compacting_requests'], 'compacted turn replayed'
         for name in FOLLOWERS:
-            wire = next(r['wire'] for r in peer.requests if r['text'] == name)
+            wire = next(r['wire'] for r in peer.requests if r['model'] == 'original' and r['text'] == name)
             # protect_first_n keeps PRESSURE_0 verbatim; the compacted middle is only inside the summary.
             turns = [str(m.get('content', '')) for m in json.loads(wire)]
-            assert 'SUMMARY_RETAINED_FACTS' in wire and not any(t.startswith('PRESSURE_1 ') for t in turns), name
+            assert 'SUMMARY_RETAINED_FACTS' in wire, (name, 'missing summary')
+            assert not any(t.startswith('PRESSURE_1 ') for t in turns), (name, 'archived turn replayed verbatim')
         settled = admissions()
         assert {r['target_session_id'] for r in settled} == {sid}
-        assert [r['request_id'] for r in settled][-3:] == list(FOLLOWERS)
-        assert [r['outcome'] for r in settled][-3:] == ['completed'] * 3, settled
+        tail_ids = list(FOLLOWERS)
+        if restart == 'crash':
+            tail_ids.append('after-restart')
+            assert [r['text'] for r in peer.requests if r['text'] in (*FOLLOWERS, 'AFTER_RESTART')] == [
+                *FOLLOWERS, 'AFTER_RESTART']
+            assert any('This turn was interrupted when Hermes restarted.' in str(m['content'])
+                       for m in final['messages'])
+        assert [r['request_id'] for r in settled][-len(tail_ids):] == tail_ids
+        assert [r['outcome'] for r in settled][-len(tail_ids):] == ['completed'] * len(tail_ids), settled
         # Compaction state is the one committed before the restart: same single continuation, the root
         # still closed by compression, the summarized transcript a verbatim prefix of the live one.
         assert rows('SELECT id FROM sessions WHERE parent_session_id=?', (sid,)) == [{'id': before['child']}]

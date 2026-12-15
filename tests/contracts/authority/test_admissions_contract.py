@@ -29,9 +29,10 @@ from persistence.authority.admissions import (
     AdmissionOutcome,
     AdmissionRecord,
     AdmissionStatus,
+    GateRefusal,
 )
 from persistence.authority.runtime import Delete
-from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
+from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId, WorkerKind
 from session_rules.turns import STEER_DISPLAY_KIND
@@ -635,7 +636,83 @@ def test_recover_marks_only_foreign_epoch_work_and_never_requeues(backend, scope
     assert store_a.admissions.recover(epoch=rotated) == 0
 
 
-def test_resolve_unknown_is_the_only_exit_and_requires_the_exact_generation(backend, scope_a):
+def test_new_human_input_unblocks_a_full_fifo_after_restart(backend, scope_a):
+    _require(backend)
+    epoch = _seed(backend, scope_a)
+    ledger = backend.open(scope_a).admissions
+    lost = _admit(backend, scope_a, epoch, request_id="lost")
+    assert ledger.claim(epoch=epoch, session_id=SESSION).admission_id == lost.admission_id
+    followers = [_admit(backend, scope_a, epoch, request_id=f"follower-{i}") for i in range(ADMISSION_QUEUE_MAX)]
+    rotated = _begin_epoch(backend, scope_a)
+    assert ledger.recover(epoch=rotated) == 1
+    args = dict(epoch=rotated, principal_id=PRINCIPAL, session_id=SESSION, payload=lost.payload,
+                resume_interrupted="The turn was interrupted.")
+    replay, created = ledger.admit(**args, request_id="lost")
+    assert not created and replay.status == AdmissionStatus.UNKNOWN
+    with pytest.raises(AuthorityRefusal, match="runtime_draining"):
+        ledger.admit(**args, request_id="new", gate=GateRefusal("runtime_draining"))
+    assert ledger.get(admission_id=lost.admission_id).status == AdmissionStatus.UNKNOWN
+    fresh, created = ledger.admit(**args, request_id="new")
+    assert created
+    assert ledger.get(admission_id=lost.admission_id).outcome == AdmissionOutcome.INTERRUPTED
+    assert ledger.claim(epoch=rotated, session_id=SESSION).admission_id == followers[0].admission_id
+    assert [r.admission_id for r in ledger.list(session_id=SESSION)] == [
+        *(r.admission_id for r in followers), fresh.admission_id]
+
+
+def test_new_human_input_keeps_a_same_owner_unknown_barrier(backend, scope_a):
+    _require(backend)
+    epoch = _seed(backend, scope_a)
+    ledger = backend.open(scope_a).admissions
+    lost = _admit(backend, scope_a, epoch, request_id="lost")
+    claim = ledger.claim(epoch=epoch, session_id=SESSION)
+    assert ledger.mark_unknown(epoch=epoch, admission_id=lost.admission_id, generation=claim.generation) == "unknown"
+    ledger.admit(epoch=epoch, principal_id=PRINCIPAL, session_id=SESSION, request_id="new",
+                 payload={"input": "fresh"}, resume_interrupted="The turn was interrupted.")
+    assert ledger.get(admission_id=lost.admission_id).status == AdmissionStatus.UNKNOWN
+    with pytest.raises(UnknownExecution):
+        ledger.claim(epoch=epoch, session_id=SESSION)
+
+
+def test_replaying_the_send_that_released_a_fifo_keeps_the_next_lost_turn_unknown(backend, scope_a):
+    _require(backend)
+    first_epoch = _seed(backend, scope_a)
+    store = backend.open(scope_a)
+    ledger = store.admissions
+    lost = _admit(backend, scope_a, first_epoch, request_id="lost")
+    assert ledger.claim(epoch=first_epoch, session_id=SESSION).admission_id == lost.admission_id
+
+    second_epoch = _begin_epoch(backend, scope_a)
+    assert ledger.recover(epoch=second_epoch) == 1
+    send = dict(principal_id=PRINCIPAL, session_id=SESSION, request_id="continue", payload={"text": "Continue"},
+                resume_interrupted="The turn was interrupted.")
+    fresh, created = ledger.admit(epoch=second_epoch, **send)
+    assert created
+    assert ledger.get(admission_id=lost.admission_id).outcome == AdmissionOutcome.INTERRUPTED
+    claim = ledger.claim(epoch=second_epoch, session_id=SESSION)
+    assert claim.admission_id == fresh.admission_id
+    ledger.settle(epoch=second_epoch, admission_id=fresh.admission_id, generation=claim.generation,
+                  outcome=AdmissionOutcome.COMPLETED)
+    newer = _admit(backend, scope_a, second_epoch, request_id="newer")
+    assert ledger.claim(epoch=second_epoch, session_id=SESSION).admission_id == newer.admission_id
+    follower = _admit(backend, scope_a, second_epoch, request_id="follower")
+
+    third_epoch = _begin_epoch(backend, scope_a)
+    assert ledger.recover(epoch=third_epoch) == 1
+    history = store.messages.read_conversation(SESSION)
+    replay, created = ledger.admit(epoch=third_epoch, **send)
+    assert not created
+    assert (replay.admission_id, replay.outcome) == (fresh.admission_id, AdmissionOutcome.COMPLETED)
+    with pytest.raises(AuthorityRefusal, match="admission_conflict"):
+        ledger.admit(epoch=third_epoch, **(send | {"payload": {"text": "Different text"}}))
+    assert store.messages.read_conversation(SESSION) == history
+    assert [(row.admission_id, row.status) for row in ledger.list(session_id=SESSION)] == [
+        (newer.admission_id, AdmissionStatus.UNKNOWN), (follower.admission_id, AdmissionStatus.QUEUED)]
+    with pytest.raises(UnknownExecution):
+        ledger.claim(epoch=third_epoch, session_id=SESSION)
+
+
+def test_resolve_unknown_requires_the_exact_generation(backend, scope_a):
     store_a = backend.open(scope_a)
     _require(backend)
     epoch = _seed(backend, scope_a)

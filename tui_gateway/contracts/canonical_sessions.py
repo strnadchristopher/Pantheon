@@ -330,6 +330,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     typed_style: bool = False
     # The composer's prompt-enhancement toggle: the helper model may rewrite the prompt before admission.
     enhance: bool = False
+    # Deliver a saved outbox entry without acknowledging a turn lost in a previous owner epoch.
+    outbox_replay: bool = False
 
 
 class CanonicalVoiceStopped(Result):

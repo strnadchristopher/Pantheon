@@ -848,15 +848,17 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
 
 
 _skin_watcher_started = False
+_skin_watcher_start_lock = threading.Lock()
 
 
 def _ensure_skin_watcher() -> None:
     """Start the process's one change watcher (named for its original skin-only duty): cheap
     on-disk signatures → broadcast events, so changes go live without client polling. Idempotent."""
     global _skin_watcher_started
-    if _skin_watcher_started:
-        return
-    _skin_watcher_started = True
+    with _skin_watcher_start_lock:
+        if _skin_watcher_started:
+            return
+        _skin_watcher_started = True
     _note_skin_broadcast()  # seed the baseline so only a real change repaints
 
     def _loop() -> None:

@@ -73,7 +73,8 @@ class AdmitMixin:
 
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
-              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None) -> tuple[AdmissionRecord, bool]:
+              rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None,
+              resume_interrupted: str | None = None) -> tuple[AdmissionRecord, bool]:
         for value in (principal_id, session_id, request_id):
             rows.text(value)
         if intent not in ("queue", "steer", "redirect"):
@@ -97,10 +98,17 @@ class AdmitMixin:
                     if saved is None or json.loads(saved) != replaces.admission_id:
                         raise AuthorityRefusal("admission_conflict")
                 return rows.record(old), False
-            if sum(1 for row in rows.session_rows(authority, session_id) if row["status"] == "queued") >= ADMISSION_QUEUE_MAX:
+            session_rows = list(rows.session_rows(authority, session_id))
+            lost = []
+            if resume_interrupted is not None and intent == "queue":
+                lost = [row for row in session_rows if row["status"] == "unknown" and row["owner_epoch"] < epoch]
+            if sum(row["status"] == "queued" for row in session_rows) >= ADMISSION_QUEUE_MAX + bool(lost):
                 raise AuthorityRefusal("queue_full")
             raise_gate(gate)
             self._run_extras(authority, principal_id, session_id, request_id, replaces, supersedes, api_target, rewrite, hosted, fold)
+            for row in lost:
+                self.resolve_unknown(epoch=epoch, admission_id=row["admission_id"],
+                                     generation=row["generation"], notice=resume_interrupted)
             authority = state.snapshot
             meta = authority["meta"]
             meta["admissions_seq"] = meta.get("admissions_seq", 0) + 1

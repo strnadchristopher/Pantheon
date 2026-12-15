@@ -82,7 +82,6 @@ async def prepare_crash(runner, adapter, source, peer):
 
 
 async def recover_probe(runner, adapter, source, peer):
-    from gateway.session_contract import SessionRef
     authority = runner.session_authority
     before = json.loads(Path(os.environ['HERMES_HOME'], 'crash-ready.json').read_text())
     safe_sid, blocked_sid = before['safe_sid'], before['blocked_sid']
@@ -110,24 +109,34 @@ async def recover_probe(runner, adapter, source, peer):
     assert rows(authority, safe_sid) == initial
     assert not peer.requests
     recovered = await authority.recover_native_sessions([binding, (blocked_sid, source, adapter)])
-    assert recovered[blocked_sid] == 'unknown_execution', recovered
+    already_completed = initial[0]['status'] == 'terminal'
+    assert recovered[blocked_sid] == ('ready' if already_completed else 'unknown_execution'), recovered
     task = authority.sessions[safe_sid].task
     if task is not None:
         await asyncio.wait_for(task, 35)
     safe = rows(authority, safe_sid)
-    blocked = rows(authority, blocked_sid)
     assert safe[0]['status'] == 'terminal' and safe[0]['outcome'] == 'completed', safe
     assert safe[0]['payload'] == before['safe'][0]['payload']
-    assert next(r for r in blocked if r['request_id'] == 'crash-started')['status'] == 'unknown'
-    assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'queued'
     assert authority.sessions[safe_sid].source.platform == source.platform
-    assert authority.agent(SessionRef('default', blocked_sid)) is None
-    already_completed = initial[0]['status'] == 'terminal'
-    assert len(peer.requests) == (0 if already_completed else 1), peer.requests
     if not already_completed:
+        blocked = rows(authority, blocked_sid)
+        assert next(r for r in blocked if r['request_id'] == 'crash-started')['status'] == 'unknown'
+        assert next(r for r in blocked if r['request_id'] == 'unknown-follower')['status'] == 'queued'
+        assert len(peer.requests) == 1, peer.requests
         assert 'RECOVER_EXACTLY_ONCE' in json.dumps(peer.requests[0])
         assert adapter.deliveries and all(d['chat_id'] == 'recover-chat' for d in adapter.deliveries)
         assert any('LOCAL_ACK' in d['content'] for d in adapter.deliveries)
+        await adapter.handle_message(MessageEvent(text='FRESH_AFTER_RESTART', source=source,
+                                                  message_id='fresh-after-restart'))
+        await async_wait_until(lambda: all(r['status'] == 'terminal' for r in rows(authority, blocked_sid)),
+                               timeout=10, what='interrupted turn and both followers settled')
+        assert 'UNKNOWN_FOLLOWER' in json.dumps(peer.requests[1]['messages'][-1])
+        assert 'FRESH_AFTER_RESTART' in json.dumps(peer.requests[2]['messages'][-1])
+    blocked = {r['request_id']: r for r in rows(authority, blocked_sid)}
+    assert blocked['crash-started']['outcome'] == 'interrupted'
+    assert blocked['unknown-follower']['outcome'] == 'completed'
+    assert blocked['fresh-after-restart']['outcome'] == 'completed'
+    assert len(peer.requests) == (0 if already_completed else 3), peer.requests
     evidence = {'safe': safe, 'blocked': blocked, 'model_calls': len(peer.requests),
                 'deliveries': adapter.deliveries, 'recovery': recovered}
     Path(os.environ['HERMES_HOME'], 'recovery-receipt.json').write_text(json.dumps(evidence, indent=2))

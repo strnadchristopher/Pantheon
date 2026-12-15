@@ -49,6 +49,8 @@ _ABANDONED_LOADERS: list[threading.Thread] = []
 _ABANDONED_LOADERS_LOCK = threading.Lock()
 # Guards creating a manager's plugin host, so concurrent first callers share one host process.
 _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
+_WARNED_MISSING_PLUGIN_ENTRIES: set[str] = set()
+_MISSING_PLUGIN_ENTRIES_LOCK = threading.Lock()
 # PluginContexts of the outermost deadline-bounded load; set only inside its worker.
 _IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
@@ -677,7 +679,7 @@ class PluginLoaderMixin:
 
     def _load_plugin_scoped(self, manifest: PluginManifest) -> None:
         """Load one plugin with the manager's home bound as current."""
-        from hermes_cli.plugins import LoadedPlugin, PluginContext, _PLUGINS_DEBUG
+        from hermes_cli.plugins import LoadedPlugin, PluginContext
         loaded = LoadedPlugin(manifest=manifest)
         plugin_key = manifest_key(manifest)
         logger.debug(
@@ -742,7 +744,7 @@ class PluginLoaderMixin:
                 from hermes_cli.plugins_ledger import _hook_source_of
 
                 self._drop_fallback_hooks(_hook_source_of(manifest.name, loaded.module))
-        except (Exception, SystemExit) as exc:
+        except (Exception, SystemExit) as exc:  # health: allow BLE001 -- plugin boundary unwinds registrations and logs below
             # SystemExit too: a plugin module with an unguarded ``main()``/``sys.exit()`` must not take the
             # whole process (and every other plugin's registry) down with it; KeyboardInterrupt still propagates.
             # PluginLoadTimeout lands here as well: the abandoned worker's later registrations are refused
@@ -755,7 +757,7 @@ class PluginLoaderMixin:
             # register() may have subscribed before raising; a failed plugin must leave no callable reachable
             # from later event dispatch.
             self._remove_plugin_subscriptions(plugin_key)
-            logger.warning("Failed to load plugin '%s': %s", manifest.name, _load_error_text(exc), exc_info=_PLUGINS_DEBUG)
+            self._warn_load_failure(loaded)
         # The failure path swept this plugin's whole ledger (not just the registration_start slice), so
         # discovery-time pre-registrations are gone too.
         # There is no live tool left to credit — attribution and the registry agree at zero. Only the
@@ -764,6 +766,21 @@ class PluginLoaderMixin:
         if not loaded.enabled:
             self._predeclared_tools.pop(plugin_key, None)
         self._plugins[plugin_key] = loaded
+
+    @staticmethod
+    def _warn_load_failure(loaded: LoadedPlugin):
+        manifest = loaded.manifest
+        level = logger.warning
+        # Both the in-process loader and the plugin host report this static condition.
+        # Keep retrying discovery so repairing the installation can make the plugin load.
+        missing = f"No __init__.py in {Path(manifest.path)}" if manifest.path else ""
+        if manifest.path and loaded.error in (missing, f"FileNotFoundError: {missing}"):
+            with _MISSING_PLUGIN_ENTRIES_LOCK:
+                if manifest.path in _WARNED_MISSING_PLUGIN_ENTRIES:
+                    level = logger.debug
+                _WARNED_MISSING_PLUGIN_ENTRIES.add(manifest.path)
+        from hermes_cli.plugins import _PLUGINS_DEBUG
+        level("Failed to load plugin '%s': %s", manifest.name, loaded.error, exc_info=_PLUGINS_DEBUG)
 
     @staticmethod
     def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:
