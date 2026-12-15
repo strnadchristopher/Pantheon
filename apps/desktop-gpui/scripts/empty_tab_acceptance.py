@@ -1,5 +1,6 @@
 """Real native input journey: sidebar/Home consume only a sole empty session tab."""
 import json
+import time
 
 from parity_driver import apply_rect, require
 
@@ -114,6 +115,7 @@ def journey(window, out, log):
                     for axis in (0, 1):
                         offset = (text[axis] + text[axis + 2]) / 2 - (area[axis] + area[axis + 2]) / 2
                         require(abs(offset) <= 1, f"'Opening chat…' is {offset:.1f}px off centre on axis {axis}")
+                    shot(f"{destination}-opening")
                 elif guard == "submission":
                     gate = log.with_name("composer-create-hold")
                     gate.touch()
@@ -160,4 +162,75 @@ def journey(window, out, log):
     require({t["key"] for t in before} == {t["key"] for t in window.read()["state"]["navigationTabs"]},
             "selecting an open session changed the tab set")
     shot("select-existing")
-    print("Empty-tab sidebar/Home replacement, preservation and live gaps passed", flush=True)
+
+    def centred(frame, anchor, area, what):
+        text = apply_rect(frame["anchors"][anchor])
+        box = apply_rect(frame["anchors"][area])
+        for axis in (0, 1):
+            offset = (text[axis] + text[axis + 2]) / 2 - (box[axis] + box[axis + 2]) / 2
+            require(abs(offset) <= 1, f"{what} is {offset:.1f}px off centre on axis {axis}")
+
+    # A blank chat says how to start, once, centred in the thread area.
+    key = reset()["state"]["navigationTabs"][0]["key"]
+    frame = window.wait(lambda f: f"blankHint{key}" in f["anchors"], "blank chat hint did not paint")
+    centred(frame, f"blankHint{key}", f"blankHintArea{key}", "the blank chat hint")
+    shot("blank-hint")
+    open_stored(HISTORY)
+    window.wait(lambda f: not any(name.startswith("blankHint") for name in f["anchors"])
+                and len(f["state"]["messages"]) > 0, "the hint stayed on a chat with messages")
+
+    # Eight chats fill the layout: the next one is refused out loud, and the words go once one closes.
+    reset()
+    for count in range(2, 9):
+        window.ids.key("Return", "Control_L", "Alt_L")
+        window.state(tabs=count)
+    window.ids.key("Return", "Control_L", "Alt_L")
+    frame = window.wait(lambda f: "layout-full-notice" in f["anchors"], "a ninth chat was refused without a notice")
+    require(frame["state"]["tabs"] == 8, "a ninth chat opened")
+    # Readable: inside the active tile's header, not clipped by its neighbours.
+    notice = apply_rect(frame["anchors"]["layout-full-notice"])
+    headers = [apply_rect(rect) for name, rect in frame["anchors"].items() if name.startswith("chat-header/")]
+    require(any(h[0] <= notice[0] and notice[2] <= h[2] and h[1] <= notice[1] and notice[3] <= h[3]
+                for h in headers), f"the notice {notice} is not inside a chat header")
+    shot("layout-full")
+    # New chat with a blank pane in the layout focuses it, so it is not refused.
+    window.ids.key("n", "Control_L")
+    time.sleep(0.2)
+    require(window.read()["state"]["tabs"] == 8, "New chat added a ninth pane")
+    window.ids.key("w", "Control_L", "Alt_L")
+    window.wait(lambda f: f["state"]["tabs"] == 7 and "layout-full-notice" not in f["anchors"],
+                "the full-layout notice outlived the close")
+    reset()
+
+    # A truly empty first launch: the welcome, then the first blank chat.
+    from frame_capture import CaptureError
+    from parity_driver import Window
+
+    def first_shot(first, name):
+        time.sleep(0.3)
+        (out / f"empty-tab-{name}.json").write_text(json.dumps(first.read()), encoding="utf-8")
+        try:
+            first.png(out / f"empty-tab-{name}.png")
+        except CaptureError as error:
+            # Gamescope captures only the journey's own window; the observation still stands.
+            print(f"empty-tab {name}: no screenshot ({error})", flush=True)
+
+    import os
+    rows = os.environ.get("PARITY_SESSION_ROWS")
+    os.environ["PARITY_SESSION_ROWS"] = "0"  # no seeded history for this launch
+    try:
+        first = Window(window.runner, first=True)
+    finally:
+        if rows is None:
+            os.environ.pop("PARITY_SESSION_ROWS")
+        else:
+            os.environ["PARITY_SESSION_ROWS"] = rows
+    with first:
+        frame = first.wait(lambda f: f["state"]["boot"] in ("welcome", "ready"), "first launch did not settle")
+        first_shot(first, "first-launch")
+        if frame["state"]["boot"] == "welcome":
+            first.ids.key("Escape")
+            first.ready()
+        first_shot(first, "first-chat")
+    print("Empty-tab sidebar/Home replacement, preservation, live gaps, blank hint and full layout passed",
+          flush=True)

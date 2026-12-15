@@ -108,9 +108,7 @@ impl Workspace {
         )
     }
     pub(crate) fn fork_message(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
-        if self.layout_count() >= 8 {
-            self.report_error(TILE_LIMIT_NOTICE.into());
-            cx.notify();
+        if self.layout_full(cx) {
             return;
         }
         let Some(row) = self

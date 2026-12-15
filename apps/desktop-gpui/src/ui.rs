@@ -1235,7 +1235,20 @@ impl Workspace {
         };
         // A chat that is still opening fills the thread area with a centred
         // status line; the composer docks under it so it does not jump later.
+        // A blank chat uses the same spot for one quiet line on how to start.
         let opening = tile.refreshing;
+        let hint = docked
+            && !opening
+            && !(self.newcomer && !tiled)
+            && !self.is_home(tile)
+            && !self.is_board_tile(tile.key);
+        let status = if opening {
+            Some(("opening", "Opening chat…"))
+        } else if hint {
+            Some(("blankHint", landing::BLANK_CHAT_HINT))
+        } else {
+            None
+        };
         let docked = docked || opening;
         column()
             .flex_1()
@@ -1247,7 +1260,7 @@ impl Workspace {
                 view.justify_center()
                     .pb(px(2. * landing::LANDING_CENTER_RISE))
             })
-            .when(opening, |view| {
+            .when_some(status, |view, (anchor, text)| {
                 view.child(
                     div()
                         .relative()
@@ -1257,12 +1270,20 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .children(probe::region(&self.probe, format!("openingArea{}", tile.key), None))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("{anchor}Area{}", tile.key),
+                            None,
+                        ))
                         .child(
                             div()
                                 .relative()
-                                .children(probe::region(&self.probe, format!("opening{}", tile.key), None))
-                                .child(muted("Opening chat…", palette)),
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("{anchor}{}", tile.key),
+                                    None,
+                                ))
+                                .child(muted(text, palette)),
                         ),
                 )
             })

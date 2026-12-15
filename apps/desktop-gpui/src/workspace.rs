@@ -221,7 +221,7 @@ struct ClosedTranscript {
 
 const CLOSED_TRANSCRIPTS: usize = 8;
 /// Shown when the eight-tile layout is full instead of silently ignoring the request.
-pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats are open. Close one to start another.";
+pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats open. Close one to start another.";
 
 pub(crate) enum ThreadItem {
     Updates,
@@ -1061,6 +1061,8 @@ pub struct Workspace {
     /// The current status line (boot recovery shows it as the reason). It is
     /// never painted on the stage: every value lands in `errors`.
     pub banner: Option<String>,
+    /// The tile whose header says the layout is full, after a refused open.
+    pub(crate) layout_full_notice: Option<u64>,
     pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
@@ -1223,6 +1225,7 @@ impl Workspace {
             reconnect_attempts: 0,
             outage_since: None,
             banner: None,
+            layout_full_notice: None,
             errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
@@ -3349,6 +3352,18 @@ The quick brown fox jumps over the lazy dog.
         );
     }
 
+    /// The layout already holds eight chats: say so in the active chat's header
+    /// (not the error log, and not the composer, which a full layout squeezes
+    /// out of view) instead of doing nothing.
+    pub(crate) fn layout_full(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.layout_count() < 8 {
+            return false;
+        }
+        self.layout_full_notice = Some(self.active);
+        cx.notify();
+        true
+    }
+
     /// New chat reuses a blank, never-saved tile already in the layout rather
     /// than stacking empty panes; Ctrl+Alt+Enter (`new_tile`) always splits.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3376,9 +3391,7 @@ The quick brown fox jumps over the lazy dog.
         if self.boot != Boot::Ready {
             return;
         }
-        if self.layout_count() >= 8 {
-            self.report_error(TILE_LIMIT_NOTICE.into());
-            cx.notify();
+        if self.layout_full(cx) {
             return;
         }
         let key = self.blank_tile(cx);
@@ -3601,9 +3614,7 @@ The quick brown fox jumps over the lazy dog.
         if self.boot != Boot::Ready {
             return;
         }
-        if self.layout_count() >= 8 {
-            self.report_error(TILE_LIMIT_NOTICE.into());
-            cx.notify();
+        if self.layout_full(cx) {
             return;
         }
         if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
@@ -3637,6 +3648,8 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
         }
         let tile = self.tabs.remove(index);
+        // There is room again, so "8 chats open" is no longer true.
+        self.layout_full_notice = None;
         if in_flight {
             self.closing.push(tile);
         } else {
