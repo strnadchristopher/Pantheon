@@ -23,7 +23,7 @@ import tempfile
 import urllib.parse
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1534,8 +1534,20 @@ def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:
 @router.get("/api/fs/read-data-url")
 async def fs_read_data_url(
     path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
+    preview: Optional[Literal['thumb', 'video']] = None, second: int = 0,
 ):
     from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
+    from .artifact_media import render
+
+    async def media(data: bytes) -> JSONResponse:
+        assert preview is not None
+        if len(data) > _FS_DATA_URL_MAX_BYTES:
+            raise HTTPException(413, 'File too large')
+        payload = await asyncio.to_thread(render, data, path, preview, second)
+        return JSONResponse(payload, headers={'Cache-Control': 'private, no-store'})
+
+    if preview and not 0 <= second < 86400:
+        raise HTTPException(422, 'Invalid media offset')
     session = await _fs_owned_session(session_id, profile)
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
     if backend is not None:
@@ -1545,6 +1557,8 @@ async def fs_read_data_url(
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
+        if preview:
+            return await media(data)
         encoded = base64.b64encode(data).decode("ascii")
         return {"dataUrl": f"data:{_fs_mime_type(_fs_preview_type_path(path, target))};base64,{encoded}"}
     target = await _fs_download_path(path, profile, session_id, session=session)
@@ -1555,6 +1569,8 @@ async def fs_read_data_url(
     target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
     if st.st_size > _FS_DATA_URL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
+    if preview:
+        return await media(await asyncio.to_thread(_fs_read_bytes, target, _FS_DATA_URL_MAX_BYTES + 1))
     # A transcript image is read again on every remount. The browser keeps the body in its own
     # HTTP cache and revalidates each time, so an unchanged file costs a 304 instead of its bytes
     # over a slow link, and a rewritten one is fetched fresh.

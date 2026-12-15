@@ -746,6 +746,7 @@ pub(crate) fn workflow_route(
             "/api/cron/jobs"
             | "/api/audio/transcribe"
             | "/api/hermes/fork-runtime/update"
+            | "/api/hermes/fork-runtime/stage"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
             | "/api/git/review/commit",

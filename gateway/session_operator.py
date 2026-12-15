@@ -24,6 +24,9 @@ def is_viewer_input(row):
 def check_local_input(authority, ref, row, *, source=None):
     payload = row['payload']
     allowed = set(LOCAL_INPUT_FIELDS)
+    from gateway.session_restart_resume import PAYLOAD_KEY, REQUEST_PREFIX
+    if str(row.get('request_id') or '').startswith(REQUEST_PREFIX):
+        allowed.add(PAYLOAD_KEY)  # the boot's hidden continuation of this person's interrupted turn
     if 'local_operator_v1' in payload:
         allowed.add('local_operator_v1')
         if payload['local_operator_v1'] != {

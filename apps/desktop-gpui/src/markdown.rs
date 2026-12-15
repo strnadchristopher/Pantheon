@@ -88,12 +88,17 @@ pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
     parse_live(src, true)
 }
 
-/// A streaming reply's last line may still be a partial path. Native boards
-/// mount after settlement, when the plugin host can open their saved resource.
+/// A streaming reply's last line may still be a partial path or tag. A native
+/// board mounts once its directive line ends, so a pasted board shows while the
+/// reply still streams; a half-typed tag line is held back rather than shown raw.
 pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
-    if !src.contains("MEDIA:") && !(complete && src.contains("::")) {
+    if !src.contains("MEDIA:") && !src.contains("::") {
         return parse_markdown(src);
     }
+    let held = (!complete && !src.ends_with('\n'))
+        .then(|| src.rfind('\n').map_or(0, |end| end + 1))
+        .filter(|&tail| src[tail..].trim_start_matches(' ').starts_with("::"));
+    let src = held.map_or(src, |tail| &src[..tail]);
     // Protect Markdown code (including multiline spans and nested fences)
     // and containers whose contents should keep their authored structure.
     let mut protected = Parser::new_ext(src, markdown_options())
@@ -128,7 +133,7 @@ pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
                 path,
                 settled: complete || line.ends_with('\n'),
             }
-        } else if complete
+        } else if (complete || line.ends_with('\n'))
             && line.len() - line.trim_start_matches(' ').len() <= 3
             && !line.trim_start_matches(' ').starts_with('\t')
             && let Some((name, resource)) = crate::native_plugins::directive(line)
@@ -515,6 +520,26 @@ mod tests {
             media("/tmp/a.png")
         );
         assert_eq!(parse_assistant("MEDIA:/tmp/a.png")[0], media("/tmp/a.png"));
+    }
+
+    #[test]
+    fn a_streaming_board_mounts_once_its_tag_line_ends_and_a_partial_tag_stays_hidden() {
+        let board = |blocks: &[MdBlock]| {
+            blocks.iter().any(
+                |b| matches!(b, MdBlock::NativeDirective { resource, .. } if resource == "3830a5e7"),
+            )
+        };
+        let text = |blocks: &[MdBlock]| {
+            blocks.iter().any(|b| matches!(b, MdBlock::Paragraph(p) if p.text.contains("::")))
+        };
+        let done = parse_live("Updated.\n\n::blocks{id=\"3830a5e7\"}\n", false);
+        assert!(board(&done) && !text(&done));
+        let typing = parse_live("Updated.\n\n::blocks{id=\"3830a", false);
+        assert!(!board(&typing) && !text(&typing));
+        assert!(matches!(&typing[0], MdBlock::Paragraph(p) if p.text == "Updated."));
+        // Prose that merely contains `::` still streams as written.
+        let prose = parse_live("Call std::mem::take", false);
+        assert!(matches!(&prose[0], MdBlock::Paragraph(p) if p.text == "Call std::mem::take"));
     }
 
     #[test]

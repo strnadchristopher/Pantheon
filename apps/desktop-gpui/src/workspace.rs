@@ -777,18 +777,7 @@ impl Tile {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden")
             || transcript_live::has_reasoning(&message);
-        for mut artifact in
-            hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message))
-        {
-            if artifact.id.starts_with("code:") {
-                artifact.id = format!("live:{msg_ix}:{}", artifact.id);
-            }
-            if let Some(existing) = self.artifacts.iter_mut().find(|a| a.id == artifact.id) {
-                *existing = artifact;
-            } else if self.artifacts.len() < 200 {
-                self.artifacts.push(artifact);
-            }
-        }
+        hermes_desktop_gpui::right_sidebar::merge_live_artifacts(&mut self.artifacts, &message);
         self.messages.push(message);
         self.parsed_messages.push(OnceCell::new());
         if visible {
@@ -1023,6 +1012,7 @@ enum Operation {
     OpenUpdates(u64),
     BackendCheck,
     BackendApply,
+    BackendStage,
     PluginCatalog,
     PluginInstallCreate(String),
     PluginInstallSubmit(String),
@@ -1338,7 +1328,8 @@ impl Workspace {
             composer_approval_focus: cx.focus_handle(),
             chrome_choice_focus: std::array::from_fn(|_| cx.focus_handle()),
             chrome_menu_anchor: Rc::default(),
-            new_chat_focus: cx.focus_handle(),
+            // A tracked handle replaces the button's own, so it must be a Tab stop itself.
+            new_chat_focus: cx.focus_handle().tab_stop(true),
             notifications_focus: cx.focus_handle(),
             tiling_menu_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
@@ -1972,6 +1963,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
+                        | Operation::BackendStage
                         | Operation::PluginCatalog
                         | Operation::PluginInstallCreate(_)
                         | Operation::PluginInstallSubmit(_)
@@ -2178,6 +2170,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
             Operation::BackendCheck => self.finish_backend_check(reply, cx),
             Operation::BackendApply => self.finish_backend_apply(reply, cx),
+            Operation::BackendStage => self.finish_backend_stage(reply, cx),
             Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
             Operation::PluginInstallCreate(name) => {
                 self.finish_plugin_install_create(name, reply, cx)

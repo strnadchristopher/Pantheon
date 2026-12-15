@@ -226,6 +226,11 @@ async def dispatch(authority, parent, row, generation, task):
 
 def _read_task(store, sid, task):
     row = store.admissions.find(principal_id=task['principal'], session_id=sid, request_id=task['request_id'])
+    # A restart that interrupted the task continues it in a new turn: follow it to the real outcome.
+    from gateway.session_restart_resume import latest_attempt
+    row, waiting = latest_attempt(store, row)
+    if waiting:
+        return row, {'waiting_backend': True}
     if row is None or row.status != 'terminal':
         return row, {}
     settled = store.admissions.settled_result(admission_id=row.admission_id)
@@ -235,8 +240,20 @@ def _read_task(store, sid, task):
 def _notice(authority, sid, task, row, result):
     if row is None:
         return 'finished', 'The task could not be started.'
+    if result.get('waiting_backend'):
+        if task.get('last_prompt') == 'waiting_backend':
+            return None
+        task['last_prompt'] = 'waiting_backend'
+        return 'blocked', ('Hermes restarted and cannot run turns yet. '
+                           'The task continues on its own once it can.')
     if row.status == 'unknown':
-        return 'finished', 'The task stopped before its outcome could be confirmed. Open it to review before retrying.'
+        # Kept for review by boot recovery: an action (a command, a push) may have run and its
+        # result was never recorded. Ask once; keep supervising so a resend or discard still reports.
+        if task.get('last_prompt') == 'unknown:' + row.admission_id:
+            return None
+        task['last_prompt'] = 'unknown:' + row.admission_id
+        return 'blocked', ('Hermes stopped while the task was running an action whose result it '
+                           'could not record. Open it to check and choose whether to retry.')
     if row.status == 'terminal':
         failed = row.outcome != 'completed' or result.get('failed')
         heading = 'Task needs attention.' if failed else 'Task completed.'
