@@ -13,6 +13,7 @@ from hermes_cli.sqlite_util import write_txn
 from tests.gateway.test_fork_subscriptions import quota_snapshot
 from tests.gateway import test_session_assist as assists
 from tests.gateway.test_session_assist import CATALOG, create, rpc, run, submit
+from tests.gateway.test_session_create_tier_cwd import _runner
 from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
@@ -452,6 +453,75 @@ def test_retriage_after_interrupted_stop_replaces_only_the_queued_board_input(en
         history = ledger.list(session_id=sid, pending_only=False)
         assert [(a.request_id, a.outcome) for a in history[:2]] == [(old.request_id, 'cancelled'), (user.request_id, 'failed')]
         assert len(history) == 3 and history[2].payload['text'].endswith('Edited draft')
+    run(go(), env)
+
+
+def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
+    from gateway import session_unattended_unknown
+    from gateway.session_authority import initialize_session_authority
+    from tests.fixtures.storage_seed import seed_messages
+
+    async def go():
+        previous = env['authority']
+        ledger = previous.persistence.admissions
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Restart fixture')
+        sid = await create(env, project_id=pid)
+        # Creating a project chat already links its session to a board card.
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, sid), status='running')
+        # Admit via the client RPC so a replay has the same canonical payload as the first send.
+        with monkeypatch.context() as parked:
+            parked.setattr(previous, '_schedule', lambda ref: None)
+            first = await rpc(env, 'prompt.submit', session_id=sid, text='lost', input_id='lost')
+            await rpc(env, 'prompt.submit', session_id=sid, text='follower', input_id='follower')
+        # Leave a durable claim and its user row as a hard kill would.
+        lost = ledger.claim(epoch=previous.epoch, session_id=sid)
+        assert lost.admission_id == first['admission_id']
+        seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'})
+        await env['owner'].close()
+        # A cold owner reopens the same durable data with a fresh adapter registry.
+        restarted = _runner(env['store'])
+        authority = await initialize_session_authority(restarted, profile_id=previous.profile_id,
+                                                       instance_id='board-restarted', persistence=previous.persistence)
+        env['authority'] = authority
+        env['owner'] = AuthorityConnection(authority, object(), {'user_id': 'human'})
+        executed = []
+
+        async def execute(_authority, _ref, row):
+            executed.append(row['request_id'])
+            return 'Synthetic reply'
+
+        monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['session_id'] == sid
+        snapshot = await rpc(env, 'session.resume', session_id=card['session_id'], include_inventory=False)
+        assert [row['status'] for row in snapshot['pending']] == ['unknown', 'queued']
+        refused, release = asyncio.Event(), asyncio.Event()
+        settle_unattended = session_unattended_unknown.settle_unattended_unknown
+
+        async def park_after_refusal(owner, ref):
+            settled = await settle_unattended(owner, ref)
+            refused.set()
+            await release.wait()
+            return settled
+
+        monkeypatch.setattr(session_unattended_unknown, 'settle_unattended_unknown', park_after_refusal)
+        try:
+            replay = await rpc(env, 'prompt.submit', session_id=sid, text='lost', input_id='lost')
+            assert (replay['admission_id'], replay['status']) == (lost.admission_id, 'unknown')
+            await asyncio.wait_for(refused.wait(), timeout=15)
+            # The fresh send schedules work while the drain still owns its stale refusal.
+            await rpc(env, 'prompt.submit', session_id=sid, text='New board message', input_id='fresh')
+            settled = ledger.get(admission_id=lost.admission_id)
+            assert (settled.status, settled.outcome) == ('terminal', 'interrupted')
+        finally:
+            release.set()
+        await async_wait_until(lambda: not ledger.list(session_id=sid), what='board chat FIFO settled')
+        assert executed == ['follower', 'fresh']
+        snapshot = await rpc(env, 'session.resume', session_id=sid, display_projection=True)
+        assert any('This turn was interrupted when Hermes restarted.' in row['text']
+                   for row in snapshot['display_messages'])
     run(go(), env)
 
 

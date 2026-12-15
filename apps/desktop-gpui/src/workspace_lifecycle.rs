@@ -1,4 +1,10 @@
 use crate::drafts::{OutboxDelivery, OutboxPrompt};
+use std::time::Duration;
+
+pub fn reconnect_delay(attempt: u8, jitter: u8) -> Duration {
+    let base_ms = 350_u64 << attempt.min(5);
+    Duration::from_millis(base_ms + base_ms * u64::from(jitter) / 512)
+}
 
 pub fn app_restart_blocked(
     remote: bool,
@@ -193,6 +199,15 @@ mod tests {
         );
         assert_eq!(Boot::Reconnecting.transition(Boot::Ready), Ok(Boot::Ready));
         assert!(Boot::Offline.transition(Boot::Ready).is_err());
+    }
+
+    #[test]
+    fn reconnect_backoff_spreads_peers_after_a_shared_outage() {
+        assert_eq!(reconnect_delay(0, 0), Duration::from_millis(350));
+        assert!(reconnect_delay(0, 255) > reconnect_delay(0, 0));
+        assert!(reconnect_delay(1, 0) > reconnect_delay(0, 255));
+        assert_eq!(reconnect_delay(255, 255), reconnect_delay(5, 255));
+        assert!(reconnect_delay(255, 255) < Duration::from_secs(17));
     }
 
     #[test]

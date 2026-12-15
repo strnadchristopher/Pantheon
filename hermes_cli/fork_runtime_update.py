@@ -257,6 +257,10 @@ def _cutover(root, build):
         try:
             _systemctl("stop", *services.UNITS)
             change("apply", build)
+        except services.ServiceRestoreError:
+            # The journal still owns the interrupted handoff. Starting either
+            # service now could run a mismatched pair or hide it until reboot.
+            raise
         except _FAILURES:
             _systemctl("start", *services.UNITS)
             raise

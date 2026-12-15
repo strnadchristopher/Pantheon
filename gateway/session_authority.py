@@ -29,6 +29,7 @@ from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
+from gateway.session_unattended_unknown import LOST_TURN_NOTICE, is_unattended
 from gateway.user_device_bridge import note_connection as note_device_connection
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
@@ -848,13 +849,17 @@ class SessionAuthority:
         fresh = payload.get('native_text_v1', {}).get('media', [])
         session_id = self._current_owner(session_id)
         store = authority_persistence(self)
+        native = payload['native_text_v1']
+        human_send = (rewrite is None and not native['source']['is_bot']
+                      and not native['event'].get('edit_revision') and not is_unattended({'payload': payload}))
         try:
             payload = reconcile_native_retry(store, principal_id=principal_id, session_id=session_id,
                                              request_id=request_id, payload=payload, raw=raw)
             # A /retry re-send's rewrite runs inside the admission's own write; an exact replay runs no rewrite.
             row, created = store.admissions.admit(epoch=self.epoch, principal_id=principal_id, session_id=session_id,
                                                   request_id=request_id, payload=payload, gate=self.gate_refusal(fence),
-                                                  rewrite=rewrite.rewrite if rewrite is not None else None)
+                                                  rewrite=rewrite.rewrite if rewrite is not None else None,
+                                                  resume_interrupted=LOST_TURN_NOTICE if human_send else None)
             if rewrite is not None:
                 rewrite.applied = created
             return admission_row(row)
@@ -931,7 +936,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False, typed_style=False, home_dispatch=False):
+                     resumes_hold=False, typed_style=False, home_dispatch=False, resume_interrupted=True):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -944,8 +949,9 @@ class SessionAuthority:
         ``replaces``, ``supersedes``, ``api_target`` and ``hosted`` are the admission's typed write
         checks (``AdmissionRepository.admit``).
 
-        ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
-        (``session_queue_hold``) when, and only when, this write admitted it as new.
+        ``resumes_hold``: a new ``prompt.submit`` resumes the queue held by Stop (``session_queue_hold``).
+        A fresh human submission also closes a turn lost in a prior owner epoch when
+        ``resume_interrupted`` is enabled. Outbox replay admits the saved input behind that turn.
 
         ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
         input. It is a server-side argument, never a field accepted from the prompt payload."""
@@ -960,10 +966,12 @@ class SessionAuthority:
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
                                           api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
-                                          typed_style=typed_style, home_dispatch=home_dispatch)
+                                          typed_style=typed_style, home_dispatch=home_dispatch,
+                                          resume_interrupted=resume_interrupted)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False):
+                      api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False,
+                      resume_interrupted=True):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -999,6 +1007,9 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
+        closes_lost_turn = resumes_hold and resume_interrupted and not (
+            finite.get('unattended') or finite.get('hermes_launched'))
+
         def admit():
             try:
                 if source is not None and source.platform == Platform.LOCAL:
@@ -1012,7 +1023,8 @@ class SessionAuthority:
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted)
+                    api_target=api_target, hosted=hosted,
+                    resume_interrupted=LOST_TURN_NOTICE if closes_lost_turn else None)
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise
@@ -1648,14 +1660,14 @@ class SessionAuthority:
                 if refusing is not None:
                     await self._refuse_head(ref, *refusing)
                     refusing = None
+                live.rescan = False
                 try:
                     row, first = await self._claim_next(ref, live)
                 except AuthorityRefusal as exc:
                     if exc.reason == 'unknown_execution':
-                        # An automation turn nobody is waiting on settles interrupted (GW-10); only a
-                        # person's lost turn keeps the FIFO paused for them to resolve.
+                        # A fresh input can close a previous owner's turn while the claim yields.
                         from gateway.session_unattended_unknown import settle_unattended_unknown
-                        if await settle_unattended_unknown(self, ref):
+                        if await settle_unattended_unknown(self, ref) or live.rescan:
                             continue
                     if exc.reason == 'admission_conflict':
                         # A verdict on the head alone (its route or binding moved under it) that every drain

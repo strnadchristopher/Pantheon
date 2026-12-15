@@ -104,7 +104,7 @@ use hermes_desktop_gpui::right_sidebar::ReadImage;
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
 use hermes_desktop_gpui::workspace_lifecycle::{
-    OverlayAction, OverlaySurface, Recovery, Sent, Submission,
+    OverlayAction, OverlaySurface, Recovery, Sent, Submission, reconnect_delay,
 };
 use hermes_desktop_gpui::{
     gateway::{Gateway, HydratedSnapshot, Incoming, Launch, Mode, Reply},
@@ -1740,7 +1740,7 @@ The quick brown fox jumps over the lazy dog.
             })
             .detach();
         }
-        let delay = Duration::from_millis(350 << self.reconnect_attempts.min(5));
+        let delay = reconnect_delay(self.reconnect_attempts, rand::random());
         self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
         self.banner = None;
         let connection = self.connection;

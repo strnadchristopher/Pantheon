@@ -80,6 +80,24 @@ class TestLoadConfigCacheEnvStaleness:
         assert first is second
         assert first["providers"]["mistral"]["api_key"] == "key-stable"
 
+    def test_missing_explicit_ref_warns_once_per_profile_and_can_still_resolve(self, tmp_path, monkeypatch, caplog):
+        key = "HERMES_TEST_WARN_ONCE_REF"
+        ref = "${env:" + key + "}"
+        monkeypatch.delenv(key, raising=False)
+        for name in ("a", "b"):
+            home = tmp_path / name
+            home.mkdir()
+            config = home / "config.yaml"
+            monkeypatch.setenv("HERMES_HOME", str(home))
+            monkeypatch.setitem(load_config.__globals__, "get_config_path", lambda: config)
+            for model in ("first", "second"):
+                config.write_text(f"model:\n  default: {model}\n  api_key: {ref}\n")
+                assert load_config()["model"]["api_key"] == ref
+        matching = [record for record in caplog.records if key in record.getMessage() and record.levelname == "WARNING"]
+        assert len(matching) == 2
+        monkeypatch.setenv(key, "synthetic-late-key")
+        assert load_config()["model"]["api_key"] == "synthetic-late-key"
+
 
 class TestLoadCliConfigExpansion:
     """Verify that load_cli_config() also expands ${VAR} references."""
