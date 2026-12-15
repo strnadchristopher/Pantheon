@@ -1,8 +1,6 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
 import contextlib
-import hashlib
-import json
 import logging
 import re
 from dataclasses import asdict
@@ -148,10 +146,14 @@ def model_only(row):
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
-def _wire_etag(payload) -> str:
-    """Short deterministic ETag for conditional RPC reads (``if_none_match``)."""
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode('utf-8', 'surrogatepass')
-    return hashlib.sha256(encoded).hexdigest()[:16]
+from gateway.session_wire_compact import (
+    apply_resume_compact_v2,
+    artifact_scan_row as _artifact_scan_row,
+    artifact_scan_text as _artifact_scan_text,
+    parse_resume_delta_params,
+    poll_activity as _poll_activity,
+    wire_etag as _wire_etag,
+)
 
 
 def _compact_list_row(row: dict) -> dict:
@@ -179,40 +181,12 @@ def _compact_list_row(row: dict) -> dict:
     return out
 
 
-def _artifact_scan_text(text: str) -> str:
-    """What the GPUI artifact scan (``right_sidebar::collect_artifacts``) reads from a tool result: whether
-    it is a JSON object with ``"ok": false`` (a failed deliverable) and its ``MEDIA:`` lines. Lines are
-    split on LF only and kept on a substring match, a superset of the client's trimmed-prefix test."""
-    try:
-        parsed = json.loads(text, parse_constant=_reject_json_constant)
-    except ValueError:
-        parsed = None
-    if isinstance(parsed, dict) and parsed.get('ok') is False:
-        return '{"ok":false}'
-    return '\n'.join(line for line in text.split('\n') if 'MEDIA:' in line)
-
-
-def _reject_json_constant(name):
-    raise ValueError(name)  # serde_json rejects NaN/Infinity: never call such a result a JSON object
-
-
-def _artifact_scan_row(row):
-    """*row* with its tool-result text reduced to :func:`_artifact_scan_text`; every other row unchanged."""
-    if not isinstance(row, dict) or row.get('role') != 'tool':
-        return row
-    slim = dict(row)
-    for key in ('content', 'text'):
-        if isinstance(row.get(key), str):
-            slim[key] = _artifact_scan_text(row[key])
-    return slim
-
-
 async def _resume_transcript(authority, ref, snapshot, history, omit, *, display_only=False):
     """A resume reply's transcript fields. *omit* (``omit_messages``): no rows and ``messages_omitted``, the
     stored count and the todo plan of the physical target the attach resolved, as the stdio resume answers
     it; the display-row lineage read is skipped (the todo lookup still walks the lineage's todo rows).
     *display_only* (with ``display_projection``): the caller renders ``display_messages``, so ``messages``
-    keeps every row but tool results carry only what an artifact scan reads (:func:`_artifact_scan_row`)."""
+    keeps only the minimal fields ``collect_artifacts`` reads (:func:`_artifact_scan_row`)."""
     # Its home module, not tui_gateway.server: importing the stdio sidecar points sys.stdout at stderr.
     from tui_gateway.tool_progress import _todo_state_from_history
     if display_only and not omit:
@@ -438,6 +412,7 @@ class AuthorityConnection:
         handlers['session.activity'] = partial(activity, self)
         from gateway.session_active_list import active_list
         handlers['session.active_list'] = partial(active_list, self)
+        handlers['session.poll_activity'] = partial(_poll_activity, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
@@ -777,7 +752,7 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
-                                 'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'quota-hold-v1',
+                                 'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
                                  'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
                                  'outbox-replay-v1'],
@@ -992,6 +967,12 @@ class AuthorityConnection:
         # ``omit_messages``: the client pages the transcript itself (Desktop over REST), so the attach reads no
         # compression lineage (a whole-lineage read here made every open of a long chat cost seconds).
         omit, display_only, include_inventory = _parse_resume_wire_options(params)
+        if_none_match, after_message_count, after_display_count, prefix_etag, compact_artifacts = (
+            parse_resume_delta_params(params)
+        )
+        if not include_inventory or display_only:
+            with contextlib.suppress(AttributeError, TypeError):
+                self.transport.compact_events = True
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
@@ -1012,9 +993,13 @@ class AuthorityConnection:
             live = self.authority.sessions[snapshot.handle.ref.session_id]
             # The transcript's annotation, display rows, todo state, and slim artifact view are
             # storage reads and CPU only: reuse the fingerprint-bound projection cache when current.
+            want_etags = (
+                display_only or compact_artifacts or if_none_match is not None or prefix_etag is not None
+            )
             transcript = asyncio.ensure_future(asyncio.to_thread(
                 self._resume_rows_cached, ref.session_id, snapshot.history,
-                bool(params.get('display_projection')), display_only, omit))
+                bool(params.get('display_projection')), display_only, omit,
+                compact_artifacts=compact_artifacts, want_etags=want_etags))
             try:
                 info = await self._resume_local_info(
                     snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
@@ -1028,22 +1013,24 @@ class AuthorityConnection:
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import adopted, queue_held
         from gateway.session_server_requests import open_requests
-        history, shown, todo_state, slim_msgs = await transcript
-        display = {}
-        if shown is not None:
-            display['display_messages'] = shown
-            if snapshot.handle.execution_state == 'running':
-                display['stream_text'] = live.event_stream.stream_text_at(
-                    snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
+        history, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag = await transcript
+        display: dict = {}
         if omit:
             transcript_payload = await _resume_transcript(
                 self.authority, ref, snapshot, history, True, display_only=display_only)
+            if shown is not None:
+                display['display_messages'] = shown
         else:
-            transcript_payload = {
-                'messages': slim_msgs if (display_only and slim_msgs is not None) else history,
-                'message_count': len(history),
-                'todo_state': todo_state,
-            }
+            transcript_payload, display = apply_resume_compact_v2(
+                history=history, shown=shown, todo_state=todo_state, display_only=display_only,
+                if_none_match=if_none_match, after_message_count=after_message_count,
+                after_display_count=after_display_count, prefix_etag=prefix_etag,
+                compact_artifacts=compact_artifacts,
+                cached_slim=slim_msgs, cached_compact=compact_msgs,
+                cached_prefix_etag=cur_prefix, cached_transcript_etag=cur_etag)
+        if shown is not None and snapshot.handle.execution_state == 'running':
+            display['stream_text'] = live.event_stream.stream_text_at(
+                snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
                 **transcript_payload,
                 **display,
@@ -1060,13 +1047,17 @@ class AuthorityConnection:
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}
 
-    def _resume_rows_cached(self, session_id, history, display_projection_wanted, display_only, omit):
+    def _resume_rows_cached(
+        self, session_id, history, display_projection_wanted, display_only, omit,
+        *, compact_artifacts: bool = False, want_etags: bool = False,
+    ):
         if omit:
-            return [], ([] if display_projection_wanted else None), None, None
-        from gateway.session_resume_cache import project_resume_cached
-        return project_resume_cached(
+            return [], ([] if display_projection_wanted else None), None, None, None, None, None
+        from gateway.session_resume_cache import project_resume_compact_cached
+        return project_resume_compact_cached(
             self.authority, session_id, history,
-            display_projection_wanted=display_projection_wanted, display_only=display_only)
+            display_projection_wanted=display_projection_wanted, display_only=display_only,
+            compact_artifacts=compact_artifacts, want_etags=want_etags)
 
     def _resume_rows(self, session_id, history, display_projection_wanted):
         """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what

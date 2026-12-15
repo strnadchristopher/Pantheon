@@ -236,6 +236,11 @@ struct ClosedTranscript {
     messages: Vec<Message>,
     parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
     artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
+    transcript_etag: Option<String>,
+    prefix_etag: Option<String>,
+    stored_message_count: usize,
+    stored_display_count: usize,
+    todo_state: serde_json::Value,
 }
 
 const CLOSED_TRANSCRIPTS: usize = 8;
@@ -286,6 +291,11 @@ pub struct Tile {
     pub cwd: Option<String>,
     pub messages: Vec<Message>,
     parsed_messages: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
+    transcript_etag: Option<String>,
+    prefix_etag: Option<String>,
+    stored_message_count: usize,
+    stored_display_count: usize,
+    cached_todo_state: serde_json::Value,
     pub animated_from: usize,
     pub stream: String,
     pub stream_utf16: usize,
@@ -471,6 +481,11 @@ impl Tile {
             cwd: None,
             messages: Vec::new(),
             parsed_messages: Vec::new(),
+            transcript_etag: None,
+            prefix_etag: None,
+            stored_message_count: 0,
+            stored_display_count: 0,
+            cached_todo_state: serde_json::Value::Null,
             animated_from: 0,
             stream: String::new(),
             stream_utf16: 0,
@@ -535,14 +550,27 @@ impl Tile {
             mut parsed_tail,
             artifacts,
         } = hydrated;
-        self.artifacts = artifacts;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
+        let not_modified = same_session
+            && snapshot.not_modified == Some(true)
+            && self.transcript_etag.is_some();
+        let is_delta = same_session
+            && !home
+            && snapshot.delta == Some(true)
+            && snapshot
+                .base_display_count
+                .is_some_and(|base| base <= self.messages.len());
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
         if !same_session || home {
             self.live_activity = Default::default();
         }
-        if !home {
+        if not_modified {
+            if !home && self.preview {
+                self.live_activity.todos_event(&self.cached_todo_state);
+            }
+        } else if !home {
+            self.cached_todo_state = snapshot.todo_state.clone();
             self.live_activity.todos_event(&snapshot.todo_state);
         }
         self.stored = Some(snapshot.stored_session_id.clone());
@@ -552,17 +580,83 @@ impl Tile {
             .clone()
             .filter(|title| !title.trim().is_empty())
             .unwrap_or_else(|| self.title.clone());
-        if same_session {
-            retain_elapsed(&self.messages, &mut messages);
-            busy_input::retain_busy_inputs(&self.messages, &mut messages);
-        }
-        if home {
-            hermes_desktop_gpui::transcript::quiet_home(&mut messages);
-            parsed_tail.clear(); // The projected row indices may have changed.
+        let was_preview = self.preview;
+        self.preview = false;
+        if not_modified {
+            self.transcript_etag = snapshot.transcript_etag.clone().or(self.transcript_etag.take());
+            self.prefix_etag = snapshot.prefix_etag.clone().or(self.prefix_etag.take());
+            if let Some(count) = snapshot.message_count {
+                self.stored_message_count = count;
+            }
+        } else if is_delta {
+            let base = snapshot.base_display_count.unwrap_or(self.messages.len());
+            let live_tail = self.messages.split_off(base);
+            self.parsed_messages.truncate(base);
+            retain_elapsed(&live_tail, &mut messages);
+            busy_input::retain_busy_inputs(&live_tail, &mut messages);
+            hermes_desktop_gpui::right_sidebar::merge_artifacts(&mut self.artifacts, artifacts);
+            let new_start = self.messages.len();
+            let added = messages.len();
+            self.messages.extend(messages);
+            self.parsed_messages
+                .extend((0..added).map(|_| OnceCell::new()));
+            for (index, blocks) in parsed_tail {
+                if let Some(slot) = self.parsed_messages.get(new_start + index) {
+                    let _ = slot.set(blocks);
+                }
+            }
+            self.animated_from = self.messages.len();
+            self.transcript_etag = snapshot.transcript_etag.clone();
+            self.prefix_etag = snapshot.prefix_etag.clone();
+            self.stored_message_count = snapshot.message_count.unwrap_or(self.stored_message_count);
+            self.stored_display_count = self.messages.len();
+        } else {
+            self.artifacts = artifacts;
+            if same_session {
+                retain_elapsed(&self.messages, &mut messages);
+                busy_input::retain_busy_inputs(&self.messages, &mut messages);
+            }
+            if home {
+                hermes_desktop_gpui::transcript::quiet_home(&mut messages);
+                parsed_tail.clear(); // The projected row indices may have changed.
+            }
+            // Markdown is a pure function of a message's text: a re-install of the same chat (a settled
+            // turn, a reconnect) keeps the blocks already parsed for every unchanged message, and the
+            // newest messages arrive parsed from the reader thread.
+            let old_messages = std::mem::take(&mut self.messages);
+            let old_parsed = std::mem::take(&mut self.parsed_messages);
+            let parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>> =
+                (0..messages.len()).map(|_| OnceCell::new()).collect();
+            if same_session {
+                for ((old, cell), (new, slot)) in old_messages
+                    .iter()
+                    .zip(old_parsed)
+                    .zip(messages.iter().zip(&parsed))
+                {
+                    if let Some(blocks) = cell.into_inner()
+                        && old.role == new.role
+                        && old.text_str() == new.text_str()
+                    {
+                        let _ = slot.set(blocks);
+                    }
+                }
+            }
+            for (index, blocks) in parsed_tail {
+                if let Some(slot) = parsed.get(index) {
+                    let _ = slot.set(blocks);
+                }
+            }
+            self.messages = messages;
+            self.parsed_messages = parsed;
+            self.animated_from = self.messages.len();
+            self.transcript_etag = snapshot.transcript_etag.clone();
+            self.prefix_etag = snapshot.prefix_etag.clone();
+            self.stored_message_count = snapshot.message_count.unwrap_or(0);
+            self.stored_display_count = self.messages.len();
         }
         if let Some(send) = &mut self.optimistic {
             if send.reconcile(
-                messages
+                self.messages
                     .iter()
                     .enumerate()
                     .map(|(index, message)| (index, message.role.as_str(), message.text())),
@@ -573,36 +667,6 @@ impl Tile {
                 self.images.clear();
             }
         }
-        // Markdown is a pure function of a message's text: a re-install of the same chat (a settled
-        // turn, a reconnect) keeps the blocks already parsed for every unchanged message, and the
-        // newest messages arrive parsed from the reader thread.
-        self.preview = false;
-        let old_messages = std::mem::take(&mut self.messages);
-        let old_parsed = std::mem::take(&mut self.parsed_messages);
-        let parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>> =
-            (0..messages.len()).map(|_| OnceCell::new()).collect();
-        if same_session {
-            for ((old, cell), (new, slot)) in old_messages
-                .iter()
-                .zip(old_parsed)
-                .zip(messages.iter().zip(&parsed))
-            {
-                if let Some(blocks) = cell.into_inner()
-                    && old.role == new.role
-                    && old.text_str() == new.text_str()
-                {
-                    let _ = slot.set(blocks);
-                }
-            }
-        }
-        for (index, blocks) in parsed_tail {
-            if let Some(slot) = parsed.get(index) {
-                let _ = slot.set(blocks);
-            }
-        }
-        self.messages = messages;
-        self.parsed_messages = parsed;
-        self.animated_from = self.messages.len();
         self.turn_clock = TurnClock::default();
         self.completing = None;
         self.resume_after_reveal = false;
@@ -634,11 +698,13 @@ impl Tile {
             self.draft_effort = None;
         }
         self.refreshing = false;
-        self.reset_list();
-        // Settling a streamed turn hydrates durable row IDs. Keep the reader's
-        // position rather than letting ListState::reset silently resume follow.
-        if let Some(position) = scroll_position {
-            self.list.scroll_to(position);
+        if !not_modified || was_preview {
+            self.reset_list();
+            // Settling a streamed turn hydrates durable row IDs. Keep the reader's
+            // position rather than letting ListState::reset silently resume follow.
+            if let Some(position) = scroll_position {
+                self.list.scroll_to(position);
+            }
         }
     }
 
@@ -647,6 +713,11 @@ impl Tile {
         self.artifacts = closed.artifacts;
         self.messages = closed.messages;
         self.parsed_messages = closed.parsed;
+        self.transcript_etag = closed.transcript_etag;
+        self.prefix_etag = closed.prefix_etag;
+        self.stored_message_count = closed.stored_message_count;
+        self.stored_display_count = closed.stored_display_count;
+        self.cached_todo_state = closed.todo_state;
         self.animated_from = self.messages.len();
         self.preview = true;
         self.reset_list();
@@ -658,6 +729,11 @@ impl Tile {
             self.artifacts.clear();
             self.messages.clear();
             self.parsed_messages.clear();
+            self.transcript_etag = None;
+            self.prefix_etag = None;
+            self.stored_message_count = 0;
+            self.stored_display_count = 0;
+            self.cached_todo_state = serde_json::Value::Null;
             self.animated_from = 0;
             self.reset_list();
         }
@@ -677,6 +753,11 @@ impl Tile {
             messages: self.messages,
             parsed: self.parsed_messages,
             artifacts: self.artifacts,
+            transcript_etag: self.transcript_etag,
+            prefix_etag: self.prefix_etag,
+            stored_message_count: self.stored_message_count,
+            stored_display_count: self.stored_display_count,
+            todo_state: self.cached_todo_state,
         })
     }
 
@@ -1035,6 +1116,7 @@ enum Operation {
     List(bool),
     Activity(String),
     ActiveList,
+    PollActivity,
     History {
         append: bool,
         revision: u64,
@@ -1163,6 +1245,7 @@ pub struct Workspace {
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
     active_list_etag: Option<String>,
+    poll_activity_etag: Option<String>,
     pub activity_open: Option<crate::activity_ui::ActivityPanel>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
@@ -1345,6 +1428,7 @@ impl Workspace {
             activity: BTreeMap::new(),
             activity_rows: BTreeMap::new(),
             active_list_etag: None,
+            poll_activity_etag: None,
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
@@ -1545,6 +1629,7 @@ The quick brown fox jumps over the lazy dog.
         self.activity.clear();
         self.activity_rows.clear();
         self.active_list_etag = None;
+        self.poll_activity_etag = None;
         self.activity_open = None;
         for tile in &mut self.tabs {
             if let Some(child) = &mut tile.child_session {
@@ -1667,6 +1752,7 @@ The quick brown fox jumps over the lazy dog.
         self.activity.clear();
         self.activity_rows.clear();
         self.active_list_etag = None;
+        self.poll_activity_etag = None;
         self.activity_open = None;
         self.chrome.reset_connection();
         self.models.reset();
@@ -1917,7 +2003,11 @@ The quick brown fox jumps over the lazy dog.
                             Some(Operation::Setup) => {
                                 this.call(Operation::Setup, SetupStatus {}, cx);
                             }
-                            Some(Operation::Activity(_) | Operation::ActiveList) => {}
+                            Some(
+                                Operation::Activity(_)
+                                | Operation::ActiveList
+                                | Operation::PollActivity,
+                            ) => {}
                             Some(Operation::Pantheon(pantheon_state::PantheonOp::Projects)) => {
                                 this.fail_projects(
                                     "Gateway did not answer projects.list".into(),
@@ -1982,6 +2072,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Manage(..)
                         | Operation::Activity(_)
                         | Operation::ActiveList
+                        | Operation::PollActivity
                         | Operation::Cleanup(..)
                         | Operation::PromptCap(..)
                         | Operation::VoiceAccess(..)
@@ -2282,6 +2373,80 @@ The quick brown fox jumps over the lazy dog.
                     }
                     let next: BTreeMap<String, ActivitySummary> = page
                         .sessions
+                        .into_iter()
+                        .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
+                        .collect();
+                    let changed = pantheon_state::turns_changed(&self.activity_rows, &next);
+                    self.activity_rows = next;
+                    if changed {
+                        self.refresh_list(false, cx);
+                    }
+                }
+            }
+            Operation::PollActivity => {
+                if let Ok(poll) = reply.decode::<PollActivity>() {
+                    if poll.etag.is_some() {
+                        self.poll_activity_etag = poll.etag;
+                    }
+                    if poll.not_modified == Some(true) {
+                        return;
+                    }
+                    let now = Instant::now();
+                    for (sid, entry) in poll.sessions {
+                        if let Some(activity) = entry.activity {
+                            self.activity.insert(sid.clone(), (activity, now));
+                        }
+                        for tile in &mut self.tabs {
+                            if tile
+                                .session
+                                .as_ref()
+                                .is_none_or(|snap| snap.session_id != sid)
+                            {
+                                continue;
+                            }
+                            if let Some(subagents) = &entry.subagents {
+                                let ids: Vec<_> = subagents
+                                    .iter()
+                                    .filter_map(|item| item["subagent_id"].as_str())
+                                    .map(str::to_owned)
+                                    .collect();
+                                for (id, item) in &mut tile.live_activity.subagents {
+                                    if !ids.contains(id) && !item.terminal() {
+                                        item.status = "completed".into();
+                                        item.stopping = false;
+                                    }
+                                }
+                                for item in subagents {
+                                    tile.live_activity.subagent_event("snapshot", item);
+                                }
+                            }
+                            if let Some(procs) = &entry.processes {
+                                let mut processes = procs.clone();
+                                for item in &mut processes {
+                                    if let Some(previous) = tile
+                                        .live_activity
+                                        .processes
+                                        .iter()
+                                        .find(|old| old.session_id == item.session_id)
+                                    {
+                                        item.stopping = previous.stopping && item.running();
+                                        item.feedback.clone_from(&previous.feedback);
+                                    }
+                                }
+                                tile.live_activity.processes = processes;
+                            }
+                        }
+                    }
+                    for (path, status) in poll.git {
+                        let target = Some(path);
+                        for tile in &mut self.tabs {
+                            if tile.cwd == target {
+                                tile.live_activity.git = status.clone();
+                            }
+                        }
+                    }
+                    let next: BTreeMap<String, ActivitySummary> = poll
+                        .active_sessions
                         .into_iter()
                         .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
                         .collect();
@@ -3366,6 +3531,15 @@ The quick brown fox jumps over the lazy dog.
         })
     }
 
+    pub(crate) fn compact_wire_v2_supported(&self) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|cap| cap == COMPACT_WIRE_V2_CAPABILITY)
+        })
+    }
+
     fn refresh_activity(&mut self, cx: &mut Context<Self>) {
         let session_ids: Vec<_> = self
             .tabs
@@ -3376,6 +3550,44 @@ The quick brown fox jumps over the lazy dog.
                     .map(|session| session.session_id.clone())
             })
             .collect();
+        self.activity.retain(|id, _| session_ids.contains(id));
+        if self.compact_wire_v2_supported() {
+            if !self
+                .requests
+                .values()
+                .any(|operation| matches!(operation, Operation::PollActivity))
+            {
+                let mut git_paths = Vec::new();
+                for tile in &self.tabs {
+                    if self.fullscreen.is_some_and(|key| key != tile.key) {
+                        continue;
+                    }
+                    if tile.session.is_some()
+                        && !tile.refreshing
+                        && let Some(cwd) = &tile.cwd
+                        && !git_paths.contains(cwd)
+                    {
+                        git_paths.push(cwd.clone());
+                    }
+                }
+                let current_session_id = self
+                    .tile_ref(self.active)
+                    .and_then(|tile| tile.session.as_ref())
+                    .map(|snap| snap.session_id.clone());
+                self.call(
+                    Operation::PollActivity,
+                    PollActivity {
+                        session_ids,
+                        git_paths,
+                        include_active_list: true,
+                        current_session_id,
+                        if_none_match: Some(self.poll_activity_etag.clone().unwrap_or_default()),
+                    },
+                    cx,
+                );
+            }
+            return;
+        }
         let visible_keys: Vec<_> = self
             .tabs
             .iter()
@@ -3386,7 +3598,6 @@ The quick brown fox jumps over the lazy dog.
             self.refresh_status_stack(key, cx);
             self.poll_child_session(key, cx);
         }
-        self.activity.retain(|id, _| session_ids.contains(id));
         for session_id in session_ids {
             if !self
                 .requests
@@ -3925,6 +4136,8 @@ The quick brown fox jumps over the lazy dog.
             self.resolve_home(key, false, cx);
             return;
         }
+        let compact = self.compact_wire_supported();
+        let compact_v2 = self.compact_wire_v2_supported();
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
@@ -3936,7 +4149,17 @@ The quick brown fox jumps over the lazy dog.
         };
         tile.turn_clock = TurnClock::default();
         hermes_desktop_gpui::kpi::mark("resume_sent", &session_id);
-        let compact = self.compact_wire_supported();
+        let (if_none_match, after_message_count, after_display_count, prefix_etag) =
+            if compact_v2 && tile.transcript_etag.is_some() {
+                (
+                    tile.transcript_etag.clone(),
+                    Some(tile.stored_message_count),
+                    Some(tile.stored_display_count),
+                    tile.prefix_etag.clone(),
+                )
+            } else {
+                (None, None, None, None)
+            };
         let accepted = self.call_hydrated(
             Operation::Resume(key),
             Resume {
@@ -3945,6 +4168,11 @@ The quick brown fox jumps over the lazy dog.
                 omit_messages: false,
                 display_only: compact,
                 include_inventory: compact.then_some(false),
+                if_none_match,
+                after_message_count,
+                after_display_count,
+                prefix_etag,
+                compact_artifacts: compact_v2,
             },
             cx,
         );
