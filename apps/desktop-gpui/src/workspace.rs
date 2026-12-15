@@ -777,18 +777,7 @@ impl Tile {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden")
             || transcript_live::has_reasoning(&message);
-        for mut artifact in
-            hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message))
-        {
-            if artifact.id.starts_with("code:") {
-                artifact.id = format!("live:{msg_ix}:{}", artifact.id);
-            }
-            if let Some(existing) = self.artifacts.iter_mut().find(|a| a.id == artifact.id) {
-                *existing = artifact;
-            } else if self.artifacts.len() < 200 {
-                self.artifacts.push(artifact);
-            }
-        }
+        hermes_desktop_gpui::right_sidebar::merge_live_artifacts(&mut self.artifacts, &message);
         self.messages.push(message);
         self.parsed_messages.push(OnceCell::new());
         if visible {
