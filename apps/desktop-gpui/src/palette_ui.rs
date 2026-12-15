@@ -29,6 +29,12 @@ enum Command {
     ResetLayout,
     ArchiveCurrent,
     ShowArchived,
+    /// Computer use: the agent's screen beside its chat (the header's monitor button).
+    ScreenView,
+    /// The sidebar's chat search field.
+    SearchChats,
+    /// Settings → System: health, logs, Reconnect and Restart Hermes.
+    SystemSettings,
     SetTextSize(TextSize),
 }
 
@@ -78,7 +84,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Design system", None),
             ("New bot…", page(Page::Agents)),
             ("Toggle terminal", None),
-            ("Toggle logs", None),
+            ("Toggle logs", Some(SystemSettings)),
             ("Toggle Chats tab", Some(Open(Overlay::History))),
             ("Toggle yolo", None),
             ("Tiles: Focus left", Some(Navigate(Direction::Left, false))),
@@ -116,7 +122,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Tiles: Layout: master", Some(PickLayout(Layout::Master))),
             ("Tiles: Layout: dwindle", Some(PickLayout(Layout::Dwindle))),
             ("Tiles: Layout: columns", Some(PickLayout(Layout::Columns))),
-            ("Open Screen", None),
+            ("Open Screen", Some(ScreenView)),
         ],
     ),
     (
@@ -124,9 +130,9 @@ const GROUPS: &[(&str, &[Row])] = &[
         &[
             ("Chats", Some(Open(Overlay::History))),
             ("Import chat", None),
-            ("System", None),
+            ("System", Some(SystemSettings)),
             ("Usage", None),
-            ("Restart Hermes", None),
+            ("Restart Hermes", Some(SystemSettings)),
             ("Update Hermes", Some(Open(Overlay::Updates))),
             ("Reload window", None),
             ("Toggle browser", None),
@@ -183,6 +189,9 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Check for updates", Some(Open(Overlay::Updates))),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
+            ("Search chats", Some(SearchChats)),
+            ("Agent's screen", Some(ScreenView)),
+            ("System, logs and restart", Some(SystemSettings)),
         ],
     ),
     (
@@ -243,6 +252,8 @@ fn shortcut_hint(label: &str) -> Option<String> {
         "Save workspace" | "Tiles: Save open tiles as a workspace" => "Ctrl Alt S".into(),
         "Workspaces and tiling settings…" | "Tiles: Restore workspace" => "Ctrl Alt O".into(),
         "Tiles: Next layout" => "Ctrl Alt Space".into(),
+        "Open Screen" | "Agent's screen" => format!("{primary} Shift S"),
+        "Search chats" => format!("{primary} Shift K"),
         _ => return None,
     };
     Some(keys)
@@ -607,6 +618,18 @@ impl Workspace {
                     self.toggle_sidebar(window, cx);
                 }
                 self.open_archived(true, cx);
+            }
+            ScreenView => self.toggle_screen(window, cx),
+            SystemSettings => {
+                self.show(Overlay::Appearance, window, cx);
+                self.settings_tab = 3;
+                cx.notify();
+            }
+            SearchChats => {
+                if !self.sidebar_docked(window.viewport_size().width) {
+                    self.toggle_sidebar(window, cx);
+                }
+                self.sidebar_search.read(cx).focus.focus(window);
             }
             Open(_) => unreachable!(),
         }

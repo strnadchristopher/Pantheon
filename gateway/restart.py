@@ -22,6 +22,12 @@ GATEWAY_SERVICE_RESTART_EXIT_CODE = 75
 # so a launch whose dependencies cannot load yet can park its supervisor with it too.
 
 
+def request_operator_restart(runner) -> bool:
+    """Use the supervisor's relaunch when available, otherwise start the detached helper."""
+    via_service = is_gateway_supervisor_process() or is_container_restart_context()
+    return runner.request_restart(detached=not via_service, via_service=via_service)
+
+
 def map_fatal_config_exit_for_launchd(returncode: int) -> int:
     """Translate gateway EX_CONFIG so launchd can park the job.
 

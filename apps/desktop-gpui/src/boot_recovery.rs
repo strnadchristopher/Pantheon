@@ -48,6 +48,11 @@ impl BootRecovery {
         self.needs_focus = true;
     }
 
+    /// The recent gateway log tail, while it is shown (Settings → System reads it too).
+    pub fn recent_logs(&self) -> Option<&str> {
+        self.recent_logs.as_deref()
+    }
+
     pub fn dismiss(&mut self, window: &mut Window, fallback: &FocusHandle, cx: &mut App) {
         self.reset();
         fallback.focus(window);
@@ -56,7 +61,7 @@ impl BootRecovery {
 }
 
 impl Workspace {
-    fn toggle_recent_logs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_recent_logs(&mut self, cx: &mut Context<Self>) {
         if self.boot_recovery.recent_logs.take().is_some() {
             cx.notify();
             return;
@@ -96,7 +101,7 @@ with path.open("rb") as stream:
         .detach();
     }
 
-    fn open_recovery_path(&mut self, logs: bool, cx: &mut Context<Self>) {
+    pub(crate) fn open_recovery_path(&mut self, logs: bool, cx: &mut Context<Self>) {
         let python = self.launch.python.clone();
         let task = cx.background_spawn(async move {
             let output = command(python)

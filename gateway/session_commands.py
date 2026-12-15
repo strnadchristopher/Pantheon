@@ -463,6 +463,36 @@ def _ask_owner(params):
     return owner if isinstance(owner, str) and owner else None
 
 
+async def dispatch_restart(connection, ref, params):
+    """Restart the gateway when idle, from the Desktop Settings action."""
+    authority, actor = connection.authority, connection.actor
+    authority.authorize(actor, ref, 'session:read')
+    authority.authorize(actor, ref, 'session:control')
+    if 'session:operator' not in actor.capabilities:
+        raise AuthorityRefusal('permission_denied')
+    _, arg = _parse(params, dispatch=True)
+    if arg.strip():
+        raise AuthorityRefusal('invalid_params', field='arg')
+    _require_local_command_source(authority, ref)
+    authority._require_admission_open()
+    await _pre_command_before(authority, ref, 'restart', 'restart', arg)
+    from gateway.restart import request_operator_restart
+    if request_operator_restart(authority.runner):
+        return {'type': 'exec', 'output': 'Restart requested. The gateway will restart when idle.'}
+    return {'type': 'exec', 'output': 'A gateway restart is already pending.'}
+
+
+def _require_local_command_source(authority, ref):
+    from gateway.session_history_mount import is_history_mount, read_only
+    from gateway.session_local import authorize_local_source
+    live = authority.sessions[ref.session_id]
+    if is_history_mount(live):
+        raise read_only()  # no policy or agent to run even a read command against
+    if authorize_local_source(authority.runner, live.source) is not True:
+        raise AuthorityRefusal('permission_denied')
+    return live
+
+
 async def execute_command(connection, ref, params, *, dispatch=False):
     authority, actor = connection.authority, connection.actor
     authority.authorize(actor, ref, 'session:read')
@@ -502,14 +532,8 @@ async def execute_command(connection, ref, params, *, dispatch=False):
                   'session:approve' if canonical in _APPROVAL_COMMANDS else
                   'session:control' if definition or runner_command else 'session:submit')
     authority.authorize(actor, ref, capability)
-    live = authority.sessions[ref.session_id]
     _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
-    from gateway.session_history_mount import is_history_mount, read_only
-    if is_history_mount(live):
-        raise read_only()  # no policy or agent to run even a read command against
-    from gateway.session_local import authorize_local_source
-    if authorize_local_source(authority.runner, live.source) is not True:
-        raise AuthorityRefusal('permission_denied')
+    live = _require_local_command_source(authority, ref)
     if capability != 'session:read':
         authority._require_admission_open()
     if definition is not None and (canonical in _INFO_COMMANDS or canonical in _OWNER_COMMANDS

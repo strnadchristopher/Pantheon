@@ -77,6 +77,8 @@ actions!(
         MoveTileRight,
         MoveTileUp,
         MoveTileDown,
+        ScreenToggle,
+        SearchChats,
         Quit
     ]
 );
@@ -127,6 +129,9 @@ pub fn bind(cx: &mut App, primary: &str) {
             Some("Workspace"),
         ),
         KeyBinding::new(&format!("{primary}-l"), Compose, Some("Workspace")),
+        // The agent's screen (computer use) and the sidebar's chat search.
+        KeyBinding::new(&format!("{primary}-shift-s"), ScreenToggle, Some("Workspace")),
+        KeyBinding::new(&format!("{primary}-shift-k"), SearchChats, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-shift-e"), Expand, Some("Workspace")),
         KeyBinding::new("alt-left", Back, Some("Workspace")),
         KeyBinding::new("alt-right", Forward, Some("Workspace")),
@@ -414,7 +419,9 @@ impl Workspace {
                     .when(docked, |frame| frame.child(self.sidebar_slot(palette, cx)))
                     // Under a settled board the sessions are not drawn (nothing
                     // about them changes); while it slides they fade beneath it.
-                    .child(if self.board_covers() {
+                    // The screen view draws the active chat itself: the sessions under it are
+                    // not drawn (one copy of each composer, nothing showing through glass).
+                    .child(if self.board_covers() || self.screen.open {
                         div().flex_1().min_w_0().into_any_element()
                     } else if self.boards.open || self.boards.moving {
                         self.stage(palette, size, cx)
@@ -431,6 +438,8 @@ impl Workspace {
                         right_available,
                         cx,
                     ))
+                    // Computer use covers the sessions area (the board's place), never the sidebar.
+                    .children(self.screen_layer(palette, self.pushed_sidebar_width(), cx))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -883,6 +892,9 @@ impl Workspace {
                 });
             }
             rows.extend(self.undo_row(palette, cx));
+        } else {
+            // Search results: pinned matches first, then the gateway's order.
+            ordered.sort_by_key(|(_, view)| !view.pinned);
         }
         let mut group = String::new();
         for (session, view) in ordered {
@@ -2430,6 +2442,8 @@ impl Workspace {
         state["checkpoint"] = self.checkpoint_observation(cx);
         state["contextUse"] = self.context_observation();
         state["nextPrompt"] = self.next_prompt_observation();
+        state["sidebarSearch"] = self.sidebar_search_observation(cx);
+        state["screen"] = self.screen_observation();
         state["upstream"] = self.upstream_observation();
         state["childSession"] = tile.child_session.as_ref().map_or(serde_json::Value::Null, |child| {
             json!({
@@ -3596,6 +3610,7 @@ impl Render for Workspace {
         self.sync_right_sidebar(cx);
         self.sync_decisions(cx);
         self.sync_context_use(cx);
+        self.probe_screen(cx);
         // A status line set directly (`banner = Some(..)`) still reaches the tray.
         self.errors
             .observe(self.banner.as_deref(), std::time::Instant::now());
@@ -3761,6 +3776,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &RightSidebar, _, cx| a.toggle_right_sidebar(cx)))
             .on_action(cx.listener(|a, _: &PaletteOpen, w, cx| a.show(Overlay::Palette, w, cx)))
             .on_action(cx.listener(|a, _: &HistoryOpen, w, cx| a.show(Overlay::History, w, cx)))
+            .on_action(cx.listener(|a, _: &ScreenToggle, w, cx| a.toggle_screen(w, cx)))
+            .on_action(cx.listener(|a, _: &SearchChats, w, cx| {
+                // The sidebar's field: shown first if the sidebar was hidden.
+                if !a.sidebar && !a.sidebar_sheet_open() {
+                    a.toggle_sidebar(w, cx);
+                }
+                a.sidebar_search.read(cx).focus.focus(w);
+                cx.notify();
+            }))
             .on_action(
                 cx.listener(|a, _: &AppearanceOpen, w, cx| a.show(Overlay::Appearance, w, cx)),
             )
@@ -3771,6 +3795,16 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
+                // Escape in the sidebar's search field clears it first.
+                if a.sidebar_searching() && a.sidebar_search.read(cx).focus.is_focused(w) {
+                    a.clear_sidebar_search(w, cx);
+                    return;
+                }
+                // Escape closes the screen view (a held lease stays held).
+                if a.screen.open && a.current_overlay().is_none() {
+                    a.close_screen(w, cx);
+                    return;
+                }
                 if a.close_image_viewer(w, cx)
                     || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
@@ -4200,13 +4234,18 @@ impl Render for Workspace {
             .child(view)
             .children(viewer)
             .when_some(observation, |root, (probe, state)| {
+                // Deferred at the highest priority: it paints after every popover drawn above
+                // the rest (also deferred), so their regions are in the same observation.
                 root.child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| probe.publish(state, window),
+                    gpui::deferred(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, (), window, _| probe.publish(state, window),
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .absolute()
-                    .inset_0(),
+                    .priority(usize::MAX),
                 )
             })
             .into_any_element()

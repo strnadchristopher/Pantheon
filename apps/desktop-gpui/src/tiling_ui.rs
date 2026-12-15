@@ -285,7 +285,7 @@ impl Workspace {
                 .child(
                     row_title(format!("Full · {TILE_LIMIT_NOTICE}"))
                         .id(("layout-full-notice", key as usize))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.ink)
                         .tooltip(tooltip_with(TILE_LIMIT_NOTICE, None::<&str>, palette)),
@@ -417,6 +417,7 @@ impl Workspace {
             })
             .children(self.subagent_lineage(tile, palette, cx))
             .child(identity)
+            .when(active, |header| header.children(self.screen_button(palette, cx)))
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
                     .track_focus(&tile.close_focus)

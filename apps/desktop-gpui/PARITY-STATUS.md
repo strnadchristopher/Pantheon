@@ -111,3 +111,51 @@ remaining fidelity limits and exact reproduction commands are listed in the
 lane's untracked `.lane/REPORT.md`. In particular, animated simulation drawings,
 perspective layer manipulation and the richer chart variants remain incomplete;
 the catalog coverage test does not imply complete visual parity for them.
+
+## Approved Electron parity checklist (2026-12-15)
+
+Christopher approved this scope from the Electron feature audit. This list is reconciled against
+beta `f53326bc25` and the recovered revive-ui work. The rules are the same for every item: keep
+the outcome rather than the pixels, give each action one home (palette, key and button run the
+same handler), keep the UI flat and quiet, treat the gateway as the authority, and give every
+port a check. "Done" means it is implemented, built and exercised by the acceptance journey named
+in the row on Archie (2026-12-15), with the captures looked at.
+
+| # | Item | State | Where / check |
+|---|---|---|---|
+| P0-1 | Chat search | Done | Sidebar field (`sidebar_search.rs`), debounced `session.list` query shared with History, results in place, pinned first, Esc/clear, Ctrl/⌘ Shift K, palette "Search chats". `PARITY_REVIVE_ONLY` §5. **Gap:** rows from other profiles ("hidden agents") need profile routing, which GPUI doesn't have yet. |
+| P0-2 | Built-in slash commands | Done | `slash_ui.rs`: the completion list shows commands and skills. `/new` and a bare `/model` run the window's own handlers. Every other command goes through `command.dispatch` and follows its directive (exec output row, send/skill, prefill). `PARITY_REVIVE_ONLY` §3. |
+| P0-3 | Context usage | Done | Radial meter to the right of Live voice (`context_ui.rs`, `quota_ring::ring_sized`). Its popover opens above the meter, kept inside the window, and the meter toggles it. On by default; Settings → Chats turns it off. The recovered status-bar chip stays opt-in. `PARITY_REVIVE_ONLY` §4, `PARITY_FIVE_ONLY` §3, and in a board chat `PARITY_PROJECT_BOARD_ONLY` (`check_session_controls`). |
+| P0-4 | Settings pages (Model, Chat, Safety, Memory & Context, Voice, Tools, API keys, Accounts, Advanced) | **Not started** | Voice already exists. Next step: an agent-scoped nav + body inside the Settings card, built on `config.get` / `config.set` / `toolsets.list` / `tools.configure` / `model.save_key`, all of which are in the contract. Presentation only. |
+| P0-5 | Terminal pane | Issue (draft below) | Not built, by decision. |
+| P0-6 | Messaging page | **Not started** | The palette still opens Connections. Next step: a page per platform over the gateway's existing platform config. Which RPCs Electron's page calls still needs checking against the upstream checkout. |
+| P0-7 | Profiles / New window | Issue (draft below) | Not built, by decision. |
+| P1-9 | Browser / preview pane | Issue (draft below) | Not built, by decision. |
+| P1-10 | Spawn tree | Already on beta | Subagent cards above the composer open their child session as a new tile through `open_stored` (`status_stack_ui.rs`). Exercised by `PARITY_PRAXIS_ONLY=activity` (the card click asserts one more tile, focused, with the "Subagent of" header). |
+| P1-11 | Logs + System | Done (code) | Settings → System: health, recent gateway logs and the logs folder (local machine), Reconnect, and Restart Hermes (`/restart` through `command.dispatch`, behind a confirmation). Palette: System, Restart Hermes, Toggle logs. `PARITY_REVIVE_ONLY` §7 (recent logs, Restart asks first, Cancel sends nothing). A confirmed restart is checked by hand only. |
+| P1-16 | Math and Mermaid rendering | **Not started** | Needs a TeX subset layout and a Mermaid (flowchart/sequence) layout in the markdown blocks. The GenUI flow board (`plugin_widgets.rs`) is the nearest renderer to build on. |
+| P1-17 | Keybind editor | **Not started** | Step 1: move `ui::bind` onto one table that drives the bindings, the palette hints (`palette_ui::shortcut_hint`) and a Settings list. Step 2: overrides saved in ui-settings and rebound at runtime. |
+| P1-18 | Quick entry | **Not started** | GPUI has no global OS hotkey. Options: a `--quick-entry` launch that forwards to the running window (the desktop binds it), or a platform hotkey crate (not in `Cargo.lock`). |
+| P2 | Computer use (Open Screen) | Done, partial | Header monitor button (active chat), Ctrl/⌘ Shift S, palette "Open Screen". `screen_ui.rs` covers the sessions area: the bot screen on the left (`display.thumbnail` about once a second while the agent drives and the view is open), the live chat on the right (`chat_surface`, so composer, approvals and Stop all work). Start, Take over (`display.observe` → `display.lease.acquire`), and Hand back (`display.lease.release` with the same viewer id). Closing (Esc or ×) keeps the human's lease. The view replaces the sessions under it, so one composer shows. `PARITY_REVIVE_ONLY` §6. **Gap:** keyboard and pointer input while a person holds the lease needs a native RFB client on `/api/display/ws` (ticket from `display.observe`). The gateway deliberately withholds thumbnails during takeover. |
+
+New session controls also work in Kanban threads. The board panel's chat is a real tile, so the
+next-prompt suggestion, slash commands and the composer meter all apply there. Computer use is
+per profile, not per chat.
+
+### Issue drafts (for Noah to file)
+
+**Terminal pane in the right sidebar.** Add a third right-sidebar tab next to Artifacts and
+Changes. It runs a shell in the project's working directory and follows the active chat's
+project. It stays alive while hidden (switching tabs or closing the sidebar never kills it). It
+is opened from the palette's "Toggle terminal". Open questions: which PTY crate (none is in
+`Cargo.lock`), and whether remote machines use the gateway's terminal backend.
+
+**Profiles and New window.** Create, rename and delete profiles, open a profile in a new window,
+and set the default. Add a New window command too. Each window binds one verified profile, and
+drafts stay keyed per profile as they already are. Depends on GPUI multi-window state (one
+`Workspace` per window).
+
+**Browser / preview pane.** This is how `desktop_preview` and `drive_preview` show up. GPUI has
+no webview, so decide between (a) a native page reader plus "Open in browser" and (b) a
+separately hosted browser window. Either way, nothing should open or grab focus just because a
+tool produced output.

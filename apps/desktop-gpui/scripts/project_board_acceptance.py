@@ -255,6 +255,31 @@ def check_mark_done(window, out, log):
                 "the panel did not close after Mark done")
 
 
+def check_session_controls(window, out, session):
+    """A board chat is a tile: the composer's next-prompt guess, its context meter and the
+    command list work there as in any chat."""
+    frame = window.wait(lambda f: f["state"]["session"] == session and not f["state"]["running"]
+                        and (f["state"].get("nextPrompt") or {}).get("suggestion") == "Ship the synthetic notes"
+                        and f["state"]["draft"] == "", "the board chat got no next-prompt guess after its reply")
+    require((board(frame)["panel"] or {}).get("session") == session, "the guess is not in the board's panel")
+    window.wait(lambda f: "composer-context" in f["anchors"], "the board chat's composer has no context meter")
+    window.click("composer-context")
+    frame = window.wait(lambda f: "context-popover" in f["anchors"]
+                        and (f["state"].get("contextUse") or {}).get("amount"), "the board chat's meter shows no reading")
+    left, top, right, _bottom = apply_rect(frame["anchors"]["context-popover"])
+    width, _height = frame["viewport"]
+    require(left >= 0 and right <= width and top >= 0, "the meter's popover leaves the window")
+    shot(window, out, "chat-controls")
+    window.click("composer-context")
+    window.wait(lambda f: "context-popover" not in f["anchors"], "the meter did not close its popover")
+    window.click("draft")
+    window.ids.type_ascii("/sta")
+    window.wait(lambda f: "composer-slash-popover" in f["anchors"], "the board chat's composer lists no commands")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.wait(lambda f: f["state"]["draft"] == "", "the command text did not clear")
+
+
 def check_unread(window, out, log):
     """Work the agent finished is unread: a dot on its card, on the project's row and on the
     Projects heading. Opening the card reads it; so does opening its chat from the sidebar."""
@@ -567,6 +592,7 @@ def journey(window, out, log):
     shot(window, out, "needs-you")
     window.click("composer-prompt/Outline")
     window.wait(lambda f: card(f, "Choose the icon set")[0] == "pr_open", "answering did not resume the card")
+    check_session_controls(window, out, "board-icons")
 
     # Merge: confirm shows the exact PR; a moved head is refused, never merged early.
     close_panel(window)

@@ -640,7 +640,9 @@ class AuthorityConnection:
         return await execute_command(self, ref, params)
 
     async def command_dispatch(self, ref, params):
-        from gateway.session_commands import execute_command
+        from gateway.session_commands import dispatch_restart, execute_command
+        if params.get('name') == 'restart':
+            return await dispatch_restart(self, ref, params)
         return await execute_command(self, ref, params, dispatch=True)
 
     async def command_observe(self, ref, params):

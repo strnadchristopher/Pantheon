@@ -234,6 +234,32 @@ def test_lease_acquire_and_release_only_honour_an_id_this_connection_minted(monk
     assert rpc(mine, "display.lease.release", {"viewer_id": minted})["result"]["lease"]["holder"] == _fresh_lease.AGENT
 
 
+def test_reconnected_viewer_can_release_only_its_own_lease(monkeypatch, tmp_path, _fresh_lease):
+    from bots.desktop import runtime
+    from tui_gateway import server
+
+    monkeypatch.setattr(runtime, "rfb_socket_path", lambda: tmp_path / "rfb.sock")
+
+    class Peer:
+        def write(self, obj):
+            return True
+
+    def rpc(peer, method, **params):
+        return server.dispatch({"jsonrpc": "2.0", "id": 3, "method": method, "params": params}, peer)
+
+    first, reconnected, other = Peer(), Peer(), Peer()
+    viewer_id = rpc(first, "display.observe")["result"]["viewer_id"]
+    other_id = rpc(other, "display.observe")["result"]["viewer_id"]
+    assert rpc(first, "display.lease.acquire", viewer_id=viewer_id)["result"]["lease"]["holder"] == "human"
+    reply = rpc(reconnected, "display.lease.release", viewer_id=viewer_id, force=True)
+    assert reply["result"]["lease"]["holder"] == "agent"
+
+    assert rpc(other, "display.lease.acquire", viewer_id=other_id)["result"]["lease"]["holder"] == "human"
+    reply = rpc(reconnected, "display.lease.release", viewer_id=viewer_id, force=True)
+    assert reply["result"]["lease"]["holder"] == "human"
+    assert _fresh_lease.get().viewer_id == other_id
+
+
 def test_a_takeover_counts_as_use_of_an_idle_screen(monkeypatch, tmp_path, _fresh_lease):
     """The idle stop times out a human lease nothing has used for four windows. A takeover landing on a long
     idle screen, before its viewer's first frame stamps activity, must not read as an abandoned lease."""

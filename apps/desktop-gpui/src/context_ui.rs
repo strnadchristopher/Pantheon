@@ -27,21 +27,24 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct ContextUse {
     pub(crate) open: bool,
+    /// Opened from this tile's composer meter: the popover sits above that composer
+    /// instead of above the status bar.
+    pub(crate) in_composer: Option<u64>,
     entries: HashMap<String, Entry>,
-    /// A press outside closed the popover: the same press landing on the chip must not open
-    /// it again.
-    closed_by_press: Option<Instant>,
+    /// A press outside closed the popover (opened from that meter, or the chip for `None`):
+    /// the same press landing on its opener must not open it again.
+    closed_by_press: Option<(Option<u64>, Instant)>,
 }
 
 impl ContextUse {
-    /// Whether the chip should open the popover now: a toggle, where the press that just
-    /// closed it from outside counts as the closing half.
-    fn toggle_opens(&mut self) -> bool {
+    /// Whether the opener `from` should open the popover now: a toggle, where the press that
+    /// just closed it from outside counts as the closing half.
+    fn toggle_opens(&mut self, from: Option<u64>) -> bool {
         let pressed_shut = self
             .closed_by_press
             .take()
-            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500));
-        !self.open && !pressed_shut
+            .is_some_and(|(by, at)| by == from && at.elapsed() < std::time::Duration::from_millis(500));
+        !(self.open && self.in_composer == from) && !pressed_shut
     }
 }
 
@@ -69,9 +72,14 @@ impl Workspace {
         self.ui_settings.context_meter && !self.classic
     }
 
-    /// Reads once per chat while the chip is on; turns keep it current from then on.
+    /// The composer's radial meter (on by default; Settings → Chats turns it off).
+    fn composer_meter_wanted(&self) -> bool {
+        self.ui_settings.composer_context_meter && !self.classic
+    }
+
+    /// Reads once per chat while the chip or the meter is on; turns keep it current from then on.
     pub(crate) fn sync_context_use(&mut self, cx: &mut Context<Self>) {
-        if !self.context_wanted() || self.boot != Boot::Ready {
+        if !(self.context_wanted() || self.composer_meter_wanted()) || self.boot != Boot::Ready {
             return;
         }
         let Some(session) = self.context_session() else {
@@ -160,7 +168,8 @@ impl Workspace {
                 .children(probe::region(&self.probe, "context-chip", None))
                 .tooltip(crate::shell_widgets::tooltip("This chat's context window", palette))
                 .on_click(cx.listener(move |app, _, _, cx| {
-                    app.context_use.open = app.context_use.toggle_opens();
+                    app.context_use.open = app.context_use.toggle_opens(None);
+                    app.context_use.in_composer = None;
                     if app.context_use.open {
                         app.read_context_use(session.clone(), cx);
                     }
@@ -169,10 +178,85 @@ impl Workspace {
         )
     }
 
+    /// The composer's meter, to the right of Live voice: a small ring of how full this chat's
+    /// context window is. Unknown stays an empty track; 80% and over turns the accent.
+    pub(crate) fn composer_context_meter(
+        &self,
+        tile: &super::Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.composer_meter_wanted() || self.is_home(tile) {
+            return None;
+        }
+        let session = tile.session.as_ref()?.session_id.clone();
+        let key = tile.key;
+        let reading = self.context_use.entries.get(&session).and_then(|e| e.reading.clone());
+        let percent = reading.as_ref().and_then(Reading::percent);
+        let tight = percent.is_some_and(|p| p >= 80);
+        let label = match (&reading, percent) {
+            (Some(reading), Some(p)) => format!("Context {p}% · {}", reading.amount()),
+            (Some(reading), None) => format!("Context {} · window size unknown", reading.amount()),
+            (None, _) => "Context use".to_owned(),
+        };
+        let open = self.context_use.open && self.context_use.in_composer == Some(key);
+        // The detail opens above the meter it belongs to, kept inside the window.
+        let popover = (open && key == self.active).then(|| {
+            // Deferred: drawn above the rest of the chat (a board panel's header included).
+            div().absolute().top_0().left(px(-6.)).child(deferred(
+                anchored()
+                    .anchor(Corner::BottomLeft)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(div().pb(px(6.)).child(self.context_body(palette, cx))),
+            ))
+        });
+        let meter = button(SharedString::from(format!("composer-context:{key}")), "", palette)
+            .relative()
+            .flex_none()
+            .size(px(28.))
+            .px(px(0.))
+            .justify_center()
+            .when(open, |b| b.bg(palette.selected))
+            .child(
+                div()
+                    .relative()
+                    .size(px(16.))
+                    .child(crate::workspace::right_sidebar::quota_ring::ring_sized(
+                        percent.map(|p| p as f32 / 100.),
+                        if tight { palette.brand_ink } else { palette.muted },
+                        palette.ink.opacity(0.12),
+                        6.,
+                        2.,
+                    )),
+            )
+            .when(key == self.active, |b| {
+                b.children(probe::region(&self.probe, "composer-context", None))
+            })
+            .tooltip(crate::shell_widgets::tooltip(label, palette))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.activate_tile(key, cx);
+                let reopen = app.context_use.toggle_opens(Some(key));
+                app.context_use.open = reopen;
+                app.context_use.in_composer = reopen.then_some(key);
+                if reopen {
+                    app.read_context_use(session.clone(), cx);
+                }
+                cx.notify();
+            }));
+        Some(
+            div()
+                .relative()
+                .flex_none()
+                .child(meter)
+                .children(popover)
+                .into_any_element(),
+        )
+    }
+
     /// What fills this chat's window, where the figure comes from, and what compacting or a
     /// new chat keeps.
     pub(crate) fn context_popover(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.context_use.open || !self.context_wanted() {
+        if !self.context_use.open || !self.context_wanted() || self.context_use.in_composer.is_some() {
             return None;
         }
         // Above the status bar's right end, where its chip sits.
@@ -206,9 +290,10 @@ impl Workspace {
             .children(probe::region(&self.probe, "context-popover", None))
             .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                 if app.context_use.open {
-                    app.context_use.closed_by_press = Some(Instant::now());
+                    app.context_use.closed_by_press = Some((app.context_use.in_composer, Instant::now()));
                 }
                 app.context_use.open = false;
+                app.context_use.in_composer = None;
                 cx.notify();
             }))
             .child(
@@ -347,6 +432,8 @@ impl Workspace {
         let entry = session.as_ref().and_then(|s| self.context_use.entries.get(s));
         serde_json::json!({
             "enabled": self.ui_settings.context_meter,
+            "composerMeter": self.composer_meter_wanted(),
+            "inComposer": self.context_use.in_composer,
             "open": self.context_use.open,
             "chip": entry.and_then(|e| e.reading.as_ref()).map(Reading::chip),
             "amount": entry.and_then(|e| e.reading.as_ref()).map(Reading::amount),

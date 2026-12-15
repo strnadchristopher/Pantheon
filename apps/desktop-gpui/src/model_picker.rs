@@ -92,6 +92,37 @@ impl Picker {
 }
 
 impl Workspace {
+    /// Open the model picker for the active chat: the pill's click, `/model` and the palette.
+    pub(super) fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_overlay() != Some(Overlay::ModelPicker) {
+            self.show(Overlay::ModelPicker, window, cx);
+        }
+        self.model_picker_opened(window, cx);
+    }
+
+    /// The picker just opened: a fresh search, focus in it, and current catalog and quotas.
+    fn model_picker_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_overlay() != Some(Overlay::ModelPicker) {
+            return;
+        }
+        self.models.cursor = (String::new(), 0);
+        self.models.reveal.set(true);
+        self.return_focus = Some(self.models.trigger.clone());
+        let probe = self.probe.clone();
+        self.models.input.update(cx, |editor, cx| {
+            editor.set_text(String::new(), cx);
+            editor.observation = probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
+            editor.focus.focus(window);
+        });
+        self.warm_model_catalog(cx);
+        if matches!(&self.models.catalog, Some(Ok(catalog)) if catalog.providers.iter().any(|p| model_routing::is_seat(&p.slug)))
+        {
+            // Refresh the preview without blocking first paint.
+            // Admission always reads again for subscription Auto.
+            self.read_fork_quotas(cx);
+        }
+    }
+
     pub(super) fn warm_model_catalog(&mut self, cx: &mut Context<Self>) {
         self.request_model_catalog(false, cx);
     }
@@ -310,26 +341,7 @@ impl Workspace {
                 pill.on_click(cx.listener(move |app, event, window, cx| {
                     app.activate_tile(key, cx);
                     app.show_chrome_menu(Overlay::ModelPicker, event, window, cx);
-                    if app.current_overlay() != Some(Overlay::ModelPicker) {
-                        return;
-                    }
-                    app.models.cursor = (String::new(), 0);
-                    app.models.reveal.set(true);
-
-                    app.return_focus = Some(app.models.trigger.clone());
-                    let probe = app.probe.clone();
-                    app.models.input.update(cx, |editor, cx| {
-                        editor.set_text(String::new(), cx);
-                        editor.observation =
-                            probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
-                        editor.focus.focus(window);
-                    });
-                    app.warm_model_catalog(cx);
-                    if matches!(&app.models.catalog,Some(Ok(catalog)) if catalog.providers.iter().any(|p|model_routing::is_seat(&p.slug))){
-                        // Refresh the preview without blocking first paint.
-                        // Admission always reads again for subscription Auto.
-                        app.read_fork_quotas(cx);
-                    }
+                    app.model_picker_opened(window, cx);
                 }))
             })
     }

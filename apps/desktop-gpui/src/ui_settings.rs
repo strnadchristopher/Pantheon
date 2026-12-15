@@ -271,6 +271,9 @@ pub struct UiSettings {
     /// The composer's predicted next prompt after a reply (one small helper call per reply).
     #[serde(default = "yes")]
     pub suggest_next: bool,
+    /// The radial context meter beside Live voice in the composer.
+    #[serde(default = "yes")]
+    pub composer_context_meter: bool,
 }
 
 impl Default for UiSettings {
@@ -294,6 +297,7 @@ impl Default for UiSettings {
             backend_update_channel: None,
             context_meter: false,
             suggest_next: true,
+            composer_context_meter: true,
         }
     }
 }
@@ -396,6 +400,19 @@ mod tests {
         // `statusItems` holds only values every build knows.
         assert!(saved["statusItems"].as_array().unwrap().iter().all(|v| v != "context"));
         assert!(UiSettings::from_value(saved).context_meter);
+    }
+
+    #[test]
+    fn next_prompt_and_composer_meter_default_on_and_opt_out_round_trips() {
+        let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert!(old.suggest_next && old.composer_context_meter);
+        let mut settings = UiSettings::default();
+        settings.suggest_next = false;
+        settings.composer_context_meter = false;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["suggestNext"], false);
+        let back = UiSettings::from_value(saved);
+        assert!(!back.suggest_next && !back.composer_context_meter);
     }
 
     #[test]

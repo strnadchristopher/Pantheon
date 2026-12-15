@@ -157,16 +157,19 @@ sends nothing until confirmed); In Progress cards' latest step under the model l
 `[SILENT]` detail never shown; unread work (the `board-finish` flag lets the agent finish two
 held runs: both cards, the project's row and the Projects heading are marked; opening one card
 reads it, opening the other's chat from the sidebar reads it); and the composer's new To Do
-landing with an explicit Start. By hand: watch an In Progress card's step line change during a
+landing with an explicit Start; and, in a board chat, the next-prompt guess, the composer meter
+and the command list (`check_session_controls`). By hand: watch an In Progress card's step line change during a
 real turn.
 
 ## Revive features
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_REVIVE_ONLY=1` after the native build
 (or pass the variable to `scripts/shell_acceptance.py`). The synthetic lane
-(`scripts/revive_fixture.py`) answers `session.suggest_next` and logs every call to
+(`scripts/revive_fixture.py`) answers `session.suggest_next`, `complete.slash`,
+`command.dispatch`, `session.context_breakdown` and `display.*`, and logs every call to
 `revive-calls.jsonl` beside the private quota log. Flag files there: `suggest-unknown` (an owner
-without the method, answered with its real `-32601`) and `suggest-none` (no guess).
+without the method, answered with its real `-32601`), `suggest-none` (no guess) and
+`screen-missing` (screen not installed).
 
 The journey checks, through real controls:
 
@@ -176,9 +179,22 @@ The journey checks, through real controls:
   the reply it follows; the guess paints where the placeholder is and is never in the draft;
   typing hides it, emptying the draft shows it again; Tab takes it without sending; the
   Settings → Chats opt-out stops the calls; an owner without the method is asked once.
+- **Slash commands**: `/sta` lists commands and skills; `/status` prints a quiet result row and
+  never becomes a message; `/explain` prefills the draft; a refused `/broken` gives the typed
+  text back.
+- **Context meter**: the ring beside Live voice opens a popover with a reading, above the meter
+  and inside the window.
+- **Search**: the sidebar field replaces the list with server results; Escape returns.
+- **Computer use**: the header's monitor button opens the screen beside the live chat (the
+  sessions under it are not drawn); Start shows frames; Take over mints a viewer id and takes
+  the lease (frames pause); Escape closes the view without releasing; Hand back returns control
+  to the agent.
+- **System**: Settings → System shows health and recent gateway logs; Restart Hermes… asks
+  first, and Cancel sends nothing.
 
 `revive-*.png` pair with `revive-*.json`. By hand on Archie: hover a sidebar row in Light, Dark
-and Walglass (the actions fit beside a long title).
+and Walglass (the actions fit beside a long title); confirm the composer meter turns the accent
+at 80%; confirm a real Restart Hermes; and take over a real Bot Screen on a remote machine.
 
 ## Windows type comparison
 

@@ -7,7 +7,7 @@ pub(super) use evidence::DecisionOp;
 #[path = "quota_ui.rs"]
 mod quota;
 #[path = "quota_ring.rs"]
-mod quota_ring;
+pub(crate) mod quota_ring;
 #[path = "review_ui.rs"]
 mod review;
 use super::{Operation, Workspace};
