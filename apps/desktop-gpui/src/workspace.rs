@@ -337,6 +337,17 @@ fn invalidate_stream_row(list: &ListState, index: usize) {
 }
 
 impl Tile {
+    /// The text size changed, so every measured row height is stale. A reader
+    /// scrolled up keeps their place; one at the bottom keeps following.
+    pub(crate) fn remeasure(&self) {
+        let position = self.list.logical_scroll_top();
+        let count = self.list.item_count();
+        self.list.splice(0..count, count);
+        if position.item_ix < count {
+            self.list.scroll_to(position);
+        }
+    }
+
     fn transition_submission(&mut self, target: Submission) -> Submission {
         self.submission
             .transition(target)

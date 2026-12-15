@@ -65,7 +65,7 @@ fn row_action(id: impl Into<ElementId>, label: &'static str, busy: bool, palette
         .h(px(26.))
         .px(px(8.))
         .rounded(px(6.))
-        .text_size(px(12.))
+        .text_size(crate::theme::scaled(12.))
         .text_color(palette.ink.opacity(if busy { 0.6 } else { 0.9 }))
 }
 
@@ -183,13 +183,13 @@ impl Workspace {
                                             .min_w_0()
                                             .truncate()
                                             .flex_1()
-                                            .text_size(px(13.))
+                                            .text_size(crate::theme::scaled(13.))
                                             .text_color(palette.ink.opacity(0.85))
                                             .child(current.to_owned()),
                                     )
                                     .child(
                                         muted(format!("{done} of {}", state.todos.len()), palette)
-                                            .text_size(px(12.)),
+                                            .text_size(crate::theme::scaled(12.)),
                                     )
                                     .child(chevron(open, palette))
                                     .on_click(cx.listener(move |app, _, _, cx| {
@@ -237,7 +237,7 @@ impl Workspace {
                                             )))
                                             .child(
                                                 div()
-                                                    .text_size(px(12.))
+                                                    .text_size(crate::theme::scaled(12.))
                                                     .text_color(if done {
                                                         palette.muted
                                                     } else {
@@ -292,7 +292,7 @@ impl Workspace {
                                             .min_w_0()
                                             .flex_1()
                                             .truncate()
-                                            .text_size(px(13.))
+                                            .text_size(crate::theme::scaled(13.))
                                             .text_color(palette.ink.opacity(0.85))
                                             .child(branch.to_owned()),
                                     )
@@ -305,12 +305,12 @@ impl Workspace {
                                             },
                                             palette,
                                         )
-                                        .text_size(px(12.)),
+                                        .text_size(crate::theme::scaled(12.)),
                                     )
                                     .child(
                                         row()
                                             .gap(px(4.))
-                                            .text_size(px(12.))
+                                            .text_size(crate::theme::scaled(12.))
                                             .child(
                                                 div()
                                                     .text_color(palette.online)
@@ -354,7 +354,7 @@ impl Workspace {
                                     })
                                     .child(
                                         muted(tile.cwd.clone().unwrap_or_default(), palette)
-                                            .text_size(px(12.)),
+                                            .text_size(crate::theme::scaled(12.)),
                                     )
                                     .when(state.review_error, |view| {
                                         view.child(
@@ -383,14 +383,14 @@ impl Workspace {
                                             .gap(px(8.))
                                             .child(
                                                 muted(file.status.clone(), palette)
-                                                    .text_size(px(12.)),
+                                                    .text_size(crate::theme::scaled(12.)),
                                             )
                                             .child(
                                                 div()
                                                     .min_w_0()
                                                     .truncate()
                                                     .flex_1()
-                                                    .text_size(px(12.))
+                                                    .text_size(crate::theme::scaled(12.))
                                                     .text_color(palette.ink)
                                                     .child(file.path.clone()),
                                             )
@@ -399,7 +399,7 @@ impl Workspace {
                                                     format!("+{} −{}", file.added, file.removed),
                                                     palette,
                                                 )
-                                                .text_size(px(12.)),
+                                                .text_size(crate::theme::scaled(12.)),
                                             )
                                     })),
                             )
@@ -515,12 +515,12 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .flex_1()
-                                .text_size(px(13.))
+                                .text_size(crate::theme::scaled(13.))
                                 .text_color(palette.ink.opacity(0.85))
                                 .child(title),
                         )
                         .child(
-                            muted(track.meta(goal, tile.running, now), palette).text_size(px(12.)),
+                            muted(track.meta(goal, tile.running, now), palette).text_size(crate::theme::scaled(12.)),
                         )
                         // Ahead of the chevron, so it stays in line with the rows below.
                         .children(actions)
@@ -545,7 +545,7 @@ impl Workspace {
                         })
                         .children(detail.into_iter().enumerate().map(|(index, line)| {
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(if index == 0 {
                                     palette.ink.opacity(0.85)
                                 } else {
@@ -755,8 +755,8 @@ impl Workspace {
                                 .w_full()
                                 .line_clamp(1)
                                 .text_ellipsis()
-                                .text_size(px(12.5))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(12.5))
+                                .line_height(crate::theme::scaled(17.))
                                 .text_color(palette.ink.opacity(0.86))
                                 .child(label.clone()),
                         )
@@ -765,8 +765,8 @@ impl Workspace {
                                 .w_full()
                                 .line_clamp(1)
                                 .text_ellipsis()
-                                .text_size(px(11.5))
-                                .line_height(px(15.))
+                                .text_size(crate::theme::scaled(11.5))
+                                .line_height(crate::theme::scaled(15.))
                                 .text_color(palette.muted)
                                 .child(action),
                         ),
@@ -775,7 +775,7 @@ impl Workspace {
                     div()
                         .flex_none()
                         .font_family("JetBrains Mono")
-                        .text_size(px(11.))
+                        .text_size(crate::theme::scaled(11.))
                         .text_color(palette.muted)
                         .child(label)
                 }))
@@ -903,7 +903,7 @@ impl Workspace {
                             } else {
                                 lead(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.muted)
                                         .when(failed, |view| view.text_color(palette.error))
                                         .child(crate::icons::icon(
@@ -919,7 +919,7 @@ impl Workspace {
                                     .flex_1()
                                     .truncate()
                                     .font_family("JetBrains Mono")
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.ink.opacity(0.85))
                                     .child(
                                         process
@@ -932,7 +932,7 @@ impl Workspace {
                             )
                             .when_some(process.uptime_seconds, |view, seconds| {
                                 view.child(
-                                    muted(duration(seconds as f64), palette).text_size(px(12.)),
+                                    muted(duration(seconds as f64), palette).text_size(crate::theme::scaled(12.)),
                                 )
                             }),
                     )
@@ -965,7 +965,7 @@ impl Workspace {
                     muted(feedback, palette)
                         .pl(px(6. + LEAD + 10.))
                         .pb(px(6.))
-                        .text_size(px(12.)),
+                        .text_size(crate::theme::scaled(12.)),
                 )
             })
     }

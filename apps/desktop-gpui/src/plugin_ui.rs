@@ -215,7 +215,7 @@ impl Workspace {
             .rounded(px(6.))
             .bg(palette.chip())
             .font_family("JetBrains Mono")
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .truncate()
             .children(probe::region(
                 &self.probe,
@@ -921,7 +921,7 @@ impl Workspace {
         Some(
             div()
                 .flex_none()
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .child(crate::icons::icon(&text, color?, 13.))
                 .into_any_element(),
         )
@@ -948,7 +948,7 @@ impl Workspace {
             .px(px(0.))
             .rounded(px(6.))
             .justify_center()
-            .text_size(px(13.))
+            .text_size(crate::theme::scaled(13.))
             .child(crate::icons::icon(
                 &text,
                 color.unwrap_or(palette.ink.opacity(0.8)),
@@ -1113,7 +1113,7 @@ impl Workspace {
                         .border_b_1()
                         .border_color(palette.line.opacity(0.55))
                         .child(
-                            div().min_w_0().truncate().text_size(px(13.)).child(
+                            div().min_w_0().truncate().text_size(crate::theme::scaled(13.)).child(
                                 self.native
                                     .host
                                     .plugin(&key.plugin)

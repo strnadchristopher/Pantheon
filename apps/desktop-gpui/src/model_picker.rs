@@ -259,7 +259,7 @@ impl Workspace {
                 + if tile.draft_model.is_none() { 15. } else { 0. }))
             .px(px(8.))
             .gap(px(4.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .when(enhancing, |pill| {
                 pill.child(
                     div()
@@ -882,7 +882,7 @@ impl Workspace {
                             .px(px(10.))
                             .pt(px(if top && i > 0 { 10. } else { 4. }))
                             .pb(px(2.))
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .font_weight(if top {
                                 FontWeight::MEDIUM
                             } else {
@@ -957,7 +957,7 @@ impl Workspace {
                     palette,
                 )
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.muted)
                 .px(px(16.))
                 .on_click(cx.listener(|app, _, _, cx| app.request_model_catalog(true, cx))),
@@ -985,8 +985,8 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |chip| chip.bg(palette.hover))
                     .on_click(cx.listener(|app, _, window, cx| app.open_quota_pane(window, cx)))
-                    .child(div().text_size(px(12.)).child(quota.label.clone()))
-                    .child(muted(quota.remaining(), palette).text_size(px(12.)))
+                    .child(div().text_size(crate::theme::scaled(12.)).child(quota.label.clone()))
+                    .child(muted(quota.remaining(), palette).text_size(crate::theme::scaled(12.)))
             })
             .collect();
         (!chips.is_empty()).then(|| {

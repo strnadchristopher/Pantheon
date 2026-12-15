@@ -113,7 +113,7 @@ impl Workspace {
                     .relative()
                     .px(px(10.))
                     .pb(px(6.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .children(probe::region(&self.probe, "stt-default-note", None))
                     .into_any_element(),
             );
@@ -133,7 +133,7 @@ impl Workspace {
                     .relative()
                     .px(px(10.))
                     .pt(px(6.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .children(probe::region(&self.probe, "stt-error", None))
                     .into_any_element(),
@@ -147,7 +147,7 @@ impl Workspace {
             )
             .px(px(10.))
             .pb(px(6.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .into_any_element(),
         );
         rows
@@ -220,7 +220,7 @@ impl Workspace {
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(14.))
+                                    .text_size(crate::theme::scaled(14.))
                                     .text_color(palette.ink)
                                     .when(chosen, |name| name.font_weight(FontWeight::MEDIUM))
                                     .child(name.clone()),
@@ -230,7 +230,7 @@ impl Workspace {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.muted)
                                         .child(provider.badge.clone()),
                                 )
@@ -239,16 +239,16 @@ impl Workspace {
                     .when(!provider.tag.is_empty(), |text| {
                         text.child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(12.))
+                                .line_height(crate::theme::scaled(17.))
                                 .text_color(palette.muted)
                                 .child(provider.tag.clone()),
                         )
                     })
                     .child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(crate::theme::scaled(12.))
+                            .line_height(crate::theme::scaled(17.))
                             .text_color(if reason.is_some() {
                                 palette.error
                             } else {

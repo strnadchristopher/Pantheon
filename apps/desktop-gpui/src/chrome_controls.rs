@@ -120,7 +120,7 @@ impl Workspace {
             .h(px(24.))
             .px(px(4.))
             .gap(px(4.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .child(crate::theme::icon(
                 "zap",
                 "",
@@ -403,7 +403,7 @@ impl Workspace {
                 .child(
                     column()
                         .child(label)
-                        .child(muted(detail, palette).text_size(px(11.))),
+                        .child(muted(detail, palette).text_size(crate::theme::scaled(11.))),
                 )
                 .on_click(
                     cx.listener(move |app, _, window, cx| app.choose_approval(mode, window, cx)),
@@ -454,7 +454,7 @@ impl Workspace {
         button(SharedString::from(id.clone()), label, palette)
             .relative()
             .flex_shrink_0()
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .track_focus(&focus)
             .children(probe::region(&self.probe, id, None))
             .when(selected, |choice| choice.bg(palette.selected))
@@ -486,8 +486,8 @@ impl Workspace {
             muted(text, palette)
                 .px(px(10.))
                 .pb(px(4.))
-                .text_size(px(12.))
-                .line_height(px(17.))
+                .text_size(crate::theme::scaled(12.))
+                .line_height(crate::theme::scaled(17.))
         };
         match status {
             Some(Ok(style)) => {
