@@ -6,7 +6,7 @@ import subprocess
 
 from gateway.session_policy import active_policy
 from hermes_cli.upstream.intake import Intake
-from hermes_cli.upstream.ledger import PENDING, State
+from hermes_cli.upstream.ledger import PENDING, GroupView, State
 from tools.registry import registry
 
 
@@ -15,7 +15,7 @@ def _in_updates() -> bool:
     return policy is not None and policy.source == "updates"
 
 
-def _view(group: dict) -> dict:
+def _view(group: GroupView) -> dict:
     """A group as the model reads it: recorded facts only. The scan's base commit and unrecorded
     (null) fields are for the Updates card; they would only add tokens here."""
     return {key: value for key, value in group.items() if key != "base" and value is not None}

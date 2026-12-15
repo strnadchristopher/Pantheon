@@ -2,7 +2,10 @@
 import pytest
 
 from hermes_cli import project_decisions, projects_db
-from tests.gateway.test_session_assist import env, rpc, run  # noqa: F401 - env is a fixture
+from tests.gateway import test_session_assist
+from tests.gateway.test_session_assist import rpc, run
+
+env = test_session_assist.env
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 
