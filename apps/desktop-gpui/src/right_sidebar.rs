@@ -389,6 +389,7 @@ fn collect_message(
     items: &mut Vec<Artifact>,
     failed: &mut dyn FnMut(&str) -> bool,
 ) {
+    let text = message.text_str();
     if message.role == "assistant" {
         for call in &message.tool_calls {
             let function = call.get("function").unwrap_or(call);
@@ -409,46 +410,49 @@ fn collect_message(
                 }
             }
         }
-        let text = message.text();
-        for content in markdown::parse(&text) {
-            if let MdBlock::Code { lang, text } = content {
-                if text.trim().is_empty() {
-                    continue;
+        if text.contains("```") || text.contains("~~~") || text.contains("    ") || text.contains('\t') {
+            for content in markdown::parse(&text) {
+                if let MdBlock::Code { lang, text } = content {
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let language = if lang.is_empty() { "text".into() } else { lang };
+                    items.push(Artifact {
+                        id: code_id(&language, &text),
+                        title: format!("{} snippet", language),
+                        meta: format!("{} · {} · in this chat", language, byte_size(text.len())),
+                        output: Output::Code { language, text },
+                    });
                 }
-                let language = if lang.is_empty() { "text".into() } else { lang };
-                items.push(Artifact {
-                    id: code_id(&language, &text),
-                    title: format!("{} snippet", language),
-                    meta: format!("{} · {} · in this chat", language, byte_size(text.len())),
-                    output: Output::Code { language, text },
-                });
             }
         }
-        // Parse Markdown image/file links structurally; code fences are excluded.
-        let mut code = false;
-        for event in Parser::new(&text) {
-            match event {
-                Event::Start(Tag::CodeBlock(_)) => code = true,
-                Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
-                Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) if !code => {
-                    let path = dest_url.to_string();
-                    let relative_file = !path.contains(':')
-                        && !path.starts_with('#')
-                        && path.rsplit_once('.').is_some();
-                    if relative_file
-                        || path.starts_with(['/', '.'])
-                        || path.starts_with("https://")
-                        || path.starts_with("data:image/")
-                    {
-                        items.push(file_artifact(path));
+        if text.contains("](") || text.contains("]:") || text.contains('<') {
+            // Parse Markdown image/file links structurally; code fences are excluded.
+            let mut code = false;
+            for event in Parser::new(&text) {
+                match event {
+                    Event::Start(Tag::CodeBlock(_)) => code = true,
+                    Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
+                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) if !code => {
+                        let path = dest_url.to_string();
+                        let relative_file = !path.contains(':')
+                            && !path.starts_with('#')
+                            && path.rsplit_once('.').is_some();
+                        if relative_file
+                            || path.starts_with(['/', '.'])
+                            || path.starts_with("https://")
+                            || path.starts_with("data:image/")
+                        {
+                            items.push(file_artifact(path));
+                        }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
         }
     }
-    if message.role == "tool" || message.role == "assistant" {
-        for line in message.text().lines() {
+    if (message.role == "tool" || message.role == "assistant") && text.contains("MEDIA:") {
+        for line in text.lines() {
             if let Some(path) = line.trim().strip_prefix("MEDIA:") {
                 let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
                 if !path.is_empty() {

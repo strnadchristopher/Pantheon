@@ -485,13 +485,17 @@ impl Workspace {
     }
 
     /// After `runtime.describe`: learn whether this backend speaks round 5.
-    pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mark_pantheon_supported(&mut self) {
         self.pantheon.supported = self.runtime.as_ref().is_some_and(|runtime| {
             runtime
                 .capabilities
                 .iter()
                 .any(|capability| capability == CAPABILITY)
         });
+    }
+
+    pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
+        self.mark_pantheon_supported();
         if self.pantheon.supported {
             self.load_projects(cx);
             if self.pantheon.palette.is_empty() {

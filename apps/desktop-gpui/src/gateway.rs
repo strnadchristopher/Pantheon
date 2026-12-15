@@ -85,7 +85,7 @@ const PREPARSE_TAIL_COUNT: usize = 24;
 
 /// A reply decoded straight into its typed form on the reader thread (``Gateway::request_hydrated``).
 #[derive(Clone, Copy, Debug)]
-enum ReplyHint {
+pub(crate) enum ReplyHint {
     /// A `Snapshot` reply of the named method (`session.resume`, `session.create`).
     Snapshot(&'static str),
 }
@@ -196,6 +196,7 @@ impl Reply {
 pub struct Gateway {
     child: Option<Child>,
     cancel: Option<Sender<()>>,
+    local_native: bool,
     outgoing: Sender<String>,
     hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
     next_id: u64,
@@ -205,11 +206,29 @@ impl Gateway {
     pub fn launch(launch: &Launch) -> Result<(Self, Receiver<Incoming>), String> {
         let hints = Arc::new(Mutex::new(HashMap::new()));
         if let Some(remote) = &launch.remote {
-            let (outgoing, incoming, cancel) = crate::remote::launch(remote.clone());
+            let (outgoing, incoming, cancel) =
+                crate::remote::launch_with_hints(remote.clone(), hints.clone());
             return Ok((
                 Self {
                     child: None,
                     cancel: Some(cancel),
+                    local_native: false,
+                    outgoing,
+                    hints,
+                    next_id: 0,
+                },
+                incoming,
+            ));
+        }
+        if matches!(launch.mode, Mode::Attach { .. })
+            && let Some((outgoing, incoming, cancel)) =
+                crate::local_attach::try_launch(hints.clone())
+        {
+            return Ok((
+                Self {
+                    child: None,
+                    cancel: Some(cancel),
+                    local_native: true,
                     outgoing,
                     hints,
                     next_id: 0,
@@ -285,6 +304,7 @@ impl Gateway {
             Self {
                 child: Some(child),
                 cancel: None,
+                local_native: false,
                 outgoing,
                 hints,
                 next_id: 0,
@@ -352,7 +372,7 @@ impl Gateway {
     /// dictation's live words. Only the local pipe speaks it; a remote
     /// transport would carry it to the gateway socket, so it is refused there.
     pub fn live_words(&self, frame: Value) -> Result<(), String> {
-        if self.child.is_none() {
+        if self.child.is_none() && !self.local_native {
             return Err("Live words need a local gateway".into());
         }
         if frame.get("audio").and_then(Value::as_str).is_none() || frame.get("jsonrpc").is_some() {
@@ -551,7 +571,7 @@ pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<In
     decode_with_hints(line, fixture, None)
 }
 
-fn decode_with_hints(
+pub(crate) fn decode_with_hints(
     line: &[u8],
     fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
