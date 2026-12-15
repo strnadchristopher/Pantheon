@@ -69,7 +69,10 @@ class ProjectBoardFixture(unittest.TestCase):
         self.assertEqual({card["status"] for card in cards.values()},
                          {"todo", "running", "needs_you", "pr_open", "done"})
         for card in cards.values():
-            self.assertEqual(set(card), CARD_KEYS)
+            expected = CARD_KEYS | {"activity"} if card["status"] == "running" else CARD_KEYS
+            self.assertEqual(set(card), expected)
+            if "activity" in card:
+                self.assertTrue(card["activity"].strip())
         pr = cards["Add dark theme tokens"]["pr"]
         self.assertEqual(set(pr), {"number", "url", "repo", "base", "head_sha", "mergeable", "detail"})
         self.assertEqual(self.cards(state)["Fix the login timeout"]["revision"], cards["Fix the login timeout"]["revision"],
