@@ -492,6 +492,27 @@ impl Workspace {
                     .py(px(10.))
                     .into_any_element(),
             );
+            // Titles only match here; History searches what was said in every chat.
+            if !query.is_empty() {
+                rows.push(
+                    list_row("palette-search-history", true, palette)
+                        .pl(row_pad)
+                        .pr(px(10.))
+                        .justify_between()
+                        .gap(px(12.))
+                        .children(crate::probe::region(&self.probe, "palette-search-history", None))
+                        .child(div().min_w_0().truncate().child("Search all chats"))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .text_color(palette.muted)
+                                .child("Enter"),
+                        )
+                        .on_click(cx.listener(|app, _, w, cx| app.palette_search_history(w, cx)))
+                        .into_any_element(),
+                );
+            }
         }
 
         rows
@@ -515,7 +536,18 @@ impl Workspace {
                     self.open_stored(sid, title, window, cx);
                 }
             }
+        } else if !query.is_empty() {
+            self.palette_search_history(window, cx);
         }
+    }
+
+    /// Nothing matched a title: carry the typed words into full History search.
+    fn palette_search_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.palette_input.read(cx).text.trim().to_owned();
+        self.search
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        // Opening History runs its search with the text just placed there.
+        self.show(Overlay::History, window, cx);
     }
 
     fn run_palette(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {

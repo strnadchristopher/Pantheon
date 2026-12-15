@@ -3645,7 +3645,7 @@ impl Render for Workspace {
                 self.palette_input.update(cx, |editor, cx| {
                     if editor.observation.is_none() {
                         editor.observation =
-                            Some((probe.clone(), "paletteInput".into(), "Search commands"));
+                            Some((probe.clone(), "paletteInput".into(), "Search chats, views, and actions"));
                         cx.notify();
                     }
                 });
