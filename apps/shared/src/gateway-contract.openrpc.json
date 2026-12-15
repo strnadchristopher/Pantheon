@@ -46269,6 +46269,68 @@
         "title": "SessionStatusResult",
         "type": "object"
       },
+      "SessionSuggestNextParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "after": {
+            "title": "After",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "after"
+        ],
+        "title": "SessionSuggestNextParams",
+        "type": "object"
+      },
+      "SessionSuggestNextResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          }
+        },
+        "required": [
+          "session_id",
+          "after",
+          "suggestion"
+        ],
+        "title": "SessionSuggestNextResult",
+        "type": "object"
+      },
       "SessionTitleParams": {
         "additionalProperties": false,
         "properties": {
@@ -58070,6 +58132,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalCorrectionResult"
+        }
+      }
+    },
+    {
+      "name": "session.suggest_next",
+      "summary": "A short predicted next prompt from the last exchange only (one bounded helper call). Nothing is stored or sent to the agent.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionSuggestNextParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionSuggestNextResult"
         }
       }
     },

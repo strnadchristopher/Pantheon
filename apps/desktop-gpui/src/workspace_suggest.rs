@@ -53,6 +53,9 @@ impl Workspace {
                 text: rest.into(),
                 takeable: true,
             })
+        } else if text.is_empty() && !editor.is_composing() && !tile.slash.open() && !tile.running {
+            // An emptied draft shows the predicted next prompt again, where the placeholder sits.
+            self.next_prompt_ghost(tile.session.as_ref().map(|s| s.session_id.as_str()))
         } else {
             None
         };

@@ -32,6 +32,8 @@ if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
     from five_fixture import FiveLane
+if "ReviveLane" not in globals():
+    from revive_fixture import ReviveLane
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -255,6 +257,8 @@ class Fixture:
         # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
         self.five = FiveLane(self, Path(quota_log) if quota_log else None)
         self.five.seed()
+        # Revive features (`PARITY_REVIVE_ONLY=1`): suggestions, slash commands, the bot screen.
+        self.revive = ReviveLane(self, Path(quota_log) if quota_log else None)
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -1172,7 +1176,8 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.five.request, self.composer_request, self.shell_request, self.r5_request,
+        for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
+                        self.r5_request,
                         self.home_request, self.board.request, self.goal.request,
                         self.prompt_history_request):  # None: not theirs
             handled = handler(method, p)
@@ -1832,7 +1837,8 @@ def dispatch(fixture, request):
         # The bridge's shape for a refused upload: the backend's reason rides in data.detail.
         reply["error"] = {"code": 400, "message": "transcription_failed", "data": {"detail": str(refused)}}
     except ValueError as error:
-        reply["error"] = {"code": 4001, "message": str(error)}
+        # A lane may carry the exact wire error it stands for (e.g. an owner's -32601).
+        reply["error"] = getattr(error, "rpc_error", None) or {"code": 4001, "message": str(error)}
     write(reply)
     fixture.release_stream()
 

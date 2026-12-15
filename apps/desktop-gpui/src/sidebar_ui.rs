@@ -544,9 +544,14 @@ impl Workspace {
         let right_sid = sid.clone();
         let more_id = SharedString::from(format!("more:{sid}"));
         let has_control = control.is_some();
+        // Live chats get Pin beside Archive: the same optimistic, revision-fenced
+        // change as the row menu's Pin, so the two can never disagree.
+        let pinned = view.pinned;
+        let pin_id = SharedString::from(format!("pin:{sid}"));
+        let pin_sid = sid.clone();
         // Hover actions sit over the row's end; the title runs under them and
         // fades out just before the first one, rather than ellipsizing early.
-        let actions = 1 + usize::from(has_menu) + usize::from(has_control);
+        let actions = 1 + 2 * usize::from(has_menu) + usize::from(has_control);
         let clear = 6. + 26. * actions as f32 + 2.;
         let hovered = self.pantheon.hovered.as_deref() == Some(sid.as_str());
         let fade = (!renaming && (hovered || menu_open)).then_some(clear);
@@ -651,6 +656,13 @@ impl Workspace {
                                 app.row_menu_from_keys(key_sid.clone(), window, cx)
                             }
                             "delete" => app.delete_row(key_sid.clone(), window, cx),
+                            // A focused row pins/unpins with one key, like the hover button.
+                            "p" if !(event.keystroke.modifiers.control
+                                || event.keystroke.modifiers.platform
+                                || event.keystroke.modifiers.alt) =>
+                            {
+                                app.toggle_pin(key_sid.clone(), cx)
+                            }
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -669,6 +681,36 @@ impl Workspace {
                         .group_hover(ROW_GROUP, |style| style.visible())
                         .when(menu_open, |actions| actions.visible())
                         .children(control)
+                        .when(has_menu, |actions| {
+                            actions.child(
+                                button(pin_id.clone(), "", palette)
+                                    .relative()
+                                    .size(px(24.))
+                                    .px(px(0.))
+                                    .rounded(px(6.))
+                                    .justify_center()
+                                    .children(probe::region(&self.probe, pin_id.to_string(), None))
+                                    .child(crate::theme::icon(
+                                        if pinned { "unpin" } else { "pin" },
+                                        "",
+                                        palette.ink.opacity(0.8),
+                                        ICON,
+                                        true,
+                                    ))
+                                    .tooltip(tooltip_with(
+                                        if pinned { "Unpin" } else { "Pin to top" },
+                                        Some("P"),
+                                        palette,
+                                    ))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        app.toggle_pin(pin_sid.clone(), cx);
+                                    })),
+                            )
+                        })
                         .child(
                             button(action_id.clone(), "", palette)
                                 .relative()

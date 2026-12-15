@@ -465,6 +465,8 @@ class AuthorityConnection:
         handlers.update(board_handlers(self))
         from gateway.project_decisions_rpc import handlers as decision_handlers
         handlers.update(decision_handlers(self))
+        from gateway.session_suggest import handlers as suggest_handlers
+        handlers.update(suggest_handlers(self))
         return handlers
 
     async def dispatch(self, request):

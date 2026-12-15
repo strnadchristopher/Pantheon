@@ -75,6 +75,8 @@ mod stt_settings;
 mod subscriptions;
 #[path = "workspace_suggest.rs"]
 mod suggest;
+#[path = "workspace_next_prompt.rs"]
+mod next_prompt;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -1070,9 +1072,13 @@ enum Operation {
     Decisions(right_sidebar::DecisionOp),
     /// `session.context_breakdown` for this tile's session id.
     ContextUse(String),
+    /// `session.suggest_next` for the reply `after` in `session`.
+    SuggestNext { session: String, after: String },
 }
 
 pub struct Workspace {
+    /// The composer's predicted next prompt, per chat.
+    next_prompts: hermes_desktop_gpui::next_prompt::NextPrompts,
     voice: voice::Voice,
     prompt_history: hermes_desktop_gpui::prompt_history::PromptHistory,
     stt: hermes_desktop_gpui::stt_settings::SttSettings,
@@ -1271,6 +1277,7 @@ impl Workspace {
             boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
             recovery: Default::default(),
             context_use: Default::default(),
+            next_prompts: Default::default(),
             opened_chat: false,
             reconnect_attempts: 0,
             outage_since: None,
@@ -1591,6 +1598,7 @@ The quick brown fox jumps over the lazy dog.
         self.pantheon.disconnect_projects();
         self.right_sidebar.disconnect();
         self.context_use.disconnect();
+        self.next_prompts.disconnect();
         self.routines.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
@@ -1942,6 +1950,7 @@ The quick brown fox jumps over the lazy dog.
                         // The ledger and the context view show theirs in place.
                         | Operation::Decisions(..)
                         | Operation::ContextUse(..)
+                        | Operation::SuggestNext { .. }
                         | Operation::NativeInventory
                 ) {
                     self.report_error(reason);
@@ -2074,6 +2083,9 @@ The quick brown fox jumps over the lazy dog.
             Operation::Board(op) => self.finish_board(op, reply, cx),
             Operation::Decisions(op) => self.finish_decisions(op, reply, cx),
             Operation::ContextUse(session) => self.finish_context_use(session, reply, cx),
+            Operation::SuggestNext { session, after } => {
+                self.finish_next_prompt(session, after, reply, cx)
+            }
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason, cx);
@@ -2920,6 +2932,7 @@ The quick brown fox jumps over the lazy dog.
         };
         if matches!(event.kind.as_str(), "message.start" | "message.complete") {
             self.observe_turn_edge(key, &event);
+            self.next_prompt_turn_edge(key, &event, cx);
         }
         let tile = self.tile_mut(key).expect("located tile");
         // Only events fenced to an execution can contribute a live elapsed time.

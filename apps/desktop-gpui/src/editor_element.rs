@@ -157,10 +157,11 @@ impl Element for EditorElement {
         let caret_rect = layout.caret_rect(caret, window.scale_factor());
         let accent = editor.accent;
         let muted = editor.muted;
-        // A suggestion shows only to the focused editor; live words show regardless.
+        // A suggestion shows only to the focused editor; live words show regardless, and so
+        // does a predicted next prompt, which stands where the placeholder would.
         let ghost = editor
             .showable_ghost()
-            .filter(|ghost| !ghost.takeable || focus.is_focused(window))
+            .filter(|ghost| !ghost.takeable || ghost.base.is_empty() || focus.is_focused(window))
             .cloned();
         let ghost_size = layout
             .lines
