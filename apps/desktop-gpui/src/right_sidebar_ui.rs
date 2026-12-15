@@ -1,10 +1,13 @@
 //! Docked, profile-scoped chat outputs and working-tree review.
 #[path = "artifacts_ui.rs"]
 mod artifacts;
+#[path = "evidence_ui.rs"]
+mod evidence;
+pub(super) use evidence::DecisionOp;
 #[path = "quota_ui.rs"]
 mod quota;
 #[path = "quota_ring.rs"]
-mod quota_ring;
+pub(crate) mod quota_ring;
 #[path = "review_ui.rs"]
 mod review;
 use super::{Operation, Workspace};
@@ -17,7 +20,11 @@ use crate::{
 use artifacts::{data_image, text_preview};
 use gpui::{prelude::*, *};
 pub use hermes_desktop_gpui::right_sidebar::RightTab;
-use hermes_desktop_gpui::{gateway::Reply, right_sidebar::*};
+use hermes_desktop_gpui::{
+    artifact_media::{self as media, Second, ThumbQueue, ThumbSource, Video},
+    gateway::Reply,
+    right_sidebar::*,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -38,6 +45,17 @@ pub struct State {
     animation: Option<(Instant, f32, f32)>,
     animation_task: Option<Task<()>>,
     quota: quota::Quota,
+    /// Proof of work and project decisions above the Artifacts list.
+    evidence: evidence::Evidence,
+    /// The tile whose inline video holds frames (playing, paused or ended).
+    playing: Option<u64>,
+    /// Paces the playing video; ends itself once the video is not playing.
+    video_task: Option<Task<()>>,
+    /// Output only, open while a video has played audio.
+    speaker: Option<media::Speaker>,
+    /// Decoded frames no longer shown, released from the window's atlas on
+    /// the next tick or Play.
+    retired: Vec<Arc<RenderImage>>,
 }
 #[derive(Default)]
 struct Panel {
@@ -57,6 +75,10 @@ struct Panel {
     confirm_revert: Option<String>,
     mutation: bool,
     commit: Option<Entity<Editor>>,
+    /// 48px Artifacts thumbnails, keyed by `artifact_media::thumb_key`.
+    thumbs: ThumbQueue<Arc<Image>>,
+    /// The selected video's inline player.
+    video: Option<Video<Arc<RenderImage>>>,
 }
 #[derive(Clone)]
 enum Preview {
@@ -80,6 +102,11 @@ enum Preview {
         title: String,
         path: String,
     },
+    /// Played inline from gateway seconds; `thumb` keys its poster.
+    Video {
+        title: String,
+        thumb: String,
+    },
 }
 #[derive(Clone)]
 pub(super) struct Pending {
@@ -94,6 +121,16 @@ enum Read {
     Diff(String),
     Text(String),
     Image(String),
+    /// A list thumbnail; stale once its queue's generation moves on.
+    Thumb {
+        thumb: String,
+        generation: u64,
+    },
+    /// One second of the panel's video; stale once its token moves on.
+    Video {
+        token: u64,
+        second: u32,
+    },
     Mutation,
     /// `fork.subscriptions` for the Quota tab; shared by every tile.
     Quota,
@@ -142,8 +179,38 @@ impl State {
             panel.mutation = false;
             panel.preview_loading = false;
             panel.confirm_revert = None;
+            // Unanswered media reads are gone: thumbnails retry, videos stop.
+            panel.thumbs.reset();
+            if let Some(video) = panel.video.as_mut() {
+                video.stop();
+                self.retired.extend(video.take_retired());
+            }
         }
+        self.playing = None;
+        self.speaker = None;
         self.quota.disconnect();
+        self.evidence.disconnect();
+    }
+    /// Hidden, switched away or deselected: the video releases its frames and
+    /// the speaker closes. Play starts again from 0:00.
+    fn stop_video(&mut self) {
+        if let Some(key) = self.playing.take()
+            && let Some(video) = self.panels.get_mut(&key).and_then(|p| p.video.as_mut())
+        {
+            video.stop();
+            self.retired.extend(video.take_retired());
+        }
+        self.speaker = None;
+    }
+    /// A panel's player goes away with its preview.
+    fn drop_video(&mut self, key: u64) {
+        if self.playing == Some(key) {
+            self.stop_video();
+        }
+        if let Some(mut video) = self.panels.get_mut(&key).and_then(|p| p.video.take()) {
+            video.stop();
+            self.retired.extend(video.take_retired());
+        }
     }
     fn save(&self) {
         if let Some(path) = &self.path {
@@ -180,7 +247,11 @@ impl Workspace {
         };
         let changed = self.right_sidebar.prefs.open != open;
         let tab_changed = self.right_sidebar.prefs.tab != tab;
+        if !open || tab != RightTab::Artifacts {
+            self.right_sidebar.stop_video();
+        }
         if tab_changed {
+            self.right_sidebar.drop_video(self.active);
             if let Some(panel) = self.right_sidebar.panels.get_mut(&self.active) {
                 panel.selected = None;
                 panel.preview = None;
@@ -229,7 +300,16 @@ impl Workspace {
         let stale = self.right_sidebar.panels.get(&self.active).is_none_or(|p| {
             p.owner != owner || p.cwd != self.tile().cwd.clone().unwrap_or_default()
         });
+        // Another tile, a hidden panel or another tab: the video stops.
+        if let Some(key) = self.right_sidebar.playing
+            && (key != self.active
+                || !self.right_sidebar.prefs.open
+                || self.right_sidebar.prefs.tab != RightTab::Artifacts)
+        {
+            self.right_sidebar.stop_video();
+        }
         if stale {
+            self.right_sidebar.drop_video(self.active);
             let revision = self
                 .right_sidebar
                 .panels
@@ -247,6 +327,296 @@ impl Workspace {
             );
             self.refresh_right_sidebar(cx);
         }
+        self.pump_right_thumbs(cx);
+    }
+    /// Lazy thumbnails for the open Artifacts list, in list order: inline
+    /// images decode here, files read through the gateway at most
+    /// `THUMB_READS` at a time, web URLs never. Runs from render, so it
+    /// returns at once unless a slot is free and an item is unread.
+    fn pump_right_thumbs(&mut self, cx: &mut Context<Self>) {
+        let state = &self.right_sidebar;
+        if !state.prefs.open || state.prefs.tab != RightTab::Artifacts {
+            return;
+        }
+        let key = self.active;
+        let Some(panel) = state.panels.get(&key) else {
+            return;
+        };
+        let free = panel.thumbs.free();
+        if free == 0 {
+            return;
+        }
+        let todo: Vec<(String, String, bool)> = self
+            .tile()
+            .artifacts
+            .iter()
+            .filter_map(|item| media::thumb_source(&item.output))
+            .filter(|source| panel.thumbs.get(&media::thumb_key(source.path())).is_none())
+            .take(free)
+            .map(|source| {
+                (
+                    media::thumb_key(source.path()).into_owned(),
+                    source.path().to_owned(),
+                    matches!(source, ThumbSource::Inline(_)),
+                )
+            })
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        let session_id = self
+            .tile()
+            .session
+            .as_ref()
+            .map(|s| s.session_id.clone())
+            .unwrap_or_default();
+        let cwd = self.tile().cwd.clone();
+        let mut decoded = false;
+        for (thumb, path, inline) in todo {
+            let Some(panel) = self.right_sidebar.panels.get_mut(&key) else {
+                return;
+            };
+            if !panel.thumbs.start(&thumb) {
+                continue;
+            }
+            let generation = panel.thumbs.generation();
+            if inline {
+                let image = crate::transcript_media::data_image(&path);
+                panel.thumbs.finish(generation, &thumb, image);
+                decoded = true;
+                continue;
+            }
+            let revision = panel.revision;
+            let accepted = self.call(
+                Operation::RightSidebar(Pending {
+                    key,
+                    revision,
+                    read: Read::Thumb {
+                        thumb: thumb.clone(),
+                        generation,
+                    },
+                }),
+                ReadMedia {
+                    path: resolve(&path, cwd.as_deref()),
+                    session_id: session_id.clone(),
+                    preview: MediaPreview::Thumb,
+                    second: 0,
+                },
+                cx,
+            );
+            if !accepted && let Some(panel) = self.right_sidebar.panels.get_mut(&key) {
+                panel.thumbs.finish(generation, &thumb, None);
+            }
+        }
+        if decoded {
+            // The next inline image (if any) decodes on the next frame.
+            cx.notify();
+        }
+    }
+    fn right_thumb_response(
+        &mut self,
+        key: u64,
+        thumb: String,
+        generation: u64,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_spawn(async move {
+            reply
+                .decode::<ReadMedia>()
+                .ok()?
+                .data_url
+                .and_then(|url| crate::transcript_media::data_image(&url))
+        });
+        cx.spawn(async move |app, cx| {
+            let image = task.await;
+            let _ = app.update(cx, |app, cx| {
+                if let Some(panel) = app.right_sidebar.panels.get_mut(&key)
+                    && panel.thumbs.finish(generation, &thumb, image)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+    /// Play, Pause or Replay the selected video.
+    fn toggle_right_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let key = self.active;
+        self.release_right_frames(window);
+        if self
+            .right_sidebar
+            .playing
+            .is_some_and(|playing| playing != key)
+        {
+            self.right_sidebar.stop_video();
+        }
+        let state = &mut self.right_sidebar;
+        let Some(video) = state.panels.get_mut(&key).and_then(|p| p.video.as_mut()) else {
+            return;
+        };
+        if video.active() {
+            video.pause();
+            if let Some(speaker) = &state.speaker {
+                speaker.flush();
+            }
+            cx.notify();
+            return;
+        }
+        video.play();
+        state.playing = Some(key);
+        self.fetch_right_video(key, cx);
+        let step = Duration::from_secs(1) / media::FPS;
+        self.right_sidebar.video_task = Some(cx.spawn_in(window, async move |app, cx| {
+            let start = Instant::now();
+            let mut due = 1u32;
+            loop {
+                let wait = (start + step * due).saturating_duration_since(Instant::now());
+                cx.background_executor().timer(wait).await;
+                // Behind after a stall: skip to now rather than burst frames.
+                due = due.max((start.elapsed().as_nanos() / step.as_nanos()) as u32) + 1;
+                let more = app
+                    .update_in(cx, |app, window, cx| app.tick_right_video(key, window, cx))
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+            }
+        }));
+        cx.notify();
+    }
+    /// One paced frame; false once the video is not playing, ending the timer.
+    fn tick_right_video(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let state = &mut self.right_sidebar;
+        let mut more = false;
+        if state.playing == Some(key)
+            && let Some(video) = state.panels.get_mut(&key).and_then(|p| p.video.as_mut())
+        {
+            let tick = video.tick();
+            if let Some(audio) = tick.audio {
+                state
+                    .speaker
+                    .get_or_insert_with(media::Speaker::open)
+                    .play(audio);
+            }
+            state.retired.extend(video.take_retired());
+            more = video.active();
+            if tick.changed {
+                cx.notify();
+            }
+        }
+        self.release_right_frames(window);
+        if more {
+            self.fetch_right_video(key, cx);
+        }
+        more
+    }
+    fn release_right_frames(&mut self, window: &mut Window) {
+        for frame in self.right_sidebar.retired.drain(..) {
+            let _ = window.drop_image(frame);
+        }
+    }
+    /// Reads the seconds the player wants: the current one and one ahead.
+    fn fetch_right_video(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(panel) = self.right_sidebar.panels.get_mut(&key) else {
+            return;
+        };
+        let revision = panel.revision;
+        let Some(video) = panel.video.as_mut() else {
+            return;
+        };
+        let wanted = video.wanted();
+        if wanted.is_empty() {
+            return;
+        }
+        let token = video.token();
+        let (path, session_id) = (video.path.clone(), video.session_id.clone());
+        for second in wanted {
+            let accepted = self.call(
+                Operation::RightSidebar(Pending {
+                    key,
+                    revision,
+                    read: Read::Video { token, second },
+                }),
+                ReadMedia {
+                    path: path.clone(),
+                    session_id: session_id.clone(),
+                    preview: MediaPreview::Video,
+                    second,
+                },
+                cx,
+            );
+            if !accepted
+                && let Some(video) = self
+                    .right_sidebar
+                    .panels
+                    .get_mut(&key)
+                    .and_then(|p| p.video.as_mut())
+            {
+                video.receive(token, second, Err("Reconnect to play this video.".into()));
+                cx.notify();
+            }
+        }
+    }
+    fn right_video_response(
+        &mut self,
+        key: u64,
+        token: u64,
+        second: u32,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let denied = matches!(&reply, Reply::Refused(reason) if reason == "http 403");
+        let renderer = cx.svg_renderer();
+        let task = cx.background_spawn(async move {
+            if denied {
+                return Err("The gateway denied access to this video.".to_owned());
+            }
+            let Ok(reply) = reply.decode::<ReadMedia>() else {
+                return Err("Video unavailable. Press Retry or use Open.".to_owned());
+            };
+            if reply.frames.is_empty() && reply.data_url.is_some() {
+                // An older gateway answered a plain read: never show the bytes.
+                return Err("This gateway can't stream video yet. Use Open to watch it.".to_owned());
+            }
+            let frames: Vec<Arc<RenderImage>> = reply
+                .frames
+                .iter()
+                .take(media::FPS as usize)
+                .filter_map(|url| {
+                    crate::transcript_media::data_image(url)?
+                        .to_image_data(renderer.clone())
+                        .ok()
+                        .filter(|frames| frames.frame_count() > 0)
+                })
+                .collect();
+            if frames.is_empty() && !reply.frames.is_empty() {
+                return Err("This video's frames could not be decoded.".to_owned());
+            }
+            let audio = media::decode_pcm(&reply.audio);
+            Ok((Second { frames, audio }, reply.done))
+        });
+        cx.spawn(async move |app, cx| {
+            let result = task.await;
+            let _ = app.update(cx, |app, cx| {
+                let state = &mut app.right_sidebar;
+                match state.panels.get_mut(&key).and_then(|p| p.video.as_mut()) {
+                    Some(video) => {
+                        if video.receive(token, second, result) {
+                            cx.notify();
+                        }
+                        state.retired.extend(video.take_retired());
+                    }
+                    None => {
+                        if let Ok((stale, _)) = result {
+                            state.retired.extend(stale.frames);
+                        }
+                    }
+                }
+                app.fetch_right_video(key, cx);
+            });
+        })
+        .detach();
     }
     pub fn refresh_right_sidebar(&mut self, cx: &mut Context<Self>) {
         if self.right_sidebar.prefs.tab == RightTab::Quota {
@@ -312,8 +682,17 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        if let Read::Quota = pending.read {
-            return self.right_quota_response(pending.revision, reply, cx);
+        // Media carries its own staleness (queue generation, player token), so a
+        // Changes refresh bumping the panel revision cannot strand a read.
+        match pending.read {
+            Read::Quota => return self.right_quota_response(pending.revision, reply, cx),
+            Read::Thumb { thumb, generation } => {
+                return self.right_thumb_response(pending.key, thumb, generation, reply, cx);
+            }
+            Read::Video { token, second } => {
+                return self.right_video_response(pending.key, token, second, reply, cx);
+            }
+            _ => {}
         }
         let Some(panel) = self.right_sidebar.panels.get_mut(&pending.key) else {
             return;
@@ -417,7 +796,7 @@ impl Workspace {
                     }
                 }
             }
-            Read::Quota => {}
+            Read::Quota | Read::Thumb { .. } | Read::Video { .. } => {}
         }
         cx.notify();
     }
@@ -430,6 +809,7 @@ impl Workspace {
             .map(|s| s.session_id.clone())
             .unwrap_or_default();
         let cwd = self.tile().cwd.clone();
+        self.right_sidebar.drop_video(key);
         let panel = self.right_sidebar.panels.entry(key).or_default();
         panel.selected = Some(item.id.clone());
         panel.preview_title = item.title.clone();
@@ -460,17 +840,21 @@ impl Workspace {
             }
             Output::File(path) | Output::Image(path) => {
                 let image = is_image;
-                let relative = !path.starts_with(['/', '~'])
-                    && !path.contains("://")
-                    && path.as_bytes().get(1) != Some(&b':');
-                let resolved = if relative {
-                    cwd.map(|cwd| format!("{cwd}/{}", path.trim_start_matches("./")))
-                        .unwrap_or(path.clone())
-                } else {
-                    path.clone()
-                };
+                let resolved = resolve(&path, cwd.as_deref());
                 panel.file_path = Some(resolved.clone());
-                if image && path.starts_with("https://") {
+                // Local videos only: web and other schemes keep their link behavior.
+                let video = matches!(
+                    media::thumb_source(&Output::File(path.clone())),
+                    Some(ThumbSource::Gateway { video: true, .. })
+                );
+                if video {
+                    // Played inline; a video is never previewed as bytes or text.
+                    panel.preview = Some(Preview::Video {
+                        title: item.title,
+                        thumb: media::thumb_key(&path).into_owned(),
+                    });
+                    panel.video = Some(Video::new(resolved, sid));
+                } else if image && path.starts_with("https://") {
                     panel.preview = Some(Preview::Image {
                         title: item.title,
                         image: path.into(),
@@ -648,7 +1032,11 @@ impl Workspace {
                     .get(&app.active)
                     .and_then(|p| p.commit.as_ref())
                     .is_some_and(|e| e.read(cx).focus.is_focused(window));
-                if !editing_commit && app.right_sidebar.prefs.tab != RightTab::Routines {
+                let editing_decision = app.right_sidebar.evidence.editing(window, cx);
+                if !editing_commit
+                    && !editing_decision
+                    && app.right_sidebar.prefs.tab != RightTab::Routines
+                {
                     app.focus.focus(window);
                 }
             }));
@@ -680,7 +1068,7 @@ impl Workspace {
                         button(id, label, palette)
                             .h(px(32.))
                             .px(px(if tight { 4. } else { 8. }))
-                            .text_size(px(if tight { 12. } else { 14. }))
+                            .text_size(crate::theme::scaled(if tight { 12. } else { 14. }))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(ink)
                     };
@@ -697,7 +1085,8 @@ impl Workspace {
                     let refresh = if tight {
                         right_icon("rightbar-refresh", "retry", "Refresh changes", palette, cx)
                     } else {
-                        button("rightbar-refresh", "Refresh", palette).text_size(px(12.))
+                        button("rightbar-refresh", "Refresh", palette)
+                            .text_size(crate::theme::scaled(12.))
                     };
                     header.child(
                         refresh
@@ -742,7 +1131,7 @@ impl Workspace {
         panel = panel.when(tab != RightTab::Routines, |panel| {
             panel.child(
                 muted(self.tile().title.clone(), palette)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .px(px(20.))
                     .pb(px(14.))
                     .line_clamp(1)
@@ -816,6 +1205,16 @@ impl Workspace {
         cx.notify();
     }
 }
+/// A chat-relative path resolves against the tile's working directory.
+fn resolve(path: &str, cwd: Option<&str>) -> String {
+    let relative = !path.starts_with(['/', '~'])
+        && !path.contains("://")
+        && path.as_bytes().get(1) != Some(&b':');
+    match cwd {
+        Some(cwd) if relative => format!("{cwd}/{}", path.trim_start_matches("./")),
+        _ => path.to_owned(),
+    }
+}
 fn right_icon(
     id: &'static str,
     icon: &'static str,
@@ -833,7 +1232,52 @@ fn right_icon(
 
 #[cfg(test)]
 mod tests {
-    use super::{Panel, State};
+    use super::{Panel, State, ThumbQueue, Video, media, resolve};
+
+    #[test]
+    fn disconnect_stops_inline_video_and_lets_thumbnails_retry() {
+        let mut state = State::default();
+        let mut video = Video::new("/work/demo.mp4".into(), "session".into());
+        video.play();
+        let mut thumbs = ThumbQueue::default();
+        assert!(thumbs.start("demo.mp4"));
+        state.panels.insert(
+            3,
+            Panel {
+                video: Some(video),
+                thumbs,
+                ..Default::default()
+            },
+        );
+        state.playing = Some(3);
+        state.disconnect();
+        let panel = &state.panels[&3];
+        let video = panel.video.as_ref().unwrap();
+        assert_eq!(video.status(), &media::Status::Idle);
+        assert!(video.frame().is_none());
+        assert!(
+            panel.thumbs.get("demo.mp4").is_none(),
+            "retried after reconnect"
+        );
+        assert!(state.playing.is_none() && state.speaker.is_none());
+        state.drop_video(3);
+        assert!(state.panels[&3].video.is_none());
+    }
+
+    #[test]
+    fn chat_relative_media_resolves_against_the_tile() {
+        assert_eq!(
+            resolve("./out/demo.mp4", Some("/work")),
+            "/work/out/demo.mp4"
+        );
+        assert_eq!(resolve("plot.png", Some("/work")), "/work/plot.png");
+        assert_eq!(resolve("/abs/plot.png", Some("/work")), "/abs/plot.png");
+        assert_eq!(
+            resolve(r"C:\out\plot.png", Some("/work")),
+            r"C:\out\plot.png"
+        );
+        assert_eq!(resolve("plot.png", None), "plot.png");
+    }
 
     #[test]
     fn disconnect_releases_pending_reads_and_mutations_for_explicit_retry() {

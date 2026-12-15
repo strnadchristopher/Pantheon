@@ -177,9 +177,8 @@ _WS_DECOMPRESS_MAX_BYTES = 64 * 1024 * 1024
 _WS_BATCH_MAX_BYTES = 2 * 1024 * 1024
 
 
-def _negotiate_wire_compression(ws: Any) -> bool:
-    """True when the peer requested ``deflate-stream``, *ws* supports binary ASGI frames and
-    ``dashboard.ws_wire_compression`` is not false (the client then stays on text frames)."""
+async def _negotiate_wire_compression(ws: Any) -> bool:
+    """Check the client offer on the loop and read the operator's policy in a worker."""
     headers = getattr(ws, "headers", None)
     if headers is None or not (hasattr(ws, "send_bytes") and hasattr(ws, "receive")):
         return False
@@ -187,15 +186,15 @@ def _negotiate_wire_compression(ws: Any) -> bool:
     if not isinstance(raw, str):
         return False
     tokens = {part.strip().lower() for part in raw.split(",") if part.strip()}
-    return _WS_WIRE_COMPRESSION_ALGO in tokens and _wire_compression_enabled()
+    return _WS_WIRE_COMPRESSION_ALGO in tokens and await asyncio.to_thread(_wire_compression_enabled)
 
 
 def _wire_compression_enabled() -> bool:
     """``dashboard.ws_wire_compression`` (default true); an unreadable config keeps the default."""
     enabled = True
     with contextlib.suppress(Exception):
-        from hermes_cli.config import load_config
-        enabled = (load_config().get("dashboard") or {}).get("ws_wire_compression", True) is not False
+        from hermes_cli.config import load_config_readonly
+        enabled = (load_config_readonly().get("dashboard") or {}).get("ws_wire_compression", True) is not False
     return enabled
 
 
@@ -1062,7 +1061,7 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
     connected_at = None
     close_code = None
     close_reason = ""
-    deflate_stream = _negotiate_wire_compression(ws)
+    deflate_stream = await _negotiate_wire_compression(ws)
     deflate_decoder = zlib.decompressobj(-15) if deflate_stream else None
     try:
         await _accept_ws(ws, subprotocol=subprotocol, deflate_stream=deflate_stream)
@@ -1098,16 +1097,19 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         if ready_ok:
             # Live-apply skins Hermes activates mid-conversation, and track this peer for session-less
             # global broadcasts write_json can't route.
-            server._ensure_skin_watcher()
+            # First start seeds the watcher's config and on-disk skin signature.
+            await asyncio.to_thread(server._ensure_skin_watcher)
             server._ensure_lease_watcher()  # cross-process lease moves → display.lease
             if authority_connection is not None:
                 # A served profile's TUI repaints from ITS home's skin, never the launch home's.
-                transport.skin_home = server._skin_home_for(authority_connection.actor.profile_id)
+                transport.skin_home = await asyncio.to_thread(server._skin_home_for, authority_connection.actor.profile_id)
             server.register_live_transport(transport)
         # Cross-backend liveness: a heartbeat row lets the startup orphan sweep tell "live but idle
         # backend" from "truly orphaned". Idempotent and once-per-process, like the orphan sweep (the
         # desktop app and web dashboard reach the agent via this sidecar, not entry.main()).
-        _start_backend_liveness()
+        # The initial heartbeat writes state.db and the orphan sweep reads config.
+        # A cold client must not hold the loop behind either store.
+        await asyncio.to_thread(_start_backend_liveness)
         if not ready_ok:
             lanes.disconnect_reason = "ready_send_failed"
             lanes.send_failures += 1

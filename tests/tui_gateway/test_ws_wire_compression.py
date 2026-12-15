@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import gzip
 import json
+import threading
 import zlib
 
 import pytest
@@ -47,11 +48,12 @@ class _FakeBinaryWS:
         return None
 
 
-def test_negotiate_wire_compression_is_opt_in():
-    assert _negotiate_wire_compression(_FakeBinaryWS({"x-hermes-wire-compression": "deflate-stream"})) is True
-    assert _negotiate_wire_compression(_FakeBinaryWS({"x-hermes-wire-compression": "gzip, deflate-stream"})) is True
-    assert _negotiate_wire_compression(_FakeBinaryWS({})) is False
-    assert _negotiate_wire_compression(object()) is False
+@pytest.mark.asyncio
+async def test_negotiate_wire_compression_is_opt_in():
+    assert await _negotiate_wire_compression(_FakeBinaryWS({"x-hermes-wire-compression": "deflate-stream"})) is True
+    assert await _negotiate_wire_compression(_FakeBinaryWS({"x-hermes-wire-compression": "gzip, deflate-stream"})) is True
+    assert await _negotiate_wire_compression(_FakeBinaryWS({})) is False
+    assert await _negotiate_wire_compression(object()) is False
 
 
 def test_ws_transport_batches_and_compresses_frames_with_sliding_window():
@@ -175,6 +177,75 @@ def test_operator_can_refuse_compression_and_the_client_stays_on_text(monkeypatc
     assert socket.accept_headers is None
     assert all(isinstance(frame, str) for frame in socket.sent)
     assert socket.decoded()[1]["id"] == "p"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["compression-policy", "skin-watcher", "backend-liveness"])
+async def test_slow_handshake_does_not_stall_connected_peer(monkeypatch, stage):
+    from tui_gateway import ws
+
+    loop = asyncio.get_running_loop()
+    slow_started = asyncio.Event()
+    slow_release = threading.Event()
+    slow_finished = threading.Event()
+    first_liveness = threading.Event()
+    first_skin = threading.Event()
+    peer_reading, pong = asyncio.Event(), asyncio.Event()
+    incoming = asyncio.Queue()
+
+    def wait_for_store():
+        loop.call_soon_threadsafe(slow_started.set)
+        # A bounded failure on beta: the loop cannot send a pong while blocked in this read.
+        released = slow_release.wait(5)
+        slow_finished.set()
+        return released
+
+    def start_liveness():
+        if not first_liveness.is_set():
+            first_liveness.set()
+        elif stage == "backend-liveness":
+            wait_for_store()
+
+    def start_skin_watcher():
+        if not first_skin.is_set():
+            first_skin.set()
+        elif stage == "skin-watcher":
+            wait_for_store()
+
+    class ConnectedPeer(_ScriptedWS):
+        async def receive_text(self):
+            peer_reading.set()
+            frame = await incoming.get()
+            if frame is None:
+                raise ws._WebSocketDisconnect()
+            return json.dumps(frame)
+
+        async def send_text(self, text):
+            frame = json.loads(text)
+            if frame.get("id") == "probe":
+                pong.set()
+            await super().send_text(text)
+
+    monkeypatch.setattr(ws, "_wire_compression_enabled",
+                        wait_for_store if stage == "compression-policy" else lambda: True)
+    monkeypatch.setattr(ws, "_start_backend_liveness", start_liveness)
+    monkeypatch.setattr(ws.server, "_ensure_skin_watcher", start_skin_watcher)
+    peer = ConnectedPeer({}, [])
+    joining = _ScriptedWS({"x-hermes-wire-compression": "deflate-stream"}, [])
+    active = asyncio.create_task(ws.handle_ws(peer))
+    newcomer = None
+    try:
+        await asyncio.wait_for(peer_reading.wait(), 10)
+        newcomer = asyncio.create_task(ws.handle_ws(joining))
+        await asyncio.wait_for(slow_started.wait(), 10)
+        incoming.put_nowait({"jsonrpc": "2.0", "method": "gateway.ping", "id": "probe"})
+        await asyncio.wait_for(pong.wait(), 5)
+        assert not slow_finished.is_set()
+    finally:
+        slow_release.set()
+        incoming.put_nowait(None)
+        await asyncio.wait_for(asyncio.gather(active, *([newcomer] if newcomer else [])), 10)
+    assert joining.accept_headers == [(b"x-hermes-wire-compression", b"deflate-stream")]
 
 
 def test_handle_ws_without_the_header_stays_on_text_frames(monkeypatch):

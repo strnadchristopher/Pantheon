@@ -345,6 +345,11 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
+        # Stored lineage grants transcript access, not control of an evicted parent's children.
+        controlled = {id(item.get('agent')) for item in _owner_objects(authority, ref)[1]}
+        for record in records:
+            if id(record.get('agent')) not in controlled:
+                record['accepting_steer'] = False
         return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])

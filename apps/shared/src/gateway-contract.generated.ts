@@ -5203,6 +5203,7 @@ export interface ProjectCard {
   revision: number
   detail?: string | null
   model?: string | null
+  activity?: string | null
   pr?: BoardPullRequest | null
   created_at?: number | null
   moved_at?: number | null
@@ -5264,6 +5265,42 @@ export interface BoardConfigureParams {
   pr_mode?: 'inherit' | 'on' | 'off'
   open_prs?: boolean
 }
+export interface DecisionsListParams {
+  profile?: string | null
+  project_id: string
+  include_dismissed?: boolean
+}
+export interface DecisionsListResult {
+  decisions: ProjectDecision[]
+}
+export interface ProjectDecision {
+  id: string
+  project_id: string
+  decision: string
+  rationale: string
+  revision: number
+  created_at: number
+  updated_at: number
+  dismissed_at?: number | null
+}
+export interface DecisionSaveParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  decision: string
+  rationale?: string
+  revision?: number
+}
+export interface DecisionResult {
+  decision: ProjectDecision
+}
+export interface DecisionActParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  revision: number
+  action: 'dismiss' | 'restore'
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5274,6 +5311,7 @@ export interface UpstreamStatus {
   count: number
   scanned_at: string | null
   groups: UpstreamGroup[]
+  head?: string | null
 }
 export interface UpstreamGroup {
   id: string
@@ -5285,6 +5323,10 @@ export interface UpstreamGroup {
   state: State
   reason: string
   pantheon_commit: string | null
+  base?: string
+  conflict_files?: string[] | null
+  review_branch?: string | null
+  checks?: string[] | null
 }
 export type State = 'new' | 'recommended' | 'consider' | 'conflicts' | 'taken' | 'adapted' | 'skipped'
 export interface UpstreamAction {
@@ -6078,6 +6120,7 @@ export interface CanonicalSubmitParams {
   clarify_batch?: boolean
   typed_style?: boolean
   enhance?: boolean
+  outbox_replay?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6106,6 +6149,16 @@ export interface CanonicalSessionParams {
 export interface SessionReadResult {
   session_id: string
   unread: boolean
+}
+export interface SessionSuggestNextParams {
+  profile?: string | null
+  session_id: string
+  after: string
+}
+export interface SessionSuggestNextResult {
+  session_id: string
+  after: string
+  suggestion: string | null
 }
 export interface SessionSetProjectParams {
   profile?: string | null
@@ -8088,6 +8141,12 @@ export interface CanonicalRpcMethods {
   'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
   'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
   'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
+  /** Dismiss a decision, or restore a dismissed one. Repeating the current state is a no-op. */
+  'projects.decisions.act': { params: DecisionActParams; result: DecisionResult }
+  /** A project's recorded decisions, most recently changed first; dismissed ones on request. */
+  'projects.decisions.list': { params: DecisionsListParams; result: DecisionsListResult }
+  /** Record a decision with its rationale, or correct an active one at its revision. */
+  'projects.decisions.save': { params: DecisionSaveParams; result: DecisionResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
@@ -8138,6 +8197,8 @@ export interface CanonicalRpcMethods {
   /** The session.usage dict on demand: what main's classic CLI read off its agent. */
   'session.stats': { params: SessionStatsParams; result: SessionStats }
   'session.steer': { params: CanonicalSteerParams; result: CanonicalCorrectionResult }
+  /** A short predicted next prompt from the last exchange only (one bounded helper call). Nothing is stored or sent to the agent. */
+  'session.suggest_next': { params: SessionSuggestNextParams; result: SessionSuggestNextResult }
   /** One page of a stored conversation's display rows across its compression lineage (live rows and rows a compaction archived, each logical message once, and each compaction handoff as a `row_kind: 'compaction'` row at its position), from the oldest or the newest. Never attaches the caller. A page holds at most `limit` (1-500) rows, compaction rows included, plus up to 64 tool results of the call at its edge, and at most 2 MiB of JSON, cut between tool groups (a single larger row keeps only its role, kind, time, ids and the head of its text, and carries `truncated`). Oldest order: read on until a page is empty, then poll with the same `next_cursor` for the rows written since; `reset: true` means the rows the cursor covered changed shape, so the reply starts again from the first page. Latest order: read on until `next_cursor` is null; its cursor stays valid across later compactions and turns. A rotated lineage past `sessions.max_resume_messages` pages only its current segment (a cursor from before it crossed, or a latest-order cursor from before a compaction rotated that segment, answers `reset: true`). With `subagent_id`: a delegated child of the session (running: through the parent's roster; finished: through its stored row, when its ancestry reaches this conversation); a foreign or unknown child is `available: false`. Refusals: invalid_params (a cursor issued for another session, child or order, or not by this read), not_found, permission_denied, profile_mismatch. */
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
   /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */
@@ -8196,6 +8257,9 @@ export const CANONICAL_RPC_METHODS = [
   'projects.board.list',
   'projects.board.save',
   'projects.board.settings',
+  'projects.decisions.act',
+  'projects.decisions.list',
+  'projects.decisions.save',
   'prompt.cancel',
   'prompt.history.add',
   'prompt.history.list',
@@ -8225,6 +8289,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.set_project',
   'session.stats',
   'session.steer',
+  'session.suggest_next',
   'session.transcript',
   'session.worktrees',
   'shell.exec',

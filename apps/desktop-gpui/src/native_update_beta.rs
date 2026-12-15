@@ -174,6 +174,7 @@ pub(super) fn build(
     stage: &Path,
     unpacked: &Path,
     identity: &BuildIdentity,
+    installing: &dyn Fn(),
 ) -> Result<()> {
     let cache = root.join("beta-cache");
     let source = stage.join("source");
@@ -255,6 +256,8 @@ pub(super) fn build(
         &log,
         "Could not check out beta",
     )?;
+    // The source is here; the rest is the local build.
+    installing();
 
     let cargo = || {
         let mut cmd = tool("cargo", &source);

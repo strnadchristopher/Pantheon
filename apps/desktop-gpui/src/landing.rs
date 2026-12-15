@@ -33,6 +33,8 @@ pub const WELCOME: &str = "Welcome to Hermes";
 pub const WELCOME_SUBTITLE: &str =
     "Give it a task. It learns how you work and keeps going while you’re away.";
 pub const LANDING_SUBTITLE: &str = "What would you like your agent to work on?";
+/// The one quiet line in a blank chat's thread area.
+pub const BLANK_CHAT_HINT: &str = "Ask anything · Enter to send · Shift+Enter for a new line";
 pub const FIRST_PLACEHOLDER: &str = "Give Hermes a task";
 pub const RETURNING_PLACEHOLDER: &str = "Give your agent a task";
 

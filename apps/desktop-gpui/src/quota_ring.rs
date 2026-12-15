@@ -11,20 +11,35 @@ const SEGMENTS: f32 = 128.;
 const CAP_STEPS: usize = 12;
 
 pub(super) fn ring(fill: Option<f32>, color: Hsla, track: Hsla) -> impl IntoElement {
+    ring_sized(fill, color, track, RADIUS, STROKE)
+}
+
+/// The same gauge at another size (the composer's context meter is radius 6.5, stroke 2).
+pub(crate) fn ring_sized(
+    fill: Option<f32>,
+    color: Hsla,
+    track: Hsla,
+    radius: f32,
+    stroke: f32,
+) -> impl IntoElement {
     canvas(
         |_, _, _| (),
         move |bounds, (), window, _| {
             let center = bounds.center();
             let (cx, cy) = (f32::from(center.x), f32::from(center.y));
-            paint_circle(window, cx, cy, track);
+            paint_circle(window, cx, cy, track, radius, stroke);
             let Some(fraction) = fill.map(|f| f.clamp(0., 1.)).filter(|f| *f > 0.) else {
                 return;
             };
-            if TAU * fraction * RADIUS >= TAU * RADIUS - STROKE {
+            if TAU * fraction * radius >= TAU * radius - stroke {
                 // The caps would meet: a closed ring.
-                paint_circle(window, cx, cy, color);
+                paint_circle(window, cx, cy, color, radius, stroke);
             } else {
-                paint_polygon(window, &arc_outline(cx, cy, fraction), color);
+                paint_polygon(
+                    window,
+                    &arc_outline_sized(cx, cy, fraction, radius, stroke),
+                    color,
+                );
             }
         },
     )
@@ -32,11 +47,11 @@ pub(super) fn ring(fill: Option<f32>, color: Hsla, track: Hsla) -> impl IntoElem
     .inset_0()
 }
 
-fn paint_circle(window: &mut Window, cx: f32, cy: f32, color: Hsla) {
-    let mut path = PathBuilder::stroke(px(STROKE));
+fn paint_circle(window: &mut Window, cx: f32, cy: f32, color: Hsla, radius: f32, stroke: f32) {
+    let mut path = PathBuilder::stroke(px(stroke));
     let steps = SEGMENTS as usize;
     for i in 0..=steps {
-        let (x, y) = on_circle(cx, cy, TAU * i as f32 / SEGMENTS, RADIUS);
+        let (x, y) = on_circle(cx, cy, TAU * i as f32 / SEGMENTS, radius);
         if i == 0 {
             path.move_to(point(px(x), px(y)));
         } else {
@@ -69,14 +84,19 @@ fn on_circle(cx: f32, cy: f32, angle: f32, radius: f32) -> (f32, f32) {
     (cx + radius * angle.sin(), cy - radius * angle.cos())
 }
 
+#[cfg(test)]
+fn arc_outline(cx: f32, cy: f32, fraction: f32) -> Vec<(f32, f32)> {
+    arc_outline_sized(cx, cy, fraction, RADIUS, STROKE)
+}
+
 /// One filled outline for the arc and both round caps, so a translucent
 /// (stale) fill has no darker overlap where a cap would meet the stroke.
-fn arc_outline(cx: f32, cy: f32, fraction: f32) -> Vec<(f32, f32)> {
-    let half = STROKE / 2.;
+fn arc_outline_sized(cx: f32, cy: f32, fraction: f32, radius: f32, stroke: f32) -> Vec<(f32, f32)> {
+    let half = stroke / 2.;
     let sweep = TAU * fraction;
-    if sweep * RADIUS < STROKE {
+    if sweep * radius < stroke {
         // Shorter than its own caps: a dot at the start of the track.
-        let (x, y) = on_circle(cx, cy, sweep / 2., RADIUS);
+        let (x, y) = on_circle(cx, cy, sweep / 2., radius);
         return (0..24)
             .map(|i| {
                 let a = TAU * i as f32 / 24.;
@@ -87,10 +107,10 @@ fn arc_outline(cx: f32, cy: f32, fraction: f32) -> Vec<(f32, f32)> {
     let steps = (fraction * SEGMENTS).ceil().max(2.) as usize;
     let angle = |i: usize| sweep * i as f32 / steps as f32;
     let mut points: Vec<_> = (0..=steps)
-        .map(|i| on_circle(cx, cy, angle(i), RADIUS + half))
+        .map(|i| on_circle(cx, cy, angle(i), radius + half))
         .collect();
     // End cap: outward → forward (clockwise tangent) → inward.
-    let (ex, ey) = on_circle(cx, cy, sweep, RADIUS);
+    let (ex, ey) = on_circle(cx, cy, sweep, radius);
     let (out_x, out_y, fwd_x, fwd_y) = (sweep.sin(), -sweep.cos(), sweep.cos(), sweep.sin());
     points.extend((1..CAP_STEPS).map(|i| {
         let phi = PI * i as f32 / CAP_STEPS as f32;
@@ -102,10 +122,10 @@ fn arc_outline(cx: f32, cy: f32, fraction: f32) -> Vec<(f32, f32)> {
     points.extend(
         (0..=steps)
             .rev()
-            .map(|i| on_circle(cx, cy, angle(i), RADIUS - half)),
+            .map(|i| on_circle(cx, cy, angle(i), radius - half)),
     );
     // Start cap at 12 o'clock: inward → backward (left) → outward.
-    let (sx, sy) = on_circle(cx, cy, 0., RADIUS);
+    let (sx, sy) = on_circle(cx, cy, 0., radius);
     points.extend((1..CAP_STEPS).map(|i| {
         let phi = PI * i as f32 / CAP_STEPS as f32;
         (sx - half * phi.sin(), sy + half * phi.cos())
@@ -116,7 +136,7 @@ fn arc_outline(cx: f32, cy: f32, fraction: f32) -> Vec<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: gpui's `test` attribute would shadow the std one.
-    use super::{RADIUS, SEGMENTS, STROKE, arc_outline};
+    use super::{RADIUS, SEGMENTS, STROKE, arc_outline, arc_outline_sized};
 
     #[test]
     fn the_arc_starts_at_twelve_and_runs_clockwise() {
@@ -137,5 +157,13 @@ mod tests {
     #[test]
     fn a_sliver_is_a_dot_not_a_self_crossing_outline() {
         assert_eq!(arc_outline(0., 0., 0.01).len(), 24);
+    }
+
+    #[test]
+    fn a_small_ring_stays_inside_its_band() {
+        for (x, y) in arc_outline_sized(0., 0., 0.6, 6.5, 2.) {
+            let r = (x * x + y * y).sqrt();
+            assert!((5.5 - 1e-3..=7.5 + 1e-3).contains(&r));
+        }
     }
 }

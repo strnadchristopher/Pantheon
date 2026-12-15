@@ -12,13 +12,62 @@ would spin a core. It stays the fallback because, unlike epoll/kqueue, it needs 
 fd of its own.
 """
 
+import ctypes
 import errno
 import os
+import platform
 import selectors
 import stat
 import sys
 import time
 from contextlib import closing, contextmanager
+
+_MISSING = object()
+# Universal Linux syscall number for pidfd_open(2) since Linux 5.3 on standard architectures.
+# Shipped python-build-standalone binaries built against old glibc headers omit os.pidfd_open
+# even though the running Linux kernel supports it.
+_SYS_PIDFD_OPEN = 434
+_PIDFD_SYSCALL_ARCHES = frozenset({
+    "x86_64", "amd64", "aarch64", "arm64", "i386", "i686", "armv7l", "riscv64", "ppc64le", "s390x",
+})
+_LIBC_SYSCALL = None
+_LIBC_SYSCALL_PROBED = False
+
+
+def _linux_pidfd_open(pid: int) -> int:
+    global _LIBC_SYSCALL, _LIBC_SYSCALL_PROBED
+    if not _LIBC_SYSCALL_PROBED:
+        _LIBC_SYSCALL_PROBED = True
+        if sys.platform == "linux" and platform.machine().lower() in _PIDFD_SYSCALL_ARCHES:
+            try:
+                libc = ctypes.CDLL(None, use_errno=True)
+                fn = libc.syscall
+                fn.argtypes = [ctypes.c_long, ctypes.c_int, ctypes.c_uint]
+                fn.restype = ctypes.c_int
+                _LIBC_SYSCALL = fn
+            except (OSError, AttributeError):
+                _LIBC_SYSCALL = None
+    if _LIBC_SYSCALL is None:
+        raise OSError(errno.ENOSYS, "pidfd_open unavailable")
+    ctypes.set_errno(0)
+    fd = int(_LIBC_SYSCALL(_SYS_PIDFD_OPEN, int(pid), 0))
+    if fd < 0:
+        err = ctypes.get_errno() or errno.ENOSYS
+        raise OSError(err, os.strerror(err))
+    return fd
+
+
+def _resolve_pidfd_open():
+    # Distinguish an explicit patch ``os.pidfd_open = None`` (tests / --force-poll) from a Python
+    # build that omitted ``os.pidfd_open`` because of older glibc headers.
+    attr = os.__dict__.get("pidfd_open", _MISSING)
+    if attr is None:
+        return None
+    if attr is not _MISSING:
+        return attr
+    if sys.platform == "linux":
+        return _linux_pidfd_open
+    return None
 
 
 class FdWaiter:
@@ -63,7 +112,7 @@ def open_fd_waiter(fd: int):
 @contextmanager
 def process_exit_waiter(pid: int):
     """Watch for Linux child exit without reaping it or touching its stdout."""
-    pidfd_open = getattr(os, "pidfd_open", None)
+    pidfd_open = _resolve_pidfd_open()
     if pidfd_open is None:
         yield None
         return

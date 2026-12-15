@@ -254,9 +254,9 @@ impl TranscriptText {
 
     fn font_size(&self) -> Pixels {
         if let Some(size) = self.size {
-            return px(size);
+            return crate::theme::scaled(size);
         }
-        px(if self.code {
+        crate::theme::scaled(if self.code {
             11.2
         } else {
             hermes_desktop_gpui::landing::CHAT_TEXT
@@ -265,9 +265,9 @@ impl TranscriptText {
 
     fn line_height(&self) -> Pixels {
         if let Some(size) = self.size {
-            return px((size * 1.35).max(hermes_desktop_gpui::landing::CHAT_LINE));
+            return crate::theme::scaled((size * 1.35).max(hermes_desktop_gpui::landing::CHAT_LINE));
         }
-        px(if self.code {
+        crate::theme::scaled(if self.code {
             11.2 * 1.625
         } else {
             hermes_desktop_gpui::landing::CHAT_LINE

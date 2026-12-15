@@ -116,8 +116,14 @@ class ProjectBoardLane:
         login = self.session("board-login", "Fix the login timeout", pid, [
             {"role": "user", "content": "Fix the login timeout"},
             {"role": "assistant", "content": "Reading the session handler now."}], running=True)
-        # Seeded work stays where it is until the person moves it.
-        self.card(pid, "Fix the login timeout", "Fix the login timeout", "running", login)["hold"] = True
+        # Seeded work stays where it is until the person moves it (or `board-finish` names it).
+        login_card = self.card(pid, "Fix the login timeout", "Fix the login timeout", "running", login)
+        login_card.update(hold=True, activity="terminal · cargo test -p auth")
+        cache = self.session("board-cache", "Tune the cache", pid, [
+            {"role": "user", "content": "Tune the cache"},
+            {"role": "assistant", "content": "Measuring the hit rate first."}], running=True)
+        self.card(pid, "Tune the cache", "Tune the cache", "running", cache).update(
+            hold=True, activity="read file · src/cache/policy.rs")
         question = {"kind": "clarify", "prompt_id": "board-icons-question", "question": "Which icon set should ship?",
                     "choices": ["Outline", "Filled"], "execution_generation": 1}
         icons = self.session("board-icons", "Choose the icon set", pid, [
@@ -141,6 +147,11 @@ class ProjectBoardLane:
         ci = self.session("board-ci", "Set up CI", pid, [
             {"role": "user", "content": "Set up CI"}, {"role": "assistant", "content": "CI runs on every push now."}])
         self.card(pid, "Set up CI", "Set up CI", "done", ci, detail="CI runs on every push", age=3 * 86_400)
+        # Stored before the gateway stripped silence markers: the card must not show it.
+        nightly = self.session("board-nightly", "Nightly dependency check", pid, [
+            {"role": "user", "content": "Check dependencies"}, {"role": "assistant", "content": "[SILENT] nothing new"}])
+        self.card(pid, "Nightly dependency check", "Nightly dependency check", "done", nightly,
+                  detail="[SILENT] nothing new", age=2 * 86_400)
         self.save()
 
     def shown(self, card):
@@ -150,6 +161,9 @@ class ProjectBoardLane:
         session = self.fixture.sessions.get(card["session_id"])
         if card["status"] != "todo" and session and (session.get("title") or "").strip():
             shown["title"] = session["title"]
+        # The gateway projects an In Progress card's latest step; it is never stored.
+        if card["status"] == "running" and card.get("activity"):
+            shown["activity"] = card["activity"]
         return shown
 
     def bump(self, card, **changes):
@@ -215,6 +229,18 @@ class ProjectBoardLane:
             self.bump(card, status="needs_you", detail="Edited directly: " + card["title"], waits=True)
 
     def outside_changes(self):
+        # `board-finish` (a JSON list of titles): the agent finishes those held runs; the result
+        # waits in Needs You for the person to read.
+        if self.flag("board-finish"):
+            path = self.fixture.quota_log_path.with_name("board-finish")
+            titles = set(json.loads(path.read_text(encoding="utf-8-sig")))
+            path.unlink()
+            for card in self.cards.values():
+                if card["status"] == "running" and card["title"] in titles:
+                    row = self.fixture.sessions.get(card["session_id"])
+                    if row is not None and row["running"]:
+                        self.fixture.complete(card["session_id"], "Done: " + card["title"])
+                    self.bump(card, status="needs_you", detail="Done: " + card["title"], waits=True, hold=False)
         if self.flag("board-session-title"):
             path = self.fixture.quota_log_path.with_name("board-session-title")
             change = json.loads(path.read_text(encoding="utf-8-sig"))

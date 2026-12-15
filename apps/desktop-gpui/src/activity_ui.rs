@@ -8,6 +8,12 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::wire::{ActivityEvent, ActivityState};
 use hermes_desktop_gpui::workspace_lifecycle::Boot;
 
+#[derive(Clone, Copy)]
+pub(crate) struct ActivityPanel {
+    pub tile: u64,
+    evidence: bool,
+}
+
 pub(crate) fn activity_color(state: ActivityState, palette: Palette) -> Hsla {
     match state {
         ActivityState::Working => palette.online,
@@ -38,7 +44,12 @@ impl Workspace {
             .session
             .as_ref()
             .and_then(|session| self.activity.get(&session.session_id));
-        if sample.is_none() && !tile.running {
+        let children = tile.live_activity.active_subagents().count();
+        if sample.is_none()
+            && !tile.running
+            && children == 0
+            && tile.live_activity.processes.is_empty()
+        {
             return div();
         }
         let key = tile.key;
@@ -58,27 +69,93 @@ impl Workspace {
                 }
                 (activity.summary.state, label)
             }
-            _ => (ActivityState::Working, "Working".into()),
+            _ if tile.running => (ActivityState::Working, "Working".into()),
+            _ if children > 0 => (
+                ActivityState::WaitingOnBackground,
+                "Waiting on background".into(),
+            ),
+            _ => (ActivityState::Idle, "Idle".into()),
         };
+        let count_label = (children > 0).then(|| {
+            format!(
+                "{children} active subagent{}",
+                if children == 1 { "" } else { "s" }
+            )
+        });
+        let count_probe = count_label
+            .clone()
+            .zip(self.probe.clone())
+            .map(|(label, probe)| {
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, _, _, _| {
+                        probe.record(
+                            format!("activity-subagent-count/{key}"),
+                            bounds,
+                            None,
+                            Some(serde_json::json!({"label": label})),
+                        )
+                    },
+                )
+                .absolute()
+                .inset_0()
+            });
+        let label_probe = self.probe.clone().map(|probe| {
+            let label = label.clone();
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    probe.record(
+                        format!("session-activity/{key}"),
+                        bounds,
+                        None,
+                        Some(serde_json::json!({"label": label})),
+                    )
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
         row()
             .relative()
-            .children(probe::region(&self.probe, "composer-activity-pill", None))
+            .min_w_0()
+            .max_w_full()
+            .when(tile.key == self.active, |view| {
+                view.children(probe::region(&self.probe, "composer-activity-pill", None))
+            })
+            .children(label_probe)
             .child(
                 button(("session-activity", key), "", palette)
                     .gap(px(6.))
                     .h(px(24.))
                     .rounded_full()
                     .bg(palette.elevated)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .child(
                         div()
                             .size(px(6.))
                             .rounded_full()
                             .bg(activity_color(state, palette)),
                     )
-                    .child(label)
-                    .on_click(cx.listener(move |app, _, _, cx| {
-                        app.activity_open = (app.activity_open != Some(key)).then_some(key);
+                    .min_w_0()
+                    .child(div().min_w_0().truncate().child(label))
+                    .when_some(count_label, |pill, count| {
+                        pill.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .text_color(palette.brand_ink)
+                                .children(count_probe)
+                                .child(format!("· {count}")),
+                        )
+                    })
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.focus.focus(window);
+                        app.activity_open = Some(ActivityPanel {
+                            tile: key,
+                            evidence: children == 0,
+                        });
+                        app.refresh_status_stack(key, cx);
                         cx.notify();
                     })),
             )
@@ -87,6 +164,7 @@ impl Workspace {
     pub(crate) fn activity_popover(
         &self,
         tile: &Tile,
+        panel: ActivityPanel,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -94,9 +172,6 @@ impl Workspace {
             .session
             .as_ref()
             .and_then(|session| self.activity.get(&session.session_id));
-        if sample.is_none() && !tile.running {
-            return div();
-        }
         let key = tile.key;
         let mut evidence = Vec::new();
         if let Some((activity, _)) = sample {
@@ -137,51 +212,191 @@ impl Workspace {
             evidence.push("No activity details yet".into());
         }
 
-        div()
-            .absolute()
-            .bottom(px(32.))
-            .left(px(8.))
-            .right(px(8.))
-            .flex()
-            .justify_end()
+        let children = tile.live_activity.active_subagents().count();
+        let has_children = children > 0;
+        let height = if panel.evidence {
+            (72. + 36. * tile.live_activity.processes.len() as f32 + 23. * evidence.len() as f32)
+                .clamp(140., 384.)
+        } else {
+            (64. + 63. * children.max(1) as f32).min(384.)
+        };
+        let heading = if panel.evidence {
+            "Activity evidence"
+        } else {
+            "Active subagents"
+        };
+        let content = column()
+            .id(("activity-panel", key))
+            .relative()
+            .occlude()
+            .w_full()
+            .max_w(px(380.))
+            .h_full()
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(px(18.))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.line)
             .children(probe::region(
                 &self.probe,
                 "composer-activity-popover",
                 None,
             ))
             .child(
-                column()
-                    .id(("activity-evidence", key))
-                    .occlude()
-                    .w_full()
-                    .max_w(px(360.))
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
+                row()
+                    .flex_none()
+                    .min_w_0()
                     .gap(px(4.))
-                    .p(px(8.))
-                    .rounded(px(8.))
-                    .bg(palette.elevated)
-                    .border_1()
-                    .border_color(palette.line)
+                    .px(px(12.))
+                    .h(px(44.))
+                    .border_b_1()
+                    .border_color(palette.hairline)
                     .child(
-                        row().justify_between().child("Activity evidence").child(
-                            button(("close-activity", key), "", palette)
-                                .px_0()
-                                .w(px(30.))
-                                .justify_center()
-                                .child(crate::icons::icon("close", palette.muted, 14.))
-                                .tooltip(crate::shell_widgets::tooltip(
-                                    "Close activity evidence",
-                                    palette,
-                                ))
-                                .on_click(cx.listener(|app, _, _, cx| {
-                                    app.activity_open = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(heading),
                     )
-                    .children(evidence.into_iter().map(|line| muted(line, palette))),
+                    .when(!panel.evidence || has_children, |header| {
+                        header.child(
+                            button(
+                                ("switch-activity", key),
+                                if panel.evidence {
+                                    "Subagents"
+                                } else {
+                                    "Evidence"
+                                },
+                                palette,
+                            )
+                            .text_size(px(12.))
+                            .children(probe::region(&self.probe, "activity-switch", None))
+                            .on_click(cx.listener(
+                                move |app, _, _, cx| {
+                                    app.activity_open = Some(ActivityPanel {
+                                        tile: key,
+                                        evidence: !panel.evidence,
+                                    });
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        button(("close-activity", key), "", palette)
+                            .px_0()
+                            .w(px(28.))
+                            .justify_center()
+                            .child(crate::icons::icon("close", palette.muted, 14.))
+                            .tooltip(crate::shell_widgets::tooltip(
+                                "Close session activity",
+                                palette,
+                            ))
+                            .on_click(cx.listener(move |app, _, window, cx| {
+                                app.close_activity_panel(key, window, cx);
+                            })),
+                    ),
             )
+            .child(
+                column()
+                    .id(("activity-scroll", usize::from(panel.evidence)))
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .gap(px(7.))
+                    .px(px(10.))
+                    .py(px(10.))
+                    .children(probe::region(&self.probe, "activity-scroll", None))
+                    .when(panel.evidence, |body| {
+                        body.children(tile.live_activity.processes.iter().enumerate().map(
+                            |(index, process)| {
+                                self.process_row(tile, process, index > 0, palette, cx)
+                            },
+                        ))
+                        .children(evidence.into_iter().map(|line| muted(line, palette)))
+                    })
+                    .when(!panel.evidence, |body| {
+                        body.children(self.subagent_pills(tile, palette, cx))
+                            .when(!has_children, |body| {
+                                body.child(muted("No active subagents", palette))
+                            })
+                    }),
+            );
+        let reduced_motion = crate::shell_widgets::reduced_motion();
+        let input_top = tile.composer_top.clone();
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id(("activity-dismiss", key))
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_click(cx.listener(move |app, _, window, cx| {
+                        app.close_activity_panel(key, window, cx);
+                    })),
+            )
+            .child(
+                canvas(
+                    move |pane, window, cx| {
+                        // The input is prepainted first, so this follows its actual layout
+                        // even during composer growth and in independently sized panes.
+                        let bottom = input_top.get() - px(8.);
+                        let height = px(height).min(bottom - pane.top() - px(8.));
+                        let width = px(380.).min(pane.size.width - px(16.));
+                        if height <= px(0.) || width <= px(0.) {
+                            return None;
+                        }
+                        let content = if reduced_motion {
+                            content.into_any_element()
+                        } else {
+                            content
+                                .with_animation(
+                                    ("activity-panel-enter", key),
+                                    Animation::new(std::time::Duration::from_millis(220))
+                                        .with_easing(ease_out_quint()),
+                                    |panel, t| panel.left(px(380. * (1. - t))),
+                                )
+                                .into_any_element()
+                        };
+                        let mut frame = row()
+                            .w(width)
+                            .h(height)
+                            .overflow_hidden()
+                            .child(content)
+                            .into_any_element();
+                        frame.prepaint_as_root(
+                            point(pane.right() - px(8.) - width, bottom - height),
+                            size(
+                                AvailableSpace::Definite(width),
+                                AvailableSpace::Definite(height),
+                            ),
+                            window,
+                            cx,
+                        );
+                        Some(frame)
+                    },
+                    |_, content, window, cx| {
+                        if let Some(mut content) = content {
+                            content.paint(window, cx);
+                        }
+                    },
+                )
+                .absolute()
+                .inset_0(),
+            )
+    }
+
+    fn close_activity_panel(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.activity_open = None;
+        if let Some(tile) = self.tile_ref(key) {
+            tile.draft.read(cx).focus.focus(window);
+        }
+        cx.notify();
     }
 }
 

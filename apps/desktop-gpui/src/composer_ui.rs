@@ -51,7 +51,7 @@ impl Render for SessionDragPreview {
             .border_1()
             .border_color(palette.brand_ink.opacity(0.5))
             .shadow_md()
-            .text_size(px(12.5))
+            .text_size(crate::theme::scaled(12.5))
             .child(
                 div()
                     .flex_none()
@@ -140,7 +140,7 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(ink)
                         .child(name.to_owned()),
                 ),
@@ -174,6 +174,7 @@ impl Workspace {
             || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
         let width = tile.composer_width.clone();
+        let top = tile.composer_top.clone();
         let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
         let inset = if !landing && self.tight_composer {
@@ -194,7 +195,7 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
-        let progress = self.turn_progress(tile);
+        let active = self.turn_active(tile);
         let cards = self.session_cards(tile, palette, cx);
         column()
             .relative()
@@ -270,7 +271,7 @@ impl Workspace {
                             .px(px(8.))
                             .min_w_0()
                             .h(px(18.))
-                            .line_height(px(18.))
+                            .line_height(crate::theme::scaled(18.))
                             .line_clamp(1)
                             .text_ellipsis()
                     }),
@@ -361,16 +362,13 @@ impl Workspace {
                         div()
                             .absolute()
                             .right(px(8.))
+                            .max_w(relative(1.))
                             .bottom(px(2.))
                             .child(self.activity_bar(tile, palette, cx)),
-                    )
-                    .when(self.activity_open == Some(key), |view| {
-                        view.child(self.activity_popover(tile, palette, cx))
-                    }),
+                    ),
             )
             .child(
-                // Session cards are the only thing docked above the input,
-                // flush on its top edge.
+                // Home task cards sit flush against the input's top edge.
                 column().w_full().children(cards).child(
                     column()
                         .w_full()
@@ -378,6 +376,7 @@ impl Workspace {
                         .child(
                             canvas(
                                 move |bounds, window, _| {
+                                    top.set(bounds.top());
                                     let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
                                     width.set(bounds.size.width);
                                     if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
@@ -410,11 +409,11 @@ impl Workspace {
                                 .bg(palette.brand_ink.opacity(0.08))
                                 .border_color(palette.brand_ink.opacity(0.7))
                         })
-                        .children(progress.map(|progress| {
-                            crate::workspace::praxis_ui::progress_meter(
-                                key, progress, palette, &probe,
-                            )
-                        }))
+                        .when(active, |card| {
+                            card.child(crate::workspace::praxis_ui::activity_edge(
+                                key, palette, &probe,
+                            ))
+                        })
                         .children(probe::region(&probe, "composer-input-surface", None))
                         .px(px(if !landing && self.tight_composer {
                             12.
@@ -448,8 +447,8 @@ impl Workspace {
                                     column()
                                         .font_family(family)
                                         .font_weight(FontWeight::NORMAL)
-                                        .text_size(px(hermes_desktop_gpui::landing::CHAT_TEXT))
-                                        .line_height(px(hermes_desktop_gpui::landing::CHAT_LINE))
+                                        .text_size(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_TEXT))
+                                        .line_height(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_LINE))
                                         .child(
                                             div().text_color(palette.ink).child(
                                                 "Bright letters on glass. Il1 O0 Wm 0123456789",
@@ -490,6 +489,7 @@ impl Workspace {
                                 )
                                 .child(self.dictation_button(tile, palette, cx).flex_none())
                                 .child(self.voice_button(tile, palette, cx).flex_none())
+                                .children(self.composer_context_meter(tile, palette, cx))
                                 .child(div().flex_auto().min_w_0())
                                 .children(instruments.take())
                                 .when(tile.running, |footer| {
@@ -519,7 +519,7 @@ impl Workspace {
                                             .px_0()
                                             .justify_center()
                                             .gap(px(6.))
-                                            .text_size(px(12.5))
+                                            .text_size(crate::theme::scaled(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ink)
                                             .when(!compact && !tile.interrupting, |key| {

@@ -135,7 +135,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     running a turn are listed too, in the same activity order, with ``running`` set. A picker never
     merges the live feed (the desktop's sidebar), so without them a chat open in another window was
     missing from it (``session-list-open-v1``).
-    *chats_only*: leave out scheduler (cron) runs. *query*: only titles or ids containing it (``list_sessions_rich(search_query=)``). *cursor*: continue after
+    *chats_only*: leave out scheduler (cron) runs. *query*: match titles, ids, or an indexed phrase
+    in visible conversation messages. *cursor*: continue after
     the page that returned it; ``next_cursor`` is None once the storage listing is exhausted.
     """
     if actor.profile_id != authority.profile_id:
@@ -165,16 +166,23 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
         require_user_message=picker,
         workspace_key=workspace,
         search_text=query,
+        search_message_content=True,
     )
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
     # One cheap existence check up front avoids N per-row admissions queries when no turn is queued.
     has_pending_fn = getattr(store.admissions, 'has_pending', None)
     has_any_pending = has_pending_fn() if callable(has_pending_fn) else True
-    while len(sessions) < limit:
+    # A search cursor must signal another readable hit. Otherwise a trailing unauthorized
+    # match would turn the presence of next_cursor into a signal about that chat.
+    page_limit = limit + int(query is not None)
+    next_offset = offset
+    while len(sessions) < page_limit:
         rows = store.sessions.list_sessions(listing, SessionWindow(limit=_BATCH, offset=offset), compact_rows=True)
         end = offset + len(rows)
         prefetched_bindings, prefetched_owners = _prefetch_batch_bindings(authority, store, rows, rule, legacy_row)
         for entry in rows:
+            if len(sessions) == limit:
+                next_offset = offset
             offset += 1
             row = entry.session
             local = row.source in _LOCAL_SOURCES or client_history_row(legacy_row(row), rule)
@@ -197,7 +205,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                     seen.add(root)
                     sessions.append(_picker_row(root, row, tip, root))
                     sources.append((root, sid, entry))
-                if len(sessions) == limit:
+                if len(sessions) == page_limit:
                     break
                 continue
             closed = _closed_local_session(
@@ -208,18 +216,22 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                     seen.add(closed['id'])
                     sessions.append(closed)
                     sources.append((closed['id'], sid, entry))
-                if len(sessions) == limit:
+                if len(sessions) == page_limit:
                     break
                 continue
             if not legacy_readable(authority, actor, sid, known_row=tip):
                 continue
             sessions.append(_picker_row(row.session_id, row, tip, sid))
             sources.append((entry.lineage_root_id or row.session_id, sid, entry))
-            if len(sessions) == limit:
+            if len(sessions) == page_limit:
                 break
         if len(rows) < _BATCH:
             exhausted = offset == end
             break
+    if len(sessions) > limit:
+        sessions.pop()
+        sources.pop()
+        offset, exhausted = next_offset, False
     if picker and sessions:
         from gateway.session_picker_fields import fill_picker_fields
         fill_picker_fields(store, [(row, *source) for row, source in zip(sessions, sources)])

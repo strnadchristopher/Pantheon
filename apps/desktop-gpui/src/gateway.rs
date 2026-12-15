@@ -25,6 +25,8 @@ const BRIDGE: &str = concat!(
     include_str!("../scripts/gateway_bridge.py")
 );
 const FIXTURE: &str = concat!(
+    include_str!("../scripts/activity_fixture.py"),
+    "\n",
     include_str!("../scripts/transcript_fixture.py"),
     "\n",
     include_str!("../scripts/voice_fixture.py"),
@@ -32,6 +34,12 @@ const FIXTURE: &str = concat!(
     include_str!("../scripts/project_board_fixture.py"),
     "\n",
     include_str!("../scripts/goal_fixture.py"),
+    "\n",
+    include_str!("../scripts/five_fixture.py"),
+    "\n",
+    include_str!("../scripts/genui_rounds_fixture.py"),
+    "\n",
+    include_str!("../scripts/revive_fixture.py"),
     "\n",
     include_str!("../scripts/voiceux_fixture.py"),
     "\n",
@@ -494,9 +502,34 @@ fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
     assert!(matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed"));
 }
 
+#[cfg(test)]
+#[test]
+fn old_gateway_home_refusal_explains_how_to_open_home() {
+    let frame = br#"{"jsonrpc":"2.0","id":1,"error":{"code":4001,"message":"invalid_params","data":{"reason":"invalid_params","fields":["home","display_only","include_inventory"]}}}"#;
+    let hint = Mutex::new(HashMap::from([(1, ReplyHint::Snapshot("session.resume"))]));
+    let expected = "This gateway does not support Home. Update the gateway to open it.";
+    for hints in [None, Some(&hint)] {
+        assert!(matches!(decode_with_hints(frame, false, hints).unwrap(),
+            Some(Incoming::Reply { reply: Reply::Refused(reason), .. }) if reason == expected));
+    }
+    assert!(matches!(refused_from_error(&serde_json::json!({
+        "code": 4001, "message": "invalid_params", "data": {"fields": ["session_id"]}
+    })), Reply::Refused(reason) if reason == "invalid params"));
+}
+
 fn refused_from_error(error: &Value) -> Reply {
     if error["code"] == 4007 && error["message"] == "session not found" {
         return Reply::Refused("session not found".into());
+    }
+    if error["code"] == 4001
+        && error["message"] == "invalid_params"
+        && error["data"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("home")))
+    {
+        return Reply::Refused(
+            "This gateway does not support Home. Update the gateway to open it.".into(),
+        );
     }
     // The one free-text reason that crosses: a refused transcription, as one short line.
     if error["message"] == "transcription_failed"

@@ -471,6 +471,52 @@ fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
     fs::remove_dir_all(root).unwrap();
 }
 
+/// The Updates bar shows only stages that really started, and a failed preparation leaves no
+/// staging tree and no held lock behind.
+#[cfg(unix)]
+#[test]
+fn preparation_reports_real_stages_and_cleans_up_after_failure() {
+    use std::sync::Mutex;
+    let root = temp("phases");
+    let (build, commit) = ("20261208.1200-aaaaaaaaaaaa", COMMIT);
+    let files = payload(build, commit, b"one");
+    let stage = |release: &Release, seen: &Mutex<Vec<Phase>>| {
+        let report = |phase: Phase| seen.lock().unwrap().push(phase);
+        report(Phase::Downloading);
+        prepare_staged_with(&root, Platform::Linux, release, |r, p, s, u, release| {
+            prepare_payload(r, p, s, u, release, &report)
+        })
+    };
+    let stages = |root: &Path| {
+        fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".stage-"))
+            .count()
+    };
+
+    // A corrupt download fails while downloading: it never reports Installing.
+    let seen = Mutex::new(Vec::new());
+    let corrupt = linux_release(build, commit, &files, true);
+    assert!(stage(&corrupt, &seen).unwrap_err().contains("mismatch"));
+    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading]);
+    assert_eq!(stages(&root), 0);
+    assert!(!root.join("releases").join(build).exists());
+
+    // The failed attempt released its OS lock, so the retry proceeds through both stages.
+    let seen = Mutex::new(Vec::new());
+    let good = linux_release(build, commit, &files, false);
+    let mut prepared = stage(&good, &seen).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading, Phase::Installing]);
+    // Ready to restart: the preparation lock is released while the button waits.
+    prepared.release_preparation_lock().unwrap();
+    let other = UpdateLock::acquire(&root).expect("ready update must not hold the lock");
+    drop(other);
+    drop(prepared);
+    assert_eq!(stages(&root), 0);
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
     let (old, new) = ("20261209.1636-b942c66385a1", "20261209.1719-afa6f5b48716");

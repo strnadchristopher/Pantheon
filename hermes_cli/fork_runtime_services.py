@@ -27,6 +27,11 @@ DROPIN = "90-hermes-fork-runtime.conf"
 BUS = "org.freedesktop.systemd1"
 INLINE_ROOT = re.compile(r"sys\.path\.insert\(0, (.+?)\); ")
 INLINE_HOME = re.compile(r"os\.environ\['HERMES_HOME'\] = os\.environ\.get\('HERMES_HOME'\) or (.+?); ")
+_CHANGE_FAILURES = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+class ServiceRestoreError(ValueError):
+    """The pre-change service definitions could not be restored and verified."""
 
 
 @dataclass(frozen=True)
@@ -167,22 +172,29 @@ def _write_dropin(path, text):
         tmp.unlink(missing_ok=True)
 
 
-def _apply(paths, before, after, expected):
+def _apply(paths, before, after, before_argv, after_argv):
     try:
-        _replace_dropins(paths, after)
-        actual = [_snapshot(name) for name in UNITS]
-        _stopped(actual)
-        if [list(unit.argv) for unit in actual] != expected:
-            raise ValueError("Effective service arguments differ after systemd reload")
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError, KeyboardInterrupt):
-        _replace_dropins(paths, before)
+        _replace_dropins(paths, after, after_argv)
+    except (*_CHANGE_FAILURES, KeyboardInterrupt) as exc:
+        try:
+            _replace_dropins(paths, before, before_argv)
+        except (*_CHANGE_FAILURES, KeyboardInterrupt) as restore_error:
+            raise ServiceRestoreError(
+                f"Service change failed ({exc}) and the previous definitions could not be restored "
+                f"and verified ({restore_error}). Keep both services stopped and recover with "
+                "hermes fork-runtime services rollback."
+            ) from restore_error
         raise
 
 
-def _replace_dropins(paths, values):
+def _replace_dropins(paths, values, expected_argv):
     for path, value in zip(paths, values, strict=True):
         _write_dropin(path, value)
     _user_command("systemctl", "daemon-reload")
+    actual = [_snapshot(name) for name in UNITS]
+    _stopped(actual)
+    if [_read_dropin(path) for path in paths] != values or [list(unit.argv) for unit in actual] != expected_argv:
+        raise ValueError("Effective service arguments differ after systemd reload")
 
 
 def _confirm(units, action, receipt):
@@ -231,6 +243,37 @@ def service_session(root, *, interactive=True):
                       interactive=interactive)
 
 
+def preflight_apply(root):
+    """Refuse an automatic apply BEFORE anything is stopped, or return None when it can proceed.
+
+    ``apply`` checks the recovery journal against the drop-ins only once both services are down, so
+    a drop-in edited outside this module (e.g. a hand-rolled release switch) turned every one-click
+    update into a guaranteed outage: stop, refuse, restart (2026-12-15 Noah). Read-only; safe to
+    call with the services running.
+    """
+    directory = _systemd_dir()
+    paths = [directory / f"{name}.d" / DROPIN for name in UNITS]
+    journal = directory / ".hermes-fork-runtime" / "services.json"
+    try:
+        record = json.loads(journal.read_text(encoding="utf-8-sig")) if journal.exists() else None
+        before = [_read_dropin(path) for path in paths]
+    except (OSError, ValueError) as exc:
+        return f"Could not read the backend service definitions: {exc}"
+    if record is None:
+        if any(text is not None for text in before):
+            return "An unmanaged fork runtime override already exists. Reconcile it before updating."
+        return None
+    if not isinstance(record, dict) or record.get("root") != str(root):
+        return "The backend service journal names another staging root. Reconcile it before updating."
+    if before != record.get("after"):
+        recorded = zip(before, record.get("before") or [], record.get("after") or [])
+        if len(before) == len(record.get("before") or []) and all(v in (old, new) for v, old, new in recorded):
+            return "Roll back the interrupted service change before installing another build; nothing was stopped."
+        return ("The backend services were switched outside the updater (their definitions no longer match "
+                "its journal). Reconcile them before updating; nothing was stopped.")
+    return None
+
+
 def services(root, action, build=None):
     with service_session(root) as change:
         return change(action, build)
@@ -247,7 +290,7 @@ def _record_matches(record, dropins, argv):
 def _plan_apply(root, build, units, record, before, before_argv):
     if record:
         if (before, before_argv) != (record["after"], record["after_argv"]):
-            raise ValueError("Roll back the interrupted service change before installing another build")
+            raise ServiceRestoreError("Roll back the interrupted service change before installing another build")
         if record["build"] == build:
             raise ValueError("Both services already select this release")
     elif any(text is not None for text in before):
@@ -262,10 +305,45 @@ def _plan_apply(root, build, units, record, before, before_argv):
     }, receipt
 
 
+def _read_service_state(action, journal, paths, interactive):
+    allow_dirty = action == "rollback"
+    automatic_apply = action == "apply" and not interactive
+    has_journal = journal.exists()
+    try:
+        record = json.loads(journal.read_text(encoding="utf-8-sig")) if has_journal else None
+        units = [_snapshot(name, allow_dirty=allow_dirty) for name in UNITS]
+        if action == "verify":
+            return units, record, [], []
+        _stopped(units)
+        before = [_read_dropin(path) for path in paths]
+        before_argv = [list(unit.argv) for unit in units]
+        if has_journal and automatic_apply and (
+            not isinstance(record, dict) or (before, before_argv) != (record["after"], record["after_argv"])
+        ):
+            raise ServiceRestoreError("Roll back the interrupted service change before installing another build")
+    except ServiceRestoreError:
+        raise
+    except _CHANGE_FAILURES as exc:
+        if automatic_apply:
+            raise ServiceRestoreError("Could not verify the service definitions. Keep both services stopped.") from exc
+        raise
+    return units, record, before, before_argv
+
+
+def _confirm_service_state(units, paths, before, *, allow_dirty, automatic_apply):
+    try:
+        if ([_snapshot(unit.name, allow_dirty=allow_dirty) for unit in units] != units
+                or [_read_dropin(path) for path in paths] != before):
+            raise ValueError("Service definitions or activity changed during confirmation")
+    except _CHANGE_FAILURES as exc:
+        if automatic_apply:
+            raise ServiceRestoreError("Could not recheck the service definitions. Keep both services stopped.") from exc
+        raise
+
+
 def _service_transaction(root, action, build=None, *, journal, paths, interactive):
     allow_dirty = action == "rollback"
-    units = [_snapshot(name, allow_dirty=allow_dirty) for name in UNITS]
-    record = json.loads(journal.read_text(encoding="utf-8-sig")) if journal.exists() else None
+    units, record, before, before_argv = _read_service_state(action, journal, paths, interactive)
     if record and record["root"] != str(root):
         raise ValueError("Use the staging root recorded by the previous service change")
     if action == "verify":
@@ -273,9 +351,6 @@ def _service_transaction(root, action, build=None, *, journal, paths, interactiv
             raise ValueError("No fork service installation is recorded")
         return _verify_running(root, units, record)
 
-    _stopped(units)
-    before = [_read_dropin(path) for path in paths]
-    before_argv = [list(unit.argv) for unit in units]
     if record and not _record_matches(record, before, before_argv):
         raise ValueError("Service definitions changed outside this command")
     if action == "rollback":
@@ -290,19 +365,18 @@ def _service_transaction(root, action, build=None, *, journal, paths, interactiv
 
     if interactive:
         _confirm(units, action, receipt)
-    if ([_snapshot(name, allow_dirty=allow_dirty) for name in UNITS] != units
-            or [_read_dropin(path) for path in paths] != before):
-        raise ValueError("Service definitions or activity changed during confirmation")
+    _confirm_service_state(units, paths, before, allow_dirty=allow_dirty,
+                           automatic_apply=action == "apply" and not interactive)
     if action == "apply":
         # Commit rollback evidence before changing either effective unit definition.
         _atomic_json(journal, planned)
     try:
-        _apply(paths, before, after, after_argv)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        if action == "apply" and not interactive:
+        _apply(paths, before, after, before_argv, after_argv)
+    except _CHANGE_FAILURES as exc:
+        if action == "apply" and not interactive and not isinstance(exc, ServiceRestoreError):
             # If _apply restored the old definitions, allow a fresh attempt. Keep the
             # recovery journal when any part of the original service change remains.
-            with suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+            with suppress(*_CHANGE_FAILURES):
                 if ([_read_dropin(path) for path in paths] == before
                         and [list(_snapshot(name).argv) for name in UNITS] == before_argv):
                     _restore_record(journal, record)

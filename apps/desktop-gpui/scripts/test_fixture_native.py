@@ -127,6 +127,10 @@ class NativeFixture(unittest.TestCase):
         self.assertEqual(sum(sid.startswith("synthetic-") for sid in ids), 96)
         titles = [row["title"] for row in first["sessions"]]
         self.assertTrue(any(len(title) > 80 for title in titles), "no long titles to truncate")
+        matches = state.request("session.list", {
+            "scope": "stored", "picker": True, "chats_only": True, "query": "brass sundial",
+        })
+        self.assertEqual([row["session_id"] for row in matches["sessions"]], ["synthetic-001"])
 
 
 if __name__ == "__main__":

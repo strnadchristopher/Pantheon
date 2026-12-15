@@ -17,6 +17,11 @@ pub const CONTENT_PAD: f32 = hermes_desktop_gpui::landing::COMPOSER_INSET;
 pub const COMPOSER_FLOOR: f32 = hermes_desktop_gpui::landing::COMPOSER_FLOOR;
 pub const COMPACT: f32 = hermes_desktop_gpui::landing::COMPACT_WIDTH;
 
+/// A text size or line height in the app-wide text size (Settings → Text size).
+pub fn scaled(size: f32) -> gpui::Pixels {
+    gpui::px(size * hermes_desktop_gpui::ui_settings::text_scale())
+}
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub canvas: Hsla,

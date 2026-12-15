@@ -2,12 +2,16 @@
 stored as a board (headline numbers, a line chart, a source line) with a tag to paste. Only the symbol leaves the
 machine, and the model never writes the numbers itself."""
 
+from __future__ import annotations
+
 import re
 from datetime import datetime
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from ..blocks.common import acts_before_the_model, one_line
 from ..core import drawn, store, surface
@@ -135,6 +139,7 @@ def currency_sign(code: object) -> str:
 
 def _fetch(client: httpx.Client, symbol: str, period: str) -> dict | str:
     """One symbol's closes as {name, sym, unit, x, y}, or a sentence saying why there are none."""
+    import httpx
     try:
         sym = resolve_alias(symbol) or _search(client, symbol)
         if not sym:
@@ -281,7 +286,9 @@ def history(symbol: str, period: str = "1mo", client: httpx.Client | None = None
     Several symbols ("GOOGL, MSFT") are compared on one board; any that fail are named in the summary."""
     period = period_for(period)
     own_client = client is None
-    client = client or httpx.Client(timeout=15)
+    if client is None:
+        import httpx
+        client = httpx.Client(timeout=15)
     try:
         results = [_fetch(client, s, period) for s in symbols_in(symbol)]
     finally:

@@ -128,6 +128,21 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// The status chip shows what is left in the tightest window. Its hover says
+/// so, naming that window first and then the others, so "73%" is not read as used.
+pub fn status_hint(id: &str, windows: &[Window]) -> Option<String> {
+    let mut left: Vec<(f64, &str)> = windows
+        .iter()
+        .filter_map(|w| Some(((100. - w.used_percent?).clamp(0., 100.), w.label.trim())))
+        .collect();
+    left.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let parts: Vec<String> = left
+        .iter()
+        .map(|(n, label)| format!("{n:.0}% left in the {} window", label.to_lowercase()))
+        .collect();
+    (!parts.is_empty()).then(|| format!("{id}: {}", parts.join(" · ")))
+}
+
 /// Heading for one account: the account label when it adds something, never "x x".
 pub fn heading(id: &str, label: &str) -> String {
     let label = label.trim();
@@ -235,12 +250,16 @@ impl Plugin for Quota {
                     };
                     // Unknown / unsupported providers are not worth a chip.
                     let Some(remaining) = remaining else { continue };
-                    status.children.push(Node::button(
+                    let mut chip = Node::button(
                         format!("quota-status/{id}"),
                         format!("{id}: {remaining:.0}%"),
                         "open-pane",
                         Value::Null,
-                    ));
+                    );
+                    if let Some(hint) = status_hint(&id, &p.windows) {
+                        chip = chip.tooltip(hint);
+                    }
+                    status.children.push(chip);
                 }
             }
             return status;

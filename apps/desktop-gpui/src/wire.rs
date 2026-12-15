@@ -433,6 +433,16 @@ method!(Submit, "prompt.submit", SubmitReply, {
     pub voice: Option<VoiceTurn>,
 });
 
+pub const OUTBOX_REPLAY_CAPABILITY: &str = "outbox-replay-v1";
+
+method!(OutboxSubmit, "prompt.submit", SubmitReply, {
+    #[serde(flatten)]
+    pub submit: Submit,
+    /// For gateways advertising outbox replay, preserve the interruption fence.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outbox_replay: bool,
+});
+
 /// The voice fields of a `prompt.submit` (all absent for typed turns).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct VoiceTurn {
@@ -836,6 +846,32 @@ mod attachment_tests {
         assert_eq!(
             serde_json::to_value(&submit).unwrap()["attachments"],
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
+        );
+    }
+
+    #[test]
+    fn outbox_submit_marks_replay_when_the_gateway_supports_it() {
+        let mut request = OutboxSubmit {
+            submit: Submit {
+                session_id: "s".into(),
+                input_id: "offline".into(),
+                text: "saved offline".into(),
+                typed_style: Some(true),
+                queued: None,
+                attachments: Vec::new(),
+                enhance: None,
+                voice: None,
+            },
+            outbox_replay: true,
+        };
+        let mut params = serde_json::to_value(&request.submit).unwrap();
+        assert!(params.get("outbox_replay").is_none());
+        params["outbox_replay"] = true.into();
+        assert_eq!(serde_json::to_value(&request).unwrap(), params);
+        request.outbox_replay = false;
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::to_value(&request.submit).unwrap()
         );
     }
 
@@ -1615,11 +1651,43 @@ pub struct UpdatesSession {
 pub struct UpstreamStatus {
     pub count: usize,
     pub groups: Vec<UpstreamGroup>,
+    /// When the ledger was last scanned (ISO 8601, UTC); `None` before any scan.
+    #[serde(default)]
+    pub scanned_at: Option<String>,
+    /// The scanned checkout's HEAD when this briefing was read; `None` when unreadable or from an
+    /// older gateway.
+    #[serde(default)]
+    pub head: Option<String>,
 }
 
 impl UpstreamStatus {
     pub fn badge(&self) -> Option<String> {
         (self.count > 0).then(|| self.count.to_string())
+    }
+
+    /// "Last scanned 2026-12-14 09:30 UTC", from the ledger's own time.
+    pub fn scanned(&self) -> String {
+        match self.scanned_at.as_deref() {
+            None | Some("") => "Not scanned yet".into(),
+            Some(at) => {
+                let readable = at.get(..16).filter(|s| s.as_bytes().get(10) == Some(&b'T'));
+                match readable {
+                    Some(prefix) if at.ends_with("+00:00") || at.ends_with('Z') => {
+                        format!("Last scanned {} UTC", prefix.replace('T', " "))
+                    }
+                    _ => format!("Last scanned {at}"),
+                }
+            }
+        }
+    }
+
+    /// Some undecided group was checked against a commit other than the checkout's HEAD now.
+    pub fn checkout_moved(&self) -> bool {
+        self.head.as_deref().is_some_and(|head| {
+            self.groups
+                .iter()
+                .any(|group| group.pending() && !group.base.is_empty() && group.base != head)
+        })
     }
 }
 
@@ -1633,6 +1701,110 @@ pub struct UpstreamGroup {
     pub conflict: bool,
     pub state: UpstreamState,
     pub reason: String,
+    #[serde(default)]
+    pub pantheon_commit: Option<String>,
+    /// The Pantheon commit the scan's conflict check ran against.
+    #[serde(default)]
+    pub base: String,
+    /// Paths the dry cherry-pick left unmerged; `None` when the scan did not record them.
+    #[serde(default)]
+    pub conflict_files: Option<Vec<String>>,
+    #[serde(default)]
+    pub review_branch: Option<String>,
+    /// Focused test commands that passed on the take's branch; `Some([])`: none matched.
+    #[serde(default)]
+    pub checks: Option<Vec<String>>,
+}
+
+/// How a recorded fact reads on an Updates card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactTone {
+    Plain,
+    Good,
+    Warn,
+    /// A command, branch or commit: shown in the code face.
+    Code,
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..10).unwrap_or(sha)
+}
+
+impl UpstreamGroup {
+    pub fn pending(&self) -> bool {
+        self.state == self.category
+    }
+
+    /// The card's conflict, readiness and test facts. Each comes from a recorded source;
+    /// an unrecorded one says so instead of implying a result.
+    pub fn facts(&self, head: Option<&str>) -> Vec<(String, FactTone)> {
+        let mut facts: Vec<(String, FactTone)> = Vec::new();
+        if self.pending() {
+            match (&self.conflict_files, self.conflict) {
+                (Some(files), true) if !files.is_empty() => {
+                    let shown = files.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+                    let more = files.len().saturating_sub(4);
+                    facts.push((
+                        if more > 0 {
+                            format!("Conflicts in {shown} and {more} more")
+                        } else {
+                            format!("Conflicts in {shown}")
+                        },
+                        FactTone::Warn,
+                    ));
+                }
+                (_, true) => facts.push((
+                    "The scan didn't record which paths conflict".into(),
+                    FactTone::Plain,
+                )),
+                (_, false) if !self.base.is_empty() => facts.push((
+                    format!("Applies cleanly to {}", short_sha(&self.base)),
+                    FactTone::Good,
+                )),
+                _ => {}
+            }
+            if !self.base.is_empty() {
+                facts.push(match head {
+                    Some(head) if head == self.base => {
+                        ("Checked against the current checkout".into(), FactTone::Good)
+                    }
+                    Some(head) => (
+                        format!(
+                            "The checkout moved to {} after this check; rescan for a current result",
+                            short_sha(head)
+                        ),
+                        FactTone::Warn,
+                    ),
+                    None => (
+                        "The checkout's current commit is unknown, so this check may be out of date"
+                            .into(),
+                        FactTone::Plain,
+                    ),
+                });
+            }
+            return facts;
+        }
+        if let Some(branch) = &self.review_branch {
+            facts.push((format!("Review branch {branch}"), FactTone::Code));
+        }
+        if let Some(commit) = &self.pantheon_commit {
+            facts.push((format!("Commit {}", short_sha(commit)), FactTone::Code));
+        }
+        if self.state == UpstreamState::Taken {
+            match &self.checks {
+                Some(checks) if !checks.is_empty() => {
+                    facts.push(("Focused tests passed".into(), FactTone::Good));
+                    facts.extend(checks.iter().map(|c| (c.clone(), FactTone::Code)));
+                }
+                Some(_) => facts.push(("No matching test suite ran".into(), FactTone::Warn)),
+                None => facts.push((
+                    "Test results weren't recorded for this take".into(),
+                    FactTone::Plain,
+                )),
+            }
+        }
+        facts
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1663,8 +1835,54 @@ impl UpstreamState {
 
 #[cfg(test)]
 mod updates_tests {
-    use super::{Method, ReadUpstream};
+    use super::{FactTone, Method, ReadUpstream};
     use serde_json::json;
+
+    fn group(extra: serde_json::Value) -> serde_json::Value {
+        let mut base = json!({"id": "g", "title": "fix: x", "category": "recommended", "why": "w",
+            "files": ["a.py"], "conflict": false, "state": "recommended", "reason": "", "pantheon_commit": null});
+        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        base
+    }
+
+    #[test]
+    fn upstream_facts_come_only_from_recorded_sources() {
+        let status: <ReadUpstream as Method>::Reply = serde_json::from_value(json!({
+            "count": 2, "scanned_at": "2026-12-14T09:30:12.5+00:00", "head": "bbbbbbbbbbbb",
+            "groups": [
+                group(json!({"id": "clean", "base": "bbbbbbbbbbbb", "conflict_files": []})),
+                group(json!({"id": "conflict", "category": "conflicts", "state": "conflicts", "conflict": true,
+                             "base": "aaaaaaaaaaaa", "conflict_files": ["overlap.txt"]})),
+                group(json!({"id": "old", "category": "conflicts", "state": "conflicts", "conflict": true})),
+                group(json!({"id": "taken", "state": "taken", "pantheon_commit": "cccccccccccc",
+                             "review_branch": "upstream/x", "checks": ["bash scripts/run_tests.sh tests/a"]})),
+                group(json!({"id": "none-ran", "state": "taken", "checks": []})),
+                group(json!({"id": "unrecorded", "state": "taken"})),
+            ]})).unwrap();
+        assert_eq!(status.scanned(), "Last scanned 2026-12-14 09:30 UTC");
+        assert!(status.checkout_moved());
+        let head = status.head.as_deref();
+        let facts = |i: usize| status.groups[i].facts(head);
+        let fact = |text: &str, tone| (text.to_owned(), tone);
+        assert_eq!(facts(0), [fact("Applies cleanly to bbbbbbbbbb", FactTone::Good),
+                              fact("Checked against the current checkout", FactTone::Good)]);
+        assert_eq!(facts(1)[0], fact("Conflicts in overlap.txt", FactTone::Warn));
+        assert_eq!(facts(1)[1].1, FactTone::Warn, "checked against an older commit");
+        assert_eq!(facts(2), [fact("The scan didn't record which paths conflict", FactTone::Plain)],
+                   "an older ledger claims no readiness");
+        assert_eq!(facts(3), [fact("Review branch upstream/x", FactTone::Code),
+                              fact("Commit cccccccccc", FactTone::Code),
+                              fact("Focused tests passed", FactTone::Good),
+                              fact("bash scripts/run_tests.sh tests/a", FactTone::Code)]);
+        assert_eq!(facts(4), [fact("No matching test suite ran", FactTone::Warn)]);
+        assert_eq!(facts(5), [fact("Test results weren't recorded for this take", FactTone::Plain)]);
+        assert!(status.groups[0].facts(None)[1].0.contains("unknown"));
+
+        let older: <ReadUpstream as Method>::Reply =
+            serde_json::from_value(json!({"count": 0, "groups": []})).unwrap();
+        assert_eq!(older.scanned(), "Not scanned yet");
+        assert!(!older.checkout_moved());
+    }
 
     #[test]
     fn upstream_rail_badge_shows_only_a_nonzero_undecided_count() {

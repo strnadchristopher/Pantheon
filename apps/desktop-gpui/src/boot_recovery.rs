@@ -48,6 +48,11 @@ impl BootRecovery {
         self.needs_focus = true;
     }
 
+    /// The recent gateway log tail, while it is shown (Settings → System reads it too).
+    pub fn recent_logs(&self) -> Option<&str> {
+        self.recent_logs.as_deref()
+    }
+
     pub fn dismiss(&mut self, window: &mut Window, fallback: &FocusHandle, cx: &mut App) {
         self.reset();
         fallback.focus(window);
@@ -56,7 +61,7 @@ impl BootRecovery {
 }
 
 impl Workspace {
-    fn toggle_recent_logs(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_recent_logs(&mut self, cx: &mut Context<Self>) {
         if self.boot_recovery.recent_logs.take().is_some() {
             cx.notify();
             return;
@@ -96,7 +101,7 @@ with path.open("rb") as stream:
         .detach();
     }
 
-    fn open_recovery_path(&mut self, logs: bool, cx: &mut Context<Self>) {
+    pub(crate) fn open_recovery_path(&mut self, logs: bool, cx: &mut Context<Self>) {
         let python = self.launch.python.clone();
         let task = cx.background_spawn(async move {
             let output = command(python)
@@ -154,7 +159,7 @@ with path.open("rb") as stream:
                 .bg(palette.stage)
                 .child(
                     div()
-                        .text_size(px(24.))
+                        .text_size(crate::theme::scaled(24.))
                         .child("Could not connect to the remote machine"),
                 )
                 .child(muted(
@@ -241,7 +246,7 @@ with path.open("rb") as stream:
         let toggle = action("boot-details", "Details", &self.boot_recovery.details)
             .h(px(20.))
             .px_0()
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .on_click(cx.listener(|app, _, _, cx| {
                 app.boot_recovery.expanded = !app.boot_recovery.expanded;
                 cx.notify();
@@ -297,11 +302,11 @@ with path.open("rb") as stream:
                     .border_1()
                     .border_color(palette.error.opacity(0.30))
                     .rounded(px(12.))
-                    .child(div().text_color(palette.error).text_size(px(12.)).child(reason.lines().next().unwrap_or("").to_owned()))
+                    .child(div().text_color(palette.error).text_size(crate::theme::scaled(12.)).child(reason.lines().next().unwrap_or("").to_owned()))
                     .when(details, |body| body.child(toggle))
                     .when(details && self.boot_recovery.expanded, |body| {
                         body.child(div().id("boot-output").max_h(px(128.)).overflow_y_scroll()
-                            .font_family("JetBrains Mono").text_size(px(11.)).child(reason.to_owned()))
+                            .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(reason.to_owned()))
                     }))
                 .child(row().gap(px(8.)).flex_wrap()
                     .child(retry)
@@ -314,15 +319,15 @@ with path.open("rb") as stream:
                         })))
                     .child(button("open-logs", "Open logs", palette)
                         .on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)))))
-                .child(muted("Repair can take a few minutes on a fresh machine.", palette).text_size(px(12.)))
+                .child(muted("Repair can take a few minutes on a fresh machine.", palette).text_size(crate::theme::scaled(12.)))
                 .child(row().justify_center().child(
                     button("recent-logs", if self.boot_recovery.recent_logs.is_some() { "Hide recent logs" } else { "Show recent logs" }, palette)
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .on_click(cx.listener(|app, _, _, cx| app.toggle_recent_logs(cx))),
                 ))
                 .when_some(self.boot_recovery.recent_logs.clone(), |card, logs| {
                     card.child(div().id("recent-gateway-logs").max_h(px(128.)).overflow_y_scroll()
-                        .font_family("JetBrains Mono").text_size(px(11.)).child(logs))
+                        .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(logs))
                 }))
     }
 }

@@ -47,6 +47,12 @@ impl Summary {
         Self { object, ..self }
     }
 
+    /// The kind of work in its present participle ("Editing", "Running"): what the step does,
+    /// without its object.
+    pub fn verb(&self) -> &'static str {
+        if self.label.is_some() { "Running" } else { self.verb }
+    }
+
     /// Present tense, for work in progress.
     pub fn live(&self) -> String {
         match &self.label {

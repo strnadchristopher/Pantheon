@@ -1,4 +1,4 @@
-//! A turn's activity in the shell: the composer's top-border progress meter
+//! A turn's activity in the shell: the composer's top-border activity edge
 //! and the transcript's one quiet line per tool call, whose click unfolds the
 //! call's details right under it.
 use crate::{
@@ -28,74 +28,117 @@ fn step_arrival<E: IntoElement + Styled + 'static>(
     }
 }
 
-/// The live turn's meter, drawn over the composer's top border: an estimate
-/// fills from the left (never to the end while live); without one, a soft
-/// segment settles in the center. A waiting tool must not drive the frame clock.
-pub(crate) fn progress_meter(
+/// Color stops in one turn of the activity edge's rainbow. Enough that the
+/// glow under each slice matches the line above it.
+const EDGE_STOPS: usize = 24;
+/// One full pass of the rainbow across the edge.
+const EDGE_CYCLE: std::time::Duration = std::time::Duration::from_millis(2800);
+/// The soft glow's reach above and below the 2px line.
+const EDGE_GLOW: f32 = 8.;
+
+/// The rainbow's stops: one full turn of the color wheel starting at the
+/// theme's accent, at a lightness and saturation that sit well on the
+/// theme's ground. The turn closes on itself, so the strip tiles seamlessly.
+fn edge_hues(palette: Palette) -> [Hsla; EDGE_STOPS] {
+    let (saturation, lightness) = if palette.dark {
+        (0.82, 0.66)
+    } else {
+        (0.74, 0.54)
+    };
+    let base = palette.brand_ink.h;
+    std::array::from_fn(|i| {
+        hsla(
+            (base + i as f32 / EDGE_STOPS as f32).fract(),
+            saturation,
+            lightness,
+            1.,
+        )
+    })
+}
+
+/// The live turn's activity edge, drawn over the composer's top border: a
+/// slim rainbow with a soft glow that flows left to right in a seamless loop
+/// for as long as the turn runs. It says "working", never how far along, and
+/// leaves the layout alone (it is absolutely positioned over the border).
+/// With reduced motion it holds still.
+pub(crate) fn activity_edge(
     key: u64,
-    progress: praxis::Progress,
     palette: Palette,
     probe: &Option<probe::Probe>,
 ) -> AnyElement {
-    let track = div()
+    let hues = edge_hues(palette);
+    let glow = if palette.dark { 0.5 } else { 0.32 };
+    let still = crate::shell_widgets::reduced_motion();
+    // Two copies of one turn: sliding by one copy's width lands on an
+    // identical picture, so the loop has no seam.
+    let slices = (0..EDGE_STOPS * 2).map(move |i| {
+        let from = hues[i % EDGE_STOPS];
+        let to = hues[(i + 1) % EDGE_STOPS];
+        // Slices land on fractional pixels; painting each one a pixel past
+        // its box on both sides keeps those edges from showing as dark seams.
+        div()
+            .relative()
+            .h_full()
+            .w(relative(1. / (EDGE_STOPS * 2) as f32))
+            .flex_none()
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(-1.))
+                    .right(px(-1.))
+                    .bg(linear_gradient(
+                        90.,
+                        linear_color_stop(from, 0.),
+                        linear_color_stop(to, 1.),
+                    ))
+                    .shadow(vec![BoxShadow {
+                        color: from.opacity(glow),
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(EDGE_GLOW),
+                        spread_radius: px(0.),
+                    }]),
+            )
+    });
+    let strip = row()
+        .absolute()
+        .top(px(EDGE_GLOW))
+        .h(px(2.))
+        .w(relative(2.))
+        .children(slices)
+        .children(probe::region(probe, "turn-progress-flow", None));
+    let strip = if still {
+        strip.left(relative(0.)).into_any_element()
+    } else {
+        strip
+            .with_animation(
+                ("turn-edge", key as usize),
+                Animation::new(EDGE_CYCLE).repeat(),
+                |strip, t| strip.left(relative(t - 1.)),
+            )
+            .into_any_element()
+    };
+    div()
         .absolute()
         .top(px(-1.))
         .left_0()
         .right_0()
         .h(px(2.))
-        .overflow_hidden()
-        .bg(palette.brand_ink.opacity(0.10))
-        .children(probe::region(probe, "turn-progress", None));
-    match progress {
-        praxis::Progress::Complete => div().into_any_element(),
-        praxis::Progress::Estimate(fraction) => track
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .h_full()
-                    .w(relative(fraction.clamp(0., praxis::LIVE_CEILING)))
-                    .children(probe::region(probe, "turn-progress-estimate", None))
-                    .rounded_r(px(1.))
-                    .bg(palette.brand_ink.opacity(0.9)),
-            )
-            .into_any_element(),
-        praxis::Progress::Unknown if crate::shell_widgets::reduced_motion() => track
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(relative(0.36))
-                    .w(relative(0.28))
-                    .h_full()
-                    .bg(palette.brand_ink.opacity(0.45)),
-            )
-            .into_any_element(),
-        praxis::Progress::Unknown => {
-            let ink = palette.brand_ink;
-            track
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .h_full()
-                        .w(relative(0.28))
-                        .bg(linear_gradient(
-                            90.,
-                            linear_color_stop(ink.opacity(0.), 0.),
-                            linear_color_stop(ink.opacity(0.85), 1.),
-                        ))
-                        .with_animation(
-                            ("turn-sweep", key as usize),
-                            Animation::new(std::time::Duration::from_millis(360))
-                                .with_easing(ease_in_out),
-                            |bar, t| bar.left(relative(-0.28 + 0.64 * t)),
-                        ),
-                )
-                .into_any_element()
-        }
-    }
+        .children(probe::region(probe, "turn-progress", None))
+        .child(
+            // The glow reaches past the line; the clip only trims the strip's
+            // second copy at the sides.
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(-EDGE_GLOW))
+                .h(px(2. + EDGE_GLOW * 2.))
+                .overflow_hidden()
+                .child(strip),
+        )
+        .into_any_element()
 }
 
 impl Workspace {
@@ -219,8 +262,8 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(20.))
                     .text_color(ink)
                     .when(!failed, |text| {
                         text.group_hover("tool-line", |s| s.text_color(palette.ink.opacity(0.82)))
@@ -231,7 +274,7 @@ impl Workspace {
                 div()
                     .flex_none()
                     .font_family("JetBrains Mono")
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .text_color(palette.muted.opacity(0.8))
                     .child(label)
             }))
@@ -259,28 +302,45 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The live turn's progress for the composer's top-border meter, from
-    /// send until the turn ends; `None` once it has.
-    pub(crate) fn turn_progress(&self, tile: &crate::workspace::Tile) -> Option<praxis::Progress> {
+    /// Whether the composer's top edge shows the live turn's activity:
+    /// from send until the turn ends, cancels or its send fails.
+    pub(crate) fn turn_active(&self, tile: &crate::workspace::Tile) -> bool {
         let failed_send = tile.optimistic.as_ref().is_some_and(|send| {
             matches!(
                 send.phase,
                 hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
             )
         });
-        if !tile.running && (failed_send || !tile.has_pending_submission()) {
-            return None;
+        praxis::activity_lit(tile.running, tile.has_pending_submission(), failed_send)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EDGE_STOPS, Palette, edge_hues};
+    use crate::workspace::Theme;
+    use gpui::WindowAppearance;
+
+    #[test]
+    fn edge_rainbow_starts_at_the_accent_and_closes_on_itself() {
+        for (theme, appearance) in [
+            (Theme::Light, WindowAppearance::Light),
+            (Theme::Dark, WindowAppearance::Dark),
+        ] {
+            let palette = Palette::new(theme, appearance);
+            let hues = edge_hues(palette);
+            assert!((hues[0].h - palette.brand_ink.h).abs() < 1e-5);
+            // Even steps around the wheel: the last stop leads back to the first.
+            let step = 1. / EDGE_STOPS as f32;
+            for (a, b) in hues.iter().zip(hues.iter().cycle().skip(1)) {
+                let gap = (b.h - a.h).rem_euclid(1.);
+                assert!((gap - step).abs() < 1e-4, "uneven hue step {gap}");
+                assert_eq!((a.s, a.l), (b.s, b.l));
+            }
         }
-        let todos = &tile.live_activity.todos;
-        let done = todos
-            .iter()
-            .filter(|todo| {
-                matches!(
-                    todo.status.as_str(),
-                    "completed" | "done" | "cancelled" | "canceled" | "skipped"
-                )
-            })
-            .count();
-        Some(praxis::progress(true, done, todos.len()))
+        // Dark grounds get a lighter rainbow than light ones.
+        let dark = edge_hues(Palette::new(Theme::Dark, WindowAppearance::Dark))[0];
+        let light = edge_hues(Palette::new(Theme::Light, WindowAppearance::Light))[0];
+        assert!(dark.l > light.l);
     }
 }

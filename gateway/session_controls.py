@@ -466,6 +466,10 @@ class AuthorityConnection:
         handlers.update(worktree_handlers(self))
         from gateway.project_board_rpc import handlers as board_handlers
         handlers.update(board_handlers(self))
+        from gateway.project_decisions_rpc import handlers as decision_handlers
+        handlers.update(decision_handlers(self))
+        from gateway.session_suggest import handlers as suggest_handlers
+        handlers.update(suggest_handlers(self))
         self._handlers_cache = handlers
         return handlers
 
@@ -640,7 +644,9 @@ class AuthorityConnection:
         return await execute_command(self, ref, params)
 
     async def command_dispatch(self, ref, params):
-        from gateway.session_commands import execute_command
+        from gateway.session_commands import dispatch_restart, execute_command
+        if params.get('name') == 'restart':
+            return await dispatch_restart(self, ref, params)
         return await execute_command(self, ref, params, dispatch=True)
 
     async def command_observe(self, ref, params):
@@ -771,9 +777,10 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
-                                 'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'session-list-open-v1', 'compact-wire-v1', 'quota-hold-v1',
+                                 'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
-                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1'],
+                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
+                                 'outbox-replay-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -1019,7 +1026,7 @@ class AuthorityConnection:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
-        from gateway.session_queue_hold import queue_held
+        from gateway.session_queue_hold import adopted, queue_held
         from gateway.session_server_requests import open_requests
         history, shown, todo_state, slim_msgs = await transcript
         display = {}
@@ -1046,7 +1053,7 @@ class AuthorityConnection:
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
-                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
+                'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
@@ -1168,6 +1175,7 @@ class AuthorityConnection:
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
+                                              resume_interrupted=not params.get('outbox_replay', False),
                                               home_dispatch=True)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
@@ -1242,10 +1250,13 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
                                    'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style'}
+                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style',
+                                   'outbox_replay'}
         typed_style = params.get("typed_style", False)
         if forbidden or type(typed_style) is not bool:
             raise AuthorityRefusal('invalid_params')
+        if type(params.get('outbox_replay', False)) is not bool:
+            raise AuthorityRefusal('invalid_params', field='outbox_replay')
         generated_input = ("attachments", "voice_context", "voice_turn", "display_kind", "title_preview",
                            "turn_author", "api_text", "unattended", "finite")
         if typed_style and (params.get("surface") == "voice-live" or any(params.get(key) for key in generated_input)):
@@ -1360,6 +1371,11 @@ class AuthorityConnection:
         # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
         if params.get('hold_queue') is True:
             hold(self.authority, ref, params.get('execution_generation'))
+            # Durable before the stop settles: a process that dies first must not resume this turn.
+            from gateway.session_persistence import authority_persistence
+            from gateway.session_restart_resume import note_stop
+            await asyncio.to_thread(note_stop, authority_persistence(self.authority), ref.session_id,
+                                    params.get('execution_generation'))
         return asdict(handle)
 
     def _resolve_response(self, frame):

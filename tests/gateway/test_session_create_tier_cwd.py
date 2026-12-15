@@ -13,6 +13,14 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 
 
+def _runner(store):
+    runner = SimpleNamespace(session_store=store, _session_db=store.persistence, adapters={}, _draining=False,
+                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
+                             _handle_message=None, _peek_session_state=lambda key: None)
+    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    return runner
+
+
 def _owner(home, monkeypatch, config):
     from gateway import run
     from gateway.config import GatewayConfig
@@ -24,15 +32,11 @@ def _owner(home, monkeypatch, config):
     monkeypatch.setenv('HERMES_HOME', str(home))
     monkeypatch.setattr(run, '_hermes_home', home)
     store = SessionStore(home / 'sessions', GatewayConfig())
-    db = store.persistence
-    runner = SimpleNamespace(session_store=store, _session_db=db, adapters={}, _draining=False,
-                             _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
-                             _handle_message=None, _peek_session_state=lambda key: None)
-    runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
+    runner = _runner(store)
     # The absolute home, as production's _build_profile_authority passes: an on_session_open delivery
     # thread can outlive the test, and a symbolic id would resolve against the checkout cwd by then.
     authority = SessionAuthority(runner, profile_id=str(home), instance_id='owner', persistence=storage_handle(home),
-                                 epoch=db.runtime.begin_epoch(instance_id='owner'))
+                                 epoch=runner._session_db.runtime.begin_epoch(instance_id='owner'))
     runner.session_authority = authority
     return store, runner, authority, AuthorityConnection(authority, object(), {'user_id': 'human'})
 

@@ -30,6 +30,14 @@ fn column_width(room: f32) -> f32 {
     (usable / count - COLUMN_GAP).max(COLUMN_MIN)
 }
 
+/// Keep a scroller on its own axis: the wheel scrolls columns down, Shift+wheel
+/// (delivered as a horizontal delta) pans the board. GPUI otherwise feeds the
+/// other axis's delta into a single-axis scroller, so both would move.
+fn axis_locked<E: Styled>(mut element: E) -> E {
+    element.style().restrict_scroll_to_axis = Some(true);
+    element
+}
+
 /// Cards sit on their column with one cue: a fill.
 fn card_fill(palette: Palette) -> Hsla {
     if palette.glass {
@@ -63,7 +71,7 @@ fn primary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> S
         .h(px(32.))
         .px(px(14.))
         .rounded(px(8.))
-        .text_size(px(13.))
+        .text_size(crate::theme::scaled(13.))
         .font_weight(FontWeight::MEDIUM)
         .bg(palette.brand)
         .text_color(palette.on_brand)
@@ -77,12 +85,35 @@ fn secondary(id: impl Into<ElementId>, label: &'static str, palette: Palette) ->
         .h(px(32.))
         .px(px(12.))
         .rounded(px(8.))
-        .text_size(px(13.))
+        .text_size(crate::theme::scaled(13.))
         .border_color(palette.line)
 }
 
 fn disabled(element: Stateful<Div>) -> Stateful<Div> {
     element.opacity(0.45).cursor_default()
+}
+
+/// Unread work: the sidebar's unread dot, in the accent.
+fn unread_dot(palette: Palette) -> Div {
+    div()
+        .flex_none()
+        .size(px(7.))
+        .rounded_full()
+        .bg(palette.brand_ink)
+}
+
+/// Each lane's quiet tone: a dot by its name and a thin edge on its cards. Muted for the
+/// person's own list, the accent for work in motion, warm for what waits on them, green for
+/// finished, violet for an open pull request.
+pub(crate) fn status_tone(status: Status, palette: Palette) -> Hsla {
+    match status {
+        Status::Todo | Status::Unknown => palette.muted.opacity(0.7),
+        Status::Triage => hsla(42. / 360., 0.70, if palette.dark { 0.60 } else { 0.45 }, 1.),
+        Status::Running => palette.brand_ink,
+        Status::NeedsYou => hsla(22. / 360., 0.80, if palette.dark { 0.62 } else { 0.50 }, 1.),
+        Status::PrOpen => hsla(268. / 360., 0.55, if palette.dark { 0.70 } else { 0.55 }, 1.),
+        Status::Done => palette.online,
+    }
 }
 
 impl Workspace {
@@ -98,6 +129,7 @@ impl Workspace {
             return None;
         }
         let open = self.boards.menu_open;
+        let unread_total = self.boards.unread_total();
         let current = self
             .boards
             .open
@@ -114,7 +146,7 @@ impl Workspace {
             .h(px(32.))
             .px(px(10.))
             .rounded(px(8.))
-            .text_size(px(13.))
+            .text_size(crate::theme::scaled(13.))
             .text_color(palette.ink.opacity(0.85))
             .children(probe::region(&self.probe, "projects-menu", None))
             .child(
@@ -136,6 +168,16 @@ impl Workspace {
                     .children(probe::region(&self.probe, "projects-row-label", None))
                     .child("Projects"),
             )
+            // Work that finished or needs the person, on any board, until they open it.
+            .when(unread_total > 0, |toggle| {
+                toggle.child(
+                    div()
+                        .relative()
+                        .ml(px(8.))
+                        .children(probe::region(&self.probe, "projects-unread", None))
+                        .child(unread_dot(palette)),
+                )
+            })
             .child(div().ml_auto().child(crate::icons::icon(
                 if open {
                     "chevron-down"
@@ -146,10 +188,11 @@ impl Workspace {
                 14.,
             )))
             .tooltip(tooltip(
-                if open {
-                    "Hide projects"
-                } else {
-                    "Show projects"
+                match (open, unread_total) {
+                    (true, 0) => "Hide projects".to_owned(),
+                    (false, 0) => "Show projects".to_owned(),
+                    (_, 1) => "1 board update to read".to_owned(),
+                    (_, n) => format!("{n} board updates to read"),
                 },
                 palette,
             ))
@@ -167,7 +210,7 @@ impl Workspace {
                         .pr(px(10.))
                         .gap(px(10.))
                         .rounded(px(8.))
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .when(selected, |item| item.bg(palette.selected))
                         .children(probe::region(
                             &self.probe,
@@ -179,6 +222,33 @@ impl Workspace {
                                 .size(px(8.)),
                         )
                         .child(row_title(project.name.clone()).text_color(palette.ink))
+                        .when(self.boards.unread_in(&project.id) > 0, |item| {
+                            let count = self.boards.unread_in(&project.id);
+                            item.child(
+                                row()
+                                    .relative()
+                                    .ml_auto()
+                                    .flex_none()
+                                    .gap(px(6.))
+                                    .text_size(px(11.))
+                                    .text_color(palette.muted)
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("projects-menu-unread:{}", project.name),
+                                        None,
+                                    ))
+                                    .child(count.to_string())
+                                    .child(unread_dot(palette)),
+                            )
+                            .tooltip(tooltip(
+                                if count == 1 {
+                                    "1 update to read".to_owned()
+                                } else {
+                                    format!("{count} updates to read")
+                                },
+                                palette,
+                            ))
+                        })
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if app.boards.open && app.boards.project.as_deref() == Some(id.as_str())
                             {
@@ -218,7 +288,7 @@ impl Workspace {
                                 .h(px(28.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-retry", None))
                                 .on_click(cx.listener(|app, _, _, cx| app.load_projects(cx)))
                         }))
@@ -228,7 +298,7 @@ impl Workspace {
                                 .h(px(28.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-menu-new", None))
                                 .on_click(cx.listener(|app, _, window, cx| {
                                     app.show(Overlay::Appearance, window, cx);
@@ -353,7 +423,7 @@ impl Workspace {
             }))
             .child(
                 row_title(project.map_or_else(|| "Projects".to_owned(), |p| p.name.clone()))
-                    .text_size(px(14.))
+                    .text_size(crate::theme::scaled(14.))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.ink),
             )
@@ -383,7 +453,7 @@ impl Workspace {
                     .min_w_0()
                     .truncate()
                     .font_family("JetBrains Mono")
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.muted)
                     .child(repo)
             }))
@@ -478,7 +548,7 @@ impl Workspace {
                             .px(px(8.))
                             .gap(px(10.))
                             .rounded(px(6.))
-                            .text_size(px(13.))
+                            .text_size(crate::theme::scaled(13.))
                             .children(probe::region(
                                 &self.probe,
                                 format!("board-project:{}", project.name),
@@ -508,7 +578,7 @@ impl Workspace {
                 .gap(px(12.))
                 .px(px(BOARD_PAD))
                 .py(px(8.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .child(div().text_color(palette.error).child(if board.loaded {
                     format!("Board not refreshed · {error}")
                 } else {
@@ -577,10 +647,13 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .overflow_x_scroll()
+            .map(axis_locked)
             .track_scroll(&self.boards.scroll)
             .children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
-                let cards: Vec<&CardView> =
-                    views.iter().filter(|view| view.status == *status).collect();
+                // Done's lane also holds open pull requests, first: they still have a step.
+                let mut cards: Vec<&CardView> =
+                    views.iter().filter(|view| view.status.lane() == *status).collect();
+                cards.sort_by_key(|view| view.status != Status::PrOpen);
                 self.board_column(index, *status, &cards, loaded, width, palette, cx)
             }))
     }
@@ -599,6 +672,14 @@ impl Workspace {
         let takes = drag.and_then(|drag| model::drop_action(drag.from, status));
         let over = drag.is_some_and(|drag| drag.over == Some(status));
         let store = self.boards.column_bounds.clone();
+        let mergeable = cards
+            .iter()
+            .filter(|view| view.status == Status::PrOpen && view.pending.is_none())
+            .filter(|view| view.card.pr.as_ref().is_some_and(|pr| pr.mergeable))
+            .count();
+        let merge_all = (status == Status::Done)
+            .then(|| self.board_merge_all(palette, cx))
+            .flatten();
         column()
             .id(("board-column", index))
             .relative()
@@ -642,7 +723,14 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .flex_none()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(status_tone(status, palette)),
+                    )
+                    .child(
+                        div()
+                            .text_size(crate::theme::scaled(13.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.ink)
                             .child(status.label()),
@@ -650,19 +738,41 @@ impl Workspace {
                     .when(!cards.is_empty(), |header| {
                         header.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.muted)
                                 .child(cards.len().to_string()),
                         )
                     })
-                    // Done work piles up: one press clears it (chats are kept).
                     .when(status == Status::Done && !cards.is_empty(), |header| {
-                        header.child(div().flex_1()).child(
-                            button("board-clear-done", "", palette)
+                        header.child(div().flex_1())
+                    })
+                    // Every open pull request that GitHub says can merge, after one confirmation.
+                    .when(status == Status::Done && mergeable > 0 && self.boards.can_begin_merge_all(), |header| {
+                        header.child(
+                            button("board-merge-all", "", palette)
+                                .relative()
                                 .h(px(24.))
                                 .px(px(8.))
                                 .rounded(px(6.))
                                 .text_size(px(12.))
+                                .text_color(status_tone(Status::PrOpen, palette))
+                                .children(probe::region(&self.probe, "board-merge-all", None))
+                                .tooltip(tooltip(
+                                    "Review and merge every open pull request that can merge",
+                                    palette,
+                                ))
+                                .child("Merge all…")
+                                .on_click(cx.listener(|app, _, _, cx| app.begin_merge_all(cx))),
+                        )
+                    })
+                    // Done work piles up: one press clears it (chats are kept).
+                    .when(status == Status::Done && !cards.is_empty(), |header| {
+                        header.child(
+                            button("board-clear-done", "", palette)
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.muted)
                                 .children(probe::region(&self.probe, "board-clear-done", None))
                                 .tooltip(tooltip(
@@ -680,9 +790,11 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .map(axis_locked)
                     .px(px(8.))
                     .pb(px(8.))
                     .gap(px(8.))
+                    .children(merge_all)
                     .when(!loaded && cards.is_empty(), |list| {
                         // Shaped like the cards that will arrive.
                         list.children((0..if index < 3 { 2 } else { 1 }).map(|_| {
@@ -698,8 +810,124 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The composer along the bottom: every send is a new task that goes
-    /// straight to Triage, run by the model picked beside it (Auto routes it).
+    /// Merge all, at the top of Done's lane: exactly what will merge and one confirmation,
+    /// then its progress, and where it stopped.
+    fn board_merge_all(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let all = self.boards.merge_all.as_ref()?;
+        if self.boards.project.as_deref() != Some(all.project.as_str()) {
+            return None;
+        }
+        let board = self.boards.boards.get(&all.project);
+        let line = |text: String, color: Hsla| {
+            div()
+                .text_size(px(12.))
+                .line_height(px(17.))
+                .text_color(color)
+                .child(text)
+        };
+        let mut block = column()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(status_tone(Status::PrOpen, palette).opacity(0.5))
+            .bg(card_fill(palette))
+            .children(probe::region(&self.probe, "board-merge-all-panel", None));
+        if !all.confirmed {
+            let count = all.queue.len();
+            block = block
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .text_color(palette.ink)
+                        .child(if count == 1 {
+                            "Merge 1 pull request?".to_owned()
+                        } else {
+                            format!("Merge {count} pull requests?")
+                        }),
+                )
+                .children(all.queue.iter().map(|(id, _, head, base)| {
+                    let pr = board.and_then(|board| board.card(id)).and_then(|card| card.pr.as_ref());
+                    let short: String = head.chars().take(7).collect();
+                    let name = pr.map_or_else(|| id.clone(), |pr| format!("{} #{}", pr.repo, pr.number));
+                    div()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(11.))
+                        .text_color(palette.muted)
+                        // Exactly what will merge: wrapped, never cut.
+                        .child(format!("{name} → {base} · head {short}"))
+                }))
+                .when(all.skipped > 0, |block| {
+                    block.child(line(
+                        format!(
+                            "{} not mergeable yet and left out.",
+                            if all.skipped == 1 { "1 is".to_owned() } else { format!("{} are", all.skipped) }
+                        ),
+                        palette.muted,
+                    ))
+                })
+                .child(line(
+                    "Each merges only at the head shown. The first refusal stops the rest.".into(),
+                    palette.muted,
+                ))
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .child(
+                            primary("board-merge-all-confirm", "Merge all", palette)
+                                .children(probe::region(&self.probe, "board-merge-all-confirm", None))
+                                .on_click(cx.listener(|app, _, _, cx| app.confirm_merge_all(cx))),
+                        )
+                        .child(
+                            secondary("board-merge-all-cancel", "Cancel", palette)
+                                .children(probe::region(&self.probe, "board-merge-all-cancel", None))
+                                .on_click(cx.listener(|app, _, _, cx| app.cancel_merge_all(cx))),
+                        ),
+                );
+            return Some(block.into_any_element());
+        }
+        let total = all.merged + all.queue.len() + usize::from(all.current.is_some());
+        match &all.stopped {
+            None => {
+                block = block
+                    .child(line(format!("Merging… {} of {total}", all.merged + 1), palette.ink))
+                    .child(
+                        secondary("board-merge-all-stop", "Stop after this one", palette)
+                            .h(px(28.))
+                            .children(probe::region(&self.probe, "board-merge-all-stop", None))
+                            .on_click(cx.listener(|app, _, _, cx| app.cancel_merge_all(cx))),
+                    );
+            }
+            Some(reason) => {
+                let merged = if all.merged == 1 {
+                    "Merged 1 pull request.".to_owned()
+                } else {
+                    format!("Merged {} pull requests.", all.merged)
+                };
+                block = block
+                    .child(line(merged, palette.ink))
+                    .when(!reason.is_empty(), |block| {
+                        block.child(
+                            line(reason.clone(), palette.error)
+                                .children(probe::region(&self.probe, "board-merge-all-stopped", None)),
+                        )
+                    })
+                    .child(
+                        secondary("board-merge-all-done", "OK", palette)
+                            .h(px(28.))
+                            .children(probe::region(&self.probe, "board-merge-all-done", None))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.boards.merge_all = None;
+                                cx.notify();
+                            })),
+                    );
+            }
+        }
+        Some(block.into_any_element())
+    }
+
+    /// The composer along the bottom: every send is a new To Do task. Start runs
+    /// it with the model picked beside it (Auto routes it).
     fn board_composer(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.boards.composer.clone()?;
         crate::ui::tint_editor(&editor, palette, cx);
@@ -723,7 +951,7 @@ impl Workspace {
             .gap(px(6.))
             .rounded(px(8.))
             .max_w(px(220.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .text_color(palette.muted)
             .when(self.boards.composer_menu, |pill| pill.bg(palette.selected))
             .children(probe::region(&self.probe, "board-composer-model", None))
@@ -736,7 +964,7 @@ impl Workspace {
             .on_click(cx.listener(|app, _, _, cx| app.toggle_composer_menu(cx)));
         let send = icon_button("board-composer-send", "arrow-up", palette)
             .children(probe::region(&self.probe, "board-composer-send", None))
-            .tooltip(tooltip_with("Send to Triage", Some("Enter"), palette))
+            .tooltip(tooltip_with("Add to To Do", Some("Enter"), palette))
             .when(empty || !ready, |send| send.opacity(0.45).cursor_default())
             .on_click(cx.listener(|app, _, _, cx| app.submit_board_composer(cx)));
         Some(
@@ -764,7 +992,7 @@ impl Workspace {
                                 .min_w_0()
                                 .max_h(px(160.))
                                 .py(px(4.))
-                                .text_size(px(14.))
+                                .text_size(crate::theme::scaled(14.))
                                 .child(editor),
                         )
                         .child(pill)
@@ -809,7 +1037,7 @@ impl Workspace {
                 .px(px(8.))
                 .gap(px(8.))
                 .rounded(px(6.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .children(probe::region(
                     &self.probe,
                     format!("board-composer-option:{label}"),
@@ -913,9 +1141,12 @@ impl Workspace {
                     palette.error
                 },
             ))
-        } else if let Some(detail) = view.card.detail.as_ref().filter(|d| !d.trim().is_empty()) {
+        } else if view.status == Status::Running {
+            // In Progress: the model it runs on; its latest step goes on the line below.
+            view.card.model.clone().map(|model| (model, palette.muted))
+        } else if let Some(detail) = view.card.detail.as_deref().and_then(model::shown_detail) {
             Some((
-                detail.clone(),
+                detail,
                 if view.status == Status::NeedsYou {
                     palette.ink.opacity(0.8)
                 } else {
@@ -925,6 +1156,18 @@ impl Workspace {
         } else {
             view.card.model.clone().map(|model| (model, palette.muted))
         };
+        let step = (view.status == Status::Running && view.pending.is_none())
+            .then(|| view.card.activity.clone().filter(|a| !a.trim().is_empty()))
+            .flatten();
+        let unread = self
+            .boards
+            .current()
+            .is_some_and(|(_, board)| board.is_unread(&id));
+        let tone = status_tone(view.status, palette);
+        let merge = (view.status == Status::PrOpen && view.pending.is_none())
+            .then(|| view.card.pr.as_ref().map(|pr| pr.mergeable))
+            .flatten();
+        let merge_id = id.clone();
         let age = model::card_age(&view.card, model::now());
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
@@ -997,16 +1240,49 @@ impl Workspace {
                 format!("board-card-id:{id}"),
                 None,
             ))
+            // The lane's tone as a thin inset edge, like a chat's project bar: never moves text.
             .child(
                 div()
-                    .text_size(px(14.))
-                    .line_height(px(20.))
-                    .line_clamp(2)
-                    .text_color(if empty { palette.muted } else { palette.ink })
-                    .child(if empty {
-                        "New task".to_owned()
-                    } else {
-                        view.title.clone()
+                    .absolute()
+                    .left(px(3.))
+                    .top(px(10.))
+                    .bottom(px(10.))
+                    .w(px(2.))
+                    .rounded_full()
+                    .bg(tone.opacity(0.75)),
+            )
+            .child(
+                row()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(crate::theme::scaled(14.))
+                            .line_height(crate::theme::scaled(20.))
+                            .line_clamp(2)
+                            .text_color(if empty { palette.muted } else { palette.ink })
+                            .when(unread, |title| title.font_weight(FontWeight::SEMIBOLD))
+                            .child(if empty {
+                                "New task".to_owned()
+                            } else {
+                                view.title.clone()
+                            }),
+                    )
+                    // Unread until the person opens it.
+                    .when(unread, |title| {
+                        title.child(
+                            div()
+                                .relative()
+                                .mt(px(6.))
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("board-card-unread:{id}"),
+                                    None,
+                                ))
+                                .child(unread_dot(palette)),
+                        )
                     }),
             )
             .when(meta.is_some() || age.is_some(), |card| {
@@ -1017,8 +1293,8 @@ impl Workspace {
                         .gap(px(8.))
                         .child(div().flex_1().min_w_0().children(meta.map(|(text, color)| {
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(12.))
+                                .line_height(crate::theme::scaled(17.))
                                 .line_clamp(2)
                                 .text_color(color)
                                 .child(text)
@@ -1026,8 +1302,8 @@ impl Workspace {
                         .children(age.map(|age| {
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(11.))
+                                .line_height(crate::theme::scaled(17.))
                                 .text_color(palette.muted.opacity(0.8))
                                 .children(probe::region(
                                     &self.probe,
@@ -1036,6 +1312,74 @@ impl Workspace {
                                 ))
                                 .child(age)
                         })),
+                )
+            })
+            .children(step.map(|step| {
+                // A flex child of a row, like the line above: a long step ends in an ellipsis.
+                row().child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.))
+                        .line_height(px(17.))
+                        // A one-line clamp measures at the row's final width (see `row_title`).
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .font_family("JetBrains Mono")
+                        .text_color(palette.ink.opacity(0.7))
+                        .children(probe::region(&self.probe, format!("board-card-step:{id}"), None))
+                        .child(step),
+                )
+            }))
+            // An open pull request still has a step: its state, and Merge behind the confirmation.
+            .when_some(merge, |card, mergeable| {
+                card.child(
+                    row()
+                        .gap(px(8.))
+                        .pt(px(2.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(6.))
+                                .rounded(px(4.))
+                                .text_size(px(11.))
+                                .line_height(px(17.))
+                                .bg(status_tone(Status::PrOpen, palette).opacity(0.14))
+                                .text_color(status_tone(Status::PrOpen, palette))
+                                .child(if mergeable { "PR open" } else { "PR blocked" }),
+                        )
+                        .child(div().flex_1())
+                        .child({
+                            let control = button(SharedString::from(format!("board-card-merge:{id}")), "Merge…", palette)
+                                .relative()
+                                .flex_none()
+                                .h(px(24.))
+                                .px(px(8.))
+                                .rounded(px(6.))
+                                .text_size(px(12.))
+                                .children(probe::region(&self.probe, format!("board-card-merge:{id}"), None));
+                            if mergeable {
+                                control
+                                    .text_color(status_tone(Status::PrOpen, palette))
+                                    .tooltip(tooltip("Review and merge this pull request", palette))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                        cx.stop_propagation();
+                                        app.merge_from_card(merge_id.clone(), window, cx)
+                                    }))
+                            } else {
+                                disabled(control).tooltip(tooltip(
+                                    view.card
+                                        .pr
+                                        .as_ref()
+                                        .map(|pr| pr.detail.clone())
+                                        .filter(|detail| !detail.is_empty())
+                                        .unwrap_or_else(|| "Not mergeable yet".into()),
+                                    palette,
+                                ))
+                            }
+                        }),
                 )
             })
             .on_mouse_down(
@@ -1108,7 +1452,7 @@ impl Workspace {
                         .border_1()
                         .border_color(palette.line)
                         .rounded(px(8.))
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .children(probe::region(&self.probe, "board-card-menu", None))
                         .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                             app.close_board_card_menu(cx);
@@ -1177,8 +1521,8 @@ impl Workspace {
                         .children(probe::region(&self.probe, "board-ghost", None))
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .line_height(px(20.))
+                                .text_size(crate::theme::scaled(14.))
+                                .line_height(crate::theme::scaled(20.))
                                 .line_clamp(2)
                                 .text_color(palette.ink)
                                 .child(view.title),
@@ -1269,11 +1613,16 @@ impl Workspace {
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
-        let detail = view
-            .card
-            .detail
-            .clone()
-            .filter(|detail| !detail.trim().is_empty() && view.card.pr.is_none());
+        // In Progress shows its latest step where a finished card shows its result.
+        let detail = if view.status == Status::Running {
+            view.card.activity.clone().filter(|step| !step.trim().is_empty())
+        } else {
+            view.card
+                .detail
+                .as_deref()
+                .and_then(model::shown_detail)
+                .filter(|_| view.card.pr.is_none())
+        };
         let dates = model::card_dates(&view.card, view.status, model::now());
         column()
             .flex_none()
@@ -1302,7 +1651,7 @@ impl Workspace {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .children(probe::region(&self.probe, "board-panel-status", None))
                             .child(status_line),
@@ -1320,8 +1669,8 @@ impl Workspace {
             .when(!todo, |header| {
                 header.child(
                     div()
-                        .text_size(px(15.))
-                        .line_height(px(22.))
+                        .text_size(crate::theme::scaled(15.))
+                        .line_height(crate::theme::scaled(22.))
                         .font_weight(FontWeight::MEDIUM)
                         .line_clamp(2)
                         .text_color(palette.ink)
@@ -1330,15 +1679,15 @@ impl Workspace {
             })
             .children(dates.map(|dates| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.muted)
                     .children(probe::region(&self.probe, "board-panel-dates", None))
                     .child(dates)
             }))
             .children(detail.map(|detail| {
                 div()
-                    .text_size(px(13.))
-                    .line_height(px(19.))
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(19.))
                     .line_clamp(4)
                     .text_color(if view.status == Status::NeedsYou {
                         palette.ink
@@ -1350,7 +1699,7 @@ impl Workspace {
             }))
             .children(view.note.clone().map(|note| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .children(probe::region(&self.probe, "board-panel-note", None))
                     .child(note)
@@ -1432,8 +1781,8 @@ impl Workspace {
                     .children(probe::region(&self.probe, "board-merge", None))
                     .child(
                         div()
-                            .text_size(px(14.))
-                            .line_height(px(20.))
+                            .text_size(crate::theme::scaled(14.))
+                            .line_height(crate::theme::scaled(20.))
                             .text_color(palette.ink)
                             .child(format!(
                                 "Merge {} #{} into {}?",
@@ -1443,7 +1792,7 @@ impl Workspace {
                     .child(
                         div()
                             .font_family("JetBrains Mono")
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .text_color(palette.muted)
                             .child(format!("Head {short}")),
                     )
@@ -1494,7 +1843,7 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(13.))
+                                .text_size(crate::theme::scaled(13.))
                                 .text_color(palette.ink)
                                 .child(format!("{} #{} → {}", pr.repo, pr.number, pr.base)),
                         )
@@ -1505,7 +1854,7 @@ impl Workspace {
                                 .h(px(24.))
                                 .px(px(8.))
                                 .rounded(px(6.))
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(palette.brand_ink)
                                 .children(probe::region(&self.probe, "board-pr-open", None))
                                 .tooltip(tooltip(url.clone(), palette))
@@ -1515,8 +1864,8 @@ impl Workspace {
                 .when(!pr.detail.is_empty(), |block| {
                     block.child(
                         div()
-                            .text_size(px(12.))
-                            .line_height(px(17.))
+                            .text_size(crate::theme::scaled(12.))
+                            .line_height(crate::theme::scaled(17.))
                             .text_color(if pr.mergeable {
                                 palette.muted
                             } else {
@@ -1584,7 +1933,7 @@ impl Workspace {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.error)
                                         .child(format!("Not saved · {reason}")),
                                 )
@@ -1595,7 +1944,7 @@ impl Workspace {
                                         .h(px(24.))
                                         .px(px(8.))
                                         .rounded(px(6.))
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .children(probe::region(
                                             &self.probe,
                                             "board-save-retry",
@@ -1634,7 +1983,7 @@ impl Workspace {
             .gap(px(8.))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .text_color(palette.muted)
                     .children(probe::region(&self.probe, "board-waiting", None))
                     .child(match view.pending {
@@ -1644,8 +1993,8 @@ impl Workspace {
             )
             .child(
                 div()
-                    .text_size(px(14.))
-                    .line_height(px(21.))
+                    .text_size(crate::theme::scaled(14.))
+                    .line_height(crate::theme::scaled(21.))
                     .text_color(palette.ink.opacity(0.8))
                     .child(view.card.body.clone()),
             )
@@ -1688,7 +2037,7 @@ impl Workspace {
                     .mx(px(10.))
                     .h(px(28.))
                     .rounded(px(6.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .children(probe::region(&self.probe, "setting-open-prs-retry", None))
                     .on_click(cx.listener(|app, _, _, cx| app.read_board_settings(None, cx)))
                     .into_any_element(),
@@ -1698,7 +2047,7 @@ impl Workspace {
             rows.push(
                 div()
                     .px(px(10.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .child(note.clone())
                     .into_any_element(),
@@ -1724,7 +2073,7 @@ impl Workspace {
             .filter(|fields| fields.project == project)?;
         let label = |text: &'static str| {
             div()
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.muted)
                 .child(text)
         };
@@ -1737,7 +2086,7 @@ impl Workspace {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(palette.line)
-                .text_size(px(13.5))
+                .text_size(crate::theme::scaled(13.5))
                 .children(probe::region(&self.probe, name, None))
                 .child(editor)
         };
@@ -1776,7 +2125,7 @@ impl Workspace {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.error)
                             .child(format!("Couldn't load · {reason}")),
                     )
@@ -1786,7 +2135,7 @@ impl Workspace {
                             .h(px(24.))
                             .px(px(8.))
                             .rounded(px(6.))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .children(probe::region(&self.probe, "project-board-retry", None))
                             .on_click(cx.listener(move |app, _, _, cx| {
                                 app.read_board_settings(Some(retry.clone()), cx)
@@ -1795,7 +2144,7 @@ impl Workspace {
                     .into_any_element()
             }
             _ => muted("Loading…", palette)
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .into_any_element(),
         };
         Some(
@@ -1835,14 +2184,14 @@ impl Workspace {
                                         },
                                         palette,
                                     )
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                 })),
                         )
                         .child(choice),
                 )
                 .children(self.boards.settings_note.get(project).map(|note| {
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(palette.error)
                         .children(probe::region(&self.probe, "project-board-note", None))
                         .child(note.clone())

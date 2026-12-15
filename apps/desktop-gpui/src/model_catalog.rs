@@ -158,6 +158,22 @@ impl QuotaAccount {
             .collect::<Vec<_>>()
             .join(" / ")
     }
+
+    /// The chip's tooltip: says the numbers are what is *left*, per window.
+    pub fn describe(&self) -> String {
+        [
+            ("in the 5-hour window", "5-hour window", &self.five_hour),
+            ("this week", "Weekly", &self.weekly),
+        ]
+        .into_iter()
+        .filter(|(_, _, window)| !matches!(window.status, QuotaStatus::Unsupported))
+        .map(|(when, name, window)| match (window.status, window.remaining_pct) {
+            (QuotaStatus::Known, Some(_)) => format!("{} left {when}", window.remaining()),
+            _ => format!("{name}: {}", window.remaining().to_lowercase()),
+        })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -234,6 +250,14 @@ mod tests {
         assert_eq!(unread.headroom(), Headroom::Unknown);
         let none = seat("claude-1", ("unsupported", None), ("unsupported", None));
         assert_eq!(none.headroom(), Headroom::Unknown);
+    }
+
+    #[test]
+    fn describe_says_the_percentages_are_what_is_left() {
+        let both = seat("claude-1", ("known", Some(73.)), ("known", Some(41.)));
+        assert_eq!(both.describe(), "73% left in the 5-hour window · 41% left this week");
+        let weekly_only = seat("codex", ("unsupported", None), ("stale", Some(90.)));
+        assert_eq!(weekly_only.describe(), "Weekly: stale");
     }
 
     #[test]

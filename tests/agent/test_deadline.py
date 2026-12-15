@@ -312,6 +312,20 @@ class TestRunBoundedSync:
         assert result.timed_out is False
         assert result.value == "from-caller"
 
+    def test_pooled_worker_does_not_leak_contextvars_across_calls(self):
+        """Reused worker threads must run each call in its own caller's context."""
+        import contextvars
+
+        var = contextvars.ContextVar("deadline_pool_ctx", default="unset")
+        token = var.set("first-call")
+        try:
+            r1 = run_bounded_sync(lambda: var.get(), 5.0, label="pool-1")
+        finally:
+            var.reset(token)
+        r2 = run_bounded_sync(lambda: var.get(), 5.0, label="pool-2")
+        assert r1.value == "first-call"
+        assert r2.value == "unset"
+
 
 # ---------------------------------------------------------------------------
 # run_bounded_async

@@ -28,6 +28,9 @@ class ProjectCard(Result):
     revision: int
     detail: str | None = None
     model: str | None = None
+    #: In Progress only: the chat's most recent step (a tool it ran), read when the board is listed. Never
+    #: stored, so it never moves the card's revision.
+    activity: str | None = None
     pr: BoardPullRequest | None = None
     # Epoch seconds; null on cards made before the board kept time.
     created_at: int | None = None

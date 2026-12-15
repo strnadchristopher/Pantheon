@@ -50,6 +50,8 @@ def ticks(cx, cy, r_in, r_out, n=4, start=-90):
     return "".join(out)
 
 
+# A pushpin: cap, tapered body, needle.
+PIN = '<path d="M5.75 2.25h4.5M6.75 2.25v3.5L4.5 9.25h7L9.25 5.75v-3.5M8 9.25v4.5"/>'
 FRAME = '<rect x="2" y="2.5" width="12" height="11" rx="2"/>'
 
 ICONS = {
@@ -69,6 +71,10 @@ ICONS = {
     "arrow-down": '<path d="M8 2.75V13M4 9l4 4 4-4"/>',
     "enter": '<path d="M13 2.75v4.5a2 2 0 0 1-2 2H3.25"/><path d="M6.25 6.25l-3 3 3 3"/>',
     "archive": '<rect x="2" y="2.5" width="12" height="3.5" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6"/><path d="M6.5 9h3"/>',
+    "pin": PIN,
+    "unpin": PIN + '<path d="M2.5 2.5l11 11"/>',
+    "monitor": '<rect x="2" y="2.75" width="12" height="8.5" rx="1.5"/><path d="M6 13.75h4M8 11.25v2.5"/>',
+    "keyboard": '<rect x="1.75" y="4" width="12.5" height="8" rx="1.5"/><path d="M4.5 6.75h.01M7 6.75h.01M9.5 6.75h.01M12 6.75h.01M5.5 9.5h5"/>',
     "unarchive": '<rect x="2" y="2.5" width="12" height="3.5" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6"/><path d="M8 11.5V8.5M6.5 10L8 8.5 9.5 10"/>',
     "download": '<path d="M8 2.25v8M4.75 7L8 10.25 11.25 7"/><path d="M2.75 13.25h10.5"/>',
     "bell": '<path d="M4 11.25V7a4 4 0 0 1 8 0v4.25l1.25 1.25H2.75z"/><path d="M6.75 14.25h2.5"/>',

@@ -1530,8 +1530,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             logger.warning("Model resolution failed for session %s: %s", ctx.session_key or "", exc, exc_info=True)
             from agent.turn_failure_copy import stamp_failure
             text, reason, retryable = _resolution_failure_reply(exc, ctx.source.platform)
+            # ``resolution_failed``: the backend could not run this turn at all (a restart's continuation waits on it).
             return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
-                                  "failed": True, "completed": False, "error": str(exc),
+                                  "failed": True, "completed": False, "error": str(exc), "resolution_failed": True,
                                   **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing

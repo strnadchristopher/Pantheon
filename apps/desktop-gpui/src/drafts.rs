@@ -444,6 +444,7 @@ mod tests {
                     body: "unsent task".into(),
                     revision: Some(2),
                 }],
+                ..Default::default()
             },
         };
         store.save(state.clone()).unwrap();

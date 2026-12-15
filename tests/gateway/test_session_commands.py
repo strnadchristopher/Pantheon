@@ -172,3 +172,48 @@ async def test_command_authority_precedes_resolution_and_mutation(tmp_path, monk
                 'params': {'session_id': 'local-test', **payload}})
             assert result.get('error', {}).get('message') == reason, result
         await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('supervised', [False, True])
+async def test_restart_dispatch_requests_a_graceful_restart_from_an_operator(tmp_path, monkeypatch, supervised):
+    from gateway import restart, run, session_local
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+
+    monkeypatch.setattr(run, '_load_gateway_config', dict)
+    monkeypatch.setattr(session_local, 'authorize_local_source', lambda runner, source: True)
+    monkeypatch.setattr(restart, 'is_gateway_supervisor_process', lambda: supervised)
+    monkeypatch.setattr(restart, 'is_container_restart_context', lambda: False)
+    requests = []
+
+    def request_restart(**plan):
+        requests.append(plan)
+        return True
+
+    runner = SimpleNamespace(_draining=False, request_restart=request_restart)
+    authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id='owned', epoch=1, persistence=None)
+    sid = 'local-test'
+    authority.sessions[sid] = LiveSession(SessionSource(platform=Platform.LOCAL, chat_id=sid, user_id='owner'),
+                                          'route')
+    operator = AuthorityConnection(authority, object(), {'user_id': 'owner'}, operator=True)
+    viewer = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    # An attached chat is the Settings entry point. Restart must work even when a turn
+    # in this chat is active and no session command can be queued behind it.
+    operator.subscriptions[sid] = None
+    monkeypatch.setattr(authority, '_handle', lambda ref: SimpleNamespace(execution_state='running'))
+    command = {'id': 1, 'method': 'command.dispatch', 'params': {'session_id': sid, 'name': 'restart', 'arg': ''}}
+    try:
+        denied = await viewer.dispatch(command)
+        assert denied['error']['message'] == 'permission_denied', denied
+        assert requests == []
+        accepted = await operator.dispatch(command)
+        assert accepted['result']['type'] == 'exec', accepted
+        assert accepted['result']['output']
+        assert requests == [{'detached': not supervised, 'via_service': supervised}]
+    finally:
+        operator.subscriptions.clear()
+        await operator.close()
+        await viewer.close()

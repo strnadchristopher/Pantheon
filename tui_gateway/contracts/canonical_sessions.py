@@ -330,6 +330,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     typed_style: bool = False
     # The composer's prompt-enhancement toggle: the helper model may rewrite the prompt before admission.
     enhance: bool = False
+    # Deliver a saved outbox entry without acknowledging a turn lost in a previous owner epoch.
+    outbox_replay: bool = False
 
 
 class CanonicalVoiceStopped(Result):
@@ -469,6 +471,23 @@ class SessionReadResult(Result):
 
 canonical_method('session.read', params=CanonicalSessionParams, result=SessionReadResult,
                  doc="Mark the session read now (its lineage's shared last_read_at watermark).")
+
+
+class SessionSuggestNextParams(CanonicalSessionParams):
+    #: The client's marker for the settled reply it asks about; echoed back so a stale answer is dropped.
+    after: str
+
+
+class SessionSuggestNextResult(Result):
+    session_id: str
+    after: str
+    #: One short line in the person's voice, or null when nothing is predictable or the helper is unavailable.
+    suggestion: str | None
+
+
+canonical_method('session.suggest_next', params=SessionSuggestNextParams, result=SessionSuggestNextResult,
+                 doc="A short predicted next prompt from the last exchange only (one bounded helper call). "
+                     "Nothing is stored or sent to the agent.")
 
 
 class SessionSetProjectParams(CanonicalSessionParams):
