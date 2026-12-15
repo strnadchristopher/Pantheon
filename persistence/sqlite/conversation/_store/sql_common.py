@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
+import threading
+
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
@@ -262,6 +265,43 @@ def _in_one_read(holder, read):
             if began and conn.in_transaction:
                 conn.execute("ROLLBACK")
     return holder._read_retrying_ioerr(run)
+
+
+def _cached_by_data_version(holder, key, prepare, read_fn):
+    """Cache *read_fn(conn, prepared)* per ``(id(conn), key)`` while ``(conn.total_changes, PRAGMA data_version)``
+    holds — invalidated atomically by any same-connection write or external-connection commit."""
+    cache = getattr(holder, "_dv_cache", None)
+    lock = getattr(holder, "_dv_lock", None)
+    if cache is None or lock is None:
+        lock = holder._dv_lock = threading.Lock()
+        cache = holder._dv_cache = OrderedDict()
+
+    def check(conn):
+        token = (conn.total_changes, conn.execute("PRAGMA data_version").fetchone()[0])
+        with lock:
+            hit = cache.get((id(conn), key))
+            if hit is not None and hit[0] == token:
+                cache.move_to_end((id(conn), key))
+                return True, hit[1]
+        return False, None
+
+    found, value = _in_one_read(holder, check)
+    if found:
+        return value
+
+    prepared = prepare()
+
+    def fetch(conn):
+        token = (conn.total_changes, conn.execute("PRAGMA data_version").fetchone()[0])
+        return id(conn), token, read_fn(conn, prepared)
+
+    conn_id, token, value = _in_one_read(holder, fetch)
+    with lock:
+        cache[(conn_id, key)] = (token, value)
+        cache.move_to_end((conn_id, key))
+        while len(cache) > 128:
+            cache.popitem(last=False)
+    return value
 
 
 # Child ``c`` continues compression-ended ``p`` (same predicate as compression's child lookup).

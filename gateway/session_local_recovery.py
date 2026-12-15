@@ -5,7 +5,8 @@ import json
 import logging
 import threading
 from collections import OrderedDict
-from typing import NamedTuple, Optional
+from dataclasses import dataclass, field
+from typing import Any, Optional
 
 from gateway.config import Platform
 from gateway.session import SessionEntry, SessionSource, _session_key_namespace
@@ -81,9 +82,10 @@ class _CatchUpPending(AuthorityRefusal):
     """The receipt's compression catch-up is committing in a worker; this restore is refused."""
 
 
-def _stored_receipt(authority, sid):
+def _stored_receipt(authority, sid, *, binding=None):
     """*sid*'s stored creation receipt as a dict (``legacy_session_id`` only on an adopted legacy row)."""
-    binding = authority_persistence(authority).bindings.receipt(sid)
+    if binding is None:
+        binding = authority_persistence(authority).bindings.receipt(sid)
     receipt = {'profile_id': binding.profile_id, 'principal_id': binding.principal_id, 'request_id': binding.request_id,
                'session_id': binding.session_id, 'route': binding.route, 'entry': binding.entry,
                'policy': binding.policy, 'lineage': list(binding.lineage)}
@@ -141,7 +143,7 @@ def _promote_legacy_local_route(receipt, source, route):
     return True
 
 
-def _checked_entry(authority, receipt, source, route):
+def _checked_entry(authority, receipt, source, route, *, known_row=None):
     """*receipt*'s entry, once its route, origin and stored identity are this authority's."""
     if receipt['route'] != route and not _promote_legacy_local_route(receipt, source, route):
         raise ValueError('route mismatch')
@@ -156,43 +158,54 @@ def _checked_entry(authority, receipt, source, route):
     if (entry.session_key != route
             or entry.origin.to_dict() != source.to_dict()):
         raise ValueError('entry mismatch')
-    row = authority_persistence(authority).sessions.get(entry.session_id)
+    row = (known_row if known_row is not None and getattr(known_row, 'session_id', None) == entry.session_id
+           else authority_persistence(authority).sessions.get(entry.session_id))
     if row is None or (row.session_key, row.chat_id, row.user_id) != (route, source.chat_id, source.user_id):
         raise ValueError('stored identity mismatch')
     return entry
 
 
-def owned_receipt(authority, sid):
+def owned_receipt(authority, sid, *, known_row=None, known_binding=None):
     """*sid*'s stored receipt with its LOCAL source, route and entry, once all are this owner's.
 
     The receipt's ``profile_id`` is the home path that minted it, kept as stored: the session id
     hashes it (``local_session_id``; a legacy-adopted receipt is bound by its route alone), so a
     store that moved with its profile (another machine, a moved home) still owns its rows. Its
     owner is this store; the route namespace binds the profile."""
-    receipt = _stored_receipt(authority, sid)
+    receipt = _stored_receipt(authority, sid, binding=known_binding)
     chat_id = (receipt['legacy_session_id'] if 'legacy_session_id' in receipt else
                local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id']))
     if receipt['session_id'] != sid or sid != chat_id:
         raise ValueError('identity mismatch')
     source = local_source(authority, chat_id, receipt['principal_id'])
     route = authority.runner.session_store._generate_session_key(source)
-    return receipt, source, route, _checked_entry(authority, receipt, source, route)
+    return receipt, source, route, _checked_entry(authority, receipt, source, route, known_row=known_row)
 
 
-def restorable_receipt(authority, sid):
+def restorable_receipt(authority, sid, *, known_row=None, known_binding=None):
     """*sid*'s receipt and entry once ``restore_local_session``'s checks on the stored receipt pass,
     judged read-only: ``owned_receipt`` plus the stored policy and lineage. A compression catch-up
     still to adopt is judged as the restore would commit it (``bindings.restorable``)."""
     from gateway.session_local_adoption import _binding
     from gateway.session_policy import restore_policy
-    receipt, source, route, entry = owned_receipt(authority, sid)
+    receipt, source, route, entry = owned_receipt(authority, sid, known_row=known_row, known_binding=known_binding)
     restore_policy(receipt['policy'])
+    # Fast path: single-segment native receipt whose known row was not ended by compression cannot
+    # have a continuation child (_CHAIN_STEP_SQL requires parent.end_reason = 'compression') and
+    # has already passed local_session_id + lineage root/tip invariants in owned_receipt.
+    lineage = receipt.get('lineage', [sid])
+    if (known_row is not None
+            and getattr(known_row, 'session_id', None) == entry.session_id
+            and getattr(known_row, 'end_reason', None) != 'compression'
+            and 'legacy_session_id' not in receipt
+            and isinstance(lineage, list) and lineage == [sid] and entry.session_id == sid):
+        return receipt, entry
     judged = authority_persistence(authority).bindings.restorable(_binding(receipt))
     if judged.current_target == receipt['entry']['session_id']:
         return receipt, entry
     receipt = dict(receipt, entry=dict(judged.entry), lineage=list(judged.lineage))
     # Outside the read: _checked_entry reads the stored row itself.
-    return receipt, _checked_entry(authority, receipt, source, route)
+    return receipt, _checked_entry(authority, receipt, source, route, known_row=known_row)
 
 
 def _stray_route_target(authority, receipt, session_id):
@@ -376,14 +389,19 @@ def _live_rows(store, target):
         target, ConversationRequest(include_row_ids=True)) if row.display_kind != HOME_HISTORY_DIGEST]
 
 
-class PreparedRows(NamedTuple):
+@dataclass
+class PreparedRows:
     """One read of physical *target*'s resume history. *fingerprint* (``display_fingerprint``, read before the
-    rows) is what the rows are still valid for; ``None`` when the store has no fingerprint (no reuse)."""
+    rows) is what the rows are still valid for; ``None`` when the store has no fingerprint (no reuse).
+    Also caches the merged history tuple and display projections derived from it while the fingerprint holds."""
     fingerprint: Optional[tuple]
     live_rows: list
     live: set
     display: list
     truncated: bool
+    merged_history: Optional[tuple] = None
+    projections: dict[Any, Any] = field(default_factory=dict)
+    lock: threading.Lock = field(default_factory=threading.Lock)
 
 
 # Resume history read for a target, reused while the store's display fingerprint for it holds (any write that a
@@ -396,7 +414,7 @@ _prepared_lock = threading.Lock()
 # Reads in flight per key: a resume arriving while a warm reads its chat waits for that read.
 _reading: dict[tuple, threading.Event] = {}
 _warming = threading.Lock()  # one warm pass at a time
-WARM_RECENT = 3
+WARM_RECENT = 6
 
 
 def _fingerprint(store, target):
@@ -476,19 +494,23 @@ def _receipt_target(store, names):
 
 
 def warm_recent(authority, rows) -> None:
-    """Worker: read ahead the resume history of the first ``WARM_RECENT`` local chats a sidebar listing
-    shows (*rows*: each one's ``(session_id, resolved_id)``), the ones a user opens next, into the cache a
-    resume takes while it is current. Storage reads only: the physical target comes from the chat's stored
-    receipt and no route is restored. One pass at a time; a chat not read here is left to its resume."""
+    """Worker: read ahead the resume history and display projection of the first ``WARM_RECENT``
+    local chats a sidebar listing shows (*rows*: each one's ``(session_id, resolved_id)``), the ones
+    a user opens next, into the cache a resume takes while it is current. Storage reads only: the
+    physical target comes from the chat's stored receipt and no route is restored."""
     if not _warming.acquire(blocking=False):
         return
     try:
+        from gateway.session_resume_cache import warm_projection
         store = authority_persistence(authority)
         for names in list(rows)[:WARM_RECENT]:
             try:
                 target = _receipt_target(store, names)
                 if target:
-                    prepared_rows(store, target)
+                    prepared = prepared_rows(store, target)
+                    sid = next((n for n in names if n), None)
+                    if sid:
+                        warm_projection(authority, sid, prepared)
             except Exception:  # health: allow BLE001 -- a read-ahead never fails anything; the resume reads it
                 logging.getLogger(__name__).debug('resume history read-ahead failed for %s', names, exc_info=True)
     finally:
@@ -570,7 +592,27 @@ def _merge_live_in_stored_order(display, live):
     return rows + pending
 
 
-def local_history(authority, ref, prepared=None, *, target=None):
+def merged_prepared_history(prepared: PreparedRows) -> tuple:
+    """Build (and cache on *prepared*) the immutable merged history tuple for a fingerprint hit."""
+    cached = prepared.merged_history
+    if cached is not None:
+        return cached
+    with prepared.lock:
+        if prepared.merged_history is not None:
+            return prepared.merged_history
+        merged = _merge_live_in_stored_order(prepared.display, prepared.live_rows)
+        rows = [{**{k: v for k, v in row.items() if k != '_row_id'}, 'row_id': row['_row_id']}
+                for row in merged]
+        if prepared.truncated and rows:
+            rows[0]['archived_truncated'] = True
+        result = tuple(rows)
+        prepared.merged_history = result
+    from gateway.session_resume_cache import register_prepared_history
+    register_prepared_history(result, prepared)
+    return result
+
+
+def local_history(authority, ref, prepared=None, *, target=None, as_tuple: bool = False):
     """Display history of logical *ref*: every stored row the user saw, in display order.
 
     A row outside the current physical transcript's active set (summarized away by a compression)
@@ -592,11 +634,11 @@ def local_history(authority, ref, prepared=None, *, target=None):
     rows = prepared[1] if prepared is not None and prepared[0] == target else prepared_rows(store, target)
     read_live, display, truncated = rows.live, rows.display, rows.truncated
     if rows.fingerprint is not None and _fingerprint(store, target) == rows.fingerprint:
-        # Nothing a read would see moved since the rows were read: they are what a re-read returns.
-        live, live_ids = rows.live_rows, read_live
-    else:
-        live = _live_rows(store, target)
-        live_ids = {row['_row_id'] for row in live}
+        # Nothing a read would see moved since the rows were read: reuse the cached merged tuple.
+        cached = merged_prepared_history(rows)
+        return cached if as_tuple else list(cached)
+    live = _live_rows(store, target)
+    live_ids = {row['_row_id'] for row in live}
     if not read_live <= live_ids:
         rows = prepared_rows(store, target)
         read_live, display, truncated = rows.live, rows.display, rows.truncated
@@ -605,11 +647,11 @@ def local_history(authority, ref, prepared=None, *, target=None):
         # Rows appended since the prepare count against the archive budget too (no lineage re-read).
         display, cut = _fit_archive(live, display)
         truncated = truncated or cut
-    rows = [{**{k: v for k, v in row.items() if k != '_row_id'}, 'row_id': row['_row_id']}
-            for row in _merge_live_in_stored_order(display, live)]
-    if truncated and rows:
-        rows[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
-    return rows
+    out = [{**{k: v for k, v in row.items() if k != '_row_id'}, 'row_id': row['_row_id']}
+           for row in _merge_live_in_stored_order(display, live)]
+    if truncated and out:
+        out[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
+    return tuple(out) if as_tuple else out
 
 
 def reopen_local_session(authority, ref):

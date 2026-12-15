@@ -373,6 +373,9 @@ class AuthorityConnection:
     def handlers(self):
         """Method → handler for every verb ``dispatch`` serves outside the group controls; each
         name is declared in ``tui_gateway/contracts`` (``METHODS`` or ``CANONICAL_METHODS``)."""
+        cached = self.__dict__.get('_handlers_cache')
+        if cached is not None:
+            return cached
         handlers = {'session.create': self.create, 'ping': self.ping, 'runtime.describe': self.describe,
                     'commands.catalog': self.command_catalog, 'complete.slash': self.slash_completions,
                     'plugins.list': self.plugins_list, 'command.observe': self.command_observe,
@@ -467,6 +470,7 @@ class AuthorityConnection:
         handlers.update(decision_handlers(self))
         from gateway.session_suggest import handlers as suggest_handlers
         handlers.update(suggest_handlers(self))
+        self._handlers_cache = handlers
         return handlers
 
     async def dispatch(self, request):
@@ -1006,10 +1010,11 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            # The transcript's annotation and display rows are storage reads and CPU only: a worker
-            # builds them while the launch-policy info is gathered.
+            # The transcript's annotation, display rows, todo state, and slim artifact view are
+            # storage reads and CPU only: reuse the fingerprint-bound projection cache when current.
             transcript = asyncio.ensure_future(asyncio.to_thread(
-                self._resume_rows, ref.session_id, list(snapshot.history), bool(params.get('display_projection'))))
+                self._resume_rows_cached, ref.session_id, snapshot.history,
+                bool(params.get('display_projection')), display_only, omit))
             try:
                 info = await self._resume_local_info(
                     snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
@@ -1023,15 +1028,24 @@ class AuthorityConnection:
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import adopted, queue_held
         from gateway.session_server_requests import open_requests
-        history, shown = await transcript
+        history, shown, todo_state, slim_msgs = await transcript
         display = {}
         if shown is not None:
             display['display_messages'] = shown
             if snapshot.handle.execution_state == 'running':
                 display['stream_text'] = live.event_stream.stream_text_at(
                     snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
+        if omit:
+            transcript_payload = await _resume_transcript(
+                self.authority, ref, snapshot, history, True, display_only=display_only)
+        else:
+            transcript_payload = {
+                'messages': slim_msgs if (display_only and slim_msgs is not None) else history,
+                'message_count': len(history),
+                'todo_state': todo_state,
+            }
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
-                **await _resume_transcript(self.authority, ref, snapshot, history, omit, display_only=display_only),
+                **transcript_payload,
                 **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,
@@ -1045,6 +1059,14 @@ class AuthorityConnection:
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}
+
+    def _resume_rows_cached(self, session_id, history, display_projection_wanted, display_only, omit):
+        if omit:
+            return [], ([] if display_projection_wanted else None), None, None
+        from gateway.session_resume_cache import project_resume_cached
+        return project_resume_cached(
+            self.authority, session_id, history,
+            display_projection_wanted=display_projection_wanted, display_only=display_only)
 
     def _resume_rows(self, session_id, history, display_projection_wanted):
         """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
