@@ -3644,8 +3644,11 @@ impl Render for Workspace {
             if let Some(probe) = &self.probe {
                 self.palette_input.update(cx, |editor, cx| {
                     if editor.observation.is_none() {
-                        editor.observation =
-                            Some((probe.clone(), "paletteInput".into(), "Search chats, views, and actions"));
+                        editor.observation = Some((
+                            probe.clone(),
+                            "paletteInput".into(),
+                            crate::workspace::PALETTE_SEARCH_LABEL,
+                        ));
                         cx.notify();
                     }
                 });

@@ -110,6 +110,9 @@ use std::{
 use uuid::Uuid;
 use workflow::WorkflowRead;
 
+/// The palette field's placeholder and its accessible name: one string, so they cannot drift.
+pub(crate) const PALETTE_SEARCH_LABEL: &str = "Search chats, views, and actions";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
     Palette,
@@ -1263,7 +1266,7 @@ impl Workspace {
             error_scroll: ScrollHandle::new(),
             palette_reveal: Cell::new(false),
             palette_input: cx.new(|cx| {
-                let mut editor = Editor::new(cx, "Search chats, views, and actions", true);
+                let mut editor = Editor::new(cx, PALETTE_SEARCH_LABEL, true);
                 editor.list_navigation = true;
                 editor
             }),
