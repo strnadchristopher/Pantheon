@@ -731,10 +731,8 @@ def shell_hover(window, name, settle=1.2):
 
 def shell_visible_rows(frame, prefix="stored:synthetic-"):
     """Chat rows fully inside the sidebar's scroll viewport, top first."""
-    _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
-    # The list scrolls under the sidebar's fixed head, which ends at the search field.
-    head = frame["anchors"].get("sidebar-search")
-    top = apply_rect(head)[3] + 6 if head else top + 150
+    _, _, _, bottom = apply_rect(frame["anchors"]["sidebar"])
+    _, _, _, top = apply_rect(frame["anchors"]["sidebar-fixed-header"])
     found = {name: apply_rect(rect) for name, rect in frame["anchors"].items() if name.startswith(prefix)}
     visible = [name for name, rect in found.items() if rect[1] >= top and rect[3] <= bottom - 4]
     require(visible, "no chat row is visible in the sidebar")

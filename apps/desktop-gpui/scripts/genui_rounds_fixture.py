@@ -42,9 +42,10 @@ class GenUiRoundsLane:
         address = path.removeprefix("/blocks/").removesuffix("/state")
         if address not in self.boards:
             return None
-        log = json.loads(self.reads.read_text()) if self.reads.exists() else []
-        log.append({"path": path, "at": time.time(), "version": self.boards[address].get("version", 1)})
-        self.reads.write_text(json.dumps(log))
+        if self.reads is not None:
+            log = json.loads(self.reads.read_text()) if self.reads.exists() else []
+            log.append({"path": path, "at": time.time(), "version": self.boards[address].get("version", 1)})
+            self.reads.write_text(json.dumps(log))
         return {"state": {}} if path.endswith("/state") else self.boards[address]
 
     def submit(self, sid, text):
