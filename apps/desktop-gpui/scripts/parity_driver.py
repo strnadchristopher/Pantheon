@@ -376,8 +376,13 @@ class Window:
         return eventually(self.read, condition, reason)
 
     def state(self, **fields):
-        return self.wait(lambda frame: all(frame["state"].get(key) == value for key, value in fields.items()),
-                         "GPUI state did not reach requested values: " + ", ".join(fields))
+        try:
+            return self.wait(lambda frame: all(frame["state"].get(key) == value for key, value in fields.items()),
+                             "GPUI state did not reach requested values: " + ", ".join(fields))
+        except Unavailable as error:
+            frame = self.read() or {}
+            seen = {key: (frame.get("state") or {}).get(key) for key in fields}
+            raise Unavailable(f"{error}; wanted {fields}, last saw {seen}") from None
 
     def resize(self, view):
         self.viewport = self.runner.contract["viewports"][view]

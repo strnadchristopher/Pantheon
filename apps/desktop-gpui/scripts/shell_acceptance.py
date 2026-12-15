@@ -94,13 +94,29 @@ def check_icons(window, frame, path):
         require(inked >= 24, f"{name} painted only {inked} glyph pixels")
 
 
-def scroll_rows(window, position, clicks):
+def scroll_rows(window, position, clicks, button=5):
     window.ids.move_in_client(window.window, *position)
     for _ in range(clicks):
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, True, 0)
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, False, 0)
+        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, True, 0)
+        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, False, 0)
         window.ids.lib.XFlush(window.ids.display)
         time.sleep(0.05)
+
+
+def reveal_row(window, name):
+    """Scroll the sidebar until the row `name` sits fully inside the list, then return its frame."""
+    for _ in range(60):
+        frame = window.read()
+        _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
+        head = frame["anchors"].get("sidebar-search")
+        top = apply_rect(head)[3] + 6 if head else top + 150
+        rect = apply_rect(frame["anchors"][name]) if name in frame["anchors"] else None
+        if rect and rect[1] >= top and rect[3] <= bottom - 4:
+            return frame
+        # Rows above the list's top scroll up into view; anything else is further down.
+        scroll_rows(window, (170, 400), 2, button=4 if rect and rect[1] < top else 5)
+        time.sleep(0.1)
+    require(False, f"{name} never scrolled into the sidebar list")
 
 
 def quota_calls(log):
@@ -359,6 +375,7 @@ def rightbar_theme(window, out, glass):
 
 def rightbar_journey(window, out):
     set_appearance(window)
+    reveal_row(window, "stored:synthetic-096")
     window.click("stored:synthetic-096")
     window.wait(lambda f: f["state"].get("session") == "synthetic-096", "rightbar chat not open")
     window.click("rightbar-toggle")
@@ -700,15 +717,16 @@ def shell_hover(window, name, settle=1.2):
     time.sleep(settle)
 
 
-def shell_visible_rows(frame):
+def shell_visible_rows(frame, prefix="stored:synthetic-"):
     """Chat rows fully inside the sidebar's scroll viewport, top first."""
     _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
     # The list scrolls under the sidebar's fixed head, which ends at the search field.
     head = frame["anchors"].get("sidebar-search")
     top = apply_rect(head)[3] + 6 if head else top + 150
-    visible = [name for name, rect in rows(frame).items() if rect[1] >= top and rect[3] <= bottom - 4]
+    found = {name: apply_rect(rect) for name, rect in frame["anchors"].items() if name.startswith(prefix)}
+    visible = [name for name, rect in found.items() if rect[1] >= top and rect[3] <= bottom - 4]
     require(visible, "no chat row is visible in the sidebar")
-    return sorted(visible, key=lambda name: rows(frame)[name][1])
+    return sorted(visible, key=lambda name: found[name][1])
 
 
 def shell_png(window, out, name):
@@ -767,9 +785,9 @@ def shell_tiles(window, out):
     first = shell_visible_rows(frame)[0]
     window.click(first)
     window.wait(lambda f: f["state"]["session"] == first.split(":", 1)[1], "stored chat did not open")
-    # Opening a chat adds a tile; close the empty draft so the chat stands alone.
-    window.click(draft_close[0])
+    # Opening a chat from the sidebar replaces the lone empty draft: the chat stands alone.
     window.state(tabs=1)
+    require(draft_close[0] not in window.read()["anchors"], "the empty draft stayed beside the chat")
     window.wait(lambda f: f["state"]["session"] == first.split(":", 1)[1], "stored chat lost focus")
     time.sleep(0.4)
     anchors = window.read()["anchors"]
@@ -1120,7 +1138,8 @@ def ux_journey(window, out):
     require(not any(name.startswith("tile-close-") for name in under),
             f"closing the right sidebar leaves the pointer on Close chat: {under}")
 
-    victim = shell_visible_rows(window.read())[0]
+    # Any chat row will do: the transcript fixtures sit above the synthetic ones by now.
+    victim = shell_visible_rows(window.read(), prefix="stored:")[0]
     shell_hover(window, victim, settle=0.6)
     window.png(out / "ux-sidebar-hover.png")
     window.ids.move(0, 0)
@@ -1622,13 +1641,7 @@ def composer_journey(window, out, quota_log):
     session = window.read()["state"]["session"]
     window.ids.key("w", "Control_L")
     window.state(session=None)
-    sidebar = apply_rect(window.read()["anchors"]["sidebar"])
-    window.ids.move_in_client(window.window, round(sidebar[0] + 100), round(sidebar[1] + 250))
-    for _ in range(100):
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 4, True, 0)
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 4, False, 0)
-    window.ids.lib.XFlush(window.ids.display)
-    time.sleep(0.2)
+    reveal_row(window, "stored:" + session)
     window.click("stored:" + session)
     window.state(composerModel="second-model", session=session)
     shot("model-reopened")
