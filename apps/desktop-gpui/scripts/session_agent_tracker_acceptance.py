@@ -166,8 +166,8 @@ def journey(window, out, log):
     window.wait(lambda f: (f["anchors"].get("send", {}).get("ax") or {}).get("disabled") is False,
                 "sibling draft was not sendable before tabbing to the child")
     submits = calls("composer-calls.jsonl", "prompt.submit")
-    for _ in range(40):
-        window.ids.key("Tab")
+    for _ in range(60):
+        window.ids.key("Tab", "Shift_L")
         # Each key can land on a different focusable control without activating that pane.
         time.sleep(0.06)
         frame = window.read()
