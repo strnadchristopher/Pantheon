@@ -384,6 +384,20 @@ impl Workspace {
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM),
             )
+            .when(
+                self.layout_full_notice == Some(key) && self.layout_count() >= 8,
+                |header| {
+                    header.child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .children(probe::region(&self.probe, "layout-full-notice", None))
+                            .child(crate::workspace::TILE_LIMIT_NOTICE),
+                    )
+                },
+            )
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
                     .children(probe::region(

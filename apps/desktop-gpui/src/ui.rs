@@ -1233,6 +1233,23 @@ impl Workspace {
         } else {
             (landing::LANDING_GUTTER, landing::dock_width(f32::MAX))
         };
+        // A chat that is still opening fills the thread area with a centred
+        // status line; the composer docks under it so it does not jump later.
+        // A blank chat uses the same spot for one quiet line on how to start.
+        let opening = tile.refreshing;
+        let hint = docked
+            && !opening
+            && !(self.newcomer && !tiled)
+            && !self.is_home(tile)
+            && !self.is_board_tile(tile.key);
+        let status = if opening {
+            Some(("opening", "Opening chat…"))
+        } else if hint {
+            Some(("blankHint", landing::BLANK_CHAT_HINT))
+        } else {
+            None
+        };
+        let docked = docked || opening;
         column()
             .flex_1()
             .min_h_0()
@@ -1242,6 +1259,33 @@ impl Workspace {
             .when(!docked, |view| {
                 view.justify_center()
                     .pb(px(2. * landing::LANDING_CENTER_RISE))
+            })
+            .when_some(status, |view, (anchor, text)| {
+                view.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(probe::region(
+                            &self.probe,
+                            format!("{anchor}Area{}", tile.key),
+                            None,
+                        ))
+                        .child(
+                            div()
+                                .relative()
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("{anchor}{}", tile.key),
+                                    None,
+                                ))
+                                .child(muted(text, palette)),
+                        ),
+                )
             })
             .child(
                 column()
@@ -1258,7 +1302,7 @@ impl Workspace {
                             None,
                         ))
                     })
-                    .when(self.newcomer && !tiled, |dock| {
+                    .when(self.newcomer && !tiled && !opening, |dock| {
                         dock.child(
                             column()
                                 .px(px(landing::DOCK_GRAB_MARGIN))
@@ -1300,9 +1344,6 @@ impl Workspace {
                                         ),
                                 ),
                         )
-                    })
-                    .when(tile.refreshing, |dock| {
-                        dock.child(muted("Opening chat…", palette))
                     })
                     .child(
                         div()
