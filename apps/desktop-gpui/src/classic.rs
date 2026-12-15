@@ -201,9 +201,15 @@ impl Workspace {
             .and_then(|session| session.info.model.as_deref())
             .or(self.landing_model.as_deref());
         let confirmation = self.model_confirmation(tile, palette, cx);
+        let top = tile.composer_top.clone();
         column().gap(px(4.)).children(confirmation).child(
             row()
                 .relative()
+                .child(
+                    canvas(move |bounds, _, _| top.set(bounds.top()), |_, (), _, _| {})
+                        .absolute()
+                        .inset_0(),
+                )
                 .min_h(px(38.))
                 .px(px(8.))
                 .gap(px(6.))

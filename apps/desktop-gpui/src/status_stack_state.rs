@@ -331,6 +331,9 @@ impl Workspace {
                     ReadKind::Subagents => match reply.decode::<ReadSubagents>() {
                         Ok(snapshot) if tile.live_activity.revision == revision => {
                             tile.live_activity.reconcile_subagents(&snapshot);
+                            if tile.child_session.as_ref().is_some_and(|view| !view.running) {
+                                self.poll_child_session(key, cx);
+                            }
                         }
                         Ok(_) => {}
                         Err(_) => {
