@@ -30,6 +30,14 @@ fn column_width(room: f32) -> f32 {
     (usable / count - COLUMN_GAP).max(COLUMN_MIN)
 }
 
+/// Keep a scroller on its own axis: the wheel scrolls columns down, Shift+wheel
+/// (delivered as a horizontal delta) pans the board. GPUI otherwise feeds the
+/// other axis's delta into a single-axis scroller, so both would move.
+fn axis_locked<E: Styled>(mut element: E) -> E {
+    element.style().restrict_scroll_to_axis = Some(true);
+    element
+}
+
 /// Cards sit on their column with one cue: a fill.
 fn card_fill(palette: Palette) -> Hsla {
     if palette.glass {
@@ -639,6 +647,7 @@ impl Workspace {
             .min_w_0()
             .h_full()
             .overflow_x_scroll()
+            .map(axis_locked)
             .track_scroll(&self.boards.scroll)
             .children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
                 // Done's lane also holds open pull requests, first: they still have a step.
@@ -781,6 +790,7 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .map(axis_locked)
                     .px(px(8.))
                     .pb(px(8.))
                     .gap(px(8.))

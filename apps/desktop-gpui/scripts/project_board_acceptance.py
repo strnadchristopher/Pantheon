@@ -135,6 +135,44 @@ def scroll_into_sheet(window, name, over):
     raise RuntimeError(f"{name} never scrolled into Settings")
 
 
+def wheel(window, x, y, clicks, shift=False):
+    """Real X11 wheel notches (5 = down); Shift held makes them horizontal."""
+    ids = window.ids
+    shift_key = ids.lib.XKeysymToKeycode(ids.display, ids.lib.XStringToKeysym(b"Shift_L"))
+    ids.move_in_client(window.window, round(x), round(y))
+    if shift:
+        ids.xtest.XTestFakeKeyEvent(ids.display, shift_key, True, 0)
+    try:
+        for _ in range(clicks):
+            ids.xtest.XTestFakeButtonEvent(ids.display, 5, True, 0)
+            ids.xtest.XTestFakeButtonEvent(ids.display, 5, False, 0)
+            ids.lib.XFlush(ids.display)
+            time.sleep(0.04)
+    finally:
+        if shift:
+            ids.xtest.XTestFakeKeyEvent(ids.display, shift_key, False, 0)
+            ids.lib.XFlush(ids.display)
+    time.sleep(0.2)
+
+
+def check_wheel_axes(window):
+    """The wheel scrolls a column down and never pans the board; Shift+wheel pans it."""
+    frame = bring_into_view(window, "board-column:todo")  # start at the left edge
+    left, top, right, bottom = apply_rect(frame["anchors"]["project-board"])
+    last = apply_rect(frame["anchors"]["board-column:done"])
+    require(last[2] > right, "the narrow board does not overflow, so the wheel check proves nothing")
+    start = apply_rect(frame["anchors"]["board-column:todo"])[0]
+    x = left + 60
+    y = (top + bottom) / 2
+    wheel(window, x, y, 6)
+    after = apply_rect(window.read()["anchors"]["board-column:todo"])[0]
+    require(after == start, f"the plain wheel panned the board sideways: {start} -> {after}")
+    wheel(window, x, y, 6, shift=True)
+    frame = window.wait(lambda f: apply_rect(f["anchors"]["board-column:todo"])[0] < start,
+                        "Shift+wheel did not pan the board sideways")
+    require(board(frame)["panel"] is None, "Shift+wheel opened a card")
+
+
 def type_into_board_body(window, text):
     window.wait(lambda f: (board(f)["panel"] or {}).get("bodyFocused"), "the To Do text is not focused")
     window.ids.type_ascii(text)
@@ -638,6 +676,7 @@ def journey(window, out, log):
     window.click("board-panel-back")
     window.wait(lambda f: board(f)["panel"] is None and "board-column:todo" in f["anchors"], "Back did not return")
     shot(window, out, "narrow")
+    check_wheel_axes(window)
     window.resize("wide")
 
     # Close mid-slide, then all the way: the workspace is exactly as it was.
