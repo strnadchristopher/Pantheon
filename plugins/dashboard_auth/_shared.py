@@ -16,9 +16,10 @@ import secrets
 import threading
 import time
 import urllib.parse
-from typing import Any, Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
@@ -230,9 +231,10 @@ def exchange_token(
     ``token_key`` or non-bearer ``token_type`` raises ``ProviderError``. Redirects are
     deliberately NOT followed: the body carries an auth code / refresh token.
     """
+    httpx_mod = _get_httpx()
     try:
-        response = httpx.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
-    except httpx.RequestError as exc:
+        response = httpx_mod.post(url, data=data, headers={**JSON_HEADERS, **(headers or {})}, timeout=TOKEN_ENDPOINT_TIMEOUT_SEC)
+    except httpx_mod.RequestError as exc:
         raise ProviderError(f"{endpoint} unreachable: {exc}") from exc
     if response.status_code == 400:
         error_code = parse_json_body(response).get("error", "invalid_request")
@@ -409,3 +411,18 @@ class JwtOAuthProvider(DashboardAuthProvider):
         except InvalidCodeError:
             return None
         return self._session(access_token, "", claims)
+
+
+def _get_httpx() -> Any:
+    cached = globals().get("httpx")
+    if cached is not None:
+        return cached
+    import httpx as _httpx
+    globals()["httpx"] = _httpx
+    return _httpx
+
+
+def __getattr__(name: str) -> Any:
+    if name == "httpx":
+        return _get_httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

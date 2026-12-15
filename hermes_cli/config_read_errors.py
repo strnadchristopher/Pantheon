@@ -8,6 +8,7 @@ remembers the failure for :func:`get_active_config_parse_failure`, and marks eve
 
 from __future__ import annotations
 
+import copy
 import logging
 import sys
 from pathlib import Path
@@ -164,3 +165,18 @@ def _refuse_overwrite(config_path: Path, reason: str, exc: Exception, fix: str) 
 def _backups_dir_display() -> str:
     from hermes_constants import display_hermes_home
     return f"{display_hermes_home()}/backups/config/"
+
+
+def _fast_copy_config(value: Any) -> Any:
+    """Fast deep copy for plain config trees (dicts/lists/scalars); falls back to ``copy.deepcopy``
+    for subclasses (like ``FailedConfigRead``) and non-primitive objects."""
+    t = type(value)
+    if t is dict:
+        return {k: _fast_copy_config(v) for k, v in value.items()}
+    if t is list:
+        return [_fast_copy_config(v) for v in value]
+    if t in (str, int, float, bool, type(None)):
+        return value
+    if t is tuple:
+        return tuple(_fast_copy_config(v) for v in value)
+    return copy.deepcopy(value)

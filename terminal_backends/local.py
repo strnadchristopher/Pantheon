@@ -209,6 +209,21 @@ def _quote_bash_path(path: str) -> str:
     return shlex.quote(_bash_safe_path(path))
 
 
+_SNAP_FUNC_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)\s*\(\)", re.MULTILINE)
+_SNAP_ALIAS_RE = re.compile(r"^alias\s+([^=\s]+)=", re.MULTILINE)
+
+
+def _parse_snapshot_callables(snapshot_path: str) -> frozenset[str] | None:
+    """Return function and alias names defined in *snapshot_path* (or None if unreadable)."""
+    try:
+        text = Path(snapshot_path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return None
+    names = set(_SNAP_FUNC_RE.findall(text))
+    names.update(_SNAP_ALIAS_RE.findall(text))
+    return frozenset(names)
+
+
 _STAGED_COMMAND_VAR = "__hermes_staged_command"
 
 
@@ -1457,6 +1472,8 @@ class LocalEnvironment(BaseEnvironment):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)
         self._secret_handoff = SecretHandoff()
         self.init_session()
+        if self._snapshot_ready:
+            self._snapshot_callables = _parse_snapshot_callables(self._snapshot_path)
 
     def _secret_dump_args(self) -> dict:
         """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and
@@ -1550,20 +1567,22 @@ class LocalEnvironment(BaseEnvironment):
         handoff = getattr(self, "_secret_handoff", None)  # absent on bare test doubles (__new__)
         session_id = getattr(self, "_session_id", "")
         token = _secret_fd_token(session_id)
+        src_token = _secret_src_token(session_id)
         secret_fd, source_fd, restore_fd, secret_reader = -1, -1, -1, None
-        if handoff is not None and token in cmd_string:
+        if handoff is not None:
             # This session's secret exports ride the command's own env, never the snapshot file;
             # the dump writes the new set to the pipe (``local_secret_handoff``, #62336). Names the
             # wrapper save/restores (declared key holders, profile passthrough) take the run env's
             # value, exactly as when the snapshot carried them, so a scrubbed key stays scrubbed.
-            if not login:
+            if not login and src_token in cmd_string:
                 source_fd, restore_fd = handoff.open_source(
                     self._shell_state_paths(), skip=self._snapshot_excluded_passthrough_names())
-                cmd_string = (cmd_string.replace(_secret_src_token(session_id), str(source_fd))
+                cmd_string = (cmd_string.replace(src_token, str(source_fd))
                               .replace(_secret_restore_token(session_id), str(restore_fd)))
-            generation = handoff.new_generation()
-            secret_fd, secret_reader = handoff.start_reader(self._snapshot_write_path(login), generation)
-            cmd_string = cmd_string.replace(token, str(secret_fd)).replace(_secret_gen_token(session_id), generation)
+            if token in cmd_string:
+                generation = handoff.new_generation()
+                secret_fd, secret_reader = handoff.start_reader(self._snapshot_write_path(login), generation)
+                cmd_string = cmd_string.replace(token, str(secret_fd)).replace(_secret_gen_token(session_id), generation)
         # Login invocations (init_session's env snapshot) source the user's rc /
         # custom init files so nvm/asdf/pyenv land on PATH in the snapshot; then the
         # spawn env's dirs a resetting profile dropped are re-appended (#56634).

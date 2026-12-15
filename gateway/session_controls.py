@@ -1021,7 +1021,7 @@ class AuthorityConnection:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
-        from gateway.session_queue_hold import queue_held
+        from gateway.session_queue_hold import adopted, queue_held
         from gateway.session_server_requests import open_requests
         history, shown = await transcript
         display = {}
@@ -1039,7 +1039,7 @@ class AuthorityConnection:
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
-                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
+                'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
@@ -1349,6 +1349,11 @@ class AuthorityConnection:
         # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
         if params.get('hold_queue') is True:
             hold(self.authority, ref, params.get('execution_generation'))
+            # Durable before the stop settles: a process that dies first must not resume this turn.
+            from gateway.session_persistence import authority_persistence
+            from gateway.session_restart_resume import note_stop
+            await asyncio.to_thread(note_stop, authority_persistence(self.authority), ref.session_id,
+                                    params.get('execution_generation'))
         return asdict(handle)
 
     def _resolve_response(self, frame):

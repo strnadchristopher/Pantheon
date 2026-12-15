@@ -146,6 +146,9 @@ def owner_stop_notice(captured, outcome, row=None):
         if is_unattended(row):
             from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
             return AUTOMATION_INTERRUPTED_NOTICE
+        from gateway import session_restart_resume as restart_resume
+        if restart_resume.resumable(captured, outcome, row):
+            return restart_resume.RESUMING_NOTICE
     return notice
 
 

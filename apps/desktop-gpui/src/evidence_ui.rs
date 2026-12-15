@@ -295,12 +295,21 @@ impl Workspace {
                     .gap(px(4.))
                     .children(probe::region(&self.probe, "proof-uncertain", None))
                     .child(section_label("To verify", palette))
-                    .children(proof.uncertain.iter().map(|line| {
+                    .children(proof.uncertain.iter().enumerate().map(|(index, line)| {
+                        // The line shrinks to the drawer and wraps instead of running past its edge.
                         row()
+                            .w_full()
                             .gap(px(6.))
                             .items_start()
-                            .child(small("·", palette))
-                            .child(small(line.clone(), palette).text_color(palette.ink.opacity(0.8)).flex_1())
+                            .child(small("·", palette).flex_none())
+                            .child(
+                                small(line.clone(), palette)
+                                    .relative()
+                                    .text_color(palette.ink.opacity(0.8))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .children(probe::region(&self.probe, format!("proof-uncertain-{index}"), None)),
+                            )
                     })),
             );
         }

@@ -492,7 +492,8 @@ def test_cutover_leaves_units_stopped_until_interrupted_restore_is_recovered(tmp
     assert dashboard.read_text() != original_dashboard
     with pytest.raises(ValueError, match="interrupted service change"):
         update._cutover(tmp_path, build)
-    assert events == ["stop", "stop"] and not state["active"]
+    # Refused by the pre-stop check: a cutover that is going to refuse must not stop the services.
+    assert events == ["stop"] and not state["active"]
 
     services.services(tmp_path, "rollback")
     assert effective == previous_argv

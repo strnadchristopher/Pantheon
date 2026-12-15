@@ -142,8 +142,14 @@ pub fn apply_launcher(layout: &Layout, frontend: Frontend) -> Result<()> {
 
 #[cfg(windows)]
 fn refresh_windows_shortcut(root: &Path) -> Result<()> {
+    run_shortcut_script(root).map(|_| ())
+}
+
+/// Rewrite `Pantheon.lnk` with this build's `shortcut.ps1`; returns what the script printed.
+#[cfg(windows)]
+pub fn run_shortcut_script(root: &Path) -> Result<String> {
     use std::os::windows::process::CommandExt;
-    let status = std::process::Command::new("powershell.exe")
+    let output = std::process::Command::new("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -152,11 +158,12 @@ fn refresh_windows_shortcut(root: &Path) -> Result<()> {
         ])
         .env("PANTHEON_GPUI_ROOT", root)
         .creation_flags(0x0800_0000)
-        .status()
+        .output()
         .map_err(|e| e.to_string())?;
-    status
+    output
+        .status
         .success()
-        .then_some(())
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
         .ok_or_else(|| "Could not update the Pantheon shortcut".into())
 }
 #[cfg(not(windows))]

@@ -1,6 +1,9 @@
 //! Settings → System: health, logs and the gateway's own lifecycle verbs.
 //!
-//! Restart Hermes asks the gateway to restart after running turns finish. Recent logs reuse the
+//! Restart Hermes asks the gateway to restart after running turns finish. Force restart (`/restart
+//! --force`) stops them now, after a confirmation that names the running chats; the gateway refuses it
+//! while an update installs, and each interrupted chat continues from its saved transcript once the
+//! new gateway is up (`gateway/session_restart_resume.py`). Recent logs reuse the
 //! boot-recovery reader (local machines only: a remote gateway's
 //! files are not on this computer). Reconnect redials the same machine and keeps every tile.
 use super::slash::DispatchSkill;
@@ -17,6 +20,8 @@ use hermes_desktop_gpui::gateway::Reply;
 pub(crate) struct System {
     /// Restart Hermes was pressed once; the second press runs it.
     pub confirm_restart: bool,
+    /// Force restart was pressed once; the confirmation lists the chats it interrupts.
+    pub confirm_force: bool,
     pending_restart: bool,
     pub note: Option<String>,
 }
@@ -24,6 +29,7 @@ pub(crate) struct System {
 impl System {
     pub(super) fn disconnect(&mut self) {
         self.confirm_restart = false;
+        self.confirm_force = false;
         if self.pending_restart {
             self.pending_restart = false;
             self.note = Some("Connection closed before the gateway confirmed the restart.".into());
@@ -32,8 +38,39 @@ impl System {
 }
 
 impl Workspace {
-    fn restart_hermes(&mut self, cx: &mut Context<Self>) {
+    /// Running chats a force restart would interrupt: open tabs (with their current tool and queued
+    /// messages) first, then running sidebar rows that are not open.
+    fn restart_affected(&self) -> Vec<Affected> {
+        let mut affected: Vec<Affected> = Vec::new();
+        for tile in &self.tabs {
+            let Some(session) = tile.session.as_ref() else {
+                continue;
+            };
+            if tile.running {
+                affected.push(Affected {
+                    session_id: session.session_id.clone(),
+                    title: tile.title.clone(),
+                    tool: tile.tool.clone(),
+                    queued: tile.pending.len(),
+                });
+            }
+        }
+        for row in self.rows.iter().filter(|row| row.running) {
+            if !affected.iter().any(|item| item.session_id == row.session_id) {
+                affected.push(Affected {
+                    session_id: row.session_id.clone(),
+                    title: row.title.clone(),
+                    tool: None,
+                    queued: 0,
+                });
+            }
+        }
+        affected
+    }
+
+    fn restart_hermes(&mut self, force: bool, cx: &mut Context<Self>) {
         self.system.confirm_restart = false;
+        self.system.confirm_force = false;
         let Some(session_id) = self
             .tile_ref(self.active)
             .and_then(|tile| tile.session.as_ref())
@@ -45,11 +82,13 @@ impl Workspace {
         };
         let sent = self.call(
             Operation::RestartHermes,
-            DispatchSkill::new("restart", "", Some(session_id)),
+            DispatchSkill::new("restart", if force { "--force" } else { "" }, Some(session_id)),
             cx,
         );
         self.system.pending_restart = sent;
-        self.system.note = Some(if sent {
+        self.system.note = Some(if sent && force {
+            "Requesting force restart…".into()
+        } else if sent {
             "Requesting restart…".into()
         } else {
             "Reconnect to restart Hermes.".into()
@@ -184,7 +223,35 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, _, cx| app.connect(cx))),
             );
         }
-        actions = if self.system.confirm_restart {
+        let affected = if self.system.confirm_force {
+            self.restart_affected()
+        } else {
+            Vec::new()
+        };
+        actions = if self.system.confirm_force {
+            actions
+                .child(
+                    button("system-force-restart-confirm", "Force restart now", palette)
+                        .relative()
+                        .h(px(30.))
+                        .text_size(px(13.))
+                        .bg(palette.error.opacity(0.14))
+                        .text_color(palette.error)
+                        .children(probe::region(&self.probe, "system-force-restart-confirm", None))
+                        .on_click(cx.listener(|app, _, _, cx| app.restart_hermes(true, cx))),
+                )
+                .child(
+                    button("system-force-restart-cancel", "Cancel", palette)
+                        .relative()
+                        .h(px(30.))
+                        .text_size(px(13.))
+                        .children(probe::region(&self.probe, "system-force-restart-cancel", None))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            app.system.confirm_force = false;
+                            cx.notify();
+                        })),
+                )
+        } else if self.system.confirm_restart {
             actions
                 .child(
                     button("system-restart-confirm", "Restart now", palette)
@@ -194,7 +261,7 @@ impl Workspace {
                         .bg(palette.error.opacity(0.14))
                         .text_color(palette.error)
                         .children(probe::region(&self.probe, "system-restart-confirm", None))
-                        .on_click(cx.listener(|app, _, _, cx| app.restart_hermes(cx))),
+                        .on_click(cx.listener(|app, _, _, cx| app.restart_hermes(false, cx))),
                 )
                 .child(
                     button("system-restart-cancel", "Cancel", palette)
@@ -224,6 +291,22 @@ impl Workspace {
                         }))
                     }),
             )
+            .child(
+                button("system-force-restart", "Force restart…", palette)
+                    .relative()
+                    .h(px(30.))
+                    .text_size(px(13.))
+                    .border_color(palette.line)
+                    .when(!can_restart, |b| b.opacity(0.45).cursor_default())
+                    .children(probe::region(&self.probe, "system-force-restart", None))
+                    .when(can_restart, |b| {
+                        b.on_click(cx.listener(|app, _, _, cx| {
+                            app.system.confirm_force = true;
+                            app.system.note = None;
+                            cx.notify();
+                        }))
+                    }),
+            )
         };
         rows.push(actions.into_any_element());
         rows.push(
@@ -232,11 +315,22 @@ impl Workspace {
                 .gap(px(4.))
                 .child(
                     muted(
-                        "Restart lets running turns finish, then restarts this machine's gateway.",
+                        "Restart lets running turns finish, then restarts this machine's gateway. \
+                         Force restart stops them now; each picks up where it left off.",
                         palette,
                     )
                     .text_size(px(12.)),
                 )
+                .when(self.system.confirm_force, |col| {
+                    col.child(
+                        div()
+                            .relative()
+                            .text_size(px(12.))
+                            .text_color(palette.error)
+                            .children(probe::region(&self.probe, "system-force-restart-affected", None))
+                            .child(force_summary(&affected)),
+                    )
+                })
                 .children(self.system.note.clone().map(|note| {
                     div()
                         .relative()
@@ -248,5 +342,74 @@ impl Workspace {
                 .into_any_element(),
         );
         rows
+    }
+}
+
+/// One running chat a force restart interrupts.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Affected {
+    pub session_id: String,
+    pub title: String,
+    pub tool: Option<String>,
+    pub queued: usize,
+}
+
+/// The confirmation's account of what a force restart interrupts.
+pub(crate) fn force_summary(affected: &[Affected]) -> String {
+    if affected.is_empty() {
+        return "Nothing is running in the chats this window knows about. Background jobs on the \
+                gateway still stop; the gateway refuses while an update installs."
+            .to_owned();
+    }
+    let names: Vec<String> = affected
+        .iter()
+        .map(|item| {
+            let title = if item.title.trim().is_empty() {
+                "Untitled chat"
+            } else {
+                item.title.trim()
+            };
+            let mut line = title.to_owned();
+            if let Some(tool) = item.tool.as_deref().filter(|tool| !tool.is_empty()) {
+                line.push_str(&format!(" (running {tool})"));
+            }
+            if item.queued > 0 {
+                line.push_str(&format!(", {} queued", item.queued));
+            }
+            line
+        })
+        .collect();
+    let count = affected.len();
+    format!(
+        "Stops {count} running chat{}: {}. Each chat picks up where it left off once Hermes is back, \
+         and queued messages still send. A chat cut off mid-command asks you before running it again.",
+        if count == 1 { "" } else { "s" },
+        names.join("; ")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{force_summary, Affected};
+
+    fn chat(title: &str, tool: Option<&str>, queued: usize) -> Affected {
+        Affected {
+            session_id: title.to_owned(),
+            title: title.to_owned(),
+            tool: tool.map(str::to_owned),
+            queued,
+        }
+    }
+
+    #[test]
+    fn force_summary_names_each_running_chat_its_tool_and_queue() {
+        let text = force_summary(&[chat("Build site", Some("terminal"), 2), chat(" ", None, 0)]);
+        assert!(text.starts_with("Stops 2 running chats: Build site (running terminal), 2 queued; Untitled chat."));
+        assert!(text.contains("picks up where it left off"));
+    }
+
+    #[test]
+    fn force_summary_with_nothing_running_still_names_the_install_guard() {
+        assert!(force_summary(&[]).contains("refuses while an update installs"));
     }
 }
