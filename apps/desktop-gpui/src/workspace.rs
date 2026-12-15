@@ -1336,7 +1336,8 @@ impl Workspace {
             composer_approval_focus: cx.focus_handle(),
             chrome_choice_focus: std::array::from_fn(|_| cx.focus_handle()),
             chrome_menu_anchor: Rc::default(),
-            new_chat_focus: cx.focus_handle(),
+            // A tracked handle replaces the button's own, so it must be a Tab stop itself.
+            new_chat_focus: cx.focus_handle().tab_stop(true),
             notifications_focus: cx.focus_handle(),
             tiling_menu_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),

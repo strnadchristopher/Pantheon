@@ -67,9 +67,10 @@ def journey(window, out, log):
         for _ in range(12):
             frame = window.read()
             _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
-            # The list scrolls under the sidebar's fixed head (search field included).
-            head = frame["anchors"].get("sidebar-search")
-            top = apply_rect(head)[3] + 6 if head else top + 150
+            # The list scrolls under the sidebar's fixed head (search, Home and Projects included).
+            heads = [apply_rect(frame["anchors"][name])[3]
+                     for name in ("sidebar-search", "noah-home", "projects-menu") if name in frame["anchors"]]
+            top = max(heads) + 6 if heads else top + 150
             if name in frame["anchors"]:
                 row_top, row_bottom = apply_rect(frame["anchors"][name])[1::2]
                 if row_top >= top and row_bottom <= bottom - 4:

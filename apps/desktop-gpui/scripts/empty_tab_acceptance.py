@@ -43,6 +43,7 @@ def journey(window, out, log):
     reset()
     check_sidebar_gaps(window, out)
     shot("gaps")
+    check_search_keyboard(window)
 
     for destination in ("sidebar", "home"):
         # Both a brand-new local tab and a confirmed empty stored chat qualify.
@@ -275,4 +276,48 @@ def check_sidebar_gaps(window, out):
         gaps[name] = text[0] - i[2]
         require(abs(gaps[name] - 10) <= 1 / 64, f"{name}: rendered gap is {gaps[name]}, expected 10px")
     require(abs(gaps["Home"] - gaps["Projects"]) <= 1 / 64, "Home/Projects gaps differ")
+    check_search_above_home(window, frame, gaps)
     (out / "empty-tab-gap-measurements.json").write_text(json.dumps(gaps), encoding="utf-8")
+
+
+def check_search_above_home(window, frame, gaps):
+    """Search sits directly above Home: same 12px column rhythm, and Tab order follows it."""
+    anchors = frame["anchors"]
+    order = ("new-chat", "sidebar-search", "noah-home", "projects-menu")
+    require(all(name in anchors for name in order), "sidebar head anchors did not paint")
+    boxes = [apply_rect(anchors[name]) for name in order]
+    for (above, upper), (below, lower) in zip(zip(order, boxes), zip(order[1:], boxes[1:])):
+        gap = lower[1] - upper[3]
+        gaps[f"{above}->{below}"] = gap
+        require(gap > 0, f"{below} {lower} is not below {above} {upper}")
+        # The column's 12px rhythm around the moved field (Home -> Projects is unchanged from beta).
+        if below in ("sidebar-search", "noah-home"):
+            require(abs(gap - 12) <= 1, f"{above} -> {below}: vertical gap {gap}, expected 12px")
+    search, home = boxes[1], boxes[2]
+    require(abs(search[0] - home[0]) <= 1 and abs(search[2] - home[2]) <= 1,
+            f"search {search} and Home {home} are not the same width")
+    gaps["searchToHome"] = home[1] - search[3]
+
+
+def check_search_keyboard(window):
+    """Tab order follows the sidebar: New chat, search, Home; Ctrl+Shift+K still focuses search."""
+    def focus_search():
+        window.click("sidebar-search")
+        window.wait(lambda f: f["state"]["sidebarSearch"].get("focused"), "clicking search did not focus it")
+
+    focus_search()
+    window.ids.key("Tab")
+    window.wait(lambda f: not f["state"]["sidebarSearch"].get("focused"), "Tab did not leave search")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["home"], "Tab from search then Enter did not open Home")
+    focus_search()
+    window.ids.key("Tab", "Shift_L")
+    window.wait(lambda f: not f["state"]["sidebarSearch"].get("focused"), "Shift+Tab did not leave search")
+    window.ids.key("Return")
+    window.wait(lambda f: not f["state"]["home"], "Shift+Tab from search then Enter did not activate New chat")
+    window.ids.key("k", "Control_L", "Shift_L")
+    window.wait(lambda f: f["state"]["sidebarSearch"].get("focused"), "Ctrl+Shift+K did not focus search")
+    # Hand focus back to a chat draft so the next lane's tile shortcuts reach the workspace.
+    window.click("new-chat")
+    window.wait(lambda f: not f["state"]["home"] and f["state"]["draftFocused"],
+                "New chat did not take focus back from search")

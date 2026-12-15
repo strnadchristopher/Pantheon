@@ -2442,7 +2442,7 @@ impl Workspace {
         state["checkpoint"] = self.checkpoint_observation(cx);
         state["contextUse"] = self.context_observation();
         state["nextPrompt"] = self.next_prompt_observation();
-        state["sidebarSearch"] = self.sidebar_search_observation(cx);
+        state["sidebarSearch"] = self.sidebar_search_observation(window, cx);
         state["screen"] = self.screen_observation();
         state["upstream"] = self.upstream_observation();
         state["childSession"] = tile.child_session.as_ref().map_or(serde_json::Value::Null, |child| {
