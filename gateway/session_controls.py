@@ -769,7 +769,8 @@ class AuthorityConnection:
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'session-list-open-v1', 'compact-wire-v1', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
-                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1'],
+                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
+                                 'outbox-replay-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -1146,6 +1147,7 @@ class AuthorityConnection:
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
+                                              resume_interrupted=not params.get('outbox_replay', False),
                                               home_dispatch=True)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
@@ -1220,10 +1222,13 @@ class AuthorityConnection:
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
                                    'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style'}
+                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style',
+                                   'outbox_replay'}
         typed_style = params.get("typed_style", False)
         if forbidden or type(typed_style) is not bool:
             raise AuthorityRefusal('invalid_params')
+        if type(params.get('outbox_replay', False)) is not bool:
+            raise AuthorityRefusal('invalid_params', field='outbox_replay')
         generated_input = ("attachments", "voice_context", "voice_turn", "display_kind", "title_preview",
                            "turn_author", "api_text", "unattended", "finite")
         if typed_style and (params.get("surface") == "voice-live" or any(params.get(key) for key in generated_input)):

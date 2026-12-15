@@ -433,6 +433,16 @@ method!(Submit, "prompt.submit", SubmitReply, {
     pub voice: Option<VoiceTurn>,
 });
 
+pub const OUTBOX_REPLAY_CAPABILITY: &str = "outbox-replay-v1";
+
+method!(OutboxSubmit, "prompt.submit", SubmitReply, {
+    #[serde(flatten)]
+    pub submit: Submit,
+    /// For gateways advertising outbox replay, preserve the interruption fence.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outbox_replay: bool,
+});
+
 /// The voice fields of a `prompt.submit` (all absent for typed turns).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct VoiceTurn {
@@ -836,6 +846,32 @@ mod attachment_tests {
         assert_eq!(
             serde_json::to_value(&submit).unwrap()["attachments"],
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
+        );
+    }
+
+    #[test]
+    fn outbox_submit_marks_replay_when_the_gateway_supports_it() {
+        let mut request = OutboxSubmit {
+            submit: Submit {
+                session_id: "s".into(),
+                input_id: "offline".into(),
+                text: "saved offline".into(),
+                typed_style: Some(true),
+                queued: None,
+                attachments: Vec::new(),
+                enhance: None,
+                voice: None,
+            },
+            outbox_replay: true,
+        };
+        let mut params = serde_json::to_value(&request.submit).unwrap();
+        assert!(params.get("outbox_replay").is_none());
+        params["outbox_replay"] = true.into();
+        assert_eq!(serde_json::to_value(&request).unwrap(), params);
+        request.outbox_replay = false;
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::to_value(&request.submit).unwrap()
         );
     }
 

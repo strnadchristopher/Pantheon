@@ -82,6 +82,36 @@ async def test_hermes_launched_prompt_does_not_release_prior_owner_unknown(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_desktop_outbox_replay_stays_queued_until_a_fresh_send(tmp_path, monkeypatch):
+    executed = []
+    store, authority, _ref, unknown, follower = await _restarted_owner_with_unknown_head(tmp_path, monkeypatch, executed)
+    viewer = AuthorityConnection(authority, Peer(), {'user_id': 'human'})
+    try:
+        await viewer.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': 's'}})
+        replay = {'session_id': 's', 'input_id': 'offline', 'text': 'OFFLINE', 'outbox_replay': True}
+        reply = await viewer.dispatch({'id': 2, 'method': 'prompt.submit', 'params': replay})
+        assert 'result' in reply, reply
+        assert reply['result']['status'] == 'queued'
+        await asyncio.wait_for(authority.sessions['s'].task, timeout=15)
+        ledger = authority.persistence.admissions
+        assert [(row.admission_id, row.status) for row in ledger.list(session_id='s')] == [
+            (unknown['admission_id'], 'unknown'), (follower.admission_id, 'queued'),
+            (reply['result']['admission_id'], 'queued')]
+        assert executed == []
+
+        fresh = await viewer.dispatch({'id': 3, 'method': 'prompt.submit', 'params': {
+            'session_id': 's', 'input_id': 'fresh', 'text': 'FRESH'}})
+        assert 'result' in fresh, fresh
+        await asyncio.wait_for(authority.sessions['s'].task, timeout=15)
+        assert executed == ['FOLLOWER', 'OFFLINE', 'FRESH']
+        lost = ledger.get(admission_id=unknown['admission_id'])
+        assert lost is not None and lost.outcome == 'interrupted'
+    finally:
+        await viewer.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_resolve_unknown_releases_the_paused_follower_exactly_once(tmp_path, monkeypatch):
     executed = []
     store, authority, _ref, unknown, follower = await _restarted_owner_with_unknown_head(tmp_path, monkeypatch, executed)

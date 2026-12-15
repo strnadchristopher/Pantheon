@@ -6078,6 +6078,7 @@ export interface CanonicalSubmitParams {
   clarify_batch?: boolean
   typed_style?: boolean
   enhance?: boolean
+  outbox_replay?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null

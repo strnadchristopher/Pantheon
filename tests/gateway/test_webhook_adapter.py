@@ -1120,15 +1120,21 @@ class TestInsecureNoAuthSafetyRail:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('code, parked', [(errno.EADDRINUSE, True), (errno.EAGAIN, False)])
-async def test_webhook_parks_an_occupied_address_but_keeps_transient_retries(monkeypatch, code, parked):
-    adapter = _make_adapter(host="127.0.0.1", port=8644)
+@pytest.mark.parametrize('code', [errno.EADDRINUSE, errno.EAGAIN])
+async def test_webhook_can_reconnect_after_a_transient_bind_failure(monkeypatch, code):
+    adapter = _make_adapter(host="", port=8644)
     monkeypatch.setattr(adapter, "_reload_dynamic_routes", lambda: None)
-    monkeypatch.setattr("gateway.platforms.webhook.start_tcp_site", AsyncMock(side_effect=OSError(code, "bind failed")))
+    bind = AsyncMock(side_effect=[OSError(code, "bind failed"), None])
+    monkeypatch.setattr("gateway.platforms.webhook.start_tcp_site", bind)
     assert await adapter.connect() is False
-    assert adapter.has_fatal_error is parked
-    assert adapter.fatal_error_retryable is not parked
     assert adapter._runner is None
+    assert adapter.fatal_error_retryable
+    try:
+        assert await adapter.connect(is_reconnect=True) is True
+        assert bind.await_count == 2
+        assert not adapter.has_fatal_error
+    finally:
+        await adapter.disconnect()
 
 
 class TestDualStackBind:

@@ -372,7 +372,9 @@ def test_services_refuse_active_dashboard_and_restore_on_reload_mismatch(tmp_pat
 
 
 @pytest.mark.platforms("linux")
-@pytest.mark.parametrize("outcome", ["verified", "verify-failed", "start-failed", "reload-failed"])
+@pytest.mark.parametrize("outcome", [
+    "verified", "verify-failed", "start-failed", "reload-failed", "stop-failed", "stop-timeout",
+])
 def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_units, monkeypatch, outcome):
     from hermes_cli import fork_runtime_update as update
 
@@ -391,6 +393,11 @@ def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_
             if outcome == "start-failed" and events == ["stop", "start"]:
                 raise subprocess.CalledProcessError(1, ["systemctl", "start"])
             state["active"] = set(units)
+        elif outcome in ("stop-failed", "stop-timeout"):
+            state["active"].remove(units[0])
+            if outcome == "stop-timeout":
+                raise subprocess.TimeoutExpired(["systemctl", "stop"], 180)
+            raise subprocess.CalledProcessError(1, ["systemctl", "stop"])
         else:
             state["active"].clear()
 
@@ -411,9 +418,10 @@ def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_
         assert events == ["stop", "start"]
         assert effective != originals
     else:
-        with pytest.raises((ValueError, subprocess.CalledProcessError)):
+        with pytest.raises((ValueError, subprocess.SubprocessError)):
             update._cutover(root, build)
-        assert events == (["stop", "start"] if outcome == "reload-failed" else ["stop", "start"] * 2)
+        assert events == (["stop", "start"] if outcome in ("reload-failed", "stop-failed", "stop-timeout")
+                          else ["stop", "start"] * 2)
         assert effective == originals
         assert not (services._systemd_dir() / ".hermes-fork-runtime/services.json").exists()
     assert state["active"] == set(services.UNITS)

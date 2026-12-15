@@ -936,7 +936,7 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False, typed_style=False, home_dispatch=False):
+                     resumes_hold=False, typed_style=False, home_dispatch=False, resume_interrupted=True):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -950,7 +950,8 @@ class SessionAuthority:
         checks (``AdmissionRepository.admit``).
 
         ``resumes_hold``: a new ``prompt.submit`` resumes the queue held by Stop (``session_queue_hold``).
-        A fresh human submission also closes a turn lost in a prior owner epoch.
+        A fresh human submission also closes a turn lost in a prior owner epoch when
+        ``resume_interrupted`` is enabled. Outbox replay admits the saved input behind that turn.
 
         ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
         input. It is a server-side argument, never a field accepted from the prompt payload."""
@@ -965,10 +966,12 @@ class SessionAuthority:
                 return await self._submit(actor, request, queue_only=queue_while_restarting is True,
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
                                           api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
-                                          typed_style=typed_style, home_dispatch=home_dispatch)
+                                          typed_style=typed_style, home_dispatch=home_dispatch,
+                                          resume_interrupted=resume_interrupted)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
-                      api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False):
+                      api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False,
+                      resume_interrupted=True):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1004,7 +1007,8 @@ class SessionAuthority:
             payload['local_operator_v1'] = {
                 'profile_id': self.profile_id, 'session_id': request.ref.session_id,
                 'principal_id': actor.subject}
-        human_send = resumes_hold and not (finite.get('unattended') or finite.get('hermes_launched'))
+        closes_lost_turn = resumes_hold and resume_interrupted and not (
+            finite.get('unattended') or finite.get('hermes_launched'))
 
         def admit():
             try:
@@ -1020,7 +1024,7 @@ class SessionAuthority:
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
                     api_target=api_target, hosted=hosted,
-                    resume_interrupted=LOST_TURN_NOTICE if human_send else None)
+                    resume_interrupted=LOST_TURN_NOTICE if closes_lost_turn else None)
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise

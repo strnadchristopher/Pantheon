@@ -13475,6 +13475,11 @@
             "default": false,
             "title": "Enhance",
             "type": "boolean"
+          },
+          "outbox_replay": {
+            "default": false,
+            "title": "Outbox Replay",
+            "type": "boolean"
           }
         },
         "required": [
