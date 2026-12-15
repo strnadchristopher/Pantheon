@@ -57,6 +57,15 @@ impl UpdateLock {
     }
 }
 
+#[cfg(unix)]
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        // A concurrent fork temporarily holds a copy of this file description until exec.
+        // Release the flock now instead of waiting for every copy to close.
+        let _ = self._file.unlock();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,6 +146,20 @@ mod tests {
         drop(lock);
         assert_eq!(fs::read(root.join(".update-lock")).unwrap(), b"legacy");
         assert!(root.join(FILE_NAME).is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_update_lock_releases_with_an_inherited_handle_still_open() {
+        let root = fixture("inherited lock handle");
+        let lock = UpdateLock::acquire(&root).unwrap();
+        // Like the child's file descriptor between fork and exec, this shares the lock.
+        let inherited = lock._file.try_clone().unwrap();
+        assert_eq!(UpdateLock::acquire(&root).unwrap_err(), BUSY);
+        drop(lock);
+        drop(UpdateLock::acquire(&root).unwrap());
+        drop(inherited);
         fs::remove_dir_all(root).unwrap();
     }
 
