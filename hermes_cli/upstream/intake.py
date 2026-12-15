@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -126,17 +127,19 @@ def cherry_pick(path: Path, patch: Patch, *, dry: bool) -> subprocess.CompletedP
     return keep_out(path, result, dry=dry)
 
 
-def has_conflict(path: Path, base: str, patches: list[Patch], pruned: frozenset[str] = frozenset()) -> bool:
+def conflict_paths(path: Path, base: str, patches: list[Patch], pruned: frozenset[str] = frozenset()) -> list[str]:
+    """The paths the first conflicting patch of a dry pick against ``base`` leaves unmerged."""
     try:
         for patch in patches:
             result = cherry_pick(path, patch, dry=True)
             if result.returncode:
-                if git(path, "ls-files", "-u").stdout:
+                listing = git(path, "ls-files", "-u", "-z").stdout
+                if listing:
                     if drop_pruned_conflicts(path, pruned):
                         continue
-                    return True
+                    return sorted({entry.split("\t", 1)[1] for entry in listing.split("\0") if "\t" in entry})
                 raise ValueError(result.stderr.strip() or result.stdout.strip())
-        return False
+        return []
     finally:
         git(path, "reset", "--hard", base)
 
@@ -185,7 +188,20 @@ class Intake:
             yield Ledger(self.ledger_path)
 
     def status(self) -> Briefing:
-        return Ledger(self.ledger_path).snapshot()
+        ledger = Ledger(self.ledger_path)
+        return ledger.snapshot(head=self._head(ledger.repo))
+
+    @staticmethod
+    def _head(repo: str | None) -> str | None:
+        """The scanned checkout's HEAD now, or None when it cannot be read: readiness then reads
+        as unknown, never as current."""
+        if not repo:
+            return None
+        try:
+            result = git(Path(repo), "rev-parse", "--verify", "HEAD", check=False)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return result.stdout.strip() or None if result.returncode == 0 else None
 
     def checkout(self, ledger: Ledger | None = None) -> Path:
         if self._repo is not None:
@@ -259,13 +275,15 @@ class Intake:
             removed = RemovedPaths.load(repo)
             owned = {path for path in owned if not removed.matches(path)}
             groups: list[Group] = []
+            unmerged: dict[str, list[str]] = {}
             with TemporaryDirectory(prefix="scan-", dir=self.directory) as temp:
                 worktree = Path(temp) / "tree"
                 git(self.cache, "worktree", "add", "--detach", str(worktree), base)
                 try:
                     for commits in topics.values():
                         patches = [commit.patch for commit in commits]
-                        conflict = has_conflict(worktree, base, patches, pruned)
+                        unmerged[patches[0].sha[:12]] = paths = conflict_paths(worktree, base, patches, pruned)
+                        conflict = bool(paths)
                         category, why = classify(commits, owned, patterns, conflict, pruned)
                         files = sorted({path for commit in commits for path in commit.files})
                         if only_removed(files, removed):
@@ -278,7 +296,7 @@ class Intake:
             if use_llm:
                 summarize(groups)
             for group in groups:
-                ledger.add(group)
+                ledger.add(group, unmerged.get(group.id, []))
             ledger.scanned_at = timestamp()
             ledger.repo = str(repo)
             ledger.save()
@@ -296,8 +314,9 @@ class Intake:
             repo = self.checkout(ledger)
             if state != State.SKIPPED and ledger.repo != str(repo):
                 raise ValueError("This profile's upstream ledger belongs to a different repository")
+            checks = None
             if state == State.TAKEN:
-                pantheon_commit, reason = self._take(repo, ledger, group)
+                pantheon_commit, reason, checks = self._take(repo, ledger, group)
             if state == State.ADAPTED:
                 if not pantheon_commit:
                     raise ValueError("Provide the Pantheon commit that adapts this group")
@@ -305,10 +324,12 @@ class Intake:
                                       f"{pantheon_commit}^{{commit}}").stdout.strip()
             for item in items:
                 item.transition(state, reason, pantheon_commit)
+            if checks is not None:
+                ledger.record_take(group.id, ledger.take_branches[group.id], checks)
             ledger.save()
-            return ledger.snapshot()
+            return ledger.snapshot(head=self._head(ledger.repo))
 
-    def _take(self, repo: Path, ledger: Ledger, group: Group) -> tuple[str, str]:
+    def _take(self, repo: Path, ledger: Ledger, group: Group) -> tuple[str, str, list[str]]:
         branch = ledger.take_branches.get(group.id)
         planned = branch is not None
         if branch is None:
@@ -336,7 +357,7 @@ class Intake:
             git(repo, "branch", "-D", branch)
             raise
 
-    def _finish_take(self, worktree: Path, group: Group, branch: str) -> tuple[str, str]:
+    def _finish_take(self, worktree: Path, group: Group, branch: str) -> tuple[str, str, list[str]]:
         if (git(worktree, "symbolic-ref", "--short", "HEAD").stdout.strip() != branch
                 or git(worktree, "status", "--porcelain", "--untracked-files=no").stdout
                 or git(worktree, "rev-parse", "--verify", "CHERRY_PICK_HEAD", check=False).returncode == 0):
@@ -357,8 +378,9 @@ class Intake:
                 # The prepared message still carries the -x provenance line.
                 git(worktree, "-c", "user.name=Hermes Upstream", "-c", "user.email=upstream@local",
                     "commit", "--allow-empty", "--no-edit", "--no-verify")
-        tests = focused_tests(worktree, group.files)
-        return git(worktree, "rev-parse", "HEAD").stdout.strip(), f"{branch}. {tests}{new_tests_note(worktree, group.base)}"
+        tests, ran = focused_tests(worktree, group.files)
+        head = git(worktree, "rev-parse", "HEAD").stdout.strip()
+        return head, f"{branch}. {tests}{new_tests_note(worktree, group.base)}", ran
 
 
 def new_tests_note(worktree: Path, base: str) -> str:
@@ -376,8 +398,10 @@ def new_tests_note(worktree: Path, base: str) -> str:
             f"`scripts/test_value_audit.py --paths {shown}` before merging.")
 
 
-def focused_tests(worktree: Path, files: list[str]) -> str:
-    """Choose the smallest available suites covering touched component paths."""
+def focused_tests(worktree: Path, files: list[str]) -> tuple[str, list[str]]:
+    """Choose and run the smallest available suites covering touched component paths.
+
+    Returns the reviewer's note and the commands that passed (raises on the first failure)."""
     commands: list[list[str]] = []
     roots = sorted({path.split("/", 1)[0] for path in files if path.endswith(".py")})
     tests = {path for path in files if path.startswith("tests/") and path.endswith(".py")
@@ -402,4 +426,5 @@ def focused_tests(worktree: Path, files: list[str]) -> str:
         )
         if result.returncode:
             raise ValueError(f"Focused tests failed ({' '.join(command)}):\n{(result.stdout + result.stderr)[-4000:]}")
-    return f"{len(commands)} focused test command(s) passed." if commands else "No matching test suite."
+    note = f"{len(commands)} focused test command(s) passed." if commands else "No matching test suite."
+    return note, [shlex.join(command) for command in commands]

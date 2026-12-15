@@ -39,6 +39,7 @@ impl Workspace {
         };
         let directory = directory.clone();
         self.restore_right_sidebar_prefs(&directory, &scope);
+        self.restore_recovery(&directory, &scope);
         // A different machine/profile starts with only its own persisted catalog.
         // Reconnects keep the existing store and return above.
         self.models.catalog = None;

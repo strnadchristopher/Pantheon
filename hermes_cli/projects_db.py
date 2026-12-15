@@ -82,6 +82,21 @@ CREATE TABLE IF NOT EXISTS project_cards (
 
 CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
 
+-- A project's decision ledger (hermes_cli/project_decisions.py): what was decided and why.
+-- Corrections are compare-and-swap on revision; a dismissal keeps the row until restored.
+CREATE TABLE IF NOT EXISTS project_decisions (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    rationale TEXT NOT NULL DEFAULT '',
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    dismissed_at INTEGER,
+    PRIMARY KEY(project_id, id)
+);
+
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.

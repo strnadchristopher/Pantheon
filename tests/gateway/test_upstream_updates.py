@@ -53,6 +53,8 @@ async def test_updates_rpc_uses_owner_ledger_and_converges_on_a_scoped_session(t
         with bind_profile_scope(tmp_path, hydrate_secrets=False), policy_scope(policy, authority=authority):
             result = json.loads(_review({"action": "status", "query": "provider"}))
         assert result["matches"] == 1 and result["groups"][0]["id"] == "fixture"
+        # The model reads recorded facts only: no scan base, no unrecorded (null) fields.
+        assert not {"base", "pantheon_commit", "conflict_files", "checks"} & set(result["groups"][0])
         decided = await request("upstream.decide", {"group": "fixture", "action": "skip", "reason": "Deferred"})
         snapshot = UpstreamStatus.model_validate(decided["result"])
         assert snapshot.count == 0

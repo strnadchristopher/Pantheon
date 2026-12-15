@@ -5264,6 +5264,42 @@ export interface BoardConfigureParams {
   pr_mode?: 'inherit' | 'on' | 'off'
   open_prs?: boolean
 }
+export interface DecisionsListParams {
+  profile?: string | null
+  project_id: string
+  include_dismissed?: boolean
+}
+export interface DecisionsListResult {
+  decisions: ProjectDecision[]
+}
+export interface ProjectDecision {
+  id: string
+  project_id: string
+  decision: string
+  rationale: string
+  revision: number
+  created_at: number
+  updated_at: number
+  dismissed_at?: number | null
+}
+export interface DecisionSaveParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  decision: string
+  rationale?: string
+  revision?: number
+}
+export interface DecisionResult {
+  decision: ProjectDecision
+}
+export interface DecisionActParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  revision: number
+  action: 'dismiss' | 'restore'
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5274,6 +5310,7 @@ export interface UpstreamStatus {
   count: number
   scanned_at: string | null
   groups: UpstreamGroup[]
+  head?: string | null
 }
 export interface UpstreamGroup {
   id: string
@@ -5285,6 +5322,10 @@ export interface UpstreamGroup {
   state: State
   reason: string
   pantheon_commit: string | null
+  base?: string
+  conflict_files?: string[] | null
+  review_branch?: string | null
+  checks?: string[] | null
 }
 export type State = 'new' | 'recommended' | 'consider' | 'conflicts' | 'taken' | 'adapted' | 'skipped'
 export interface UpstreamAction {
@@ -8088,6 +8129,12 @@ export interface CanonicalRpcMethods {
   'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
   'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
   'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
+  /** Dismiss a decision, or restore a dismissed one. Repeating the current state is a no-op. */
+  'projects.decisions.act': { params: DecisionActParams; result: DecisionResult }
+  /** A project's recorded decisions, most recently changed first; dismissed ones on request. */
+  'projects.decisions.list': { params: DecisionsListParams; result: DecisionsListResult }
+  /** Record a decision with its rationale, or correct an active one at its revision. */
+  'projects.decisions.save': { params: DecisionSaveParams; result: DecisionResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
@@ -8196,6 +8243,9 @@ export const CANONICAL_RPC_METHODS = [
   'projects.board.list',
   'projects.board.save',
   'projects.board.settings',
+  'projects.decisions.act',
+  'projects.decisions.list',
+  'projects.decisions.save',
   'prompt.cancel',
   'prompt.history.add',
   'prompt.history.list',

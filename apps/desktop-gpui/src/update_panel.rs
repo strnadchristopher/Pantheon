@@ -665,9 +665,11 @@ impl Workspace {
                         palette,
                     ))
                     .child(row().child(
-                        button("update-upstream", "Review changes", palette).on_click(
-                            cx.listener(|app, _, window, cx| app.open_updates(window, cx)),
-                        ),
+                        button("update-upstream", "Review changes", palette)
+                            .children(crate::probe::region(&self.probe, "update-upstream", None))
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.open_updates(window, cx)),
+                            ),
                     ))
                     .into_any_element(),
             );

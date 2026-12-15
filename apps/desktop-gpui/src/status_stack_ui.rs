@@ -114,13 +114,20 @@ impl Workspace {
         // A clean worktree is not news: "0 files changed" stays hidden.
         let git = state.git.as_ref().filter(|git| git.changed > 0);
         let goal = state.goal.state(tile.running);
-        if state.todos.is_empty() && git.is_none() && goal.is_none() {
+        // A recovery offer: last, so it never displaces the work rows above it.
+        let checkpoint = self.checkpoint_shelf(tile, palette, cx);
+        if state.todos.is_empty()
+            && git.is_none()
+            && goal.is_none()
+            && checkpoint.is_none()
+        {
             return div().into_any_element();
         }
         let observed = tile.key == self.active;
         // Hairlines go between rows, never above the first one.
         let above_todos = goal.is_some();
         let above_git = above_todos || !state.todos.is_empty();
+        let above_checkpoint = above_git || git.is_some();
         column()
             .id(("status-stack", key))
             .w_full()
@@ -408,6 +415,11 @@ impl Workspace {
                             )
                         }),
                 )
+            })
+            .when_some(checkpoint, |view, checkpoint| {
+                view.child(checkpoint.when(above_checkpoint, |row| {
+                    row.border_t_1().border_color(palette.hairline)
+                }))
             })
             .into_any_element()
     }

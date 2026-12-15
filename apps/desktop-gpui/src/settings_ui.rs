@@ -403,6 +403,34 @@ impl Workspace {
                     }))
                     .into_any_element()
                 }));
+                rows.push(
+                    switch(
+                        "status-item-context-use",
+                        "Context use",
+                        self.ui_settings.context_meter,
+                        palette,
+                    )
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.context_meter = !app.ui_settings.context_meter;
+                        if !app.ui_settings.context_meter {
+                            app.context_use.open = false;
+                        }
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                rows.push(
+                    muted(
+                        "Shows how full this chat's context window is, and what compacting keeps. \
+                         It is not your plan's usage quota.",
+                        palette,
+                    )
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .text_size(px(12.))
+                    .into_any_element(),
+                );
             }
             3 => {
                 rows.extend(self.native_nav(

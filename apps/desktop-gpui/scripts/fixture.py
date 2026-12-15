@@ -30,6 +30,8 @@ if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
+if "FiveLane" not in globals():
+    from five_fixture import FiveLane
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -250,6 +252,9 @@ class Fixture:
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
         self.voiceux = VoiceUxLane()
+        # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
+        self.five = FiveLane(self, Path(quota_log) if quota_log else None)
+        self.five.seed()
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -1060,6 +1065,8 @@ class Fixture:
                         route_tier=row.get("route_tier"), route_reason=row.get("route_reason"),
                         session_project=self.r5_ref(row.get("project_id")),
                         project={"name": "home", "path": "/synthetic/home"})
+        if row.get("source") == "updates":
+            info["source"] = "updates"
         if row.get("source") == "subagent":
             # A delegated child's stored lineage (gateway.session_local.subagent_lineage).
             info["source"] = "subagent"
@@ -1165,8 +1172,9 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.composer_request, self.shell_request, self.r5_request, self.home_request,
-                        self.board.request, self.goal.request, self.prompt_history_request):  # None: not theirs
+        for handler in (self.five.request, self.composer_request, self.shell_request, self.r5_request,
+                        self.home_request, self.board.request, self.goal.request,
+                        self.prompt_history_request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -1181,6 +1189,7 @@ class Fixture:
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
+                    + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
@@ -1626,7 +1635,7 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text):
+        if self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text):
             pass
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"

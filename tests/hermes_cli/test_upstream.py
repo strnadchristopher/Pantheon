@@ -89,6 +89,48 @@ def test_take_creates_review_branch_with_provenance_and_runs_focused_tests(fork)
     assert git(repo, "branch", "--show-current").stdout.strip() == "main"
 
 
+def test_briefing_records_conflict_paths_take_checks_and_checkout_readiness(fork):
+    intake, remote, repo = fork
+    commit(repo, "tests/example/test_module.py", "def test_patch(): pass\n", "Define focused test")
+    commit(repo, "scripts/run_tests.sh", "#!/bin/sh\nexit 0\n", "Fixture test runner")
+    commit(remote, "overlap.txt", "Upstream\n", "fix: avoid crash (#1)")
+    commit(remote, "example/module.py", "value = 1\n", "fix: repair example (#2)")
+    conflicting, clean = intake.scan(use_llm=False)
+    status = intake.status()
+    head = git(repo, "rev-parse", "HEAD").stdout.strip()
+    by_id = {group["id"]: group for group in status["groups"]}
+    assert status["head"] == head
+    assert by_id[conflicting.id]["conflict_files"] == ["overlap.txt"]
+    assert by_id[clean.id]["conflict_files"] == []
+    assert by_id[clean.id]["base"] == head
+    assert by_id[clean.id]["checks"] is None and by_id[clean.id]["review_branch"] is None
+
+    taken = {group["id"]: group for group in intake.decide(clean.id, State.TAKEN)["groups"]}[clean.id]
+    assert taken["checks"] == ["bash scripts/run_tests.sh tests/example/test_module.py"]
+    assert taken["review_branch"].startswith("upstream/") and taken["review_branch"] in taken["reason"]
+    # The checkout moving on makes the remaining group's conflict check stale, which the briefing shows.
+    commit(repo, "notes.txt", "later\n", "Local work after the scan")
+    moved = intake.status()
+    assert moved["head"] != by_id[conflicting.id]["base"]
+
+
+def test_a_ledger_without_recorded_evidence_reads_as_unrecorded_and_older_readers_ignore_it(fork):
+    import json
+
+    intake, remote, _repo = fork
+    commit(remote, "shared.txt", "source\n", "fix: repair shared bug (#3)")
+    [group] = intake.scan(use_llm=False)
+    data = json.loads(intake.ledger_path.read_text())
+    # Evidence lives beside items/groups, which an older reader builds from every stored key.
+    assert set(data["evidence"]) == {group.id}
+    assert set(data["items"][group.patches[0].sha]) == {
+        "group", "state", "reason", "created_at", "updated_at", "pantheon_commit"}
+    del data["evidence"]
+    intake.ledger_path.write_text(json.dumps(data))
+    [view] = intake.status()["groups"]
+    assert view["conflict_files"] is None and view["checks"] is None
+
+
 def test_illegal_state_transitions_do_not_mutate_item():
     item = Item("group", State.NEW, "", timestamp(), timestamp())
     with pytest.raises(ValueError, match="Illegal"):
