@@ -985,6 +985,10 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |chip| chip.bg(palette.hover))
                     .on_click(cx.listener(|app, _, window, cx| app.open_quota_pane(window, cx)))
+                    .tooltip(crate::shell_widgets::tooltip(
+                        SharedString::from(format!("{}: {}", quota.label, quota.describe())),
+                        palette,
+                    ))
                     .child(div().text_size(px(12.)).child(quota.label.clone()))
                     .child(muted(quota.remaining(), palette).text_size(px(12.)))
             })
