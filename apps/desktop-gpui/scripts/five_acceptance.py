@@ -106,7 +106,10 @@ def journey(window, out, log):
     shot("proof-collapsed")
     window.click("proof-toggle")
     frame = need(lambda f: "proof-body" in f["anchors"] and "proof-check-1" in f["anchors"], "proof drawer did not open")
-    for anchor in ("proof-toggle", "proof-body", "proof-check-0", "proof-check-1", "proof-uncertain", "proof-review"):
+    lines = [f"proof-uncertain-{i}" for i in range(len(evidence(frame)["uncertain"]))]
+    require(lines and all(line in frame["anchors"] for line in lines), "the To verify lines were not painted")
+    # Each line wraps inside the drawer; none runs past the panel's edge.
+    for anchor in ("proof-toggle", "proof-body", "proof-check-0", "proof-check-1", "proof-uncertain", "proof-review", *lines):
         inside(frame, anchor, "rightbar-panel", vertical=False)
     shot("proof-open")
     window.click("proof-check-0")
