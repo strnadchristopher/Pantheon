@@ -75,6 +75,12 @@ mod subscriptions;
 mod suggest;
 #[path = "workspace_next_prompt.rs"]
 mod next_prompt;
+#[path = "sidebar_search.rs"]
+mod sidebar_search;
+#[path = "screen_ui.rs"]
+pub(crate) mod screen;
+#[path = "system_ui.rs"]
+pub(crate) mod system;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -968,6 +974,11 @@ enum Operation {
         text: String,
         typed: bool,
     },
+    /// A built-in `/command` typed in `tile` (`command.dispatch`); `text` is what was typed.
+    Command {
+        tile: u64,
+        text: String,
+    },
     WriteEffort {
         tile: u64,
         session: String,
@@ -1046,9 +1057,15 @@ enum Operation {
     ContextUse(String),
     /// `session.suggest_next` for the reply `after` in `session`.
     SuggestNext { session: String, after: String },
+    /// `display.*`: the agent's screen and its takeover lease.
+    Screen(screen::ScreenOp),
 }
 
 pub struct Workspace {
+    /// Computer use: the agent's screen view and its lease state.
+    pub(crate) screen: screen::Screen,
+    /// Settings → System: the restart confirmation and its note.
+    pub(crate) system: system::System,
     /// The composer's predicted next prompt, per chat.
     next_prompts: hermes_desktop_gpui::next_prompt::NextPrompts,
     voice: voice::Voice,
@@ -1059,6 +1076,8 @@ pub struct Workspace {
     pub right_sidebar: right_sidebar::State,
     /// Lowercase skill names `complete.slash` has offered; `/name` sends expand through them.
     pub(super) known_skills: BTreeSet<String>,
+    /// Built-in and plugin slash commands `complete.slash` has named (not skills).
+    pub(super) known_commands: BTreeSet<String>,
     pub(super) native: plugin_ui::Native,
     pub launch: Launch,
     pub machines: machines::Machines,
@@ -1119,6 +1138,12 @@ pub struct Workspace {
     pub activity_open: Option<u64>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
+    /// The sidebar's own search field: typing searches every stored chat on the gateway and
+    /// the list shows the results in place (see `sidebar_search.rs`).
+    pub sidebar_search: Entity<Editor>,
+    /// The query the sidebar's results answer ("" shows the ordinary list).
+    pub(crate) sidebar_query: String,
+    sidebar_search_token: u64,
     pub palette_input: Entity<Editor>,
     /// The palette's highlighted row for the query it was moved under; a new query starts at 0.
     pub(crate) palette_cursor: (String, usize),
@@ -1245,6 +1270,8 @@ impl Workspace {
             recovery: Default::default(),
             context_use: Default::default(),
             next_prompts: Default::default(),
+            screen: Default::default(),
+            system: Default::default(),
             opened_chat: false,
             reconnect_attempts: 0,
             outage_since: None,
@@ -1257,6 +1284,7 @@ impl Workspace {
             sidebar: true,
             right_sidebar: right_sidebar::State::default(),
             known_skills: BTreeSet::new(),
+            known_commands: BTreeSet::new(),
             overlay_surface: OverlaySurface::Hidden,
             theme: if probe.is_some() {
                 Theme::Dark
@@ -1286,6 +1314,9 @@ impl Workspace {
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
+            sidebar_search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
+            sidebar_query: String::new(),
+            sidebar_search_token: 0,
             palette_cursor: (String::new(), 0),
             palette_scroll: ScrollHandle::new(),
             error_scroll: ScrollHandle::new(),
@@ -1388,6 +1419,9 @@ The quick brown fox jumps over the lazy dog.
                 )
             });
         }
+        let sidebar_search = app.sidebar_search.clone();
+        cx.observe(&sidebar_search, |app, _, cx| app.sidebar_search_changed(cx))
+            .detach();
         let palette = app.palette_input.clone();
         cx.observe(&palette, |app, editor, cx| {
             let query = editor.read(cx).text.trim().to_lowercase();
@@ -1560,6 +1594,9 @@ The quick brown fox jumps over the lazy dog.
         self.right_sidebar.disconnect();
         self.context_use.disconnect();
         self.next_prompts.disconnect();
+        self.screen.disconnect();
+        // The next connection may be another machine or profile: ask again.
+        self.screen.supported = None;
         self.routines.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
@@ -1908,6 +1945,8 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Decisions(..)
                         | Operation::ContextUse(..)
                         | Operation::SuggestNext { .. }
+                        | Operation::Command { .. }
+                        | Operation::Screen(..)
                         | Operation::NativeInventory
                 ) {
                     self.report_error(reason);
@@ -2042,6 +2081,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::SuggestNext { session, after } => {
                 self.finish_next_prompt(session, after, reply, cx)
             }
+            Operation::Screen(op) => self.finish_screen(op, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason, cx);
@@ -2285,6 +2325,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::SkillDispatch { tile, text, typed } => {
                 self.skill_dispatched(tile, text, typed, reply, cx)
             }
+            Operation::Command { tile, text } => self.command_dispatched(tile, text, reply, cx),
             Operation::VoiceSubmit(key, call_id) => {
                 self.voice_submitted(key, call_id, &reply);
                 self.submitted(key, reply, cx);
@@ -3329,17 +3370,31 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn search_history(&mut self, append: bool, cx: &mut Context<Self>) {
-        if self.runtime.is_none() {
-            return;
-        }
         let query = if append {
-            self.history_query.clone()
+            None
         } else {
             let editor = self.search.read(cx);
             if editor.is_composing() {
                 return;
             }
-            editor.text.trim().chars().take(200).collect()
+            Some(editor.text.trim().chars().take(200).collect())
+        };
+        self.run_history_search(query, append, cx);
+    }
+
+    /// One stored-chat search on the gateway: History's and the sidebar's share it (and its
+    /// rows), so a result is the same row wherever it shows. `None` with `append` loads more.
+    pub(crate) fn run_history_search(&mut self, query: Option<String>, append: bool, cx: &mut Context<Self>) {
+        self.search_history_inner(query, append, cx)
+    }
+
+    fn search_history_inner(&mut self, query: Option<String>, append: bool, cx: &mut Context<Self>) {
+        if self.runtime.is_none() {
+            return;
+        }
+        let query = match query {
+            Some(query) if !append => query,
+            _ => self.history_query.clone(),
         };
         if self.history_loading && query == self.history_query {
             return;
@@ -3867,6 +3922,8 @@ The quick brown fox jumps over the lazy dog.
             {
                 self.answer(prompt.prompt_id.clone(), answer.text.clone(), cx);
             }
+        } else if self.run_builtin_command(self.active, window, cx) {
+            // `/new`, `/model` and the gateway's own commands never become a message.
         } else if self.can_send() {
             self.send_tile(self.active, false, cx);
         }

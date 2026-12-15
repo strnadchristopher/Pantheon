@@ -326,6 +326,22 @@ impl Workspace {
                     }))
                     .into_any_element(),
                 );
+                rows.push(
+                    switch(
+                        "setting-composer-context",
+                        "Context meter in the message box",
+                        self.ui_settings.composer_context_meter,
+                        palette,
+                    )
+                    .description("A small ring beside Live voice showing how full this chat's context window is.")
+                    .probe(probe::region(&self.probe, "setting-composer-context", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.composer_context_meter = !app.ui_settings.composer_context_meter;
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
                 let this = cx.entity().downgrade();
                 rows.push(
                     row()
@@ -438,6 +454,8 @@ impl Workspace {
                     cx,
                     |app, channel, cx| app.set_backend_update_channel(channel, cx),
                 ));
+
+                rows.extend(self.system_rows(palette, cx));
 
                 rows.push(section("More", palette).into_any_element());
                 rows.push(

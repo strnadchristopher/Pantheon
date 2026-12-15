@@ -384,6 +384,8 @@ impl Workspace {
                 .text_size(px(13.))
                 .font_weight(FontWeight::MEDIUM),
             )
+            // Computer use: the agent's screen, on the active chat's header only.
+            .when(active, |header| header.children(self.screen_button(palette, cx)))
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
                     .children(probe::region(

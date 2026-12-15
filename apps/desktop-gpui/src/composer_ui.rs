@@ -490,6 +490,7 @@ impl Workspace {
                                 )
                                 .child(self.dictation_button(tile, palette, cx).flex_none())
                                 .child(self.voice_button(tile, palette, cx).flex_none())
+                                .children(self.composer_context_meter(tile, palette, cx))
                                 .child(div().flex_auto().min_w_0())
                                 .children(instruments.take())
                                 .when(tile.running, |footer| {

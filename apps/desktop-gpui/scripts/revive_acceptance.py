@@ -1,9 +1,9 @@
-"""PARITY_REVIVE_ONLY=1: the sidebar's Pin and the composer's next prompt against the synthetic
-`revive_fixture.py` lane.
+"""PARITY_REVIVE_ONLY=1: the revive-ui features against the synthetic `revive_fixture.py` lane.
 
 Real controls through XTest, probe state checked after each step, `revive-*.png` paired with
 `revive-*.json`. Adversarial steps run beside the happy path: a typed draft outranks a suggestion,
-opting out stops the helper calls, an owner without the method is asked once.
+opting out stops the helper calls, an owner without the method is asked once, a refusing command
+keeps the typed text, closing the screen keeps a human's control, a stranger cannot hand back.
 """
 import json
 import time
@@ -156,3 +156,124 @@ def journey(window, out, log):
     time.sleep(0.5)
     require(len(calls(log, "session.suggest_next")) == asked + 1, "an unknown method must be asked only once")
     flag(log, "suggest-unknown", on=False)
+
+    # ── 3. Built-in slash commands ────────────────────────────────────────────────────────────
+    window.click("draft")
+    window.ids.type_ascii("/sta")
+    need(lambda f: "composer-slash-popover" in f["anchors"], "the command list did not open")
+    shot("slash-commands")
+    window.ids.key("Return")
+    need(lambda f: draft(f) == "/status ", "Enter did not take the command")
+    window.ids.key("Return")
+    frame = need(lambda f: any(role == "tool" and "Synthetic status" in (text or "")
+                               for role, text in f["state"]["messages"]), "/status showed no result")
+    require(draft(frame) == "" and not frame["state"]["running"], "a command must not start a turn")
+    require(not any(role == "user" and (text or "").startswith("/status") for role, text in frame["state"]["messages"]),
+            "a command must not become a user message")
+    def command(text):
+        """Type `/name`, take it from the open list with Enter, then run it with Enter."""
+        window.click("draft")
+        window.ids.type_ascii(text)
+        need(lambda f: "composer-slash-popover" in f["anchors"], f"{text} was not offered")
+        window.ids.key("Return")
+        need(lambda f: draft(f) == text + " ", f"Enter did not take {text}")
+        window.ids.key("Return")
+
+    command("/explain")
+    need(lambda f: draft(f) == "Explain the last reply in two sentences", "/explain did not prefill the draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    command("/broken")
+    need(lambda f: draft(f) == "/broken", "a refused command must give the typed text back")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    shot("slash-refused")
+
+    # ── 4. The composer's context meter ───────────────────────────────────────────────────────
+    frame = need(lambda f: "composer-context" in f["anchors"], "no context meter beside Live voice")
+    window.click("composer-context")
+    frame = need(lambda f: "context-popover" in f["anchors"] and (f["state"].get("contextUse") or {}).get("inComposer"),
+                 "the meter did not open its popover above the composer")
+    frame = need(lambda f: (f["state"].get("contextUse") or {}).get("amount") and not (f["state"].get("contextUse") or {}).get("error"),
+                 "the meter's popover shows no reading")
+    inside(frame, "context-popover")
+    _, _popover_top, _, popover_bottom = apply_rect(frame["anchors"]["context-popover"])
+    _, meter_top, _, _ = apply_rect(frame["anchors"]["composer-context"])
+    require(popover_bottom <= meter_top, "the popover must open above the meter, not over it")
+    shot("context-meter")
+    window.ids.key("Escape")
+    window.click("draft")
+
+    # ── 5. Sidebar search ─────────────────────────────────────────────────────────────────────
+    window.click("sidebar-search")
+    window.ids.type_ascii("synthetic")
+    frame = need(lambda f: (f["state"].get("sidebarSearch") or {}).get("current")
+                 and not (f["state"].get("sidebarSearch") or {}).get("loading")
+                 and "group-Results" in f["anchors"], "search results did not replace the list")
+    shot("search")
+    window.ids.key("Escape")
+    need(lambda f: (f["state"].get("sidebarSearch") or {}).get("query") == "" and "group-Results" not in f["anchors"],
+         "Escape did not return to the list")
+
+    # ── 6. Computer use ───────────────────────────────────────────────────────────────────────
+    need(lambda f: "screen-toggle" in f["anchors"], "no screen button in the header")
+    window.click("screen-toggle")
+    frame = need(lambda f: "screen-layer" in f["anchors"] and "screen-chat" in f["anchors"],
+                 "the screen view did not open beside the chat")
+    window.click("screen-start")
+    need(lambda f: (f["state"].get("screen") or {}).get("running") and (f["state"].get("screen") or {}).get("frame"),
+         "the started screen showed no frame")
+    frame = shot("screen-agent")
+    inside(frame, "screen-frame", "screen-layer")
+    window.click("screen-take-over")
+    need(lambda f: (f["state"].get("screen") or {}).get("holder") == "human"
+         and (f["state"].get("screen") or {}).get("mine"), "Take over did not take the lease")
+    acquired = calls(log, "display.lease.acquire")[-1]["params"]
+    observed = calls(log, "display.observe")
+    require(observed and acquired.get("viewer_id", "").startswith("viewer-"), "take over used no minted viewer id")
+    shot("screen-human")
+    # Closing keeps control: only Hand back gives it away.
+    window.ids.key("Escape")
+    need(lambda f: "screen-layer" not in f["anchors"], "Escape did not close the screen view")
+    require(not calls(log, "display.lease.release"), "closing the view released the lease")
+    window.click("screen-toggle")
+    window.click("screen-hand-back")
+    need(lambda f: (f["state"].get("screen") or {}).get("holder") == "agent", "Hand back did not return control")
+    shot("screen-handed-back")
+    window.click("screen-close")
+
+    # ── 7. Settings → System: health, logs, and a restart that asks first ─────────────────────
+    window.click("sidebar-settings")
+    window.click("settings-tab-3")
+
+    def into_sheet(name):
+        for _ in range(40):
+            frame = window.read()
+            if name in frame["anchors"]:
+                bottom = apply_rect(frame["anchors"][name])[3]
+                if bottom <= frame["viewport"][1] * 0.84:
+                    return frame
+            width, height = frame["viewport"]
+            window.ids.move_in_client(window.window, width // 2, height // 2)
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, True, 0)
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 5, False, 0)
+            window.ids.lib.XFlush(window.ids.display)
+            time.sleep(0.05)
+        raise AssertionError(f"{name} never scrolled into Settings")
+
+    into_sheet("system-recent-logs")
+    window.click("system-recent-logs")
+    need(lambda f: "system-logs" in f["anchors"], "Recent gateway logs showed nothing")
+    into_sheet("system-restart")
+    dispatched = len([c for c in calls(log, "command.dispatch") if c["params"].get("name") == "restart"])
+    window.click("system-restart")
+    frame = need(lambda f: "system-restart-confirm" in f["anchors"] and "system-restart-cancel" in f["anchors"],
+                 "Restart Hermes did not ask first")
+    shot("system", park=False)
+    window.click("system-restart-cancel")
+    need(lambda f: "system-restart-confirm" not in f["anchors"] and "system-restart" in f["anchors"],
+         "Cancel did not take the question back")
+    time.sleep(0.3)
+    require(len([c for c in calls(log, "command.dispatch") if c["params"].get("name") == "restart"]) == dispatched,
+            "an unconfirmed restart reached the gateway")
+    window.ids.key("Escape")

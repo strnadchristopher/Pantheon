@@ -224,6 +224,9 @@ impl Workspace {
                 )
                 .children(self.home_sidebar(palette, cx))
                 .children(self.projects_menu(palette, cx))
+                .when(online && !archived_view, |column| {
+                    column.child(self.sidebar_search_field(palette, cx))
+                })
                 .when(!online, |column| {
                     column.child(
                         row()
@@ -250,7 +253,10 @@ impl Workspace {
                 .when(archived_view, |list| {
                     list.children(self.archived_rows(palette, cx))
                 })
-                .when(!archived_view, |list| {
+                .when(!archived_view && self.sidebar_searching(), |list| {
+                    list.children(self.sidebar_search_rows(palette, cx))
+                })
+                .when(!archived_view && !self.sidebar_searching(), |list| {
                     list.children(self.session_rows(false, palette, cx))
                         .when(no_chats, |list| {
                             list.child(

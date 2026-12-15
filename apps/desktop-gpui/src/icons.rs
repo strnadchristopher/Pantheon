@@ -34,6 +34,8 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
     "unarchive",
     "pin",
     "unpin",
+    "monitor",
+    "keyboard",
     "download",
     "bell",
     "folder",
