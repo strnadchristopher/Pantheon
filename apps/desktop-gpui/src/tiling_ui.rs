@@ -2,8 +2,8 @@ use crate::{
     probe,
     shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
-    ui::{button, muted, row},
-    workspace::Workspace,
+    ui::{button, muted, row, row_title},
+    workspace::{TILE_LIMIT_NOTICE, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -253,6 +253,46 @@ impl Workspace {
         let leading = !self.classic
             && !self.shell.sidebar_docked
             && self.shell.leading_tile.get() == Some(key);
+        let name = crate::ui::pantheon_ui::chat_name(
+            project.as_ref(),
+            if bot && (self.is_home(tile) || title == "Bot Chat") {
+                String::new()
+            } else {
+                title
+            },
+            if active { palette.ink } else { palette.muted },
+            palette,
+        )
+        .when(project.is_some(), |name| {
+            name.children(probe::region(
+                &self.probe,
+                format!("project-header/{key}"),
+                None,
+            ))
+        })
+        .text_size(crate::theme::scaled(13.))
+        .font_weight(FontWeight::MEDIUM);
+        let identity = if self.layout_full_notice == Some(key) && self.layout_count() >= 8 {
+            // The notice shares the title's flexible space, leaving the actions their full size.
+            row()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(18.))
+                .line_height(px(18.))
+                .overflow_hidden()
+                .children(probe::region(&self.probe, "layout-full-notice", None))
+                .child(
+                    row_title(format!("Full · {TILE_LIMIT_NOTICE}"))
+                        .id(("layout-full-notice", key as usize))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink)
+                        .tooltip(tooltip_with(TILE_LIMIT_NOTICE, None::<&str>, palette)),
+                )
+        } else {
+            name
+        };
         let icon_button = |id: ElementId, icon: &'static str| {
             button(id, "", palette)
                 .relative()
@@ -376,41 +416,7 @@ impl Workspace {
                 )
             })
             .children(self.subagent_lineage(tile, palette, cx))
-            .child(
-                crate::ui::pantheon_ui::chat_name(
-                    project.as_ref(),
-                    if bot && (self.is_home(tile) || title == "Bot Chat") {
-                        String::new()
-                    } else {
-                        title
-                    },
-                    if active { palette.ink } else { palette.muted },
-                    palette,
-                )
-                .when(project.is_some(), |name| {
-                    name.children(probe::region(
-                        &self.probe,
-                        format!("project-header/{key}"),
-                        None,
-                    ))
-                })
-                .text_size(crate::theme::scaled(13.))
-                .font_weight(FontWeight::MEDIUM),
-            )
-            .when(
-                self.layout_full_notice == Some(key) && self.layout_count() >= 8,
-                |header| {
-                    header.child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .text_size(px(12.))
-                            .text_color(palette.muted)
-                            .children(probe::region(&self.probe, "layout-full-notice", None))
-                            .child(crate::workspace::TILE_LIMIT_NOTICE),
-                    )
-                },
-            )
+            .child(identity)
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
                     .track_focus(&tile.close_focus)
