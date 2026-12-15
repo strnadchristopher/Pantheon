@@ -2,6 +2,7 @@
 that flows left to right in a seamless loop while a turn runs, and is gone
 once it ends. It never shows an estimate."""
 import colorsys
+import itertools
 import json
 import time
 
@@ -47,7 +48,7 @@ def check_flow(window, out, name="activity-edge"):
         time.sleep(0.09)
     require(all(-width - 1 <= left <= 1 for left in lefts), f"strip left the edge: {lefts}")
     # The strip moves right (by less than a copy per sample), wrapping by one copy.
-    steps = [(b - a) % width for a, b in zip(lefts, lefts[1:])]
+    steps = [(b - a) % width for a, b in itertools.pairwise(lefts)]
     require(len(set(round(left) for left in lefts)) >= 4, f"the edge is not flowing: {lefts}")
     require(all(0 < step < width / 2 for step in steps), f"the edge does not flow left to right: {steps}")
     viewport = window.read()["viewport"]
