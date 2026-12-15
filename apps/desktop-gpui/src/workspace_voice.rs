@@ -268,8 +268,8 @@ impl Workspace {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.))
-                    .line_height(px(20.))
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(20.))
                     .text_color(palette.muted)
                     .child(format!("{} · {text}", if user { "You" } else { "Voice" })),
             )
@@ -1540,7 +1540,7 @@ impl Workspace {
             .p(px(8.))
             .rounded(px(8.))
             .bg(palette.ink.opacity(0.05))
-            .text_size(px(12.));
+            .text_size(crate::theme::scaled(12.));
         if self.voice.consent_for == Some(key) {
             let selected = self.voice.choice;
             return Some(panel

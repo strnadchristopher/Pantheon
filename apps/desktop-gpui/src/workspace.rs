@@ -9,12 +9,12 @@ pub(crate) mod board;
 mod board_ui;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
+#[path = "child_session.rs"]
+pub(crate) mod child_session;
 #[path = "chrome_controls.rs"]
 mod chrome;
 #[path = "cleanup_settings.rs"]
 mod cleanup;
-#[path = "prompt_cap_settings.rs"]
-mod prompt_cap;
 #[path = "composer_effort.rs"]
 mod composer_effort;
 #[path = "context_ui.rs"]
@@ -51,6 +51,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "prompt_cap_settings.rs"]
+mod prompt_cap;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
 #[path = "routine_detail_ui.rs"]
@@ -113,6 +115,9 @@ use std::{
 };
 use uuid::Uuid;
 use workflow::WorkflowRead;
+
+/// The palette field's placeholder and its accessible name: one string, so they cannot drift.
+pub(crate) const PALETTE_SEARCH_LABEL: &str = "Search chats, views, and actions";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -224,6 +229,8 @@ struct ClosedTranscript {
 }
 
 const CLOSED_TRANSCRIPTS: usize = 8;
+/// Shown when the eight-tile layout is full instead of silently ignoring the request.
+pub(crate) const TILE_LIMIT_NOTICE: &str = "8 chats open. Close one to start another.";
 
 pub(crate) enum ThreadItem {
     Updates,
@@ -246,7 +253,10 @@ pub struct Tile {
     picking_attachments: bool,
     pub title: String,
     pub draft: Entity<Editor>,
+    pub(crate) child_session: Option<child_session::View>,
     pub pane_focus: FocusHandle,
+    /// The header's close button, so it can be named and focused.
+    pub close_focus: FocusHandle,
     pub pane_focused: bool,
     pub effort_focus: FocusHandle,
     pub stop_focus: FocusHandle,
@@ -346,6 +356,17 @@ fn invalidate_stream_row(list: &ListState, index: usize) {
 }
 
 impl Tile {
+    /// The text size changed, so every measured row height is stale. A reader
+    /// scrolled up keeps their place; one at the bottom keeps following.
+    pub(crate) fn remeasure(&self) {
+        let position = self.list.logical_scroll_top();
+        let count = self.list.item_count();
+        self.list.splice(0..count, count);
+        if position.item_ix < count {
+            self.list.scroll_to(position);
+        }
+    }
+
     fn transition_submission(&mut self, target: Submission) -> Submission {
         self.submission
             .transition(target)
@@ -418,10 +439,12 @@ impl Tile {
             picking_attachments: false,
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
+            child_session: None,
             selection,
             _selection_subscriptions: [subscription, media, copy, view],
             editing_message: None,
             pane_focus: cx.focus_handle(),
+            close_focus: cx.focus_handle(),
             pane_focused: false,
             effort_focus: cx.focus_handle(),
             stop_focus: cx.focus_handle(),
@@ -723,7 +746,9 @@ impl Tile {
         if settled {
             self.animated_from = self.messages.len();
         }
-        let position = self.is_scrolled_up().then(|| self.list.logical_scroll_top());
+        let position = self
+            .is_scrolled_up()
+            .then(|| self.list.logical_scroll_top());
         self.reset_list();
         if let Some(position) = position {
             self.list.scroll_to(position);
@@ -941,6 +966,7 @@ impl Tile {
 
 enum Operation {
     StatusStack(status_stack_state::Request),
+    ChildSession(child_session::Request),
     RightSidebar(right_sidebar::Pending),
     TranscriptImage {
         key: u64,
@@ -1078,6 +1104,8 @@ pub struct Workspace {
     /// The current status line (boot recovery shows it as the reason). It is
     /// never painted on the stage: every value lands in `errors`.
     pub banner: Option<String>,
+    /// The tile whose header says the layout is full, after a refused open.
+    pub(crate) layout_full_notice: Option<u64>,
     pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
@@ -1103,6 +1131,9 @@ pub struct Workspace {
     pub notifications_focus: FocusHandle,
     pub tiling_menu_focus: FocusHandle,
     pub close_focus: FocusHandle,
+    /// The chat header's Show sidebar and right-sidebar buttons.
+    pub(crate) show_sidebar_focus: FocusHandle,
+    pub(crate) rightbar_toggle_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
     /// The last full page-1 `session.list` reply and its etag.
@@ -1110,7 +1141,7 @@ pub struct Workspace {
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
     active_list_etag: Option<String>,
-    pub activity_open: Option<u64>,
+    pub activity_open: Option<crate::activity_ui::ActivityPanel>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
     pub palette_input: Entity<Editor>,
@@ -1242,6 +1273,7 @@ impl Workspace {
             reconnect_attempts: 0,
             outage_since: None,
             banner: None,
+            layout_full_notice: None,
             errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
@@ -1270,6 +1302,8 @@ impl Workspace {
             notifications_focus: cx.focus_handle(),
             tiling_menu_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
+            show_sidebar_focus: cx.focus_handle(),
+            rightbar_toggle_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
             rows_etag: None,
@@ -1284,7 +1318,7 @@ impl Workspace {
             error_scroll: ScrollHandle::new(),
             palette_reveal: Cell::new(false),
             palette_input: cx.new(|cx| {
-                let mut editor = Editor::new(cx, "Search chats, views, and actions", true);
+                let mut editor = Editor::new(cx, PALETTE_SEARCH_LABEL, true);
                 editor.list_navigation = true;
                 editor
             }),
@@ -1466,6 +1500,9 @@ The quick brown fox jumps over the lazy dog.
         self.active_list_etag = None;
         self.activity_open = None;
         for tile in &mut self.tabs {
+            if let Some(child) = &mut tile.child_session {
+                child.disconnected();
+            }
             tile.live_activity.unsupported.clear();
         }
         self.chrome.reset_connection();
@@ -1576,6 +1613,9 @@ The quick brown fox jumps over the lazy dog.
         self.chrome.reset_connection();
         self.models.reset();
         for tile in &mut self.tabs {
+            if let Some(child) = &mut tile.child_session {
+                child.disconnected();
+            }
             if let Some(send) = &mut tile.optimistic {
                 send.fail(true);
             }
@@ -1869,6 +1909,7 @@ The quick brown fox jumps over the lazy dog.
                 if !matches!(
                     operation,
                     Operation::StatusStack(_)
+                        | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
                         | Operation::PluginCatalog
@@ -1975,6 +2016,7 @@ The quick brown fox jumps over the lazy dog.
     fn route_response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
+            Operation::ChildSession(request) => self.finish_child_session(request, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
                 if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {
@@ -3262,6 +3304,7 @@ The quick brown fox jumps over the lazy dog.
             .collect();
         for key in visible_keys {
             self.refresh_status_stack(key, cx);
+            self.poll_child_session(key, cx);
         }
         self.activity.retain(|id, _| session_ids.contains(id));
         for session_id in session_ids {
@@ -3377,8 +3420,46 @@ The quick brown fox jumps over the lazy dog.
         );
     }
 
+    /// The layout already holds eight chats: say so in the active chat's header
+    /// (not the error log, and not the composer, which a full layout squeezes
+    /// out of view) instead of doing nothing.
+    pub(crate) fn layout_full(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.layout_count() < 8 {
+            return false;
+        }
+        self.layout_full_notice = Some(self.active);
+        cx.notify();
+        true
+    }
+
+    /// New chat reuses a blank, never-saved tile already in the layout rather
+    /// than stacking empty panes; Ctrl+Alt+Enter (`new_tile`) always splits.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.layout_count() >= 8 {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        let blank = self
+            .tabs
+            .iter()
+            .filter(|tile| tile.stored.is_none() && tile.session.is_none())
+            .filter(|tile| !self.is_board_tile(tile.key))
+            .filter(|tile| self.is_blank_tile(tile, cx))
+            // Prefer the tile the user is already looking at.
+            .max_by_key(|tile| tile.key == self.active)
+            .map(|tile| tile.key);
+        if let Some(key) = blank {
+            self.select(key, window, cx);
+            self.focus_draft(window, cx);
+            return;
+        }
+        self.new_tile(window, cx);
+    }
+
+    pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        if self.layout_full(cx) {
             return;
         }
         let key = self.blank_tile(cx);
@@ -3409,6 +3490,7 @@ The quick brown fox jumps over the lazy dog.
             self.claim_retired_tile(key);
         }
         if self.active != key && self.tabs.iter().any(|tile| tile.key == key) {
+            self.activity_open = None;
             self.end_voice(None);
             let mut to_resume = Vec::new();
             for tile in &mut self.tabs {
@@ -3442,6 +3524,11 @@ The quick brown fox jumps over the lazy dog.
             self.dismiss(window, cx);
             return;
         }
+        self.activity_open = None;
+        if !forward && self.tile().child_session.is_some() {
+            self.close_child_session(self.active, window, cx);
+            return;
+        }
         let (from, to) = if forward {
             (&mut self.route_forward, &mut self.route_back)
         } else {
@@ -3465,6 +3552,12 @@ The quick brown fox jumps over the lazy dog.
             .tabs
             .iter()
             .find(|tile| !self.is_board_tile(tile.key))?;
+        (self.layout_count() == 1 && self.is_blank_tile(tile, cx)).then_some(tile.key)
+    }
+
+    /// A layout tile holding no user work at all: nothing typed, attached,
+    /// sent, running, loading or known in its history.
+    fn is_blank_tile(&self, tile: &Tile, cx: &App) -> bool {
         let state = hermes_desktop_gpui::workspace_lifecycle::EmptyNavigationTab {
             draft: &tile.draft.read(cx).text,
             messages: tile.messages.len(),
@@ -3506,7 +3599,7 @@ The quick brown fox jumps over the lazy dog.
                 || tile.canonical_bot_chat
                 || tile.is_updates(),
         };
-        state.replaceable(self.layout_count()).then_some(tile.key)
+        state.replaceable(1)
     }
 
     pub(super) fn select_navigation(
@@ -3592,7 +3685,10 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn open_parked(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.layout_count() >= 8 {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        if self.layout_full(cx) {
             return;
         }
         if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
@@ -3612,6 +3708,9 @@ The quick brown fox jumps over the lazy dog.
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
             return;
         };
+        if self.activity_open.is_some_and(|panel| panel.tile == key) {
+            self.activity_open = None;
+        }
         let tile = &self.tabs[index];
         // A send still on its way does not hold the tile open: the tile leaves
         // the layout now and finishes closing once the request settles.
@@ -3626,6 +3725,8 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
         }
         let tile = self.tabs.remove(index);
+        // There is room again, so "8 chats open" is no longer true.
+        self.layout_full_notice = None;
         if in_flight {
             self.closing.push(tile);
         } else {
@@ -3824,7 +3925,23 @@ The quick brown fox jumps over the lazy dog.
             self.search_history(false, cx);
             return;
         }
-        if self.current_overlay().is_some() {
+        if self.current_overlay().is_some() || self.activity_open.is_some() {
+            return;
+        }
+        if let Some(key) = self.tabs.iter().find_map(|tile| {
+            let child = tile.child_session.as_ref()?;
+            child
+                .draft
+                .read(cx)
+                .focus
+                .is_focused(window)
+                .then_some(tile.key)
+        }) {
+            self.activate_tile(key, cx);
+            self.steer_child_session(key, cx);
+            return;
+        }
+        if self.tile().child_session.is_some() {
             return;
         }
         if let Some(focused) = self
@@ -4143,12 +4260,19 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn focus_draft(&self, window: &mut Window, cx: &App) {
-        let draft = &self.tile().draft;
+        let tile = self.tile();
+        let draft = tile
+            .child_session
+            .as_ref()
+            .map_or(&tile.draft, |child| &child.draft);
         draft.read(cx).focus.focus(window);
     }
 
     pub fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.boot != Boot::Ready || self.current_overlay().is_some() {
+        if self.boot != Boot::Ready
+            || self.current_overlay().is_some()
+            || self.tile().child_session.is_some()
+        {
             return;
         }
         self.tile().draft.update(cx, |editor, cx| {
@@ -4172,10 +4296,6 @@ The quick brown fox jumps over the lazy dog.
                 .0
                 .insert(page, Err("Gateway unavailable".into()));
         }
-    }
-
-    pub fn new_tile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_chat(window, cx);
     }
 
     fn create_tile(&mut self, key: u64, text: Option<(String, bool)>, cx: &mut Context<Self>) {
@@ -4237,6 +4357,7 @@ The quick brown fox jumps over the lazy dog.
 
     pub fn activate_tile(&mut self, key: u64, cx: &mut Context<Self>) {
         if self.active != key {
+            self.activity_open = None;
             self.end_voice(None);
             self.route_back.push(self.active);
             self.route_forward.clear();
@@ -4352,7 +4473,12 @@ The quick brown fox jumps over the lazy dog.
             return;
         }
         if self.activity_open.take().is_some() {
+            self.focus_draft(window, cx);
             cx.notify();
+            return;
+        }
+        if self.current_overlay().is_none() && self.tile().child_session.is_some() {
+            self.close_child_session(self.active, window, cx);
             return;
         }
         if self.boot == Boot::Welcome && self.current_overlay().is_none() {

@@ -10,7 +10,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     native_update::Channel,
-    ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, WindowLook},
+    ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, TextSize, WindowLook},
 };
 
 /// The widest a settings tab's column grows. Grids (background thumbnails,
@@ -20,6 +20,55 @@ const SETTINGS_COLUMN: f32 = 880.;
 const SETTINGS_ROW: f32 = 600.;
 
 impl Workspace {
+    /// Settings → Text size and the palette's "Text size: …" rows both land here.
+    pub(crate) fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ui_settings.text_size = size;
+        self.sync_text_size(window);
+        self.save_ui_settings(cx);
+        cx.notify();
+    }
+
+    /// Applies the saved text size (also when the gateway's settings arrive):
+    /// every transcript is remeasured and cached views are redrawn.
+    pub(crate) fn sync_text_size(&mut self, window: &mut Window) {
+        let scale = self.ui_settings.text_size.scale();
+        if hermes_desktop_gpui::ui_settings::set_text_scale(scale) {
+            for tile in self.tabs.iter().chain(self.closing.iter()) {
+                tile.remeasure();
+            }
+            // Cached views skip a plain redraw; this one rebuilds them all.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+
+    fn text_size_row(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(10.))
+            .pb(px(6.))
+            .child(div().text_size(crate::theme::scaled(13.)).child("Text size"))
+            .child(div().w(px(320.)).child(segmented(
+                "text-size",
+                &TextSize::ALL.map(|choice| (choice, choice.label())),
+                self.ui_settings.text_size,
+                palette,
+                |label| {
+                    probe::region(
+                        &self.probe,
+                        format!("text-size-{}", label.to_lowercase()),
+                        None,
+                    )
+                },
+                move |size, window, cx| {
+                    let _ = this.update(cx, |app, cx| app.set_text_size(size, window, cx));
+                },
+            )))
+            .into_any_element()
+    }
+
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
     pub(crate) fn act(
         &self,
@@ -91,7 +140,7 @@ impl Workspace {
                     .h(px(34.))
                     .px(px(12.))
                     .rounded(px(7.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .justify_between()
                     .when(errors, |tab| tab.mt(px(10.)))
                     .track_focus(&self.settings_focus[index])
@@ -102,7 +151,7 @@ impl Workspace {
                     .when(errors, |tab| {
                         tab.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(p.muted)
                                 .child(self.errors.len().to_string()),
                         )
@@ -196,10 +245,11 @@ impl Workspace {
                         )
                         .px(px(10.))
                         .pb(px(4.))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .into_any_element(),
                     );
                 }
+                rows.push(self.text_size_row(palette, cx));
                 // The heading, then the thumbnail grid.
                 wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));
@@ -311,7 +361,7 @@ impl Workspace {
                         .justify_between()
                         .gap(px(12.))
                         .px(px(10.))
-                        .child(div().text_size(px(13.)).child("Group chats by"))
+                        .child(div().text_size(crate::theme::scaled(13.)).child("Group chats by"))
                         .child(div().w(px(180.)).child(segmented(
                             "session-grouping",
                             &SessionGrouping::ALL.map(|choice| (choice, choice.label())),
@@ -397,7 +447,7 @@ impl Workspace {
                     )
                     .px(px(10.))
                     .pb(px(6.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .into_any_element(),
                 );
                 rows.push(self.channel_row(
@@ -468,7 +518,7 @@ impl Workspace {
                                         format!("Version {}", env!("CARGO_PKG_VERSION")),
                                         palette,
                                     )
-                                    .text_size(px(12.)),
+                                    .text_size(crate::theme::scaled(12.)),
                                 ),
                         )
                         .into_any_element(),
@@ -519,7 +569,7 @@ impl Workspace {
             .gap(px(12.))
             .px(px(10.))
             .pb(px(6.))
-            .child(div().text_size(px(13.)).child(label))
+            .child(div().text_size(crate::theme::scaled(13.)).child(label))
             .child(div().w(px(180.)).child(segmented(
                 id,
                 &Channel::ALL.map(|choice| (choice, choice.label())),
@@ -647,7 +697,7 @@ impl Workspace {
                 .px(px(10.))
                 .pt(px(10.))
                 .pb(px(8.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .text_color(palette.ink)
                 .child("Background")
                 .into_any_element(),
@@ -800,11 +850,11 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(px(14.)).child(label))
+                    .child(div().text_size(crate::theme::scaled(14.)).child(label))
                     .when(!glass, |column| {
                         column.child(
                             muted("Dims the painting so text stays easy to read.", palette)
-                                .text_size(px(12.)),
+                                .text_size(crate::theme::scaled(12.)),
                         )
                     }),
             )

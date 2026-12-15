@@ -243,7 +243,7 @@ impl Workspace {
                 .child(crate::icons::icon("chart", p.muted, 13.))
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .max_w(px(82.))
                         .truncate()
                         .child(label),

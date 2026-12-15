@@ -268,7 +268,7 @@ impl Workspace {
                                     c.child(
                                         div()
                                             .text_color(palette.brand_ink)
-                                            .text_size(px(12.))
+                                            .text_size(crate::theme::scaled(12.))
                                             .child(error),
                                     )
                                 },

@@ -96,7 +96,7 @@ impl Workspace {
                     .gap(px(12.))
                     .child(
                         column().child("Auto-compact at").child(
-                            muted("Tokens · 0 disables the cap", palette).text_size(px(12.)),
+                            muted("Tokens · 0 disables the cap", palette).text_size(crate::theme::scaled(12.)),
                         ),
                     )
                     .child(
@@ -154,7 +154,7 @@ impl Workspace {
                     ),
             )
             .when_some(settings.error.clone(), |column, error| {
-                column.child(muted(error, palette).text_size(px(12.)))
+                column.child(muted(error, palette).text_size(crate::theme::scaled(12.)))
             })
             .into_any_element()
     }

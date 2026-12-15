@@ -87,6 +87,25 @@ captures of the two held states. The goal then runs out of turns
 (`goal-stale.png`, `idle 2d` with the dismiss button), and one click clears it
 (`goal-dismissed.png`).
 
+## Session activity tracker
+
+Run this headless Gamescope selector after the native build.
+
+```sh
+apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_AGENT_TRACKER_ONLY=1
+```
+
+The same selector works with the standalone Xvfb `shell_acceptance.py` runner.
+The fixture seeds a stalled parent session, two exited processes, 18 live
+children, one completed child, and one queued spawn. The journey opens Activity
+evidence, dismisses the tracker with Escape and an outside click, verifies the
+roster stays within a narrow parent pane beside an unrelated session, scrolls
+to the last child, and sends it a synthetic message. It checks paged transcript
+reads and the steering receipt on the parent-scoped routes. It then verifies
+the child's final transcript, preserved parent draft, and tracker with no active
+children. The runner captures `session-agent-tracker-*.png` with matching JSON
+observations in its private output directory.
+
 ## Project boards
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_PROJECT_BOARD_ONLY=1`

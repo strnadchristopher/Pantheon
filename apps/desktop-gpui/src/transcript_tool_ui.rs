@@ -14,7 +14,7 @@ use serde_json::Value;
 fn ink(text: impl Into<String>, size: f32, color: Hsla) -> Div {
     div()
         .text_color(color)
-        .line_height(px(19.))
+        .line_height(crate::theme::scaled(19.))
         .child(crate::transcript_text::TranscriptText {
             value: text.into(),
             selection: None,
@@ -53,7 +53,7 @@ fn copy_control(
         .relative()
         .px(px(8.))
         .py(px(4.))
-        .text_size(px(11.))
+        .text_size(crate::theme::scaled(11.))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(move |v| v.bg(palette.hover))
@@ -100,7 +100,7 @@ fn control(
         .px(px(8.))
         .py(px(4.))
         .rounded(px(4.))
-        .text_size(px(11.))
+        .text_size(crate::theme::scaled(11.))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover).text_color(palette.ink))
@@ -159,7 +159,7 @@ fn node(
                     ),
                     palette,
                 )
-                .text_size(px(11.)),
+                .text_size(crate::theme::scaled(11.)),
             )
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.toggle_transcript_row(click_id.clone(), cx);
@@ -254,8 +254,8 @@ fn node(
             div()
                 .w(px(88.))
                 .flex_none()
-                .text_size(px(11.))
-                .line_height(px(19.))
+                .text_size(crate::theme::scaled(11.))
+                .line_height(crate::theme::scaled(19.))
                 .text_color(palette.muted)
                 .child(ink(key, 11., palette.muted)),
         )
@@ -267,7 +267,7 @@ fn node(
                 .when(clipped, |v| {
                     v.child(
                         muted("Preview shortened · Show all or Copy for more", palette)
-                            .text_size(px(11.)),
+                            .text_size(crate::theme::scaled(11.)),
                     )
                 }),
         )
@@ -400,7 +400,7 @@ fn inspect(
                 .border_color(palette.line)
                 .child(
                     muted(if running { "Live output" } else { title }, palette)
-                        .text_size(px(11.))
+                        .text_size(crate::theme::scaled(11.))
                         .flex_1(),
                 )
                 .child(
@@ -495,7 +495,7 @@ pub(super) fn thinking(
             )
         }))
         .child(crate::icons::icon("sparkle", palette.muted, 13.))
-        .child(muted(label, palette).text_size(px(12.)).flex_1());
+        .child(muted(label, palette).text_size(crate::theme::scaled(12.)).flex_1());
     let line = if has_text {
         line.cursor_pointer()
             .child(disclosure(open, palette))

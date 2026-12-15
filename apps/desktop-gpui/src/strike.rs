@@ -141,7 +141,7 @@ impl Render for Strike {
             })
             .justify_center()
             .gap(px(6.))
-            .text_size(px(14.))
+            .text_size(crate::theme::scaled(14.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(ink)
             .child(if f.steer { "Steer" } else { "Send" })

@@ -8,7 +8,7 @@ import pytest
 
 
 @asynccontextmanager
-async def _stored(tmp_path, monkeypatch, rows, cwd=None):
+async def _stored(tmp_path, monkeypatch, rows, cwd=None, *, seed=None):
     """A native reader over old local rows *rows*: ``(id, title, offered)``, oldest first. A row that is not
     offered belongs to another profile, so the stored listing reads it from storage and skips it.
     *cwd*: the folder the rows ran in (default: *tmp_path*)."""
@@ -28,6 +28,8 @@ async def _stored(tmp_path, monkeypatch, rows, cwd=None):
                      profile_name=None if offered else 'other')
         seed_messages(db, sid, {'role': 'user', 'content': f'{sid} question'})
         db.sessions.end(sid, 'cli_exit')
+    if seed is not None:
+        seed(db)
     runner = SimpleNamespace(session_store=store, adapters={}, _draining=False,
                              _cached_agent_for=lambda route: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
@@ -84,6 +86,95 @@ async def test_query_lists_only_matching_titles_and_pages_with_its_own_cursor(tm
         assert len(pages) == 2
         assert (await listing(scope='stored', query='no such title'))['result'] == {
             'sessions': [], 'scope': 'stored', 'next_cursor': None}
+
+
+@pytest.mark.asyncio
+async def test_history_pages_message_matches_and_keeps_title_and_id_matches(tmp_path, monkeypatch):
+    from persistence import SessionId
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    phrase = 'cobalt orchard'
+
+    def seed(db):
+        seed_session(db, 'root', 'cli', title='Trip planning', cwd=str(tmp_path))
+        seed_messages(db, 'root', {'role': 'user', 'content': f'Could we visit the {phrase}?'})
+        db.messages.compact('root', [NewMessage(role='user', content='Still planning the trip')])
+        db.lineage.publish_compression_child(
+            'root', CompressionChild(session_id=SessionId('tip'), source='cli'),
+            [NewMessage(role='user', content='What about next week?'),
+             NewMessage(role='assistant', content='Look for the marble staircase.')],
+            require_compression_lease=False,
+        )
+        seed_session(db, 'stale-child', 'cli', parent_session_id='root', cwd=str(tmp_path))
+        seed_messages(db, 'stale-child', {'role': 'user', 'content': 'A vermilion compass'})
+        db.sessions.end('stale-child', 'ws_orphan_reap')
+        seed_session(db, 'reply', 'cli', title='Places to visit', cwd=str(tmp_path))
+        seed_messages(db, 'reply', {'role': 'user', 'content': 'Where should we go?'},
+                      {'role': 'assistant', 'content': f'Try the {phrase}.'},
+                      {'role': 'assistant', 'content': [
+                          {'type': 'text', 'text': f'I can look up the {phrase} hours.'}]})
+        db.sessions.end('reply', 'cli_exit')
+
+    rows = [('metadata-id', 'Cobalt-orchard', True), ('cobalt orchard-id', 'A different title', True)]
+    async with _stored(tmp_path, monkeypatch, rows, seed=seed) as listing:
+        filters = {'picker': True, 'chats_only': True}
+        all_pages = await _follow(listing, **filters)
+        matches = {'tip', 'reply', 'metadata-id', 'cobalt orchard-id'}
+        expected = [[sid] for page in all_pages for sid in page if sid in matches]
+        assert len(expected) == len(matches)
+        assert await _follow(listing, query=phrase.upper(), limit=1, **filters) == expected
+        assert await _follow(listing, query='marble staircase', **filters) == [['tip']]
+        assert await _follow(listing, query='vermilion compass', **filters) == [[]]
+        assert await _follow(listing, query='cobalt OR orchard', **filters) == [[]]
+
+
+@pytest.mark.asyncio
+async def test_history_excludes_private_messages_and_ineligible_chats(tmp_path, monkeypatch):
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    phrase = 'velvet astrolabe'
+
+    def seed(db):
+        cases = {
+            'foreign-archived': ({'archived': True, 'profile_name': 'other'}, {'role': 'user', 'content': phrase}),
+            'reasoning': ({}, {'role': 'assistant', 'content': 'A public reply', 'reasoning': phrase,
+                               'reasoning_content': phrase, 'reasoning_details': [{'text': phrase}]}),
+            'model-input': ({}, {'role': 'user', 'content': 'A public request', 'api_content': phrase}),
+            'system': ({}, {'role': 'system', 'content': phrase}),
+            'tool': ({}, {'role': 'tool', 'content': phrase}),
+            'tool-call': ({}, {'role': 'assistant', 'content': 'Calling a tool',
+                               'tool_calls': [{'id': 'call-1', 'function': {'arguments': phrase}}]}),
+            'reasoning-block': ({}, {'role': 'assistant', 'content': [
+                {'type': 'thinking', 'text': phrase}, {'type': 'text', 'text': 'A public reply'}]}),
+            'inline-reasoning': ({}, {'role': 'assistant', 'content': f'<think>{phrase}</think>A public reply'}),
+            'hidden-message': ({}, {'role': 'user', 'content': phrase, 'display_kind': 'hidden'}),
+            'model-only-message': ({}, {'role': 'user', 'content': phrase, 'display_metadata': {'model_only': True}}),
+            'summary': ({}, {'role': 'assistant', 'content': phrase, '_compressed_summary': True}),
+            'rewound': ({}, {'role': 'user', 'content': phrase}),
+            'other-profile': ({'profile_name': 'other'}, {'role': 'user', 'content': phrase}),
+            'other-principal': ({'user_id': 'somebody-else'}, {'role': 'user', 'content': phrase}),
+            'hidden-chat': ({'hidden': True}, {'role': 'user', 'content': phrase}),
+            'archived-chat': ({'archived': True}, {'role': 'user', 'content': phrase}),
+            'cron-chat': ({'source': 'cron'}, {'role': 'user', 'content': phrase}),
+            'internal-chat': ({'source': 'kanban'}, {'role': 'user', 'content': phrase}),
+        }
+        for sid, (fields, message) in cases.items():
+            seed_session(db, sid, cwd=str(tmp_path), **{'source': 'cli', **fields})
+            seed_messages(db, sid, {'role': 'user', 'content': 'An unrelated question'})
+            if sid == 'rewound':
+                seed_messages(db, sid, {'role': 'assistant', 'content': 'An unrelated reply'})
+            seed_messages(db, sid, message)
+            if sid == 'rewound':
+                db.messages.rewind_user_turn(sid, 1)
+            db.sessions.end(sid, 'cli_exit')
+
+    async with _stored(tmp_path, monkeypatch, [], seed=seed) as listing:
+        filters = {'picker': True, 'chats_only': True}
+        assert await _follow(listing, query=phrase, **filters) == [[]]
+        assert await _follow(listing, query=phrase, archived='only', limit=1, **filters) == [['archived-chat']]
+        assert await _follow(listing, query=phrase, include_hidden=True, **filters) == [['hidden-chat']]
 
 
 @pytest.mark.asyncio

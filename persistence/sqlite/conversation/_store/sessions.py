@@ -3,7 +3,6 @@
 
 import json
 import logging
-import re
 import sqlite3
 import time
 from pathlib import Path
@@ -25,6 +24,7 @@ from persistence.sqlite.conversation._store.compression import (
     _CHAIN_CAP, _UNSET_CREATED_SQL, get_compression_chain, get_compression_tip,
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
+from persistence.sqlite.conversation._store.history_search import chain_search_where, read_history_search_page
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
@@ -1094,41 +1094,6 @@ _SESSION_COMPACT_EXCLUDED = frozenset(
 )
 
 
-def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> tuple[str, list[Any]]:
-    """Extend ``where_sql`` with the id_query / search_query filters: a row is admitted when its own
-    id or any id in its forward compression chain matches (search also matches titles and a
-    punctuation-stripped form so ``an94`` finds ``AN-94``); chain membership bounds the LIKE."""
-    params: list[Any] = []
-    clauses: list[str] = []
-    def like(needle: str) -> str:
-        return f"%{_escape_like(needle)}%"
-    if id_needle:
-        clauses.append(
-            "EXISTS (SELECT 1 FROM chain cq        WHERE cq.root_id = s.id"
-            "          AND LOWER(cq.cur_id) LIKE ? ESCAPE '\\')"
-        )
-        params.append(like(id_needle))
-    if search_needle:
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
-        search_clause = (
-            "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
-            " WHERE cq.root_id = s.id AND (LOWER(COALESCE(cs.title, '')) LIKE ? ESCAPE '\\'"
-            " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
-        )
-        params.extend([like(search_needle)] * 2)
-        if compact_needle:
-            search_clause += (
-                " OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE(cs.title, '')),"
-                " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'"
-            )
-            params.append(like(compact_needle))
-        clauses.append(search_clause + "))")
-    if not clauses:
-        return where_sql, params
-    combined = " AND ".join(clauses)
-    return (f"{where_sql} AND {combined}" if where_sql else f"WHERE {combined}"), params
-
-
 def list_recent_sessions_bounded(
     holder: StoreHolder,
     *,
@@ -1323,6 +1288,7 @@ def list_sessions_rich(
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
     workspace_key: str | None = None, include_preview: bool = True, require_user_message: bool = False,
+    search_message_content: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1364,6 +1330,8 @@ def list_sessions_rich(
         "" if compact_rows else "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash"
     )
     from_sessions = f"FROM sessions s\n                {prompt_join}"
+    search_needle = (search_query or "").strip()
+    search_messages = bool(order_by_last_active and search_needle and search_message_content)
     if order_by_last_active:
         # The CTE walks compression-continuation edges forward from the admitted
         # rows; MAX over the chain gives effective_last_active in SQL. Do NOT
@@ -1384,12 +1352,13 @@ def list_sessions_rich(
         # every page: ~12s of a 13s list on a 25k-session store where 1 row had
         # a child, at LIMIT 1 or 200.
         id_needle = (id_query or "").strip().lower()
-        search_needle = (search_query or "").strip().lower()
         seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
             "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
-        outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
+        outer_where, id_params = chain_search_where(
+            where_sql, id_needle, search_needle.lower(), search_messages=search_messages,
+        )
         query = f"""
-                WITH RECURSIVE chain(root_id, cur_id) AS (
+                chain(root_id, cur_id) AS (
                     SELECT s.id, s.id FROM sessions s {seed_where}
                     UNION ALL
                     SELECT c.root_id, child.id
@@ -1427,6 +1396,8 @@ def list_sessions_rich(
                 ORDER BY _effective_last_active DESC, s.started_at DESC, s.id DESC
             """
         params = params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
+        if not search_messages:
+            query = "WITH RECURSIVE " + query
     else:
         query = f"""
                 {select_head}{_sql_session_last_active("s")} AS last_active
@@ -1436,7 +1407,14 @@ def list_sessions_rich(
                 LIMIT ? OFFSET ?
             """
         params.extend([limit, offset])
-    sessions = [_list_row(row) for row in holder._read_all(query, params)]
+    rows = (
+        read_history_search_page(
+            holder, query, params, search_needle, exclude_sources=exclude_sources or [],
+            include_hidden=include_hidden or archived_only, include_archived=include_archived or archived_only,
+        )
+        if search_messages else holder._read_all(query, params)
+    )
+    sessions = [_list_row(row) for row in rows]
     # Pinned back-fill runs BEFORE compression projection so a back-filled root
     # projects to its tip like any other row. Do not inherit the archived
     # constraint: the sidebar lists with include_archived=False, and a pin

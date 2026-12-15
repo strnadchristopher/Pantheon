@@ -101,7 +101,7 @@ impl Workspace {
                 .overflow_y_scroll()
                 .p(px(24.))
                 .gap(px(18.))
-                .child(div().text_size(px(24.)).child("Machines"))
+                .child(div().text_size(crate::theme::scaled(24.)).child("Machines"))
                 .child(muted(
                     "Connect to a remote Hermes gateway. Sign in with your system browser.",
                     palette,
