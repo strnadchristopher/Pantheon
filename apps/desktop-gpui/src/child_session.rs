@@ -46,7 +46,7 @@ impl View {
             .is_some_and(|parent| parent.session_id == self.owner)
     }
 
-    fn can_steer(&self, tile: &Tile) -> bool {
+    pub(crate) fn can_steer(&self, tile: &Tile) -> bool {
         self.owned_by(tile)
             && !tile.refreshing
             && self.running
@@ -60,7 +60,7 @@ impl View {
                 .get(&self.id)
                 .is_some_and(|child| {
                     child.active()
-                        && child.accepting_steer != Some(false)
+                        && child.accepting_steer == Some(true)
                         && (child.child_session_id.is_empty()
                             || self.session.as_ref() == Some(&child.child_session_id))
                 })

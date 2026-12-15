@@ -149,7 +149,7 @@ pub struct Activity {
 }
 
 impl Activity {
-    /// Patch frames do not erase goal/model/trace, and only a newer roster run may revive a completed child.
+    /// Patches preserve metadata within a run. A newer start or roster row can reopen a settled ID.
     pub fn subagent_event(&mut self, kind: &str, payload: &Value) {
         let Ok(mut incoming) = serde_json::from_value::<Subagent>(payload.clone()) else {
             return;
@@ -161,17 +161,23 @@ impl Activity {
             .subagents
             .entry(incoming.subagent_id.clone())
             .or_default();
-        if previous.terminal() && kind != "subagent.complete" {
-            // Continue reuses the ID. Never let a delayed patch reopen an old run.
-            if kind != "snapshot"
-                || !incoming.active()
-                || !incoming
-                    .started_at
-                    .is_some_and(|new| previous.started_at.is_none_or(|old| new > old))
-            {
-                return;
-            }
+        let run_times = incoming.started_at.zip(previous.started_at);
+        if run_times.is_some_and(|(new, old)| new < old) {
+            return;
+        }
+        let starts_run = kind == "subagent.start" || kind == "snapshot" && incoming.active();
+        let newer_run = starts_run
+            && incoming.started_at.is_some()
+            && run_times.is_none_or(|(new, old)| new > old);
+        // Continue reuses the ID. Never let a delayed patch reopen an old run.
+        if previous.terminal() && kind != "subagent.complete" && !newer_run {
+            return;
+        }
+        if newer_run && (previous.terminal() || run_times.is_some()) {
             *previous = Subagent::default();
+        }
+        if kind == "subagent.start" && incoming.status.is_empty() {
+            incoming.status = "running".into();
         }
         if kind == "subagent.complete" && !incoming.terminal() {
             incoming.status = "failed".into();
@@ -194,10 +200,7 @@ impl Activity {
         if !incoming.status.is_empty() {
             previous.status = incoming.status;
         } else if previous.status == "queued"
-            && matches!(
-                kind,
-                "subagent.start" | "subagent.tool" | "subagent.thinking"
-            )
+            && matches!(kind, "subagent.tool" | "subagent.thinking")
         {
             // A queued child that reports work has started.
             previous.status = "running".into();
@@ -210,7 +213,9 @@ impl Activity {
             }
             .into();
         }
-        previous.accepting_steer = incoming.accepting_steer.or(previous.accepting_steer);
+        if kind == "snapshot" {
+            previous.accepting_steer = incoming.accepting_steer;
+        }
         previous.subagent_id = incoming.subagent_id;
         previous
             .observed_at
@@ -736,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn only_newer_roster_runs_revive_completed_children() {
+    fn only_newer_roster_runs_revive_completed_children_from_snapshots() {
         let mut state = Activity::default();
         state.subagent_event("subagent.complete", &json!({"subagent_id":"a","status":"completed","started_at":10,"accepting_steer":false}));
         for start in [9, 10, 11] {
@@ -746,6 +751,47 @@ mod tests {
             );
             assert_eq!(state.subagents["a"].active(), start > 10);
         }
+        assert_eq!(state.subagents["a"].accepting_steer, None);
+    }
+
+    #[test]
+    fn continued_child_reopens_on_start_and_ignores_the_prior_runs_completion() {
+        let mut state = Activity::default();
+        state.subagent_event("snapshot", &json!({
+            "subagent_id": "a", "child_session_id": "child", "status": "running",
+            "started_at": 10, "accepting_steer": true, "last_tool": "old_tool",
+        }));
+        let finished = json!({"subagent_id": "a", "status": "completed", "started_at": 10});
+        state.subagent_event("subagent.complete", &finished);
+        for started_at in [10, 11] {
+            state.subagent_event("subagent.start", &json!({
+                "subagent_id": "a", "child_session_id": "child", "started_at": started_at,
+            }));
+            assert_eq!(state.subagents["a"].active(), started_at == 11);
+        }
+        state.subagent_event("subagent.complete", &finished);
+        let child = &state.subagents["a"];
+        assert!(child.active());
+        assert_eq!(child.child_session_id, "child");
+        assert_eq!(child.accepting_steer, None);
+        assert!(child.tool_name.is_empty());
+    }
+
+    #[test]
+    fn only_the_current_roster_grants_steering() {
+        let mut state = Activity::default();
+        let row = |accepting_steer| json!({
+            "subagent_id": "a", "status": "running", "started_at": 10,
+            "accepting_steer": accepting_steer,
+        });
+        state.subagent_event("subagent.start", &row(Some(true)));
+        assert_eq!(state.subagents["a"].accepting_steer, None);
+        state.subagent_event("snapshot", &row(Some(true)));
+        assert_eq!(state.subagents["a"].accepting_steer, Some(true));
+        state.subagent_event("snapshot", &row(Some(false)));
+        state.subagent_event("subagent.progress", &row(Some(true)));
+        assert_eq!(state.subagents["a"].accepting_steer, Some(false));
+        state.subagent_event("snapshot", &row(None));
         assert_eq!(state.subagents["a"].accepting_steer, None);
     }
 

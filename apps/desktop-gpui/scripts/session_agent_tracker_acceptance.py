@@ -21,6 +21,22 @@ def journey(window, out, log):
         window.click(f"session-activity/{key}")
         return window.wait(lambda f: "activity-scroll" in f["anchors"], "tracker panel did not open")
 
+    def roster_gap(frame):
+        panel = rect(frame, "composer-activity-popover")
+        textbox = rect(frame, "composer-input-surface")
+        # The popover probe sits inside its one-pixel border; measure the visible edge.
+        gap = textbox[1] - (panel[3] + 1)
+        require(abs(gap - 8) <= 1 / 64, f"expected an 8 px roster gap, measured {gap} px")
+        return textbox
+
+    def calls(filename, method):
+        path = log.with_name(filename)
+        return [row for line in path.read_text().splitlines() if (row := json.loads(line))["method"] == method]
+
+    def drop_file(frame, anchor, path):
+        left, top, right, bottom = rect(frame, anchor)
+        window.ids.drop_file(window.window, round((left + right) / 2), round((top + bottom) / 2), path)
+
     reset_journey_chat(window)
     set_appearance(window, "Dark", False)
     window.click("draft")
@@ -43,7 +59,8 @@ def journey(window, out, log):
     capture("session-agent-tracker-closed")
 
     open_tracker(parent_key)
-    window.wait(lambda f: "session-card/worker-01" in f["anchors"], "first child pill did not paint")
+    frame = window.wait(lambda f: "session-card/worker-01" in f["anchors"], "first child pill did not paint")
+    original_textbox = roster_gap(frame)
     capture("session-agent-tracker-roster")
     window.click("activity-switch")
     evidence = window.wait(lambda f: all(k in f["anchors"] for k in ("activity-process-passed", "activity-process-failed")),
@@ -53,6 +70,23 @@ def journey(window, out, log):
     window.ids.key("Escape")
     window.wait(lambda f: "activity-scroll" not in f["anchors"] and f["state"]["draftFocused"],
                 "Escape did not close the panel and return focus")
+
+    extra_lines = "\nSecond line\nThird line\nFourth line"
+    window.ids.type_ascii(extra_lines)
+    window.state(draft="Keep this parent draft" + extra_lines)
+    window.wait(lambda f: rect(f, "composer-input-surface")[1] < original_textbox[1] - 20,
+                "multiline draft did not raise the textbox")
+    window.state(draft="Keep this parent draft\nSecond line\nThird line\nFourth line")
+    capture("session-agent-tracker-multiline")
+    grown = open_tracker(parent_key)
+    require(roster_gap(grown)[1] < original_textbox[1] - 20, "roster did not follow the growing composer")
+    capture("session-agent-tracker-grown")
+    window.ids.key("Escape")
+    window.wait(lambda f: "activity-scroll" not in f["anchors"] and f["state"]["draftFocused"],
+                "grown roster did not close")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("Keep this parent draft")
+    window.state(draft="Keep this parent draft")
 
     # A narrow two-up layout puts the parent tracker beside an unrelated session.
     window.ids.key("Return", "Control_L", "Alt_L")
@@ -78,6 +112,7 @@ def journey(window, out, log):
     open_tracker(parent_key)
     time.sleep(0.28)
     frame = window.read()
+    roster_gap(frame)
     panel, pane = rect(frame, "composer-activity-popover"), rect(frame, "chat")
     require(pane[0] <= panel[0] < panel[2] <= pane[2] and pane[1] <= panel[1] < panel[3] <= pane[3],
             f"panel escaped its parent pane: {panel} vs {pane}")
@@ -115,7 +150,8 @@ def journey(window, out, log):
 
     frame = window.wait(lambda f: child(f).get("session") == "activity-worker-18"
                         and child(f).get("messages") == ["Inspect sample 18", "Working on it."]
-                        and child(f).get("draftFocused"), "specific child transcript did not open and focus")
+                        and child(f).get("draftFocused") and child(f).get("canSteer"),
+                        "specific child transcript did not open with steering and focus")
     require(frame["state"]["tabs"] == 2 and frame["state"]["session"] == parent,
             "opening a child replaced the parent session or added a tab")
     require(frame["state"]["draft"] == "Keep this parent draft", "opening a child overwrote the parent draft")
@@ -124,15 +160,36 @@ def journey(window, out, log):
     require(window.read()["state"]["childSession"] is None, "sibling inherited the opened child")
     window.ids.key("Escape")
     window.wait(lambda f: "activity-scroll" not in f["anchors"], "sibling evidence did not dismiss")
-    window.click("child-session-draft")
-    window.wait(lambda f: child(f).get("id") == "worker-18" and child(f).get("draftFocused"),
-                "switching panes lost the original child view")
+    window.click("draft")
+    window.ids.type_ascii("Keep this sibling draft")
+    window.state(draft="Keep this sibling draft", session=sibling["state"]["session"], running=False)
+    window.wait(lambda f: (f["anchors"].get("send", {}).get("ax") or {}).get("disabled") is False,
+                "sibling draft was not sendable before tabbing to the child")
+    submits = calls("composer-calls.jsonl", "prompt.submit")
+    for _ in range(40):
+        window.ids.key("Tab")
+        # Each key can land on a different focusable control without activating that pane.
+        time.sleep(0.06)
+        frame = window.read()
+        if any(tab["key"] == parent_key and tab["childDraftFocused"] for tab in frame["state"]["navigationTabs"]):
+            break
+    else:
+        require(False, "Tab never reached the child editor in the other pane")
+    require(frame["state"]["session"] == sibling["state"]["session"], "Tab activated the child pane")
     window.ids.type_ascii("Check the final sample")
     window.ids.key("Return")
-    window.wait(lambda f: child(f).get("feedback") == "Message queued"
+    frame = window.wait(lambda f: child(f).get("feedback") == "Message queued"
                 and child(f).get("messages", [])[-2:] == ["Check the final sample", "worker-18 received your message."],
                 "the child did not acknowledge the scoped steering input in its transcript")
+    require(calls("composer-calls.jsonl", "prompt.submit") == submits, "child Enter submitted the sibling draft")
+    require(any(tab["key"] == sibling_key and tab["draft"] == "Keep this sibling draft"
+                for tab in frame["state"]["navigationTabs"]), "child Enter changed the sibling draft")
     capture("session-agent-tracker-child-steered")
+
+    sample = log.with_name("tracker-drop.txt")
+    sample.write_text("A synthetic file drop.\n")
+    attachments = calls("composer-calls.jsonl", "file.attach")
+    drop_file(frame, "child-session-transcript", sample)
 
     routes = [json.loads(line) for line in log.with_name("child-routes.jsonl").read_text().splitlines()]
     require([r for r in routes if r["method"] == "subagent.steer"] == [
@@ -148,8 +205,9 @@ def journey(window, out, log):
     stage = log.with_name("activity-stage")
     stage.write_text("target-finished")
     window.wait(lambda f: child(f).get("running") is False
-                and "Worker 18 finished the sample." in child(f).get("messages", []),
-                "child completion did not settle its open transcript")
+                and "Worker 18 finished the sample." in child(f).get("messages", [])
+                and f["state"]["activityStack"]["subagents"] == 17,
+                "child completion did not settle its open transcript and leave the roster")
     window.click("child-session-draft")
     window.ids.type_ascii("Unsent after completion")
     window.ids.key("Return")
@@ -157,10 +215,29 @@ def journey(window, out, log):
     require(sum('"subagent.steer"' in line for line in log.with_name("child-routes.jsonl").read_text().splitlines()) == 1,
             "a completed child was sent another message")
     capture("session-agent-tracker-child-ended")
+    stage.write_text("target-continued")
+    window.wait(lambda f: child(f).get("running") and child(f).get("canSteer")
+                and child(f).get("session") == "activity-worker-18"
+                and child(f).get("draft") == "Unsent after completion"
+                and child(f).get("messages", [])[-2:] == [
+                    "Worker 18 finished the sample.", "Inspect one more sample."]
+                and f["state"]["activityStack"]["subagents"] == 18,
+                "continued child did not resume its open transcript and return to the roster")
+
+    stage.write_text("target-read-only")
+    window.wait(lambda f: child(f).get("running") and child(f).get("canSteer") is False,
+                "a roster-only child still offered steering after a parent rebuild")
+    window.click("child-session-send")
+    window.click("child-session-draft")
+    window.ids.key("Return")
+    window.wait(lambda f: child(f).get("draft") == "Unsent after completion", "read-only child lost its draft")
+    require(len(calls("child-routes.jsonl", "subagent.steer")) == 1, "read-only child sent a steering RPC")
     window.click("child-session-back")
-    window.state(childSession=None, draft="Keep this parent draft", session=parent, tabs=2)
-    window.wait(lambda f: f["anchors"].get(count, {}).get("text", {}).get("label") == "17 active subagents",
-                "completed child remained in the tracker")
+    frame = window.state(childSession=None, draft="Keep this parent draft", session=parent, tabs=2,
+                         composerAttachments=[])
+    require(calls("composer-calls.jsonl", "file.attach") == attachments, "child drop uploaded to a parent")
+    require(all(tab["attachments"] == 0 for tab in frame["state"]["navigationTabs"]),
+            "child drop staged an attachment in another pane")
     stage.write_text("all-finished")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 0 and count not in f["anchors"]
                 and not f["state"]["running"]
@@ -168,3 +245,12 @@ def journey(window, out, log):
                 .startswith("Idle ·"), "settled tracker did not return to the normal state")
     stage.unlink()
     capture("session-agent-tracker-settled")
+    drop_file(window.read(), "composer-input-surface", sample)
+    frame = window.wait(lambda f: any(a["name"] == sample.name and a["ready"]
+                                      for a in f["state"]["composerAttachments"]),
+                        "parent composer did not accept the same drop")
+    require([call["session_id"] for call in calls("composer-calls.jsonl", "file.attach")[len(attachments):]]
+            == [parent], "parent drop was routed outside the parent session")
+    attachment = frame["state"]["composerAttachments"][0]
+    window.click(f"composer-attachment-remove/{parent_key}-{attachment['id']}")
+    window.state(composerAttachments=[])
