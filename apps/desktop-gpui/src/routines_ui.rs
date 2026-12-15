@@ -38,7 +38,7 @@ impl Workspace {
             .min_w_0()
             .flex_none()
             .h(px(28.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .children(probe::region(&self.probe, id, None))
     }
 
@@ -100,7 +100,7 @@ impl Workspace {
                     muted(message, palette)
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .line_clamp(3),
                 )
                 .when(
@@ -146,10 +146,10 @@ impl Workspace {
                 .gap(px(8.))
                 .children(legacy.iter().map(|(name, state)| {
                     column()
-                        .child(div().text_size(px(14.)).line_clamp(1).child(name.clone()))
+                        .child(div().text_size(crate::theme::scaled(14.)).line_clamp(1).child(name.clone()))
                         .child(
                             muted(state.clone(), palette)
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .line_clamp(1),
                         )
                 }))
@@ -160,7 +160,7 @@ impl Workspace {
             self.routine_groups(&snapshot.routines, palette, cx)
         } else {
             column().when(hub.busy(), |body| {
-                body.child(muted("Loading routines…", palette).text_size(px(12.)))
+                body.child(muted("Loading routines…", palette).text_size(crate::theme::scaled(12.)))
             })
         };
         column()
@@ -270,13 +270,13 @@ impl Workspace {
                 body = body.child(
                     column()
                         .gap(px(2.))
-                        .child(muted(label, palette).text_size(px(12.)).pb(px(4.)))
+                        .child(muted(label, palette).text_size(crate::theme::scaled(12.)).pb(px(4.)))
                         .children(rows),
                 );
             }
         }
         body.when(jobs.is_empty(), |body| {
-            body.child(muted("No routines yet", palette).text_size(px(12.)))
+            body.child(muted("No routines yet", palette).text_size(crate::theme::scaled(12.)))
         })
     }
 
@@ -324,14 +324,14 @@ impl Workspace {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(crate::theme::scaled(14.))
                             .font_weight(FontWeight::MEDIUM)
                             .line_clamp(1)
                             .child(job.name.clone()),
                     )
                     .child(
                         muted(subtitle.clone(), palette)
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .line_clamp(1),
                     ),
             )

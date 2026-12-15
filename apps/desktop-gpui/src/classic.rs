@@ -56,7 +56,7 @@ impl Workspace {
                             },
                             palette,
                         )
-                        .text_size(px(11.)),
+                        .text_size(crate::theme::scaled(11.)),
                     )
                     .children(self.session_cwd_chip(self.tile(), palette))
                     .child(div().flex_1())
@@ -81,7 +81,7 @@ impl Workspace {
                 div()
                     .pt(px(22.))
                     .pb(px(4.))
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("SESSIONS"),
             )
@@ -101,14 +101,14 @@ impl Workspace {
                 .into_iter()
                 .map(|(label, overlay)| {
                     button(label, label, palette)
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .on_click(cx.listener(move |app, _, w, cx| app.show(overlay, w, cx)))
                 }),
             )
             .child(
                 div()
                     .pt(px(12.))
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .text_color(palette.brand_ink)
                     .child("SESSIONS"),
             )
@@ -139,7 +139,7 @@ impl Workspace {
                 div()
                     .w(relative(0.63))
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .flex()
                     .child(crate::ui::pantheon_ui::chat_name(
                         self.tile_project(tile).as_ref(),

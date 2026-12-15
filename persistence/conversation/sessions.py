@@ -526,6 +526,8 @@ class SessionQuery:
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
     require_user_message: bool = False
+    #: In LAST_ACTIVE order, also match an indexed phrase in visible user/assistant content on the compression chain.
+    search_message_content: bool = False
 
 
 @dataclass(frozen=True, slots=True)
