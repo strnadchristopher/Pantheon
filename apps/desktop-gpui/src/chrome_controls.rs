@@ -143,10 +143,12 @@ impl Workspace {
                         self.portal_icons,
                     ))
             })
-            // The footer chip paints 20px tall but takes clicks across 24px,
-            // and names what it controls instead of a bare "Off".
+            // The footer chip paints 20px tall but takes clicks across 24px
+            // inside its 1px focus border, and names what it controls instead
+            // of a bare "Off". The negative margin keeps the strip's height.
             .when(footer, |chip| {
-                chip.my(px(-2.))
+                chip.h(px(26.))
+                    .my(px(-3.))
                     .px(px(0.))
                     .bg(gpui::transparent_black())
                     .font_family("JetBrains Mono")
@@ -164,7 +166,7 @@ impl Workspace {
                             .rounded(px(4.))
                             .bg(palette.chip())
                             .child(zap())
-                            .child(format!("Approvals {label}")),
+                            .child(format!("Approvals: {label}")),
                     )
             })
             .track_focus(focus)
@@ -173,7 +175,7 @@ impl Workspace {
                 id,
                 Some(probe::Control {
                     role: "button",
-                    name: format!("Approval mode: {label}"),
+                    name: format!("Approvals: {label}"),
                     focus: focus.clone(),
                     disabled,
                 }),

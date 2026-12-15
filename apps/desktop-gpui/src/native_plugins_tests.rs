@@ -227,6 +227,32 @@ fn quota_parses_diagnostics_preserves_unknown_and_accounts() {
     assert!(hermes_native_quota::payload(json!({"code":1,"output":""})).is_err());
 }
 #[test]
+fn quota_status_chip_hover_says_the_percent_is_what_is_left() {
+    let p = hermes_native_quota::Quota;
+    // The source reports `used_percent`; the chip shows what is left in the tightest window.
+    let data = json!({"providers":{
+        "anthropic":{"windows":[{"label":"5-hour","used_percent":27}]},
+        "openai-codex":{"windows":[{"label":"Session","used_percent":18},{"label":"Weekly","used_percent":63}]}}});
+    let n = p.render(&View {
+        surface: "status".into(),
+        data,
+        ..View::default()
+    });
+    let chip = |key: &str| n.walk().find(|n| n.key == key).cloned().unwrap();
+    let anthropic = chip("quota-status/anthropic");
+    assert_eq!(anthropic.text, "anthropic: 73%");
+    assert_eq!(
+        anthropic.tooltip.as_deref(),
+        Some("anthropic: 73% left in the 5-hour window")
+    );
+    let codex = chip("quota-status/openai-codex");
+    assert_eq!(codex.text, "openai-codex: 37%");
+    assert_eq!(
+        codex.tooltip.as_deref(),
+        Some("openai-codex: 37% left in the weekly window · 82% left in the session window")
+    );
+}
+#[test]
 fn memory_filters_are_encoded_and_queries_stay_in_namespace() {
     let h = host();
     let p = h.plugin("hermes-memory-ui").unwrap();

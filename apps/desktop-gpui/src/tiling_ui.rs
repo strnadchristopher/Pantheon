@@ -314,7 +314,17 @@ impl Workspace {
                         // The only way back to the sidebar by mouse: give it a
                         // resting fill so it reads as a button, not decoration.
                         .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
-                        .children(probe::region(&self.probe, "show-sidebar", None))
+                        .track_focus(&self.show_sidebar_focus)
+                        .children(probe::region(
+                            &self.probe,
+                            "show-sidebar",
+                            Some(probe::Control {
+                                role: "button",
+                                name: "Show sidebar".into(),
+                                focus: self.show_sidebar_focus.clone(),
+                                disabled: false,
+                            }),
+                        ))
                         .tooltip(tooltip_with(
                             "Show sidebar",
                             Some(if cfg!(target_os = "macos") {
@@ -389,10 +399,16 @@ impl Workspace {
             )
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
+                    .track_focus(&tile.close_focus)
                     .children(probe::region(
                         &self.probe,
                         format!("tile-close-{key}"),
-                        None,
+                        Some(probe::Control {
+                            role: "button",
+                            name: "Close chat".into(),
+                            focus: tile.close_focus.clone(),
+                            disabled: false,
+                        }),
                     ))
                     .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
                     .on_click(cx.listener(move |app, _, w, cx| {
@@ -409,7 +425,17 @@ impl Workspace {
                 |header| {
                     header.child(
                         icon_button("rightbar-toggle".into(), "layout-sidebar-right")
-                            .children(probe::region(&self.probe, "rightbar-toggle", None))
+                            .track_focus(&self.rightbar_toggle_focus)
+                            .children(probe::region(
+                                &self.probe,
+                                "rightbar-toggle",
+                                Some(probe::Control {
+                                    role: "button",
+                                    name: "Show right sidebar".into(),
+                                    focus: self.rightbar_toggle_focus.clone(),
+                                    disabled: false,
+                                }),
+                            ))
                             .tooltip(tooltip_with(
                                 "Artifacts, changes and routines",
                                 Some(if cfg!(target_os = "macos") {

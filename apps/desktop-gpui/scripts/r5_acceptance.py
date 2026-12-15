@@ -526,6 +526,60 @@ def looks(window, out):
     reset_journey_chat(window)
 
 
+@step
+def footer_chips(window, out):
+    """Footer approvals and quota chips say what they are; the hidden sidebar's way
+    back reads as a button; header buttons carry names. Sizes and names are dumped."""
+    from shell_acceptance import QUOTA_CHIPS, reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+    frame = window.wait(lambda f: "footer-approval" in f["anchors"] and all(n in f["anchors"] for n in QUOTA_CHIPS),
+                        "footer chips did not paint")
+    controls = {}
+
+    def record(frame, name):
+        anchor = frame["anchors"][name]
+        left, top, right, bottom = apply_rect(anchor)
+        controls[name] = {"ax": anchor["ax"], "size": [right - left, bottom - top]}
+        return controls[name]
+
+    approval = record(frame, "footer-approval")
+    require(approval["ax"] and approval["ax"]["name"].startswith("Approvals: "),
+            f"approvals chip is announced as {approval['ax']}")
+    require(approval["size"][1] >= 24, f"approvals chip is {approval['size'][1]}px tall")
+    strip = apply_rect(frame["anchors"]["status-bar"])
+    require(strip[3] - strip[1] <= 40, "the footer grew to fit the chip")
+    controls["status-bar"] = {"size": [strip[2] - strip[0], strip[3] - strip[1]]}
+    hover(window, "footer-approval", settle=0.9)
+    shot(window, out, "footer-approval-hover", park=False)
+    for chip in QUOTA_CHIPS:
+        record(frame, chip)
+    hover(window, QUOTA_CHIPS[0], settle=0.9)
+    shot(window, out, "footer-quota-hover", park=False)
+    hover(window, QUOTA_CHIPS[1], settle=0.9)
+    shot(window, out, "footer-quota-codex-hover", park=False)
+
+    # The sidebar hidden: one clear, named way back.
+    window.click("hide-sidebar")
+    frame = window.wait(lambda f: "show-sidebar" in f["anchors"], "Show sidebar did not appear")
+    time.sleep(0.4)
+    frame = window.read()
+    key = frame["state"]["navigationTabs"][0]["key"]
+    for name, expected in (("show-sidebar", "Show sidebar"), (f"tile-close-{key}", "Close chat"),
+                           ("rightbar-toggle", "Show right sidebar")):
+        control = record(frame, name)
+        require((control["ax"] or {}).get("name") == expected, f"{name} is announced as {control['ax']}")
+        require(min(control["size"]) >= 24, f"{name} is only {control['size']}")
+    shot(window, out, "sidebar-hidden")
+    hover(window, "show-sidebar", settle=0.9)
+    shot(window, out, "show-sidebar-hover", park=False)
+    window.click("show-sidebar")
+    window.wait(lambda f: "hide-sidebar" in f["anchors"] and "show-sidebar" not in f["anchors"],
+                "Show sidebar did not bring the sidebar back")
+    (out / "r5-footer-controls.json").write_text(json.dumps(controls, indent=1), encoding="utf-8")
+    reset_journey_chat(window)
+
+
 def clear_tiles(window):
     """Empty every tile's composer so closing them parks no drafts."""
     for _ in range(window.read()["state"]["tabs"]):
