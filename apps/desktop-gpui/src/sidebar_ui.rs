@@ -183,6 +183,8 @@ impl Workspace {
                 .mx(px(12.))
                 .mt(px(10.))
                 .gap(px(12.))
+                .relative()
+                .children(probe::region(&self.probe, "sidebar-fixed-header", None))
                 .child(
                     button("new-chat", "", palette)
                         .track_focus(&self.new_chat_focus)

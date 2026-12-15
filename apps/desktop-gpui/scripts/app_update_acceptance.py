@@ -41,7 +41,7 @@ def exercise(parent, out):
     requests = []
 
     class Feed(BaseHTTPRequestHandler):
-        def log_message(self, *args):
+        def log_message(self, format: str, *args: object) -> None:
             pass
 
         def do_GET(self):
@@ -52,7 +52,7 @@ def exercise(parent, out):
                 digest = hashlib.sha256(archive).hexdigest()
                 body = json.dumps({"buildId": BUILD, "commit": COMMIT, "assets": {"linux-x64-gpui": {
                     "name": f"Hermes-gpui-{BUILD}-linux-x64.tar.gz",
-                    "url": f"http://127.0.0.1:{self.server.server_port}/app.tar.gz",
+                    "url": f"http://127.0.0.1:{port}/app.tar.gz",
                     "size": len(archive), "sha256": "0" * 64 if served["corrupt"] else digest,
                 }}}).encode()
             self.send_response(200)
@@ -64,11 +64,12 @@ def exercise(parent, out):
     env = {"PANTHEON_GPUI_ROOT": str(root), "PARITY_UPDATE_STAGE_MS": "1500",
            "PARITY_BACKEND_UNSTAGED": "1", "PARITY_BACKEND_BUSY": "1"}
     with HTTPServer(("127.0.0.1", 0), Feed) as server, patch.dict(os.environ, env):
+        port = server.server_port
         # health: allow HX012 -- a loopback HTTP feed thread in a test harness; no profile scope
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            with type(parent)(parent.runner, feed=f"http://127.0.0.1:{server.server_port}/latest.json") as window:
+            with type(parent)(parent.runner, feed=f"http://127.0.0.1:{port}/latest.json") as window:
                 window.ready()
                 backend_journey(window, out)
                 journey(window, out, served, requests, root)
