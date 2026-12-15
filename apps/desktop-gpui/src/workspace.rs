@@ -3652,6 +3652,10 @@ The quick brown fox jumps over the lazy dog.
             cx.notify();
             return;
         }
+        // Opening a board card's chat reads the card, as opening the card does.
+        if self.boards.mark_session_read(&id) {
+            self.schedule_save(cx);
+        }
         let replacement = self.navigation_replacement(cx);
         let key = self.stored_tile(id, title, cx);
         self.select_navigation(key, replacement, window, cx);

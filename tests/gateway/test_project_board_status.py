@@ -379,3 +379,25 @@ def test_legacy_card_table_gains_completion_and_scan_columns(tmp_path):
         assert (row['completed_by'], row['completed_seq'], row['scan_mark']) == (None, None, None)
         card = project_board.card(row)
     assert card['status'] == 'done' and not {'completed_by', 'completed_seq', 'scan_mark'} & set(card)
+
+
+@pytest.mark.parametrize('text, shown', [
+    ('[SILENT]', None),
+    ('[Silent] nothing new this tick', 'nothing new this tick'),
+    ('[SILENT]: checked, all quiet', 'checked, all quiet'),
+    ('Opened the PR.\n\nNO_REPLY', 'Opened the PR.'),
+    ('The [SILENT] marker is prose here', 'The [SILENT] marker is prose here'),
+    ('', None),
+    (None, None),
+])
+def test_a_card_detail_never_shows_a_silence_marker(text, shown):
+    assert project_board_sessions.card_detail(text) == shown
+
+
+def test_an_in_progress_step_reads_as_one_short_line():
+    step = project_board_sessions._step
+    assert step('terminal', json.dumps({'command': 'pytest  -q\ntests/x'})) == 'terminal · pytest -q tests/x'
+    assert step('read_file', {'path': 'src/app.rs'}) == 'read file · src/app.rs'
+    assert step('clarify', 'not json') == 'clarify'
+    long = step('terminal', json.dumps({'command': 'x' * 500}))
+    assert len(long) == project_board_sessions._ACTIVITY_CHARS and long.endswith('…')

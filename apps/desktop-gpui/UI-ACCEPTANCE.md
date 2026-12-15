@@ -149,6 +149,17 @@ a checkout that moved since the scan, conflicting paths, a take's passing test
 commands). Geometry checks keep each control inside its panel or the window.
 `five-*.png` pair with `five-*.json` observations in the runner's output.
 
+## Project boards: lanes, steps and unread
+
+The Project boards journey (`PARITY_PROJECT_BOARD_ONLY=1`) also checks: the five lanes (PR Open
+inside Done with its Merge… and the lane's Merge all, which lists exactly what it would merge and
+sends nothing until confirmed); In Progress cards' latest step under the model line; a stored
+`[SILENT]` detail never shown; unread work (the `board-finish` flag lets the agent finish two
+held runs: both cards, the project's row and the Projects heading are marked; opening one card
+reads it, opening the other's chat from the sidebar reads it); and the composer's new To Do
+landing with an explicit Start. By hand: watch an In Progress card's step line change during a
+real turn.
+
 ## Windows type comparison
 
 On a synthetic Windows desktop, use an unchanged background, window size,

@@ -5203,6 +5203,7 @@ export interface ProjectCard {
   revision: number
   detail?: string | null
   model?: string | null
+  activity?: string | null
   pr?: BoardPullRequest | null
   created_at?: number | null
   moved_at?: number | null
