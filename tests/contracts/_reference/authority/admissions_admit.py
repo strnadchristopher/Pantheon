@@ -74,7 +74,7 @@ class AdmitMixin:
     def admit(self, *, epoch: int, principal_id: str, session_id: str, request_id: str, payload: Mapping[str, Any], intent: str = "queue", gate: AdmissionGate = None,
               replaces: QueuedReplacement | None = None, supersedes: str | None = None, api_target: ApiTargetClaim | None = None,
               rewrite: TranscriptRewrite | None = None, hosted: Any = None, fold: QueuedFold | None = None,
-              resume_interrupted: str | None = None) -> tuple[AdmissionRecord, bool]:
+              resume_interrupted: str | None = None, ahead: bool = False) -> tuple[AdmissionRecord, bool]:
         for value in (principal_id, session_id, request_id):
             rows.text(value)
         if intent not in ("queue", "steer", "redirect"):
@@ -102,7 +102,7 @@ class AdmitMixin:
             lost = []
             if resume_interrupted is not None and intent == "queue":
                 lost = [row for row in session_rows if row["status"] == "unknown" and row["owner_epoch"] < epoch]
-            if sum(row["status"] == "queued" for row in session_rows) >= ADMISSION_QUEUE_MAX + bool(lost):
+            if sum(row["status"] == "queued" for row in session_rows) >= ADMISSION_QUEUE_MAX + bool(lost) + bool(ahead):
                 raise AuthorityRefusal("queue_full")
             raise_gate(gate)
             self._run_extras(authority, principal_id, session_id, request_id, replaces, supersedes, api_target, rewrite, hosted, fold)
@@ -118,6 +118,11 @@ class AdmitMixin:
                 "lineage": [session_id], "payload": canonical, "digest": digest, "intent": intent, "status": "queued", "outcome": None,
                 "owner_epoch": epoch, "generation": None, "seq": meta["admissions_seq"],
             }
+            if ahead:
+                for follower in rows.session_rows(authority, session_id):
+                    if follower["status"] == "queued" and follower is not row:
+                        meta["admissions_seq"] += 1
+                        follower["seq"] = meta["admissions_seq"]
             return rows.record(row), True
 
     def _run_extras(self, authority: dict[str, Any], principal_id: str, session_id: str, request_id: str, replaces: QueuedReplacement | None, supersedes: str | None,
