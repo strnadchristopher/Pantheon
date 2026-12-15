@@ -50,7 +50,7 @@ def journey(window, out, log):
     count = f"activity-subagent-count/{parent_key}"
     frame = window.wait(lambda f: f["anchors"].get(f"session-activity/{parent_key}", {}).get("text", {})
                         .get("label") == "Stalled · last activity just now", "stalled tracker did not paint")
-    require(frame["anchors"][count]["text"]["label"] == "18 active subagents", "wrong tracker count")
+    require(frame["anchors"][count]["text"]["label"] == "18 active Thralls", "wrong tracker count")
     require(not any(k.startswith(("activity-process-", "session-card/")) for k in frame["anchors"]),
             "process commands or child pills appeared above the closed tracker")
     window.click("draft")

@@ -1553,7 +1553,7 @@ impl Workspace {
                     let title = task.title.to_owned();
                     let link = button(
                         SharedString::from(format!("home-task-{msg_ix}-{}", session)),
-                        "Open session",
+                        "Open Thrall",
                         palette,
                     )
                     .on_click(cx.listener(move |app, _, window, cx| {

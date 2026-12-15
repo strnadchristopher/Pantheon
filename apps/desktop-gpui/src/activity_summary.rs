@@ -1,7 +1,7 @@
 //! Public, human summaries of what the agent is doing: "Reading the Home
 //! directory" instead of `ls ~`.
 //!
-//! These lines are shown in the transcript, on the subagent cards above the
+//! These lines are shown in the transcript, on the Thrall cards above the
 //! composer and (spoken) in voice mode, so they follow one rule: describe the
 //! *kind* of work and, at most, a short safe name. Raw commands, arguments,
 //! URLs with paths or queries, file contents, reasoning text and anything
@@ -233,10 +233,10 @@ pub fn tool(name: &str, args: &Value) -> Summary {
             _ => Summary::new("Using", "the computer"),
         },
         "delegate_task" | "subagent" | "task" | "spawn_agent" => match action {
-            "list" => Summary::new("Checking", "subagents"),
-            "stop" => Summary::new("Stopping", "a subagent"),
-            "steer" => Summary::new("Sending", "a note to a subagent"),
-            _ => Summary::new("Handing off", "part of the work"),
+            "list" => Summary::new("Checking", "Thralls"),
+            "stop" => Summary::new("Stopping", "a Thrall"),
+            "steer" => Summary::new("Sending", "a note to a Thrall"),
+            _ => Summary::new("Handing off", "work to a Thrall"),
         },
         "todo" | "todo_write" | "todo_list" | "update_plan" | "todos" => {
             Summary::new("Planning", "next steps")
@@ -1107,7 +1107,7 @@ mod tests {
             ("computer_use", json!({"action": "screenshot"}), "Looking at the screen"),
             ("computer_use", json!({"action": "left_click", "x": 1}), "Clicking on the screen"),
             ("video_generate", json!({"prompt": "a cat"}), "Generating a video"),
-            ("delegate_task", json!({"goal": "do the private thing"}), "Handing off part of the work"),
+            ("delegate_task", json!({"goal": "do the private thing"}), "Handing off work to a Thrall"),
             ("tool_call", json!({"name": "read_file", "arguments": {"path": "src/lib.rs"}}), "Reading lib.rs"),
             ("tool_call", json!({"calls": [{"name": "web_search", "arguments": {"query": "q"}}]}), "Searching the web"),
             ("x_search", json!({"query": "private"}), "Searching X"),

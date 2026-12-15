@@ -14,6 +14,8 @@ def check_home_history(frame):
 
 
 def journey(window, out, log):
+    label = window.wait(lambda f: 'home-row-label' in f['anchors'], 'Oracle sidebar row did not paint')
+    require(label['anchors']['home-row-label']['text'] == {'label': 'Oracle'}, 'sidebar row is not named Oracle')
     window.click('noah-home')
     window.state(home=True, session=FORMER_HOME)
     window.click('draft')
@@ -88,6 +90,8 @@ def journey(window, out, log):
     active = window.wait(lambda f: not f['state']['running'] and f'session-card/{HOME_TASK}' in f['anchors'],
                          'Home did not display the independently running session')
     quiet(active)
+    card = active['anchors'][f'session-card/{HOME_TASK}']['text']['action']
+    require(card == 'Thrall · Working', f'dispatched card is not a working Thrall: {card!r}')
     window.png(out / 'shared-home-active-task.png')
     window.click('draft')
     window.ids.type_ascii('I can keep writing in Home.')
@@ -116,4 +120,4 @@ def journey(window, out, log):
     saved = log.with_name('prompt-cap-saved.txt')
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
-    print('Shared Home attention, quiet transcript, and task navigation passed', flush=True)
+    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, Thrall card)', flush=True)

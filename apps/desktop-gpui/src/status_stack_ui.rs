@@ -584,7 +584,8 @@ impl Workspace {
             })
     }
 
-    /// Home's dispatched conversations remain docked above its composer.
+    /// Oracle's Thralls (independent conversations it dispatched) stay docked
+    /// above its composer.
     pub(crate) fn session_cards(
         &self,
         tile: &Tile,
@@ -601,7 +602,7 @@ impl Workspace {
                 session: task.session.into(),
                 label: task.title.into(),
                 hint: format!("Open {}", task.title),
-                action: "Open session".into(),
+                action: hermes_desktop_gpui::transcript::thrall_status(task.phase).into(),
                 color: palette.online,
                 elapsed: None,
                 stopping: None,
@@ -842,7 +843,7 @@ impl Workspace {
                             if stopping {
                                 "Stopping…"
                             } else {
-                                "Stop subagent"
+                                "Stop Thrall"
                             },
                             palette,
                         ))

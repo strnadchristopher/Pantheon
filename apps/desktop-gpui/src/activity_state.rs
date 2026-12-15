@@ -315,7 +315,7 @@ pub fn card_title(title: Option<&str>, goal: &str) -> String {
         return title.into();
     }
     let Some(line) = first_line(goal) else {
-        return "Subagent".into();
+        return "Thrall".into();
     };
     let Some((end, next)) = line.char_indices().nth(CARD_FALLBACK_CHARS) else {
         return line.into();
@@ -358,12 +358,12 @@ pub fn card_action(child: &Subagent) -> String {
 }
 
 /// The quiet label on a subagent session's header, as its lead-in and the
-/// parent's name (the click target): "Subagent of" + "Release notes", or
+/// parent's name (the click target): "Thrall of" + "Release notes", or
 /// "another session" when the parent's title is unknown.
 pub fn parent_label(parent_title: Option<&str>) -> (&'static str, String) {
     let title =
         parent_title.and_then(|title| title.lines().map(str::trim).find(|line| !line.is_empty()));
-    ("Subagent of", title.unwrap_or("another session").to_owned())
+    ("Thrall of", title.unwrap_or("another session").to_owned())
 }
 
 /// A session's parent, when the session is a subagent's: `source` is
@@ -900,7 +900,7 @@ mod tests {
             card_title(None, "Check the session boundary, then summarize it all"),
             "Check the session boundary, then…"
         );
-        assert_eq!(card_title(None, "\n  \n"), "Subagent");
+        assert_eq!(card_title(None, "\n  \n"), "Thrall");
         let unbroken = "é".repeat(80);
         assert_eq!(
             card_title(None, &unbroken).chars().count(),
@@ -967,15 +967,15 @@ mod tests {
     fn subagent_sessions_name_their_parent() {
         assert_eq!(
             parent_label(Some("Release notes\nmore")),
-            ("Subagent of", "Release notes".to_owned())
+            ("Thrall of", "Release notes".to_owned())
         );
         assert_eq!(
             parent_label(Some("  ")),
-            ("Subagent of", "another session".to_owned())
+            ("Thrall of", "another session".to_owned())
         );
         assert_eq!(
             parent_label(None),
-            ("Subagent of", "another session".to_owned())
+            ("Thrall of", "another session".to_owned())
         );
         assert_eq!(subagent_parent(Some("subagent"), Some("p1")), Some("p1"));
         assert_eq!(subagent_parent(Some("subagent"), None), Some(""));

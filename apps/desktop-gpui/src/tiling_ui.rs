@@ -385,7 +385,7 @@ impl Workspace {
                 header.child(
                     icon_button("back-to-home".into(), "chevron-left")
                         .children(probe::region(&self.probe, "back-to-home", None))
-                        .tooltip(tooltip_with("Back to Home", None::<&str>, palette))
+                        .tooltip(tooltip_with("Back to Oracle", None::<&str>, palette))
                         .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
                 )
             })
@@ -406,7 +406,7 @@ impl Workspace {
                                 .text_size(crate::theme::scaled(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
-                                .child("Home"),
+                                .child(self.home_name().to_owned()),
                         )
                         .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
                             90.,
@@ -479,8 +479,8 @@ impl Workspace {
             })
     }
 
-    /// A subagent session's header names its parent, quietly, before the
-    /// title: "Subagent of Release notes /". The parent's name opens (or
+    /// A Thrall (subagent) session's header names its parent, quietly, before the
+    /// title: "Thrall of Release notes /". The parent's name opens (or
     /// focuses) the parent session. Read from the session itself, so it shows
     /// however the tile was opened, restored or reopened.
     fn subagent_lineage(

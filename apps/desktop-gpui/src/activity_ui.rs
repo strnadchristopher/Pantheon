@@ -78,7 +78,7 @@ impl Workspace {
         };
         let count_label = (children > 0).then(|| {
             format!(
-                "{children} active subagent{}",
+                "{children} active Thrall{}",
                 if children == 1 { "" } else { "s" }
             )
         });
@@ -223,7 +223,7 @@ impl Workspace {
         let heading = if panel.evidence {
             "Activity evidence"
         } else {
-            "Active subagents"
+            "Active Thralls"
         };
         let content = column()
             .id(("activity-panel", key))
@@ -265,7 +265,7 @@ impl Workspace {
                             button(
                                 ("switch-activity", key),
                                 if panel.evidence {
-                                    "Subagents"
+                                    "Thralls"
                                 } else {
                                     "Evidence"
                                 },
@@ -321,7 +321,7 @@ impl Workspace {
                     .when(!panel.evidence, |body| {
                         body.children(self.subagent_pills(tile, palette, cx))
                             .when(!has_children, |body| {
-                                body.child(muted("No active subagents", palette))
+                                body.child(muted("No active Thralls", palette))
                             })
                     }),
             );
