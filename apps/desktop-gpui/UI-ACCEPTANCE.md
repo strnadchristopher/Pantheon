@@ -105,6 +105,31 @@ It asserts the workspace's tiles, active chat and draft are unchanged by the boa
 Inspect `board-*.png` with their observations. Repeat the open/close and panel
 slides with `PANTHEON_REDUCE_MOTION=1`, and check Light and Walglass by hand.
 
+## Evidence features
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_FIVE_ONLY=1` after the
+native build. The synthetic lane (`scripts/five_fixture.py`) answers
+`projects.decisions.*`, `session.context_breakdown` and `upstream.*`, and turns
+`fixture proof`, `fixture interrupt` and `fixture stall` into recorded tool rows,
+an interruption nobody asked for and a stalled turn. Flag files beside the
+private quota log make the next decision correction lose a race
+(`decision-conflict`) or report a model with no known window (`context-unknown`).
+
+The journey checks, through real controls: the Artifacts tab's **Proof of work**
+(a passing check that ran before later edits is flagged, a check with no exit
+code never reads as passed, a check opens its own output); the project's
+**Decisions** (record, correct at its revision, a lost race that explains itself
+and reloads without dropping the typed text, dismiss and restore, a long decision
+that wraps); the opt-in **Context use** chip (off until chosen from the status
+bar's menu or Settings, a turn updates the total and marks the split older, an
+unknown window stays unknown); **recovery checkpoints** (a chat whose last
+message has no reply, a draft hides the offer, Resume sends one visible message,
+an interruption and a stall offer Resume or Stop and Leave, and the person's own
+Stop raises nothing); and the **Updates** briefing's recorded facts (scan time,
+a checkout that moved since the scan, conflicting paths, a take's passing test
+commands). Geometry checks keep each control inside its panel or the window.
+`five-*.png` pair with `five-*.json` observations in the runner's output.
+
 ## Windows type comparison
 
 On a synthetic Windows desktop, use an unchanged background, window size,
