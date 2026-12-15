@@ -12,7 +12,14 @@ const FILES_SHOWN: usize = 8;
 #[derive(Clone, Debug)]
 pub(in crate::workspace) enum DecisionOp {
     Read { project: String, fence: u64 },
-    Write(Write),
+    Write { write: Write, submission: Option<DecisionSubmission> },
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::workspace) struct DecisionSubmission {
+    editor: gpui::EntityId,
+    text: String,
+    why: String,
 }
 
 /// The record/correct form. `target` names the row being corrected at the revision read.
@@ -384,15 +391,24 @@ impl Workspace {
                     .map_err(|reason| format!("Decisions couldn't be loaded: {}", first_line(&reason)));
                 ledger.finish_read(&project, fence, result);
             }
-            DecisionOp::Write(write) => {
+            DecisionOp::Write { write, submission } => {
                 let result = reply
                     .decode::<SaveDecision>()
                     .map(|reply| reply.decision)
                     .map_err(|reason| decisions::refusal(&reason));
-                let ok = result.is_ok();
+                let saved_target = result.as_ref().ok().map(|row| (row.id.clone(), row.revision));
                 let conflict = result.as_ref().is_err_and(|r| r.contains("changed elsewhere"));
-                if ledger.finish_write(&write, result) && ok && matches!(write, Write::Save { .. }) {
-                    self.right_sidebar.evidence.form = None;
+                if ledger.finish_write(&write, result)
+                    && let (Some(submission), Some(target)) = (submission, saved_target)
+                    && let Some(form) = &mut self.right_sidebar.evidence.form
+                    && form.text.entity_id() == submission.editor
+                {
+                    if form.text.read(cx).text == submission.text && form.why.read(cx).text == submission.why {
+                        self.right_sidebar.evidence.form = None;
+                    } else {
+                        // The next save corrects the row that was just stored.
+                        form.target = Some(target);
+                    }
                 }
                 if conflict && let Write::Save { project, .. } | Write::Dismiss { project, .. } | Write::Restore { project, .. } = write {
                     self.read_decisions(project, cx);
@@ -428,11 +444,16 @@ impl Workspace {
         let Some(form) = &self.right_sidebar.evidence.form else {
             return;
         };
-        let decision = form.text.read(cx).text.trim().to_owned();
+        let submission = DecisionSubmission {
+            editor: form.text.entity_id(),
+            text: form.text.read(cx).text.clone(),
+            why: form.why.read(cx).text.clone(),
+        };
+        let decision = submission.text.trim().to_owned();
         if decision.is_empty() {
             return;
         }
-        let rationale = form.why.read(cx).text.trim().to_owned();
+        let rationale = submission.why.trim().to_owned();
         let (id, revision) = match &form.target {
             Some((id, revision)) => (id.clone(), Some(*revision)),
             None => (format!("d-{}", uuid::Uuid::new_v4().simple()), None),
@@ -442,7 +463,7 @@ impl Workspace {
             return;
         }
         if !self.call(
-            Operation::Decisions(DecisionOp::Write(write.clone())),
+            Operation::Decisions(DecisionOp::Write { write: write.clone(), submission: Some(submission) }),
             SaveDecision { project_id: project, id, decision, rationale, revision },
             cx,
         ) {
@@ -466,7 +487,7 @@ impl Workspace {
             return;
         }
         if !self.call(
-            Operation::Decisions(DecisionOp::Write(write.clone())),
+            Operation::Decisions(DecisionOp::Write { write: write.clone(), submission: None }),
             ActDecision { project_id: project, id, revision: decision.revision, action },
             cx,
         ) {
@@ -575,7 +596,10 @@ impl Workspace {
                         )
                     }),
             );
-        if let Some(form) = evidence.form.as_ref().filter(|f| f.target.is_none()) {
+        let shown = if ledger.show_all { active.len() } else { decisions::FIRST.min(active.len()) };
+        if let Some(form) = evidence.form.as_ref()
+            && !active[..shown].iter().any(|decision| editing.as_deref() == Some(decision.id.as_str()))
+        {
             ledger_view = ledger_view.child(self.decision_form(form, palette, cx));
         }
         if let Some(notice) = &ledger.notice {
@@ -619,7 +643,6 @@ impl Workspace {
                 palette,
             ));
         }
-        let shown = if ledger.show_all { active.len() } else { decisions::FIRST.min(active.len()) };
         for (index, decision) in active.iter().take(shown).enumerate() {
             if editing.as_deref() == Some(decision.id.as_str()) {
                 if let Some(form) = &evidence.form {

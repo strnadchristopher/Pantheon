@@ -134,24 +134,45 @@ def journey(window, out, log):
     window.ids.type_ascii("Keep release notes beside the code")
     window.click("decision-why")
     window.ids.type_ascii("Reviewers read them with the diff")
+
+    def save_while_typing(field, suffix, typed):
+        gate = flags / "decision-save-hold"
+        gate.touch()
+        try:
+            window.click("decision-save")
+            window.click(field)
+            window.ids.key("End")
+            window.ids.type_ascii(suffix)
+            need(lambda f: evidence(f).get("decisionTyped") == typed, "typing during save was lost")
+        finally:
+            gate.unlink()
+
+    original = ["Keep release notes beside the code", "Reviewers read them with the diff"]
+    edited_text = [original[0] + " in docs", original[1]]
+    edited_both = [edited_text[0], original[1] + " before merge"]
+    save_while_typing("decision-text", " in docs", edited_text)
+    frame = need(lambda f: len(evidence(f).get("decisions", [])) == 1, "the first save did not complete")
+    saved = evidence(frame)["decisions"][0]
+    require([saved["decision"], saved["rationale"]] == original and saved["revision"] == 1,
+            f"the first request saved {saved}")
+    require(evidence(frame)["decisionTyped"] == edited_text, "the first reply discarded the later decision text")
+
+    save_while_typing("decision-why", " before merge", edited_both)
+    frame = need(lambda f: evidence(f)["decisions"][0]["revision"] == 2, "the second save did not complete")
+    corrected = evidence(frame)["decisions"][0]
+    require(corrected["id"] == saved["id"] and [corrected["decision"], corrected["rationale"]] == edited_text,
+            f"the second request saved {corrected}")
+    require(evidence(frame)["decisionTyped"] == edited_both, "the second reply discarded the later rationale")
+
     window.click("decision-save")
-    frame = need(lambda f: len(evidence(f).get("decisions", [])) == 1 and evidence(f)["decisionForm"] is None,
-                        "the decision was not recorded")
-    require(evidence(frame)["decisions"][0]["rationale"] == "Reviewers read them with the diff", "rationale lost")
+    frame = need(lambda f: evidence(f)["decisionTyped"] is None and evidence(f)["decisions"][0]["revision"] == 3,
+                 "the final correction did not save and close")
+    rows = evidence(frame)["decisions"]
+    require(len(rows) == 1 and rows[0]["id"] == saved["id"]
+            and [rows[0]["decision"], rows[0]["rationale"]] == edited_both, f"the final request saved {rows}")
     for anchor in ("decisions", "decision-0", "decision-correct-0", "decision-dismiss-0", "decision-new"):
         inside(frame, anchor, "rightbar-panel", vertical=False)
     shot("decisions-recorded")
-    window.click("decision-correct-0")
-    need(lambda f: "decision-text" in f["anchors"], "correct form missing")
-    window.click("decision-text")
-    window.ids.key("End")
-    window.ids.type_ascii(" in docs")
-    window.click("decision-save")
-    frame = need(lambda f: (evidence(f).get("decisions") or [{}])[0].get("revision") == 2,
-                        "the correction was not saved at its revision")
-    require(evidence(frame)["decisions"][0]["decision"] == "Keep release notes beside the code in docs",
-            f"corrected text observed as {evidence(frame)['decisions']}")
-    shot("decisions-corrected")
     # Adversarial: someone else corrects it first. The refusal says so, the text stays, the list reloads.
     (flags / "decision-conflict").write_text("1")
     window.click("decision-correct-0")

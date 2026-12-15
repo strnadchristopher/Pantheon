@@ -3,7 +3,8 @@
 - `fixture proof`: a turn that runs a failing then passing `cargo test`, edits after the pass, and
   runs `pytest` whose tool row records no exit code. Its completion carries context usage.
 - `projects.decisions.*`: an in-memory ledger per project with revisions. A `decision-conflict` flag
-  file beside the private quota log makes the next correction lose a race.
+  file beside the private quota log makes the next correction lose a race. `decision-save-hold`
+  holds a save until the acceptance driver finishes typing.
 - `session.context_breakdown`: a measured reading with an estimated split; the `context-unknown`
   flag file reports a model with no known window.
 - `fixture interrupt`: a turn the gateway ends `interrupted` without anyone pressing Stop.
@@ -116,6 +117,10 @@ class FiveLane:
         return {"decisions": sorted(rows, key=lambda row: -row["updated_at"])}
 
     def decision_save(self, ledger, pid, p, now):
+        hold = self.flags / "decision-save-hold" if self.flags else None
+        deadline = time.monotonic() + 20
+        while hold is not None and hold.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
         did = p.get("id") or ""
         text = (p.get("decision") or "").strip()
         rationale = (p.get("rationale") or "").strip()
