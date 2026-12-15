@@ -357,7 +357,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
-    from session_rules.turns import withheld_prompt_text
+    from session_rules.turns import steer_display_text, withheld_prompt_text
     from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
     messages = []
@@ -390,7 +390,6 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             content_text = withheld_prompt_text(m) or content_text
         if role == "user" and m.get("display_kind") == STEER_DISPLAY_KIND:
             # Mid-turn /steer: show the user's own words, not the model-facing marker wrapper.
-            from session_rules.turns import steer_display_text
             content_text = steer_display_text(m) or content_text
         if role == "tool":
             tc_name, tc_args = tool_call_args.get(m.get("tool_call_id") or "", (None, None))

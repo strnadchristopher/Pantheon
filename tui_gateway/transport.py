@@ -85,6 +85,11 @@ def serialize_frame(obj: dict, peer: str, log: logging.Logger) -> str:
     the original id. Shared by every transport: without it the TypeError escaped from a pool
     worker (the executor swallows it), so the client waited forever with no log line (#92506)."""
     try:
+        if isinstance(obj, dict) and isinstance(obj.get("result"), dict):
+            from gateway.session_resume_cache import splice_pre_encoded_frame
+            spliced = splice_pre_encoded_frame(obj)
+            if spliced is not None:
+                return spliced
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     except (TypeError, ValueError) as exc:
         rid = obj.get("id") if isinstance(obj, dict) else None

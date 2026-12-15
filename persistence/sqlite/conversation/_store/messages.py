@@ -18,7 +18,9 @@ from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
 )
-from persistence.sqlite.conversation._store.sql_common import _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _in_one_read, _placeholders
+from persistence.sqlite.conversation._store.sql_common import (
+    _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _cached_by_data_version, _in_one_read, _placeholders,
+)
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, later_tool_copy_ids, not_a_later_tool_copy_sql,
@@ -1556,19 +1558,16 @@ def display_fingerprint(holder: StoreHolder, session_id: str) -> tuple:
     of the lineage in every visibility, with each column an in-place write can change that no
     ``transcript_revision`` trigger covers; together they move on any append, rewind, undo, compaction,
     repair, reorder or rewrite. One read transaction, no message bodies."""
-    ids = _resume_lineage_ids(holder, session_id)
-    marks = _placeholders(ids)
-
-    def read(conn):
+    def read(conn, ids):
+        marks = _placeholders(ids)
         revision = conn.execute(f"SELECT COALESCE(SUM(transcript_revision), 0) FROM sessions WHERE id IN ({marks})",
                                 tuple(ids)).fetchone()[0]
         rows = conn.execute(f"SELECT {_FINGERPRINT_COLUMNS} FROM messages WHERE session_id IN ({marks}) ORDER BY id",
                             tuple(ids)).fetchall()
-        return revision, rows
+        return (tuple(ids), int(revision or 0), len(rows), hash(tuple(map(tuple, rows))))
 
-    revision, rows = _in_one_read(holder, read)
-    # Compared only within one process (a cache's key), so the interpreter's tuple hash serves.
-    return (tuple(ids), int(revision or 0), len(rows), hash(tuple(map(tuple, rows))))
+    return _cached_by_data_version(holder, ("display_fp", session_id),
+                                   lambda: _resume_lineage_ids(holder, session_id), read)
 
 
 class _RowIndex(dict):

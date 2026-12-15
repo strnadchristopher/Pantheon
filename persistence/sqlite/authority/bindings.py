@@ -23,6 +23,7 @@ from persistence.authority.bindings import (
     SessionBinding,
 )
 from persistence.authority.vocabulary import OwnerRule
+from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import JsonValue, SessionId
 from session_rules.legacy_local import login_label
 
@@ -96,6 +97,17 @@ class SQLiteSessionBindingRepository:
     def receipt(self, session_id: SessionId) -> SessionBinding:
         with refused():
             return _local.binding_record(_local.local_receipt(self._store.holder(), session_id))
+
+    def receipts_batch(self, session_ids) -> dict[str, SessionBinding]:
+        with refused():
+            raw = _local.local_receipts_batch(self._store.holder(), session_ids)
+        out: dict[str, SessionBinding] = {}
+        for sid, receipt in raw.items():
+            try:
+                out[sid] = _local.binding_record(receipt)
+            except AuthorityRefusal:
+                continue
+        return out
 
     def local_session_ids(self) -> list[SessionId]:
         with refused():

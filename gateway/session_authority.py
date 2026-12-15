@@ -459,7 +459,7 @@ class SessionAuthority:
         target = self.unless_deleted(ref, lambda: stored_transcript_target(self, ref, live))
         if not history:
             return handle, pending, (), target
-        rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
+        rows = self.unless_deleted(ref, lambda: local_history(self, ref, prepared, target=target, as_tuple=True))
         return handle, pending, rows, None
 
     def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target):
