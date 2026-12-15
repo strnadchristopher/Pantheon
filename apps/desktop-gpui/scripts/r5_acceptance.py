@@ -228,6 +228,88 @@ def tile_keys(window, out):
 
 
 @step
+def palette_no_match(window, out):
+    """Ctrl+K: the row Enter runs is highlighted and in view as you type; with no title
+    match, a highlighted "Search all chats" row carries the words into History."""
+    from shell_acceptance import reset_journey_chat
+    reset_journey_chat(window)
+    window.resize("wide")
+
+    def selected_in_view(frame):
+        anchors = frame["anchors"]
+        if "palette-selected" not in anchors or "paletteInput" not in anchors:
+            return False
+        _, top, _, bottom = apply_rect(anchors["palette-selected"])
+        return top >= apply_rect(anchors["paletteInput"])[3] and bottom <= apply_rect(anchors["palette"])[3]
+
+    window.ids.key("k", "Control_L")
+    frame = window.wait(lambda f: f["state"]["overlay"] == "palette"
+                        and ((f["anchors"].get("paletteInput") or {}).get("ax") or {}).get("focused"),
+                        "Ctrl+K did not focus the palette field")
+    field = frame["anchors"]["paletteInput"]
+    require(field["ax"]["name"] == "Search chats, views, and actions",
+            f"palette field is announced as {field['ax']['name']!r}")
+    shot(window, out, "palette-open")
+    # Wrap to the last row so the list scrolls, then type: the first match is the target.
+    window.ids.key("Up")
+    time.sleep(0.2)
+    window.ids.type_ascii("e")
+    frame = window.wait(selected_in_view, "the row Enter runs is not highlighted in view after typing")
+    shot(window, out, "palette-typed", park=False)
+    window.ids.key("BackSpace")
+    window.ids.type_ascii("flip")
+    window.wait(selected_in_view, "no highlighted row for 'flip'")
+    shot(window, out, "palette-typed-flip", park=False)
+    flipped = window.read()["state"]["flipped"]
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] is None and f["state"]["flipped"] != flipped,
+                "Enter did not run the highlighted Flip layout row")
+    window.click("flip")
+    window.state(flipped=flipped)
+    # Nothing matches a title: one highlighted way on, and Enter takes it.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("synthetic-001")
+    frame = window.wait(lambda f: "palette-search-history" in f["anchors"] and selected_in_view(f),
+                        "no highlighted Search all chats row for an unmatched query")
+    require(apply_rect(frame["anchors"]["palette-selected"]) == apply_rect(frame["anchors"]["palette-search-history"]),
+            "the highlight is not on Search all chats")
+    shot(window, out, "palette-no-match", park=False)
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "History did not search for the palette's words")
+    shot(window, out, "palette-history-search")
+    window.ids.key("Escape")
+    window.ready()
+    # The same row by mouse.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("synthetic-001")
+    window.click("palette-search-history")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "clicking Search all chats did not open History")
+    window.ids.key("Escape")
+    window.ready()
+    # A phrase found only in the stored assistant reply also returns the chat.
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.ids.type_ascii("brass sundial")
+    window.wait(lambda f: "palette-search-history" in f["anchors"] and selected_in_view(f),
+                "no highlighted History route for a phrase from a reply")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["overlay"] == "history" and "stored:synthetic-001" in f["anchors"],
+                "History did not return the chat by its reply text")
+    shot(window, out, "palette-history-message-search")
+    window.ids.key("Escape")
+    window.ready()
+    (out / "r5-palette-controls.json").write_text(json.dumps({
+        "paletteInput": {"ax": field["ax"], "rect": apply_rect(field)},
+        "searchAllChats": apply_rect(frame["anchors"]["palette-search-history"]),
+    }), encoding="utf-8")
+    reset_journey_chat(window)
+
+
+@step
 def session_list(window, out):
     """Projects, read ink, the Active group and the row menu, with the hostile cases."""
     from shell_acceptance import reset_journey_chat

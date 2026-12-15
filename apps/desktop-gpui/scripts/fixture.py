@@ -451,6 +451,7 @@ class Fixture:
         self.helper = {"provider": "auto", "model": ""}
         if not count:
             return
+        self.sessions["synthetic-001"]["messages"][-1]["content"] += " The brass sundial is ready."
         self.r5_project("Gimme", "#4f9dff", auto=True, pid="p_gimme",
                         instructions="Flutter app. Run the widget tests before saying it works.")
         self.r5_project("Finances", "#34c38f", pid="p_fin")
@@ -1279,7 +1280,10 @@ class Fixture:
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
                 if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
                 and not (p.get("chats_only") and row.get("source") == "subagent")
-                and (query in key.casefold() or query in row["title"].casefold())]
+                and (query in key.casefold() or query in row["title"].casefold()
+                     or any(msg.get("role") in ("user", "assistant") and not msg.get("display_kind")
+                            and isinstance(msg.get("content"), str) and query in msg["content"].casefold()
+                            for msg in row["messages"]))]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
         end = start + limit
