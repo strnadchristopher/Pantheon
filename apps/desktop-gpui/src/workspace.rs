@@ -969,6 +969,7 @@ enum Operation {
     WriteApproval,
     ReadEffort,
     Slash(u64, String),
+    RestartHermes,
     SkillDispatch {
         tile: u64,
         text: String,
@@ -1482,6 +1483,8 @@ The quick brown fox jumps over the lazy dog.
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
+        self.screen.disconnect();
+        self.system.disconnect();
         self.home_disconnected();
         self.gateway = None;
         self.runtime = None;
@@ -1595,8 +1598,7 @@ The quick brown fox jumps over the lazy dog.
         self.context_use.disconnect();
         self.next_prompts.disconnect();
         self.screen.disconnect();
-        // The next connection may be another machine or profile: ask again.
-        self.screen.supported = None;
+        self.system.disconnect();
         self.routines.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
@@ -1946,6 +1948,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ContextUse(..)
                         | Operation::SuggestNext { .. }
                         | Operation::Command { .. }
+                        | Operation::RestartHermes
                         | Operation::Screen(..)
                         | Operation::NativeInventory
                 ) {
@@ -2082,6 +2085,7 @@ The quick brown fox jumps over the lazy dog.
                 self.finish_next_prompt(session, after, reply, cx)
             }
             Operation::Screen(op) => self.finish_screen(op, reply, cx),
+            Operation::RestartHermes => self.finish_restart_hermes(reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason, cx);

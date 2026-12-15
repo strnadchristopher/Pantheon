@@ -11,6 +11,7 @@
 
 Every request it answers is appended to `revive-calls.jsonl` beside the quota log.
 """
+import hashlib
 import json
 import os
 import time
@@ -101,6 +102,10 @@ class ReviveLane:
         name = p.get("name")
         if name == "status":
             return {"type": "exec", "output": "Synthetic status: 3 turns, mock-model"}
+        if name == "restart":
+            if p.get("session_id") not in self.fixture.sessions or p.get("arg"):
+                raise ValueError("invalid_params")
+            return {"type": "exec", "output": "Restart requested"}
         if name == "explain":
             return {"type": "prefill", "message": "Explain the last reply in two sentences"}
         if name == "broken":
@@ -136,7 +141,8 @@ class ReviveLane:
         if verb == "lease.acquire":
             if p.get("viewer_id") not in self.viewers:
                 raise ValueError("viewer_mismatch")
-            self.lease = {"holder": "human", "viewer_hash": "h-" + p["viewer_id"], "since": time.time(),
+            viewer_hash = hashlib.sha256(p["viewer_id"].encode()).hexdigest()[:12]
+            self.lease = {"holder": "human", "viewer_hash": viewer_hash, "since": time.time(),
                           "epoch": self.lease["epoch"] + 1, "reason": p.get("reason") or ""}
             return {"lease": dict(self.lease)}
         if verb == "lease.release":

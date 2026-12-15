@@ -1,9 +1,9 @@
 //! Settings → System: health, logs and the gateway's own lifecycle verbs.
 //!
-//! One action, one home: Restart Hermes is the gateway's `/restart` (`command.dispatch`, which
-//! drains running turns first), asked once more before it goes; its answer lands in the chat it
-//! ran from. Recent logs reuse the boot-recovery reader (local machines only: a remote gateway's
+//! Restart Hermes asks the gateway to restart after running turns finish. Recent logs reuse the
+//! boot-recovery reader (local machines only: a remote gateway's
 //! files are not on this computer). Reconnect redials the same machine and keeps every tile.
+use super::slash::DispatchSkill;
 use super::{Boot, Operation, Workspace};
 use crate::{
     probe,
@@ -11,39 +11,57 @@ use crate::{
     ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::gateway::Reply;
 
 #[derive(Default)]
 pub(crate) struct System {
     /// Restart Hermes was pressed once; the second press runs it.
     pub confirm_restart: bool,
+    pending_restart: bool,
     pub note: Option<String>,
+}
+
+impl System {
+    pub(super) fn disconnect(&mut self) {
+        self.confirm_restart = false;
+        if self.pending_restart {
+            self.pending_restart = false;
+            self.note = Some("Connection closed before the gateway confirmed the restart.".into());
+        }
+    }
 }
 
 impl Workspace {
     fn restart_hermes(&mut self, cx: &mut Context<Self>) {
         self.system.confirm_restart = false;
-        let key = self.active;
         let Some(session_id) = self
-            .tile_ref(key)
+            .tile_ref(self.active)
             .and_then(|tile| tile.session.as_ref())
             .map(|session| session.session_id.clone())
         else {
-            self.system.note = Some("Open a chat first: the restart reports back in it.".into());
+            self.system.note = Some("Open a connected chat to restart Hermes.".into());
             cx.notify();
             return;
         };
         let sent = self.call(
-            Operation::Command {
-                tile: key,
-                text: "/restart".into(),
-            },
-            super::slash::DispatchSkill::new("restart", "", Some(session_id)),
+            Operation::RestartHermes,
+            DispatchSkill::new("restart", "", Some(session_id)),
             cx,
         );
+        self.system.pending_restart = sent;
         self.system.note = Some(if sent {
-            "Restarting. Running turns finish first; the window reconnects by itself.".into()
+            "Requesting restart…".into()
         } else {
             "Reconnect to restart Hermes.".into()
+        });
+        cx.notify();
+    }
+
+    pub(super) fn finish_restart_hermes(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        self.system.pending_restart = false;
+        self.system.note = Some(match reply.decode::<DispatchSkill>() {
+            Ok(value) => value["output"].as_str().unwrap_or("Restart requested.").to_owned(),
+            Err(reason) => format!("Restart request failed. {reason}"),
         });
         cx.notify();
     }
@@ -51,6 +69,7 @@ impl Workspace {
     pub(crate) fn system_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         let connected = self.boot == Boot::Ready;
+        let can_restart = connected && !self.system.pending_restart;
         let machine = match &self.launch.remote {
             Some(remote) => remote.base.clone(),
             None => "This computer".to_owned(),
@@ -195,9 +214,9 @@ impl Workspace {
                     .h(px(30.))
                     .text_size(px(13.))
                     .border_color(palette.line)
-                    .when(!connected, |b| b.opacity(0.45).cursor_default())
+                    .when(!can_restart, |b| b.opacity(0.45).cursor_default())
                     .children(probe::region(&self.probe, "system-restart", None))
-                    .when(connected, |b| {
+                    .when(can_restart, |b| {
                         b.on_click(cx.listener(|app, _, _, cx| {
                             app.system.confirm_restart = true;
                             app.system.note = None;

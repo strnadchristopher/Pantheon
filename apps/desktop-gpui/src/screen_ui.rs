@@ -25,6 +25,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{gateway::Reply, wire::Method};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{sync::Arc, time::Duration};
 
 const FRAME_EVERY: Duration = Duration::from_millis(1000);
@@ -81,6 +82,7 @@ struct Acquire {
 #[derive(Serialize)]
 struct Release {
     viewer_id: String,
+    force: bool,
 }
 
 // `Method` is implemented on the params types: the call sends exactly what it is given.
@@ -128,8 +130,9 @@ pub(crate) struct Screen {
     pub open: bool,
     pub frame: Option<Arc<gpui::Image>>,
     pub suppressed: Option<String>,
-    /// This connection's viewer id, once minted. Never shown; it is the takeover capability.
+    /// The viewer id can still release its own lease on a replacement connection.
     viewer_id: Option<String>,
+    viewer_reconnected: bool,
     pub busy: Option<&'static str>,
     pub error: Option<String>,
     /// The poll that is running (a new open or connection replaces it).
@@ -139,20 +142,36 @@ pub(crate) struct Screen {
 
 impl Screen {
     pub(crate) fn disconnect(&mut self) {
-        // A new connection mints its own viewer id; the lease itself stays with the gateway.
-        self.viewer_id = None;
+        self.viewer_reconnected = self.viewer_id.is_some();
+        self.supported = None;
+        self.status = None;
+        self.frame = None;
+        self.suppressed = None;
         self.busy = None;
+        self.error = None;
         self.reading_frame = false;
         self.poll += 1;
     }
 
     /// The person holds the lease through this window.
     pub(crate) fn mine(&self) -> bool {
-        self.viewer_id.is_some()
-            && self
-                .status
-                .as_ref()
-                .is_some_and(|status| status.lease.holder == "human")
+        let Some(viewer_id) = &self.viewer_id else {
+            return false;
+        };
+        self.status.as_ref().is_some_and(|status| {
+            status.lease.holder == "human"
+                && status.lease.viewer_hash.as_deref()
+                    == Some(&format!("{:x}", Sha256::digest(viewer_id.as_bytes()))[..12])
+        })
+    }
+
+    fn release_request(&self) -> Option<Release> {
+        self.viewer_id.as_ref().filter(|_| self.mine()).map(|id| Release {
+            viewer_id: id.clone(),
+            // Skip the connection's mint check after reconnect. The exact holder id
+            // still has to match under the gateway's lease lock.
+            force: self.viewer_reconnected,
+        })
     }
 
     pub(crate) fn human(&self) -> bool {
@@ -268,7 +287,7 @@ impl Workspace {
             }
             ScreenOp::TakeOver => {
                 self.screen.busy = Some("Taking over…");
-                match self.screen.viewer_id.clone() {
+                match self.screen.viewer_id.clone().filter(|_| !self.screen.viewer_reconnected) {
                     Some(viewer_id) => self.call(
                         Operation::Screen(ScreenOp::Acquire),
                         Acquire { viewer_id, reason: "Taken over from Pantheon".into() },
@@ -278,11 +297,11 @@ impl Workspace {
                 }
             }
             ScreenOp::Release => {
-                let Some(viewer_id) = self.screen.viewer_id.clone() else {
+                let Some(release) = self.screen.release_request() else {
                     return;
                 };
                 self.screen.busy = Some("Handing back…");
-                self.call(Operation::Screen(ScreenOp::Release), Release { viewer_id }, cx)
+                self.call(Operation::Screen(ScreenOp::Release), release, cx)
             }
             _ => return,
         };
@@ -302,8 +321,15 @@ impl Workspace {
         match op {
             ScreenOp::Status => match reply.decode::<ReadStatus>() {
                 Ok(status) => {
+                    let resume_poll = self.screen.status.is_none() && self.screen.open && status.supported;
                     self.screen.supported = Some(status.supported);
+                    if !status.supported {
+                        self.screen.open = false;
+                    }
                     self.screen.status = Some(status);
+                    if resume_poll {
+                        self.poll_screen(cx);
+                    }
                 }
                 Err(reason) => {
                     if self.screen.status.is_none() {
@@ -333,7 +359,8 @@ impl Workspace {
             },
             ScreenOp::TakeOver => match reply.decode::<Observe>() {
                 Ok(observed) if !observed.viewer_id.is_empty() => {
-                    self.screen.viewer_id = Some(observed.viewer_id.clone());
+                    self.screen.viewer_id = Some(observed.viewer_id);
+                    self.screen.viewer_reconnected = false;
                     self.screen.busy = None;
                     self.screen_act(ScreenOp::TakeOver, cx);
                     return;
@@ -380,7 +407,7 @@ impl Workspace {
                 ))
                 .children(probe::region(&self.probe, "screen-toggle", None))
                 .tooltip(tooltip_with(
-                    if human { "Agent's screen · you have control" } else { "Agent's screen" },
+                    if self.screen.mine() { "Agent's screen · you have control" } else { "Agent's screen" },
                     Some(if cfg!(target_os = "macos") { "⌘ Shift S" } else { "Ctrl Shift S" }),
                     palette,
                 ))
@@ -463,7 +490,7 @@ impl Workspace {
                     })
                     .child(div().flex_1())
                     .children(screen.busy.map(|busy| muted(busy, palette).text_size(px(12.))))
-                    .when(running && !human && screen.busy.is_none(), |r| {
+                    .when(running && !human && screen.busy.is_none() && self.boot == Boot::Ready, |r| {
                         r.child(
                             button("screen-take-over", "Take over", palette)
                                 .relative()
@@ -478,7 +505,7 @@ impl Workspace {
                                 .on_click(cx.listener(|app, _, window, cx| app.screen_button_act(ScreenOp::TakeOver, window, cx))),
                         )
                     })
-                    .when(mine && screen.busy.is_none(), |r| {
+                    .when(mine && screen.busy.is_none() && self.boot == Boot::Ready, |r| {
                         r.child(
                             button("screen-hand-back", "Hand back", palette)
                                 .relative()
@@ -618,7 +645,39 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::frame_bytes;
+    use super::{Lease, Screen, Status, frame_bytes};
+
+    #[test]
+    fn reconnect_can_hand_back_the_same_lease_but_leaves_a_new_holder_alone() {
+        // SHA-256 prefix for "viewer-1", as sent by display.status.
+        let mut status = Status {
+            supported: true,
+            running: true,
+            lease: Lease {
+                holder: "human".into(),
+                viewer_hash: Some("63a9e8a8c2d8".into()),
+                ..Lease::default()
+            },
+            ..Status::default()
+        };
+        let mut screen = Screen {
+            viewer_id: Some("viewer-1".into()),
+            status: Some(status.clone()),
+            ..Screen::default()
+        };
+        assert!(!screen.release_request().unwrap().force);
+
+        screen.disconnect();
+        assert!(screen.release_request().is_none());
+        screen.status = Some(status.clone());
+        let request = screen.release_request().expect("Hand back after reconnect");
+        assert_eq!(request.viewer_id, "viewer-1");
+        assert!(request.force);
+
+        status.lease.viewer_hash = Some("another-viewer".into());
+        screen.status = Some(status);
+        assert!(screen.release_request().is_none());
+    }
 
     #[test]
     fn only_a_base64_image_data_url_is_a_frame() {

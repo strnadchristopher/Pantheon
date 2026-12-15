@@ -276,4 +276,10 @@ def journey(window, out, log):
     time.sleep(0.3)
     require(len([c for c in calls(log, "command.dispatch") if c["params"].get("name") == "restart"]) == dispatched,
             "an unconfirmed restart reached the gateway")
+    window.click("system-restart")
+    into_sheet("system-restart-confirm")
+    window.click("system-restart-confirm")
+    need(lambda f: "system-note" in f["anchors"] and
+         len([c for c in calls(log, "command.dispatch") if c["params"].get("name") == "restart"]) == dispatched + 1,
+         "Restart now did not send one restart request for the connected chat")
     window.ids.key("Escape")
