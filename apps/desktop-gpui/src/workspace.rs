@@ -17,6 +17,10 @@ mod cleanup;
 mod prompt_cap;
 #[path = "composer_effort.rs"]
 mod composer_effort;
+#[path = "context_ui.rs"]
+pub(crate) mod context_ui;
+#[path = "recovery_ui.rs"]
+pub(crate) mod recovery_ui;
 #[path = "workspace_dictation.rs"]
 mod dictation;
 #[path = "home.rs"]
@@ -324,6 +328,11 @@ pub struct Tile {
     create_id: String,
     create_pending: bool,
     pub(super) creating: Option<(String, bool)>,
+    /// A recovery offer this window saw raised live (an interrupted turn). Stalled and
+    /// unanswered offers are read from the activity feed and the transcript instead.
+    pub(crate) checkpoint: Option<hermes_desktop_gpui::recovery::Checkpoint>,
+    /// Stop came from a stalled turn's checkpoint, which asks to recover the turn it ends.
+    pub(crate) checkpoint_stop: bool,
 }
 
 // Re-measure the live row without changing a detached reader's anchor.
@@ -479,6 +488,8 @@ impl Tile {
             create_id: Uuid::new_v4().to_string(),
             create_pending: false,
             creating: None,
+            checkpoint: None,
+            checkpoint_stop: false,
         }
     }
 
@@ -1027,6 +1038,10 @@ enum Operation {
     Shell(shell_state::ShellOp),
     Pantheon(pantheon_state::PantheonOp),
     Board(board::BoardOp),
+    /// `projects.decisions.*` for the right sidebar's ledger.
+    Decisions(right_sidebar::DecisionOp),
+    /// `session.context_breakdown` for this tile's session id.
+    ContextUse(String),
 }
 
 pub struct Workspace {
@@ -1053,6 +1068,10 @@ pub struct Workspace {
     pub management: management::Management,
     pub boot: Boot,
     pub boot_recovery: crate::boot_recovery::BootRecovery,
+    /// Resume/Leave offers the person chose to leave, per profile.
+    pub(crate) recovery: recovery_ui::Recovery,
+    /// The optional status-bar context-use chip and its readings.
+    pub(crate) context_use: context_ui::ContextUse,
     pub opened_chat: bool,
     reconnect_attempts: u8,
     pub outage_since: Option<Instant>,
@@ -1217,6 +1236,8 @@ impl Workspace {
             management: management::Management::new(cx),
             boot: Boot::Connecting,
             boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
+            recovery: Default::default(),
+            context_use: Default::default(),
             opened_chat: false,
             reconnect_attempts: 0,
             outage_since: None,
@@ -1530,6 +1551,7 @@ The quick brown fox jumps over the lazy dog.
         self.requests.clear();
         self.pantheon.disconnect_projects();
         self.right_sidebar.disconnect();
+        self.context_use.disconnect();
         self.routines.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
@@ -1874,6 +1896,9 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
+                        // The ledger and the context view show theirs in place.
+                        | Operation::Decisions(..)
+                        | Operation::ContextUse(..)
                         | Operation::NativeInventory
                 ) {
                     self.report_error(reason);
@@ -2003,6 +2028,8 @@ The quick brown fox jumps over the lazy dog.
             Operation::Shell(op) => self.finish_shell(op, reply, cx),
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
             Operation::Board(op) => self.finish_board(op, reply, cx),
+            Operation::Decisions(op) => self.finish_decisions(op, reply, cx),
+            Operation::ContextUse(session) => self.finish_context_use(session, reply, cx),
             Operation::Capabilities => {
                 if let Err(reason) = reply.decode::<Capabilities>() {
                     self.disconnected(reason, cx);
@@ -2847,6 +2874,9 @@ The quick brown fox jumps over the lazy dog.
         } else {
             None
         };
+        if matches!(event.kind.as_str(), "message.start" | "message.complete") {
+            self.observe_turn_edge(key, &event);
+        }
         let tile = self.tile_mut(key).expect("located tile");
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);

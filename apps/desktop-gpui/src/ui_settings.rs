@@ -212,6 +212,10 @@ pub struct UiSettings {
     /// stable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_update_channel: Option<Channel>,
+    /// The status bar's optional context-use chip. Its own key, not a `statusItems` entry:
+    /// builds that predate it ignore an unknown key but would reject an unknown item.
+    #[serde(default)]
+    pub context_meter: bool,
 }
 
 impl Default for UiSettings {
@@ -232,6 +236,7 @@ impl Default for UiSettings {
             session_grouping: SessionGrouping::Date,
             update_channel: None,
             backend_update_channel: None,
+            context_meter: false,
         }
     }
 }
@@ -321,6 +326,20 @@ impl UiSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_use_is_opt_in_and_keeps_status_items_readable_by_older_builds() {
+        assert!(!UiSettings::default().context_meter);
+        let before = serde_json::json!({"statusItems": ["quota"], "appearance": "dark"});
+        assert!(!UiSettings::from_value(before).context_meter);
+        let mut settings = UiSettings::default();
+        settings.context_meter = true;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["contextMeter"], true);
+        // `statusItems` holds only values every build knows.
+        assert!(saved["statusItems"].as_array().unwrap().iter().all(|v| v != "context"));
+        assert!(UiSettings::from_value(saved).context_meter);
+    }
 
     #[test]
     fn prompt_enhancement_is_on_by_default_and_round_trips() {

@@ -48,3 +48,8 @@ pub mod prompt_history;
 pub mod stt_settings;
 pub mod user_echo;
 pub mod busy_attachments;
+
+pub mod context_usage;
+pub mod project_decisions;
+pub mod proof;
+pub mod recovery;

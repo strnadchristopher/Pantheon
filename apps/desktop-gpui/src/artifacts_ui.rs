@@ -22,6 +22,8 @@ impl Workspace {
             .flex_shrink()
             .overflow_y_scroll()
             .p(px(12.))
+            .children(self.proof_drawer(palette, cx))
+            .children(self.decision_ledger(palette, cx))
             .when(items.is_empty(), |list| {
                 list.child(
                     muted("No artifacts in this chat yet.", palette)

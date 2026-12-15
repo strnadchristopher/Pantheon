@@ -1,6 +1,9 @@
 //! Docked, profile-scoped chat outputs and working-tree review.
 #[path = "artifacts_ui.rs"]
 mod artifacts;
+#[path = "evidence_ui.rs"]
+mod evidence;
+pub(super) use evidence::DecisionOp;
 #[path = "quota_ui.rs"]
 mod quota;
 #[path = "quota_ring.rs"]
@@ -38,6 +41,8 @@ pub struct State {
     animation: Option<(Instant, f32, f32)>,
     animation_task: Option<Task<()>>,
     quota: quota::Quota,
+    /// Proof of work and project decisions above the Artifacts list.
+    evidence: evidence::Evidence,
 }
 #[derive(Default)]
 struct Panel {
@@ -144,6 +149,7 @@ impl State {
             panel.confirm_revert = None;
         }
         self.quota.disconnect();
+        self.evidence.disconnect();
     }
     fn save(&self) {
         if let Some(path) = &self.path {
@@ -648,7 +654,11 @@ impl Workspace {
                     .get(&app.active)
                     .and_then(|p| p.commit.as_ref())
                     .is_some_and(|e| e.read(cx).focus.is_focused(window));
-                if !editing_commit && app.right_sidebar.prefs.tab != RightTab::Routines {
+                let editing_decision = app.right_sidebar.evidence.editing(window, cx);
+                if !editing_commit
+                    && !editing_decision
+                    && app.right_sidebar.prefs.tab != RightTab::Routines
+                {
                     app.focus.focus(window);
                 }
             }));

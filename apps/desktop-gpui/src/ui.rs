@@ -2375,6 +2375,10 @@ impl Workspace {
                 .collect::<Vec<_>>()
         );
         state["shell"] = self.shell_observation();
+        state["evidence"] = self.evidence_observation(cx);
+        state["checkpoint"] = self.checkpoint_observation(cx);
+        state["contextUse"] = self.context_observation();
+        state["upstream"] = self.upstream_observation();
         state["activityStack"] = json!({
             "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
@@ -3529,6 +3533,8 @@ impl Render for Workspace {
         let _frame = crate::frame_stats::Frame::begin();
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
+        self.sync_decisions(cx);
+        self.sync_context_use(cx);
         // A status line set directly (`banner = Some(..)`) still reaches the tray.
         self.errors
             .observe(self.banner.as_deref(), std::time::Instant::now());
@@ -3980,8 +3986,10 @@ impl Render for Workspace {
                                         self.native_status(palette, cx)
                                     },
                                 )
-                            }),
+                            })
+                            .children(self.context_chip(palette, cx)),
                     )
+                    .children(self.context_popover(palette, cx))
                 })
                 .children(self.row_menu(palette, cx))
                 .when_some(self.status_menu, |view, pos| {
@@ -4037,7 +4045,34 @@ impl Render for Workspace {
                                                 app.save_ui_settings(cx);
                                                 cx.notify();
                                             }))
-                                    })),
+                                    }))
+                                    // Optional and off by default: this chat's context window.
+                                    .child(
+                                        row()
+                                            .id("status-context-use")
+                                            .relative()
+                                            .h(px(28.))
+                                            .px(px(10.))
+                                            .gap(px(8.))
+                                            .cursor_pointer()
+                                            .hover(move |r| r.bg(palette.hover))
+                                            .children(probe::region(&self.probe, "Context use", None))
+                                            .child(div().w(px(14.)).when(
+                                                self.ui_settings.context_meter,
+                                                |mark| {
+                                                    mark.child(crate::icons::icon("check", palette.ink, 14.))
+                                                },
+                                            ))
+                                            .child("Context use")
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.ui_settings.context_meter = !app.ui_settings.context_meter;
+                                                if !app.ui_settings.context_meter {
+                                                    app.context_use.open = false;
+                                                }
+                                                app.save_ui_settings(cx);
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                 })
