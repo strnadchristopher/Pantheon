@@ -41,21 +41,7 @@ def journey(window, out, log):
 
     # Actual GPUI layout boxes, including the existing 20px eye and 16px folder.
     reset()
-    frame = window.wait(lambda f: all(n in f["anchors"] for n in (
-        "home-row-icon", "home-row-label", "projects-row-icon", "projects-row-label",
-        "new-chat-icon", "new-chat-label")), "sidebar icon/label anchors did not paint")
-    gaps = {}
-    for name, icon, label in (
-        ("Home", "home-row-icon", "home-row-label"),
-        ("Projects", "projects-row-icon", "projects-row-label"),
-        ("New chat", "new-chat-icon", "new-chat-label"),
-    ):
-        i = apply_rect(frame["anchors"][icon])
-        text = apply_rect(frame["anchors"][label])
-        gaps[name] = text[0] - i[2]
-        require(abs(gaps[name] - 10) <= 1 / 64, f"{name}: rendered gap is {gaps[name]}, expected 10px")
-    require(abs(gaps["Home"] - gaps["Projects"]) <= 1 / 64, "Home/Projects gaps differ")
-    (out / "empty-tab-gap-measurements.json").write_text(json.dumps(gaps), encoding="utf-8")
+    check_sidebar_gaps(window, out)
     shot("gaps")
 
     for destination in ("sidebar", "home"):
@@ -234,3 +220,21 @@ def journey(window, out, log):
         first_shot(first, "first-chat")
     print("Empty-tab sidebar/Home replacement, preservation, live gaps, blank hint and full layout passed",
           flush=True)
+
+
+def check_sidebar_gaps(window, out):
+    frame = window.wait(lambda f: all(n in f["anchors"] for n in (
+        "home-row-icon", "home-row-label", "projects-row-icon", "projects-row-label",
+        "new-chat-icon", "new-chat-label")), "sidebar icon/label anchors did not paint")
+    gaps = {}
+    for name, icon, label in (
+        ("Home", "home-row-icon", "home-row-label"),
+        ("Projects", "projects-row-icon", "projects-row-label"),
+        ("New chat", "new-chat-icon", "new-chat-label"),
+    ):
+        i = apply_rect(frame["anchors"][icon])
+        text = apply_rect(frame["anchors"][label])
+        gaps[name] = text[0] - i[2]
+        require(abs(gaps[name] - 10) <= 1 / 64, f"{name}: rendered gap is {gaps[name]}, expected 10px")
+    require(abs(gaps["Home"] - gaps["Projects"]) <= 1 / 64, "Home/Projects gaps differ")
+    (out / "empty-tab-gap-measurements.json").write_text(json.dumps(gaps), encoding="utf-8")
