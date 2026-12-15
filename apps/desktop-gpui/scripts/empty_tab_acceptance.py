@@ -86,7 +86,9 @@ def journey(window, out, log):
                     open_stored(HISTORY)
                     # A different sidebar row is needed when protecting HISTORY.
                 elif guard == "multiple":
-                    window.click("new-chat")
+                    # New chat reuses a blank pane; the split shortcut always adds one.
+                    window.click("draft")
+                    window.ids.key("Return", "Control_L", "Alt_L")
                     window.state(tabs=2, draft="")
                 elif guard == "attachments":
                     path = window.observe.parent / "navigation-notes.txt"
@@ -102,7 +104,16 @@ def journey(window, out, log):
                     gate = log.with_name("navigation-resume.hold")
                     gate.touch()
                     window.click(f"stored:{LOADING}")
-                    window.state(session=LOADING, refreshing=True, tabs=1, messages=[])
+                    frame = window.state(session=LOADING, refreshing=True, tabs=1, messages=[])
+                    key = frame["state"]["navigationTabs"][0]["key"]
+                    frame = window.wait(lambda f: f"opening{key}" in f["anchors"]
+                                        and f"openingArea{key}" in f["anchors"],
+                                        "opening-chat status did not paint")
+                    text = apply_rect(frame["anchors"][f"opening{key}"])
+                    area = apply_rect(frame["anchors"][f"openingArea{key}"])
+                    for axis in (0, 1):
+                        offset = (text[axis] + text[axis + 2]) / 2 - (area[axis] + area[axis + 2]) / 2
+                        require(abs(offset) <= 1, f"'Opening chat…' is {offset:.1f}px off centre on axis {axis}")
                 elif guard == "submission":
                     gate = log.with_name("composer-create-hold")
                     gate.touch()
@@ -130,11 +141,20 @@ def journey(window, out, log):
             window.wait(lambda f: all(not t["refreshing"] for t in f["state"]["navigationTabs"]),
                         "background request did not finish after the fixture gate released")
 
+    # New chat on a blank pane keeps that pane instead of stacking another.
+    blank = reset()["state"]["navigationTabs"][0]["key"]
+    window.click("new-chat")
+    frame = window.state(tabs=1, draft="")
+    require(frame["state"]["navigationTabs"][0]["key"] == blank, "New chat replaced the blank pane")
+
     # Reopening an already open destination selects it without dropping any tabs.
     reset()
     open_stored(HISTORY)
     window.click("new-chat")
     window.state(tabs=2)
+    # A second New chat focuses the blank pane just made rather than adding a third.
+    window.click("new-chat")
+    window.state(tabs=2, draft="")
     before = window.read()["state"]["navigationTabs"]
     navigate("sidebar", 2)
     require({t["key"] for t in before} == {t["key"] for t in window.read()["state"]["navigationTabs"]},

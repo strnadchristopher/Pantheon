@@ -1233,6 +1233,10 @@ impl Workspace {
         } else {
             (landing::LANDING_GUTTER, landing::dock_width(f32::MAX))
         };
+        // A chat that is still opening fills the thread area with a centred
+        // status line; the composer docks under it so it does not jump later.
+        let opening = tile.refreshing;
+        let docked = docked || opening;
         column()
             .flex_1()
             .min_h_0()
@@ -1242,6 +1246,25 @@ impl Workspace {
             .when(!docked, |view| {
                 view.justify_center()
                     .pb(px(2. * landing::LANDING_CENTER_RISE))
+            })
+            .when(opening, |view| {
+                view.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(probe::region(&self.probe, format!("openingArea{}", tile.key), None))
+                        .child(
+                            div()
+                                .relative()
+                                .children(probe::region(&self.probe, format!("opening{}", tile.key), None))
+                                .child(muted("Opening chat…", palette)),
+                        ),
+                )
             })
             .child(
                 column()
@@ -1258,7 +1281,7 @@ impl Workspace {
                             None,
                         ))
                     })
-                    .when(self.newcomer && !tiled, |dock| {
+                    .when(self.newcomer && !tiled && !opening, |dock| {
                         dock.child(
                             column()
                                 .px(px(landing::DOCK_GRAB_MARGIN))
@@ -1300,9 +1323,6 @@ impl Workspace {
                                         ),
                                 ),
                         )
-                    })
-                    .when(tile.refreshing, |dock| {
-                        dock.child(muted("Opening chat…", palette))
                     })
                     .child(
                         div()
