@@ -26,8 +26,21 @@ pub enum Status {
     Unknown,
 }
 
+/// The board's lanes. PR Open shares Done's lane: finished work, with an open pull
+/// request still marked on its card and its Merge kept behind the confirmation.
+pub const LANES: usize = 5;
+
 impl Status {
-    pub const COLUMNS: [Status; 6] = [
+    pub const COLUMNS: [Status; LANES] = [
+        Status::Todo,
+        Status::Triage,
+        Status::Running,
+        Status::NeedsYou,
+        Status::Done,
+    ];
+
+    /// Every status the gateway sends, in board order (observations and tests).
+    pub const ALL: [Status; 6] = [
         Status::Todo,
         Status::Triage,
         Status::Running,
@@ -35,6 +48,14 @@ impl Status {
         Status::PrOpen,
         Status::Done,
     ];
+
+    /// The lane a card of this status is drawn in.
+    pub fn lane(self) -> Status {
+        match self {
+            Self::PrOpen => Self::Done,
+            other => other,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -61,7 +82,8 @@ impl Status {
     }
 
     pub fn column(self) -> Option<usize> {
-        Self::COLUMNS.iter().position(|status| *status == self)
+        let lane = self.lane();
+        Self::COLUMNS.iter().position(|status| *status == lane)
     }
 }
 
@@ -193,6 +215,9 @@ pub struct Card {
     pub detail: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// In Progress only: the chat's latest step, projected at read time (never stored).
+    #[serde(default)]
+    pub activity: Option<String>,
     #[serde(default)]
     pub pr: Option<PullRequest>,
     /// Epoch seconds; `None` on cards made before the board kept time.
@@ -326,6 +351,25 @@ board_method!(ConfigureBoard, "projects.board.configure", BoardSettings, {
     pub open_prs: Option<bool>,
 });
 
+/// A card's detail as shown: never a silence marker. Older gateways stored the autonomous
+/// lane's `[SILENT] …` replies as the detail; the marker is a control token, not news.
+pub fn shown_detail(detail: &str) -> Option<String> {
+    let mut text = detail.trim();
+    for marker in ["[SILENT]", "[NO_REPLY]"] {
+        if text.len() >= marker.len()
+            && text.is_char_boundary(marker.len())
+            && text[..marker.len()].eq_ignore_ascii_case(marker)
+        {
+            text = text[marker.len()..].trim_start_matches([':', '-', '–', '—', ' ']).trim();
+        }
+    }
+    let upper = text.to_ascii_uppercase();
+    if text.is_empty() || matches!(upper.trim_end_matches('.'), "SILENT" | "NO_REPLY" | "NO REPLY") {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
 /// The task's first non-empty line, for a card the gateway has not titled yet.
 pub fn title_from_body(body: &str) -> String {
     let line = body
@@ -399,12 +443,30 @@ pub struct Memory {
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub drafts: Vec<SavedDraft>,
+    /// The status each card had when this device last read its board, by project: a card
+    /// that finished while the app was closed is still news.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<String, BTreeMap<String, Status>>,
+    /// Cards that reached Needs You or Done from Triage or In Progress and were not opened yet.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Memory {
     pub fn is_empty(&self) -> bool {
-        !self.menu_open && self.project.is_none() && self.drafts.is_empty()
+        !self.menu_open
+            && self.project.is_none()
+            && self.drafts.is_empty()
+            && self.seen.is_empty()
+            && self.unread.is_empty()
     }
+}
+
+/// Whether a move from `before` to `now` is news the person has not seen: work the agent
+/// was on (Triage, In Progress) reached Needs You or Done (an open PR is Done's lane).
+pub fn arrives_unread(before: Option<Status>, now: Status) -> bool {
+    matches!(before, Some(Status::Triage | Status::Running))
+        && matches!(now, Status::NeedsYou | Status::Done | Status::PrOpen)
 }
 
 /// One To Do card's text and its save state.
@@ -505,11 +567,66 @@ pub struct Board {
     /// Cards the person deleted, hidden while the gateway decides. `None`: a
     /// new item whose first save has not answered yet.
     deleting: BTreeMap<String, Option<Card>>,
+    /// Each card's status as last read here (see `arrives_unread`).
+    seen: BTreeMap<String, Status>,
+    unread: BTreeSet<String>,
     pub loaded: bool,
     pub error: Option<String>,
 }
 
 impl Board {
+    /// A status this device read for `id`. `own`: it answers the person's own action, which
+    /// is never news to them.
+    fn observe(&mut self, id: &str, status: Status, own: bool) {
+        let before = self.seen.insert(id.to_owned(), status);
+        if matches!(status, Status::Todo | Status::Triage | Status::Running) {
+            self.unread.remove(id);
+        } else if !own && arrives_unread(before, status) {
+            self.unread.insert(id.to_owned());
+        }
+    }
+
+    pub fn is_unread(&self, id: &str) -> bool {
+        self.unread.contains(id)
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.unread.len()
+    }
+
+    /// The person opened the card. True when it was unread.
+    pub fn mark_read(&mut self, id: &str) -> bool {
+        self.unread.remove(id)
+    }
+
+    /// The person opened `session`'s chat (from the sidebar, say): every card it runs is read.
+    pub fn mark_session_read(&mut self, session: &str) -> bool {
+        let ids: Vec<String> = self
+            .cards
+            .iter()
+            .filter(|card| card.session_id.as_deref() == Some(session))
+            .map(|card| card.id.clone())
+            .collect();
+        ids.iter().fold(false, |any, id| self.unread.remove(id) || any)
+    }
+
+    /// Whether any card was last seen with the agent on it (worth a background read).
+    pub fn in_flight(&self) -> bool {
+        self.seen
+            .values()
+            .any(|status| matches!(status, Status::Triage | Status::Running))
+    }
+
+    pub fn seen_state(&self) -> (BTreeMap<String, Status>, BTreeSet<String>) {
+        (self.seen.clone(), self.unread.clone())
+    }
+
+    /// Statuses and unread cards kept from before a restart. The next read compares against them.
+    pub fn restore_seen(&mut self, seen: BTreeMap<String, Status>, unread: BTreeSet<String>) {
+        self.seen = seen;
+        self.unread = unread;
+    }
+
     pub fn card(&self, id: &str) -> Option<&Card> {
         self.cards.iter().find(|card| card.id == id)
     }
@@ -711,6 +828,7 @@ impl Board {
             draft.failed = None;
         }
         self.created.retain(|other| *other != id);
+        self.observe(&id, card.status, true);
         self.upsert(card);
         match self.pending.get(&id) {
             Some(Pending::Queued(action))
@@ -796,6 +914,8 @@ impl Board {
             // Out of To Do the text belongs to the card; nothing is left to save.
             self.drafts.remove(id);
         }
+        // The person's own Mark done, Merge or Stop is not news to them.
+        self.observe(id, card.status, true);
         self.upsert(card);
     }
 
@@ -859,6 +979,21 @@ impl Board {
             }
         }
         self.cards = next;
+        let observed: Vec<(String, Status)> = self
+            .cards
+            .iter()
+            .map(|card| (card.id.clone(), card.status))
+            .collect();
+        for (id, status) in &observed {
+            self.observe(id, *status, false);
+        }
+        // Cards gone from the board (dismissed, deleted elsewhere) stop counting.
+        let present: BTreeSet<&String> = observed.iter().map(|(id, _)| id).collect();
+        let deleting = &self.deleting;
+        self.seen
+            .retain(|id, _| present.contains(id) || deleting.contains_key(id));
+        let seen = &self.seen;
+        self.unread.retain(|id| seen.contains_key(id));
         let cards = &self.cards;
         self.created
             .retain(|id| !cards.iter().any(|card| card.id == *id));
@@ -953,6 +1088,7 @@ impl Board {
                 revision: 0,
                 detail: None,
                 model: None,
+                activity: None,
                 pr: None,
                 created_at: None,
                 moved_at: None,
@@ -1163,11 +1299,95 @@ mod tests {
             revision,
             detail: None,
             model: None,
+            activity: None,
             pr: None,
             created_at: None,
             moved_at: None,
             dismissed_at: None,
         }
+    }
+
+    #[test]
+    fn a_silence_marker_never_shows_under_a_title() {
+        assert_eq!(shown_detail("[SILENT]"), None);
+        assert_eq!(shown_detail("[Silent] nothing new this tick").as_deref(), Some("nothing new this tick"));
+        assert_eq!(shown_detail("[SILENT]: quiet").as_deref(), Some("quiet"));
+        assert_eq!(shown_detail("NO_REPLY"), None);
+        assert_eq!(shown_detail("  Opened PR #4 ").as_deref(), Some("Opened PR #4"));
+        assert_eq!(shown_detail("Ünïcode first").as_deref(), Some("Ünïcode first"));
+    }
+
+    #[test]
+    fn work_the_agent_finished_is_unread_until_opened() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Running, 1, "A"), card("b", Status::Todo, 1, "B")], 0);
+        assert_eq!(board.unread_count(), 0, "a first read is not news");
+        assert!(board.in_flight());
+        board.apply_list(vec![card("a", Status::NeedsYou, 2, "A"), card("b", Status::Todo, 1, "B")], 0);
+        assert!(board.is_unread("a"));
+        // Opening it reads it; a later read does not bring it back.
+        assert!(board.mark_read("a"));
+        board.apply_list(vec![card("a", Status::NeedsYou, 2, "A")], 0);
+        assert!(!board.is_unread("a"));
+        assert!(!board.in_flight());
+    }
+
+    #[test]
+    fn opening_a_cards_chat_reads_the_card() {
+        let mut board = Board::default();
+        let mut running = card("a", Status::Running, 1, "A");
+        running.session_id = Some("s-a".into());
+        let mut other = card("b", Status::Running, 1, "B");
+        other.session_id = Some("s-b".into());
+        board.apply_list(vec![running.clone(), other.clone()], 0);
+        running.status = Status::Done;
+        running.revision = 2;
+        other.status = Status::NeedsYou;
+        other.revision = 2;
+        board.apply_list(vec![running, other], 0);
+        assert_eq!(board.unread_count(), 2);
+        assert!(!board.mark_session_read("s-unknown"));
+        assert!(board.mark_session_read("s-a"), "the chat behind a card is the card");
+        assert!(!board.is_unread("a") && board.is_unread("b"));
+        assert!(!board.mark_session_read("s-a"), "already read");
+    }
+
+    #[test]
+    fn the_persons_own_move_is_not_news_and_restarts_keep_state() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Triage, 1, "A")], 0);
+        let token = 7;
+        assert_eq!(board.begin_act("a", Action::Shelve, token), Begin::Send(1));
+        board.act_done("a", token, card("a", Status::Todo, 2, "A"));
+        assert_eq!(board.unread_count(), 0);
+        // Running when the app closed, Done (an open PR) at the next launch.
+        let mut before = Board::default();
+        before.apply_list(vec![card("c", Status::Running, 1, "C")], 0);
+        let (seen, unread) = before.seen_state();
+        let mut after = Board::default();
+        after.restore_seen(seen, unread);
+        after.apply_list(vec![card("c", Status::PrOpen, 2, "C")], 0);
+        assert!(after.is_unread("c"));
+        // Taken back into play, then gone from the board: no longer counted.
+        after.apply_list(vec![card("c", Status::Triage, 3, "C")], 0);
+        assert!(!after.is_unread("c"));
+        after.apply_list(vec![], 0);
+        assert!(!after.in_flight());
+        assert!(arrives_unread(Some(Status::Running), Status::Done));
+        assert!(!arrives_unread(Some(Status::NeedsYou), Status::Done));
+        assert!(!arrives_unread(None, Status::NeedsYou));
+    }
+
+    #[test]
+    fn pr_open_shares_the_done_lane_and_keeps_its_merge() {
+        assert_eq!(Status::COLUMNS.len(), LANES);
+        assert!(!Status::COLUMNS.contains(&Status::PrOpen));
+        assert_eq!(Status::PrOpen.lane(), Status::Done);
+        assert_eq!(Status::PrOpen.column(), Status::Done.column());
+        assert!(actions(Status::PrOpen).contains(&Action::Merge));
+        // Dropping onto the shared lane never merges or completes anything.
+        assert_eq!(drop_action(Status::NeedsYou, Status::Done), None);
+        assert_eq!(drop_action(Status::PrOpen, Status::Done), None);
     }
 
     #[test]
@@ -1684,6 +1904,7 @@ mod tests {
             menu_open: true,
             project: Some("p".into()),
             drafts: saved.clone(),
+            ..Memory::default()
         };
         let again: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
         assert_eq!(again, memory);

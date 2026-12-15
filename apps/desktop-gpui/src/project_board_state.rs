@@ -27,6 +27,8 @@ use std::{
 
 /// Typing pauses this long before the text goes to the gateway.
 const SAVE_AFTER: Duration = Duration::from_millis(450);
+/// How often boards that are not on screen are read for their unread marks.
+const BOARD_SWEEP: Duration = Duration::from_secs(60);
 /// Settings fields save a moment after typing stops.
 const FIELDS_AFTER: Duration = Duration::from_millis(700);
 /// A press that travels this far is a drag, not a click.
@@ -189,7 +191,7 @@ pub(crate) struct Boards {
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     dropped_at: Option<Instant>,
-    pub column_bounds: Rc<RefCell<[Option<Bounds<Pixels>>; 6]>>,
+    pub column_bounds: Rc<RefCell<[Option<Bounds<Pixels>>; model::LANES]>>,
     pub card_bounds: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
     pub scroll: ScrollHandle,
     pub focus: Option<FocusHandle>,
@@ -214,6 +216,27 @@ pub(crate) struct Boards {
     composer_menu_closed: Option<Instant>,
     /// Model picks waiting for their task's Start, by card id.
     picks: BTreeMap<String, ModelChoice>,
+    /// The last background read of boards not on screen (see `board_poll`).
+    swept_at: Option<Instant>,
+    /// Merge all: the open PRs the person confirmed, merged one at a time.
+    pub merge_all: Option<MergeAll>,
+}
+
+/// Merge all, after its one confirmation: each card is merged at the head and base the
+/// person saw, one after another; the first refusal stops the rest.
+#[derive(Clone, Debug)]
+pub(crate) struct MergeAll {
+    /// The board it was confirmed on; switching boards never redirects it.
+    pub project: String,
+    /// Confirmed but not sent: (card id, revision, expected head, expected base).
+    pub queue: Vec<(String, i64, String, String)>,
+    pub confirmed: bool,
+    pub merged: usize,
+    pub stopped: Option<String>,
+    /// The merge on its way: (card id, token).
+    pub current: Option<(String, u64)>,
+    /// Open PRs left out because GitHub says they can't merge yet.
+    pub skipped: usize,
 }
 
 impl Boards {
@@ -246,7 +269,7 @@ impl Boards {
             press: None,
             drag: None,
             dropped_at: None,
-            column_bounds: Rc::new(RefCell::new([None; 6])),
+            column_bounds: Rc::new(RefCell::new([None; model::LANES])),
             card_bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             focus: None,
@@ -267,6 +290,8 @@ impl Boards {
             composer_menu: false,
             composer_menu_closed: None,
             picks: BTreeMap::new(),
+            swept_at: None,
+            merge_all: None,
         }
     }
 
@@ -338,10 +363,23 @@ impl Boards {
             .chain(self.restore.iter().cloned())
             .collect();
         drafts.truncate(model::SAVED_DRAFTS);
+        let mut seen = BTreeMap::new();
+        let mut unread = BTreeMap::new();
+        for (project, board) in &self.boards {
+            let (statuses, news) = board.seen_state();
+            if !statuses.is_empty() {
+                seen.insert(project.clone(), statuses);
+            }
+            if !news.is_empty() {
+                unread.insert(project.clone(), news);
+            }
+        }
         Memory {
             menu_open: self.menu_open,
             project: self.project.clone(),
             drafts,
+            seen,
+            unread,
         }
     }
 
@@ -354,6 +392,27 @@ impl Boards {
             .filter(|draft| draft.body.len() <= model::BODY_LIMIT)
             .take(model::SAVED_DRAFTS)
             .collect();
+        let mut unread = memory.unread;
+        for (project, statuses) in memory.seen {
+            let news = unread.remove(&project).unwrap_or_default();
+            self.board(&project).restore_seen(statuses, news);
+        }
+    }
+
+    /// Unread cards on one project's board (zero for a board never read here).
+    pub(crate) fn unread_in(&self, project: &str) -> usize {
+        self.boards.get(project).map_or(0, Board::unread_count)
+    }
+
+    pub(crate) fn unread_total(&self) -> usize {
+        self.boards.values().map(Board::unread_count).sum()
+    }
+
+    /// The person opened `session`'s chat: the cards it runs, on any board, are read.
+    pub(crate) fn mark_session_read(&mut self, session: &str) -> bool {
+        self.boards
+            .values_mut()
+            .fold(false, |any, board| board.mark_session_read(session) || any)
     }
 
     /// Every chat parked in To Do on a board this window has read.
@@ -509,6 +568,10 @@ impl Workspace {
             self.close_board_panel(window, cx);
             self.boards.scroll = ScrollHandle::new();
             self.boards.project = Some(project.clone());
+            // An unconfirmed Merge all belonged to the board the person was looking at.
+            if self.boards.merge_all.as_ref().is_some_and(|all| !all.confirmed) {
+                self.boards.merge_all = None;
+            }
         }
         self.boards.picker = false;
         self.boards.confirm = None;
@@ -619,6 +682,10 @@ impl Workspace {
             project: project.clone(),
             card: id.clone(),
         };
+        // Opening a card is reading it: its unread mark (and the project's) goes.
+        if self.boards.board(&project).mark_read(&id) {
+            self.schedule_save(cx);
+        }
         if self.boards.panel.as_ref() == Some(&panel) {
             self.focus_board_panel();
             cx.notify();
@@ -832,8 +899,8 @@ impl Workspace {
         }
     }
 
-    /// Enter in the board's composer: the words become a new task and go
-    /// straight to Triage with the chosen model. True when the composer had focus.
+    /// Enter in the board's composer: the words become a new To Do task; Start
+    /// later runs it with the chosen model. True when the composer had focus.
     pub(crate) fn board_composer_send(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let Some(editor) = self.boards.composer.clone() else {
             return false;
@@ -867,7 +934,13 @@ impl Workspace {
             self.boards.picks.insert(id.clone(), choice);
         }
         editor.update(cx, |editor, cx| editor.set_text(String::new(), cx));
-        self.board_act(id, Action::Triage, cx);
+        // A new task lands in To Do, the person's own list: nothing runs until they Start it
+        // (the model picked beside the composer is kept for that Start). The text is kept on
+        // this device until the gateway has it, exactly as a To Do card typed in the panel.
+        self.boards.save_token += 1;
+        self.send_board_save(project, id, cx);
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     pub(crate) fn choose_composer_model(
@@ -1392,6 +1465,134 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A card's own Merge…: its panel opens on the same confirmation the panel's button shows.
+    pub(crate) fn merge_from_card(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_board_card(id.clone(), window, cx);
+        self.begin_merge(id, cx);
+    }
+
+    /// Merge all: list exactly what will merge (each PR at the head and base shown now) and
+    /// wait for one confirmation. Nothing is sent yet.
+    pub(crate) fn begin_merge_all(&mut self, cx: &mut Context<Self>) {
+        let Some((project, board)) = self.boards.current() else {
+            return;
+        };
+        let open: Vec<model::CardView> = board
+            .views(project)
+            .into_iter()
+            .filter(|view| view.status == Status::PrOpen && view.pending.is_none())
+            .collect();
+        let queue: Vec<_> = open
+            .iter()
+            .filter_map(|view| {
+                let pr = view.card.pr.as_ref().filter(|pr| pr.mergeable)?;
+                Some((
+                    view.card.id.clone(),
+                    view.card.revision,
+                    pr.head_sha.clone(),
+                    pr.base.clone(),
+                ))
+            })
+            .collect();
+        if queue.is_empty() {
+            return;
+        }
+        let project = project.to_owned();
+        self.boards.confirm = None;
+        self.boards.merge_all = Some(MergeAll {
+            project,
+            skipped: open.len() - queue.len(),
+            queue,
+            confirmed: false,
+            merged: 0,
+            stopped: None,
+            current: None,
+        });
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_merge_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(all) = &mut self.boards.merge_all {
+            all.confirmed = true;
+        }
+        self.boards.focus_next = Some(FocusNext::Board);
+        self.merge_all_next(cx);
+    }
+
+    pub(crate) fn cancel_merge_all(&mut self, cx: &mut Context<Self>) {
+        // A merge already sent finishes; nothing after it goes.
+        match &mut self.boards.merge_all {
+            Some(all) if all.current.is_some() => {
+                all.queue.clear();
+                all.stopped = Some("Stopped after the merge in progress".into());
+            }
+            _ => self.boards.merge_all = None,
+        }
+        // Cancel's button goes with the confirmation: the keys go back to the board.
+        self.boards.focus_next = Some(FocusNext::Board);
+        cx.notify();
+    }
+
+    /// Send the next confirmed merge, fenced on what the person saw.
+    fn merge_all_next(&mut self, cx: &mut Context<Self>) {
+        let Some(all) = self.boards.merge_all.as_mut() else {
+            return;
+        };
+        let project = all.project.clone();
+        if !all.confirmed || all.current.is_some() || all.stopped.is_some() || all.queue.is_empty() {
+            return;
+        }
+        let (id, seen_revision, head, base) = all.queue.remove(0);
+        let token = self.boards.next_token();
+        let board = self.boards.board(&project);
+        let changed = board.card(&id).is_none_or(|card| {
+            card.revision != seen_revision || card.status != Status::PrOpen
+        });
+        let stop = if changed {
+            Some("A pull request changed since you confirmed. Nothing after it was merged.".to_owned())
+        } else {
+            match board.begin_act(&id, Action::Merge, token) {
+                Begin::Send(revision) => {
+                    if let Some(all) = self.boards.merge_all.as_mut() {
+                        all.current = Some((id.clone(), token));
+                    }
+                    self.send_board_act(project, id, Action::Merge, revision, token, Some((head, base)), cx);
+                    None
+                }
+                _ => Some("Another change to a pull request is on its way.".to_owned()),
+            }
+        };
+        if let Some(reason) = stop
+            && let Some(all) = self.boards.merge_all.as_mut()
+        {
+            all.queue.clear();
+            all.stopped = Some(reason);
+        }
+        cx.notify();
+    }
+
+    /// A merge answered: count it and send the next, or stop at the first refusal.
+    fn merge_all_answered(&mut self, id: &str, token: u64, refused: Option<&str>, cx: &mut Context<Self>) {
+        let Some(all) = self.boards.merge_all.as_mut() else {
+            return;
+        };
+        if all.current.as_ref() != Some(&(id.to_owned(), token)) {
+            return;
+        }
+        all.current = None;
+        match refused {
+            None => all.merged += 1,
+            Some(reason) => {
+                all.queue.clear();
+                all.stopped = Some(format!("Stopped · {}", model::short(reason)));
+            }
+        }
+        if all.queue.is_empty() && all.stopped.is_none() {
+            all.stopped = Some(String::new());
+        }
+        self.merge_all_next(cx);
+    }
+
     pub(crate) fn retry_board_save(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(project) = self.boards.project.clone() else {
             return;
@@ -1463,10 +1664,63 @@ impl Workspace {
         }
     }
 
-    /// Every few seconds while the board is on screen.
+    /// Every few seconds while the board is on screen. Boards that are not on screen are read
+    /// at most once a minute, and only while this device last saw the agent working on one of
+    /// their cards: that is what keeps the Projects menu's unread marks current.
     pub(super) fn board_poll(&mut self, cx: &mut Context<Self>) {
-        if self.boards.open && self.boot == Boot::Ready && self.boards.listing.is_none() {
+        if self.boot != Boot::Ready {
+            return;
+        }
+        if self.boards.open && self.boards.listing.is_none() {
             self.list_board(cx);
+        }
+        if !self.board_supported()
+            || self
+                .boards
+                .swept_at
+                .is_some_and(|at| at.elapsed() < BOARD_SWEEP)
+        {
+            return;
+        }
+        // The first sweep of a connection also reads boards this device has never read, once.
+        let first = self.boards.swept_at.replace(Instant::now()).is_none();
+        let shown = self.boards.open.then(|| self.boards.project.clone()).flatten();
+        let mut due: Vec<String> = self
+            .boards
+            .boards
+            .iter()
+            .filter(|(project, board)| Some(*project) != shown.as_ref() && board.in_flight())
+            .map(|(project, _)| project.clone())
+            .collect();
+        if first {
+            due.extend(
+                self.pantheon
+                    .projects
+                    .iter()
+                    .filter(|project| !project.id.starts_with("new-"))
+                    .filter(|project| !self.boards.boards.contains_key(&project.id))
+                    .filter(|project| Some(&project.id) != shown.as_ref())
+                    .map(|project| project.id.clone()),
+            );
+        }
+        for project in due {
+            let reading = self.requests.values().any(|op| {
+                matches!(op, Operation::Board(BoardOp::List { project: asked, .. }) if *asked == project)
+            });
+            if reading {
+                continue;
+            }
+            let epoch = self.boards.board(&project).begin_list();
+            self.call(
+                Operation::Board(BoardOp::List {
+                    project: project.clone(),
+                    epoch,
+                }),
+                model::ListBoard {
+                    project_id: project,
+                },
+                cx,
+            );
         }
     }
 
@@ -1797,8 +2051,18 @@ impl Workspace {
                 }
                 match reply.decode::<model::ListBoard>() {
                     Ok(page) => {
+                        let watching = self
+                            .boards
+                            .panel
+                            .as_ref()
+                            .filter(|panel| self.boards.open && panel.project == project)
+                            .map(|panel| panel.card.clone());
                         let board = self.boards.board(&project);
                         board.apply_list(page.cards, epoch);
+                        // A card the person is looking at as it moves is read already.
+                        if let Some(card) = watching {
+                            board.mark_read(&card);
+                        }
                         // Text kept from before (a restart, a dropped connection) goes now.
                         for id in board.dirty_ids() {
                             self.send_board_save(project.clone(), id, cx);
@@ -1840,10 +2104,12 @@ impl Workspace {
                 match reply.decode::<model::ActOnCard>() {
                     Ok(done) => {
                         self.boards.picks.remove(&id);
-                        self.boards.board(&project).act_done(&id, token, done.card)
+                        self.boards.board(&project).act_done(&id, token, done.card);
+                        self.merge_all_answered(&id, token, None, cx);
                     }
                     Err(reason) => {
                         self.boards.board(&project).act_refused(&id, token, &reason);
+                        self.merge_all_answered(&id, token, Some(&reason), cx);
                         self.list_board(cx);
                     }
                 }
@@ -1915,6 +2181,16 @@ impl Workspace {
     pub(super) fn board_disconnected(&mut self) {
         self.boards.listing = None;
         self.boards.relist = false;
+        // The next connection reads every board once again.
+        self.boards.swept_at = None;
+        if let Some(all) = &mut self.boards.merge_all
+            && (all.current.is_some() || all.confirmed)
+            && all.stopped.is_none()
+        {
+            all.current = None;
+            all.queue.clear();
+            all.stopped = Some("Connection lost. Check each pull request before merging again.".into());
+        }
         for board in self.boards.boards.values_mut() {
             board.interrupted();
         }
@@ -1992,7 +2268,7 @@ impl Workspace {
             self.retire_board_tiles(cx);
         }
         // Drop targets are measured again as this frame paints them.
-        *self.boards.column_bounds.borrow_mut() = [None; 6];
+        *self.boards.column_bounds.borrow_mut() = [None; model::LANES];
         if self.boards.drag.is_none() {
             self.boards.card_bounds.borrow_mut().clear();
         }
@@ -2009,7 +2285,7 @@ impl Workspace {
         if self.boards.composer.is_none() {
             self.boards.composer = Some(cx.new(|cx| {
                 let mut editor =
-                    Editor::new(cx, "Describe a task — Enter sends it to Triage", false);
+                    Editor::new(cx, "Describe a task — Enter adds it to To Do", false);
                 editor.min_height = gpui::px(22.);
                 editor
             }));
@@ -2205,7 +2481,8 @@ impl Workspace {
     pub(crate) fn board_observation(&self, window: &Window, cx: &gpui::App) -> serde_json::Value {
         let boards = &self.boards;
         let current = boards.current();
-        let columns: serde_json::Map<String, serde_json::Value> = Status::COLUMNS
+        // Keyed by the card's own status (PR Open is still told apart inside the Done lane).
+        let columns: serde_json::Map<String, serde_json::Value> = Status::ALL
             .iter()
             .map(|status| {
                 let cards = current
@@ -2222,6 +2499,10 @@ impl Workspace {
                                     "saveError": view.save_error, "note": view.note,
                                     "pending": view.pending.map(Action::label),
                                     "detail": view.card.detail, "model": view.card.model,
+                                    "shownDetail": view.card.detail.as_deref().and_then(model::shown_detail),
+                                    "activity": view.card.activity,
+                                    "lane": view.status.lane().id(),
+                                    "unread": board.is_unread(&view.card.id),
                                     "age": model::card_age(&view.card, model::now()),
                                     "dates": model::card_dates(&view.card, view.status, model::now()),
                                     "pr": view.card.pr.as_ref().map(|pr| serde_json::json!({
@@ -2272,6 +2553,12 @@ impl Workspace {
                 "menu": boards.composer_menu})),
             "drag": boards.drag.as_ref().map(|drag| serde_json::json!({
                 "card": drag.card, "over": drag.over.map(Status::id)})),
+            "mergeAll": boards.merge_all.as_ref().map(|all| serde_json::json!({
+                "project": all.project, "queued": all.queue.len(), "confirmed": all.confirmed,
+                "merged": all.merged, "skipped": all.skipped, "stopped": all.stopped,
+                "current": all.current.as_ref().map(|(id, _)| id)})),
+            "unread": current.map(|(_, board)| board.unread_count()),
+            "unreadTotal": boards.unread_total(),
             "confirm": boards.confirm.as_ref().map(|confirm| serde_json::json!({
                 "card": confirm.card, "repo": confirm.repo, "number": confirm.number,
                 "base": confirm.base, "headSha": confirm.head_sha})),
@@ -2291,7 +2578,7 @@ impl Workspace {
     }
 }
 
-fn column_at(columns: &[Option<Bounds<Pixels>>; 6], point: Point<Pixels>) -> Option<Status> {
+fn column_at(columns: &[Option<Bounds<Pixels>>; model::LANES], point: Point<Pixels>) -> Option<Status> {
     columns
         .iter()
         .position(|bounds| bounds.is_some_and(|bounds| bounds.contains(&point)))
