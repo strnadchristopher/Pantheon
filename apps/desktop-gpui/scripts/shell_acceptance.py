@@ -386,13 +386,13 @@ def rightbar_journey(window, out):
     window.png(out / "rightbar-artifacts.png")
     rightbar_theme(window, out, True)
     window.png(out / "rightbar-artifacts-glass.png")
-    window.click("rightbar-item-0")
+    window.click("rightbar-item-3")
     window.wait(lambda f: "rightbar-image" in f["anchors"], "inline image preview missing")
     time.sleep(0.3)
     window.png(out / "rightbar-image-glass.png")
     rightbar_theme(window, out, False)
     window.png(out / "rightbar-image.png")
-    window.click("rightbar-item-2")
+    window.click("rightbar-item-1")
     window.wait(lambda f: "rightbar-preview" in f["anchors"] and "rightbar-image" not in f["anchors"], "code preview missing")
     window.png(out / "rightbar-code.png")
     window.click("rightbar-changes")
@@ -600,6 +600,7 @@ def quota_tab_journey(window, out, log):
         window.wait(lambda f: "rightbar-toggle" in f["anchors"], "right sidebar did not close")
         window.ids.key("d", "Control_L", "Shift_L")
         window.wait(lambda f: "rightbar-quota-ring-0-5h" in f["anchors"], "reopening did not restore the Quota tab")
+        time.sleep(0.4)  # Let the reopen animation settle before targeting the tab.
         window.click("rightbar-artifacts")
         window.wait(lambda f: "rightbar-quota-body" not in f["anchors"], "Artifacts did not replace Quota")
         window.click("rightbar-close")
@@ -1427,6 +1428,26 @@ def journey(window, out, log):
         from transcript_details_acceptance import process_spill_journey
         process_spill_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
+        return
+    if os.environ.get("PARITY_ARTIFACT_MEDIA"):
+        # Directory of captured read-data-url replies: thumb.json and 0.json, 1.json, ...
+        reset_journey_chat(window)
+        set_appearance(window)
+        window.click("stored:synthetic-096")
+        window.wait(lambda f: f["state"].get("session") == "synthetic-096", "chat not open")
+        window.click("rightbar-toggle")
+        window.wait(lambda f: "rightbar-item-1" in f["anchors"], "media rows missing")
+        time.sleep(0.6)
+        window.png(out / "media-list.png")
+        window.click("rightbar-item-0")
+        window.click("rightbar-video-play")
+        window.wait(lambda f: "rightbar-video-pause" in f["anchors"], "video not playing")
+        window.wait(lambda f: "rightbar-video-advanced" in f["anchors"], "video never advanced past one second")
+        window.png(out / "media.png")
+        window.click("rightbar-video-pause")
+        window.wait(lambda f: "rightbar-video-play" in f["anchors"], "video not paused")
+        window.click("rightbar-item-1")
+        window.wait(lambda f: "rightbar-image" in f["anchors"], "photo missing")
         return
     if os.environ.get("PARITY_RIGHTBAR_ONLY") == "1":
         # The right sidebar alone: its panel, then the tab strip at every header fit.

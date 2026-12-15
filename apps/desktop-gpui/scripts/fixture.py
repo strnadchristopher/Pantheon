@@ -691,6 +691,12 @@ class Fixture:
                 {"function": {"name": "deliverable", "arguments": {"id": "checks", "label": "Build checks", "value": 42, "unit": "passed", "status": "done"}}}]},
             {"role": "tool", "name": "export", "content": "MEDIA:/synthetic/home/release-notes.md"}])
 
+        if os.environ.get("PARITY_ARTIFACT_MEDIA"):
+            session["messages"].extend([
+                {"role": "assistant", "content": "MEDIA:/synthetic/home/photo.png"},
+                {"role": "assistant", "content": "MEDIA:/synthetic/home/Pantheon.mp4"},
+            ])
+
     def rightbar_get(self, route, params):
         if route == "/api/git/status":
             return {"branch": "polish/right-sidebar", "defaultBranch": "main",
@@ -715,6 +721,10 @@ class Fixture:
         if route == "/api/fs/read-data-url":
             if self.native_fixtures is None:
                 raise ValueError("image_fixture_unavailable")
+            if params.get("path") == "/synthetic/home/Pantheon.mp4" and os.environ.get("PARITY_ARTIFACT_MEDIA"):
+                directory = Path(os.environ["PARITY_ARTIFACT_MEDIA"])
+                key = "thumb" if params.get("preview") == "thumb" else int(params["second"])
+                return json.loads((directory / f"{key}.json").read_text())
             photo = self.native_fixtures / "photo.png"
             return {"dataUrl": "data:image/png;base64," + base64.b64encode(photo.read_bytes()).decode()}
         if route == "/api/fs/read-text":

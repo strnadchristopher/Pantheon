@@ -542,8 +542,38 @@ def test_transcript_reads_an_absolute_gateway_cache_image_only_when_allowed(
         assert response.status_code == (403 if managed else 200), response.text
         if not managed:
             assert response.json() == {'dataUrl': f'data:image/png;base64,{png}'}
+    import shutil
+    if shutil.which('ffmpeg'):
+        thumb = client.get(route, params={**query, 'preview': 'thumb'})
+        assert thumb.status_code == (403 if managed else 200), thumb.text
+        if not managed:
+            assert thumb.json()['dataUrl'].startswith('data:image/jpeg;base64,/9j/')
+    assert client.get(route, params={**query, 'preview': 'video', 'second': -1}).status_code == 422
     del client.headers[web_server._SESSION_HEADER_NAME]
     assert client.get(route, params=query).status_code == 401
+    assert client.get(route, params={**query, 'preview': 'thumb'}).status_code == 401
+
+
+@pytest.mark.parametrize('sound', [True, False])
+def test_artifact_movie_chunks(tmp_path, sound):
+    import shutil
+    import subprocess
+    from hermes_cli.web_routers.artifact_media import render
+
+    if not shutil.which('ffmpeg'):
+        pytest.skip('optional gateway FFmpeg not installed')
+    movie = tmp_path / 'clip.mp4'
+    audio = ['-f', 'lavfi', '-i', 'sine=440'] if sound else []
+    subprocess.run(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
+                    'color=blue:size=64x64:rate=30', *audio, '-t', '1.5', '-c:v', 'mpeg4',
+                    str(movie)], check=True, timeout=10)
+    data = movie.read_bytes()
+    assert render(data, movie.name, 'thumb', 0)['dataUrl'].startswith('data:image/jpeg;base64,/9j/')
+    first = render(data, movie.name, 'video', 0)
+    assert len(first['frames']) == 15 and not first['done']
+    assert bool(first['audio']) == sound
+    last = render(data, movie.name, 'video', 1)
+    assert 0 < len(last['frames']) < 15 and last['done']
 
 
 def test_a_locked_root_still_reads_back_the_images_the_browser_just_uploaded(
