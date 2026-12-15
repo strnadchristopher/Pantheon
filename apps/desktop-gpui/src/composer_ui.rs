@@ -361,16 +361,13 @@ impl Workspace {
                         div()
                             .absolute()
                             .right(px(8.))
+                            .max_w(relative(1.))
                             .bottom(px(2.))
                             .child(self.activity_bar(tile, palette, cx)),
-                    )
-                    .when(self.activity_open == Some(key), |view| {
-                        view.child(self.activity_popover(tile, palette, cx))
-                    }),
+                    ),
             )
             .child(
-                // Session cards are the only thing docked above the input,
-                // flush on its top edge.
+                // Home task cards sit flush against the input's top edge.
                 column().w_full().children(cards).child(
                     column()
                         .w_full()

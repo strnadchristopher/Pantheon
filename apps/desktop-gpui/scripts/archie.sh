@@ -41,7 +41,7 @@ case "$cmd" in
     # journey for scripts/perf_bench.py and turns on the long fixture + frame log.
     set -e; umask 077
     # Extra `PARITY_*=value` arguments narrow the journey, e.g.
-    # `archie.sh accept PARITY_R5_ONLY=session_list,row_marks`.
+    # `archie.sh accept PARITY_SESSION_AGENT_TRACKER_ONLY=1`.
     for kv in "$@"; do case "$kv" in PARITY_*=*) export "$kv" ;; esac; done
     r="$HOME/.cache/pantheon-gpui-polish.yFHdsiz8"
     runner="$r/gamescope-shell-runner.py"

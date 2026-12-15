@@ -1,5 +1,4 @@
-//! The thin, session-owned shelf above the composer, and the session cards
-//! fused to the input's top edge.
+//! Session-owned plan rows, Home task cards, and Activity evidence controls.
 use crate::{
     activity_rows::duration,
     probe,
@@ -10,7 +9,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::activity_state::{
-    CARD_LEAVE, Process, Subagent, card_action, card_corners, card_title,
+    Process, Subagent, card_action, card_corners, card_title,
 };
 use hermes_desktop_gpui::goal_status::GoalState;
 
@@ -28,7 +27,6 @@ struct SessionCard {
     action: String,
     color: Hsla,
     elapsed: Option<String>,
-    leaving: bool,
     stopping: Option<bool>,
 }
 
@@ -59,7 +57,12 @@ fn action_column(width: f32) -> Div {
 }
 
 /// A shelf row's text action (Stop, Continue); `busy` dims it while its request is in flight.
-fn row_action(id: impl Into<ElementId>, label: &'static str, busy: bool, palette: Palette) -> Stateful<Div> {
+fn row_action(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    busy: bool,
+    palette: Palette,
+) -> Stateful<Div> {
     button(id, label, palette)
         .relative()
         .h(px(26.))
@@ -70,7 +73,12 @@ fn row_action(id: impl Into<ElementId>, label: &'static str, busy: bool, palette
 }
 
 fn stop_button(id: SharedString, stopping: bool, palette: Palette) -> Stateful<Div> {
-    row_action(id, if stopping { "Stopping…" } else { "Stop" }, stopping, palette)
+    row_action(
+        id,
+        if stopping { "Stopping…" } else { "Stop" },
+        stopping,
+        palette,
+    )
 }
 
 pub(crate) fn epoch_seconds() -> f64 {
@@ -106,15 +114,13 @@ impl Workspace {
         // A clean worktree is not news: "0 files changed" stays hidden.
         let git = state.git.as_ref().filter(|git| git.changed > 0);
         let goal = state.goal.state(tile.running);
-        if state.todos.is_empty() && state.processes.is_empty() && git.is_none() && goal.is_none() {
+        if state.todos.is_empty() && git.is_none() && goal.is_none() {
             return div().into_any_element();
         }
         let observed = tile.key == self.active;
-        // Hairlines go between rows, never above the first one. Workers are
-        // session cards on the input instead (`session_cards`).
+        // Hairlines go between rows, never above the first one.
         let above_todos = goal.is_some();
-        let above_processes = above_todos || !state.todos.is_empty();
-        let above_git = above_processes || !state.processes.is_empty();
+        let above_git = above_todos || !state.todos.is_empty();
         column()
             .id(("status-stack", key))
             .w_full()
@@ -250,9 +256,6 @@ impl Workspace {
                         }),
                 )
             })
-            .children(state.processes.iter().enumerate().map(|(index, process)| {
-                self.process_row(tile, process, above_processes || index > 0, palette, cx)
-            }))
             .when_some(git, |view, git| {
                 let open = state.expanded.contains("review");
                 let branch = if git.detached {
@@ -425,9 +428,10 @@ impl Workspace {
         let color = match goal {
             GoalState::Active | GoalState::Resumed => palette.online,
             GoalState::Blocked | GoalState::GaveUp => palette.error,
-            GoalState::Parked | GoalState::Paused | GoalState::WaitingOnYou | GoalState::Checking => {
-                palette.brand_ink
-            }
+            GoalState::Parked
+            | GoalState::Paused
+            | GoalState::WaitingOnYou
+            | GoalState::Checking => palette.brand_ink,
         };
         // A check in flight takes the plan's in-progress glyph; every settled state is a dot.
         let glyph = if goal == GoalState::Checking {
@@ -458,14 +462,20 @@ impl Workspace {
                             palette,
                         )
                         .when(observed, |view| {
-                            view.children(probe::region(&self.probe, "activity-goal-continue", None))
+                            view.children(probe::region(
+                                &self.probe,
+                                "activity-goal-continue",
+                                None,
+                            ))
                         })
                         .tooltip(tooltip(format!("Continue for {turns} more turns"), palette))
-                        .on_click(cx.listener(move |app, _, window, cx| {
-                            cx.stop_propagation();
-                            app.goal_command(key, "continue", cx);
-                            app.focus_draft(window, cx);
-                        })),
+                        .on_click(cx.listener(
+                            move |app, _, window, cx| {
+                                cx.stop_propagation();
+                                app.goal_command(key, "continue", cx);
+                                app.focus_draft(window, cx);
+                            },
+                        )),
                     )
                 })
                 .when(dismissable, |view| {
@@ -478,7 +488,11 @@ impl Workspace {
                             .justify_center()
                             .opacity(if pending == Some("clear") { 0.45 } else { 1. })
                             .when(observed, |view| {
-                                view.children(probe::region(&self.probe, "activity-goal-dismiss", None))
+                                view.children(probe::region(
+                                    &self.probe,
+                                    "activity-goal-dismiss",
+                                    None,
+                                ))
                             })
                             .child(crate::icons::icon("close", palette.muted, 12.))
                             .tooltip(tooltip("Dismiss goal", palette))
@@ -520,7 +534,8 @@ impl Workspace {
                                 .child(title),
                         )
                         .child(
-                            muted(track.meta(goal, tile.running, now), palette).text_size(crate::theme::scaled(12.)),
+                            muted(track.meta(goal, tile.running, now), palette)
+                                .text_size(crate::theme::scaled(12.)),
                         )
                         // Ahead of the chevron, so it stays in line with the rows below.
                         .children(actions)
@@ -557,37 +572,29 @@ impl Workspace {
             })
     }
 
-    /// The other sessions this chat is running (its workers), as one-line
-    /// cards fused to the input's top edge like tabs. A card shows its
-    /// session's title and never expands; a click opens that session.
+    /// Home's dispatched conversations remain docked above its composer.
     pub(crate) fn session_cards(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let cards: Vec<_> = if self.is_home(tile) {
-            hermes_desktop_gpui::transcript::active_home_tasks(&tile.messages)
-                .into_iter()
-                .map(|task| SessionCard {
-                    id: task.session.into(),
-                    session: task.session.into(),
-                    label: task.title.into(),
-                    hint: format!("Open {}", task.title),
-                    action: "Open session".into(),
-                    color: palette.online,
-                    elapsed: None,
-                    leaving: false,
-                    stopping: None,
-                })
-                .collect()
-        } else {
-            tile.live_activity
-                .session_cards()
-                .into_iter()
-                .map(|child| self.worker_card(child, palette))
-                .collect()
-        };
+        if !self.is_home(tile) {
+            return None;
+        }
+        let cards: Vec<_> = hermes_desktop_gpui::transcript::active_home_tasks(&tile.messages)
+            .into_iter()
+            .map(|task| SessionCard {
+                id: task.session.into(),
+                session: task.session.into(),
+                label: task.title.into(),
+                hint: format!("Open {}", task.title),
+                action: "Open session".into(),
+                color: palette.online,
+                elapsed: None,
+                stopping: None,
+            })
+            .collect();
         if cards.is_empty() {
             return None;
         }
@@ -608,6 +615,20 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+
+    pub(crate) fn subagent_pills(
+        &self,
+        tile: &Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        tile.live_activity
+            .active_subagents()
+            .map(|child| {
+                self.session_card(tile, self.worker_card(child, palette), 0, 1, palette, cx)
+            })
+            .collect()
     }
 
     /// A worker card's label: the payload's title, else its stored session's
@@ -642,31 +663,21 @@ impl Workspace {
 
     fn worker_card(&self, child: &Subagent, palette: Palette) -> SessionCard {
         let label = self.session_card_title(child);
-        let leaving = child.terminal();
-        let hint = child.feedback.clone().unwrap_or_else(|| {
-            if !child.child_session_id.is_empty() {
-                format!("Open {label}")
-            } else {
-                "Starting…".into()
-            }
-        });
+        let hint = child
+            .feedback
+            .clone()
+            .unwrap_or_else(|| format!("Open {label}"));
         SessionCard {
             id: child.subagent_id.clone(),
             session: child.child_session_id.clone(),
             label,
             hint,
             action: card_action(child),
-            color: match child.status.as_str() {
-                "queued" => palette.muted,
-                "failed" | "error" | "timeout" => palette.error,
-                _ if leaving => palette.muted,
-                _ => palette.online,
-            },
+            color: palette.online,
             elapsed: child
                 .elapsed()
                 .map(hermes_desktop_gpui::transcript::elapsed_label),
-            leaving,
-            stopping: (!leaving).then_some(child.stopping),
+            stopping: Some(child.stopping),
         }
     }
 
@@ -689,157 +700,164 @@ impl Workspace {
             action,
             color,
             elapsed,
-            leaving,
             stopping,
         } = card;
         let (round_left, round_right) = card_corners(index, count);
-        let openable = !session.is_empty();
+        let worker = stopping.is_some();
+        let openable = worker || !session.is_empty();
         let observed_action = action.clone();
-        let card =
-            row()
-                .id(SharedString::from(format!("session-card-{key}-{id}")))
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .max_w(px(CARD_MAX_WIDTH))
-                .h(px(CARD_HEIGHT))
-                .pl(px(10.))
-                .pr(px(4.))
-                .gap(px(8.))
-                .overflow_hidden()
-                .bg(palette
-                    .ink
-                    .opacity(if palette.dark { 0.045 } else { 0.035 }))
-                // Neighbours share one edge: each card draws its right side, the
-                // first also its left. The bottom is the input's own top border.
-                .border_t_1()
-                .border_r_1()
-                .border_color(palette.ink.opacity(0.07))
-                .when(round_left, |card| {
-                    card.border_l_1().rounded_tl(px(CARD_RADIUS))
-                })
-                .when(round_right, |card| card.rounded_tr(px(CARD_RADIUS)))
-                .when(openable, |card| {
-                    card.cursor_pointer()
-                        .hover(move |card| card.bg(palette.ink.opacity(0.065)))
-                })
-                .when(observed, |card| {
-                    let probe = self.probe.clone();
-                    let region = format!("session-card/{id}");
-                    card.children(probe.map(|probe| {
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, _, _| {
-                                probe.record(
-                                    region.clone(),
-                                    bounds,
-                                    None,
-                                    Some(serde_json::json!({"action": observed_action})),
-                                )
-                            },
-                        )
-                        .absolute()
-                        .inset_0()
-                    }))
-                })
-                .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
-                .child(
-                    // Two clamped lines: `truncate` inside a nested column
-                    // lays out at its min-content width and shows only "…".
-                    column()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .w_full()
-                                .line_clamp(1)
-                                .text_ellipsis()
-                                .text_size(crate::theme::scaled(12.5))
-                                .line_height(crate::theme::scaled(17.))
-                                .text_color(palette.ink.opacity(0.86))
-                                .child(label.clone()),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .line_clamp(1)
-                                .text_ellipsis()
-                                .text_size(crate::theme::scaled(11.5))
-                                .line_height(crate::theme::scaled(15.))
-                                .text_color(palette.muted)
-                                .child(action),
-                        ),
-                )
-                .children(elapsed.map(|label| {
-                    div()
-                        .flex_none()
-                        .font_family("JetBrains Mono")
-                        .text_size(crate::theme::scaled(11.))
-                        .text_color(palette.muted)
-                        .child(label)
-                }))
-                .when_some(stopping, |card, stopping| {
-                    let stop_id = id.clone();
-                    card.child(
-                        div()
-                            .id(SharedString::from(format!("stop-subagent-{key}-{id}")))
-                            .relative()
-                            .size(px(22.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.))
-                            .cursor_pointer()
-                            .opacity(if stopping { 0.45 } else { 1. })
-                            .hover(move |stop| stop.bg(palette.hover))
-                            .when(observed, |stop| {
-                                stop.children(probe::region(
-                                    &self.probe,
-                                    format!("activity-stop-subagent-{id}"),
-                                    None,
-                                ))
-                            })
-                            .child(crate::icons::icon("stop", palette.muted, 10.))
-                            .tooltip(tooltip(
-                                if stopping {
-                                    "Stopping…"
-                                } else {
-                                    "Stop subagent"
-                                },
-                                palette,
-                            ))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                cx.stop_propagation();
-                                app.stop_stack_work(key, stop_id.clone(), false, cx);
-                                // The card leaves with the worker; keep keys live.
-                                app.focus_draft(window, cx);
-                            })),
+        let worker_id = id.clone();
+        let card = row()
+            .id(SharedString::from(format!("session-card-{key}-{id}")))
+            .relative()
+            .when(!worker, |card| card.flex_1())
+            .min_w_0()
+            .max_w(px(CARD_MAX_WIDTH))
+            .h(px(CARD_HEIGHT))
+            .pl(px(10.))
+            .pr(px(4.))
+            .gap(px(8.))
+            .overflow_hidden()
+            .bg(palette
+                .ink
+                .opacity(if palette.dark { 0.045 } else { 0.035 }))
+            // Neighbours share one edge: each card draws its right side, the
+            // first also its left. The bottom is the input's own top border.
+            .border_t_1()
+            .border_r_1()
+            .border_color(palette.ink.opacity(0.07))
+            .when(round_left, |card| {
+                card.border_l_1().rounded_tl(px(CARD_RADIUS))
+            })
+            .when(round_right, |card| card.rounded_tr(px(CARD_RADIUS)))
+            .when(worker, |card| {
+                card.tab_index(0)
+                    .flex_none()
+                    .w_full()
+                    .max_w_full()
+                    .h(px(56.))
+                    .px(px(12.))
+                    .gap(px(10.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette.line)
+                    .bg(palette.ink.opacity(0.045))
+            })
+            .when(openable, |card| {
+                card.cursor_pointer()
+                    .hover(move |card| card.bg(palette.ink.opacity(0.065)))
+            })
+            .when(observed, |card| {
+                let probe = self.probe.clone();
+                let region = format!("session-card/{id}");
+                card.children(probe.map(|probe| {
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, _, _| {
+                            probe.record(
+                                region.clone(),
+                                bounds,
+                                None,
+                                Some(serde_json::json!({"action": observed_action})),
+                            )
+                        },
                     )
-                })
-                .tooltip(tooltip(hint, palette))
-                .on_click(cx.listener(move |app, _, window, cx| {
-                    if session.is_empty() {
-                        return;
-                    }
+                    .absolute()
+                    .inset_0()
+                }))
+            })
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(color))
+            .child(
+                // Two clamped lines: `truncate` inside a nested column
+                // lays out at its min-content width and shows only "…".
+                column()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w_full()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .text_size(crate::theme::scaled(12.5))
+                            .line_height(crate::theme::scaled(17.))
+                            .text_color(palette.ink.opacity(0.86))
+                            .child(label.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .text_size(crate::theme::scaled(11.5))
+                            .line_height(crate::theme::scaled(15.))
+                            .text_color(palette.muted)
+                            .child(action),
+                    ),
+            )
+            .children(elapsed.map(|label| {
+                div()
+                    .flex_none()
+                    .font_family("JetBrains Mono")
+                    .text_size(crate::theme::scaled(11.))
+                    .text_color(palette.muted)
+                    .child(label)
+            }))
+            .when_some(stopping, |card, stopping| {
+                let stop_id = id.clone();
+                card.child(
+                    div()
+                        .id(SharedString::from(format!("stop-subagent-{key}-{id}")))
+                        .relative()
+                        .size(px(22.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .opacity(if stopping { 0.45 } else { 1. })
+                        .hover(move |stop| stop.bg(palette.hover))
+                        .when(observed, |stop| {
+                            stop.children(probe::region(
+                                &self.probe,
+                                format!("activity-stop-subagent-{id}"),
+                                None,
+                            ))
+                        })
+                        .child(crate::icons::icon("stop", palette.muted, 10.))
+                        .tooltip(tooltip(
+                            if stopping {
+                                "Stopping…"
+                            } else {
+                                "Stop subagent"
+                            },
+                            palette,
+                        ))
+                        .on_click(cx.listener(move |app, _, window, cx| {
+                            cx.stop_propagation();
+                            app.stop_stack_work(key, stop_id.clone(), false, cx);
+                            // The card leaves with the worker; keep keys live.
+                            app.focus_draft(window, cx);
+                        })),
+                )
+            })
+            .tooltip(tooltip(hint, palette))
+            .on_click(cx.listener(move |app, _, window, cx| {
+                if worker {
+                    app.open_child_session(key, &worker_id, label.clone(), window, cx);
+                } else if !session.is_empty() {
                     app.open_stored(session.clone(), label.clone(), window, cx);
                     app.focus_draft(window, cx);
-                }));
+                }
+            }));
         let ease = |t: f32| 1. - (1. - t).powi(3);
-        if crate::shell_widgets::reduced_motion() {
+        if worker || crate::shell_widgets::reduced_motion() {
             card.into_any_element()
-        } else if leaving {
-            card.with_animation(
-                SharedString::from(format!("session-card-leave-{key}-{id}")),
-                Animation::new(CARD_LEAVE).with_easing(ease),
-                |card, t| card.opacity(1. - t),
-            )
-            .into_any_element()
         } else {
             card.with_animation(
                 SharedString::from(format!("session-card-enter-{key}-{id}")),
-                Animation::new(CARD_LEAVE).with_easing(ease),
+                Animation::new(std::time::Duration::from_millis(180)).with_easing(ease),
                 |card, t| card.opacity(0.4 + 0.6 * t),
             )
             .into_any_element()
@@ -857,9 +875,8 @@ pub(crate) fn process_action(tile: &Tile) -> f32 {
 }
 
 impl Workspace {
-    /// One background-process row in the shelf: its command's first line,
-    /// uptime and Stop. Compact: the output stays out of the composer.
-    fn process_row(
+    /// One background-process row in Activity evidence.
+    pub(crate) fn process_row(
         &self,
         tile: &Tile,
         process: &Process,
@@ -932,7 +949,8 @@ impl Workspace {
                             )
                             .when_some(process.uptime_seconds, |view, seconds| {
                                 view.child(
-                                    muted(duration(seconds as f64), palette).text_size(crate::theme::scaled(12.)),
+                                    muted(duration(seconds as f64), palette)
+                                        .text_size(crate::theme::scaled(12.)),
                                 )
                             }),
                     )
