@@ -1980,13 +1980,39 @@ impl Workspace {
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
                 let fade = tile.running || !tile.reveal.done(&tile.stream);
+                let blocks = crate::markdown::parse_live(&visible, !fade);
+                // A board pasted mid-stream mounts as soon as its tag line ends.
+                let native = blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, block)| {
+                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
+                            block
+                        else {
+                            return None;
+                        };
+                        self.native_directive(
+                            name,
+                            resource,
+                            tile.stored.clone(),
+                            palette,
+                            probe,
+                            cx,
+                        )
+                        .map(|board| {
+                            let region = probe.map(|p| p.region("stream-plugin-block", None));
+                            (ix, board.children(region))
+                        })
+                    })
+                    .collect();
                 render_stream_message(
-                    &visible,
+                    &blocks,
                     fade,
                     palette,
                     probe,
                     self.highlighting.as_ref().map(|model| (model, &**cx)),
                     Some((&tile.selection, tile.messages.len(), &**cx)),
+                    native,
                 )
             }
             crate::workspace::ThreadItem::Outbox(index) => {
@@ -3395,17 +3421,14 @@ pub(crate) fn render_md_block(
 }
 
 fn render_stream_message(
-    visible: &str,
+    blocks: &[crate::markdown::MdBlock],
     fade: bool,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
+    mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
-    if visible.is_empty() {
-        return div();
-    }
-    let blocks = crate::markdown::parse_live(visible, !fade);
     if blocks.is_empty() {
         return div();
     }
@@ -3420,14 +3443,16 @@ fn render_stream_message(
         .w_full()
         .gap(px(10.))
         .children(blocks.iter().enumerate().map(|(ix, block)| {
-            render_md_block(
-                block,
-                palette,
-                probe,
-                highlighting,
-                last_text == Some(ix),
-                text_binding(selection, ix, palette),
-            )
+            native.remove(&ix).unwrap_or_else(|| {
+                render_md_block(
+                    block,
+                    palette,
+                    probe,
+                    highlighting,
+                    last_text == Some(ix),
+                    text_binding(selection, ix, palette),
+                )
+            })
         }))
 }
 

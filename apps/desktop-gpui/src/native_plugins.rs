@@ -608,6 +608,29 @@ pub fn directive(text: &str) -> Option<(&str, String)> {
     Some((name, id.into()))
 }
 
+/// Directive views to open and to refetch after a transcript scan.
+///
+/// `now` counts each directive key's occurrences across open transcripts;
+/// `seen` is the previous scan's count. Tags naming one board address share
+/// one live view, so a later reply that pastes an already-open address (an
+/// update in place) must refetch it rather than reuse the loaded version.
+/// An unchanged count needs nothing: polling keeps a visible board current.
+pub fn directive_scan(
+    seen: &BTreeMap<ViewKey, usize>,
+    now: &BTreeMap<ViewKey, usize>,
+    is_open: impl Fn(&ViewKey) -> bool,
+) -> (Vec<ViewKey>, Vec<ViewKey>) {
+    let (mut open, mut refetch) = (vec![], vec![]);
+    for (key, count) in now {
+        if !is_open(key) {
+            open.push(key.clone());
+        } else if *count > seen.get(key).copied().unwrap_or(0) {
+            refetch.push(key.clone());
+        }
+    }
+    (open, refetch)
+}
+
 #[cfg(test)]
 #[path = "native_plugins_tests.rs"]
 mod tests;
