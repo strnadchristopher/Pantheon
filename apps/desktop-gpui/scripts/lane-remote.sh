@@ -57,12 +57,20 @@ in_build() { # run a command with this lane mounted at the shared build path
   fi
 }
 warm() { touch "$dir/.warm"; }
+# The lane's build: the app's own code unoptimized, so an edit rebuilds in seconds; what it depends
+# on optimized once, so the UI journeys drive it at close to release speed.
+quick=(--config 'profile.dev.package."*".opt-level=3')
+# The binary a journey drives is the optimized one (journeys are timed against it; an unoptimized
+# app loses the text a journey types). Only its rebuild is made incremental, so an edit costs
+# seconds, not a full optimized compile of the app.
+driven=(--release --config 'profile.release.incremental=true'
+  --config 'profile.release.package.hermes-desktop-gpui.codegen-units=256')
 
 accept() { # $1 = accept|perf, rest = PARITY_*=value
   local cmd="$1"; shift
   local bin flags=() kv
-  if [ "$profile" = release ]; then flags=(--release); bin="$dir/target/release/hermes-desktop-gpui"
-  else bin="$dir/target/debug/hermes-desktop-gpui"; fi
+  bin="$dir/target/release/hermes-desktop-gpui"
+  if [ "$profile" = release ]; then flags=(--release); else flags=("${driven[@]}"); fi
   [ "$cmd" = perf ] && { flags=(--release); bin="$dir/target/release/hermes-desktop-gpui"; }
   in_build cargo build "${flags[@]}" --manifest-path "$manifest" 2>&1 | grep -E '^(error|warning: unused)|^\s+--> |Finished' | tail -40
   [ "${PIPESTATUS[0]}" = 0 ] || return 1
@@ -134,17 +142,17 @@ step() {
   local t0=$EPOCHREALTIME rc=0
   case "$cmd" in
     check)
-      in_build cargo check --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
+      in_build cargo check "${quick[@]}" --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
       rc="${PIPESTATUS[0]}" ;;
     test)
       # remote_gateway integration tests need a provisioned Hermes runtime; they run in integration only.
-      in_build cargo test --manifest-path "$manifest" --lib --bins -- "$@" 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
+      in_build cargo test "${quick[@]}" --manifest-path "$manifest" --lib --bins -- "$@" 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
       rc="${PIPESTATUS[0]}" ;;
     build)
       in_build cargo build --release --manifest-path "$manifest" 2>&1 | tail -5
       rc="${PIPESTATUS[0]}" ;;
     fullshell)
-      in_build cargo check --manifest-path "$manifest" --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20
+      in_build cargo check "${quick[@]}" --manifest-path "$manifest" --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20
       rc="${PIPESTATUS[0]}" ;;
     accept|perf)
       accept "$cmd" "$@" || rc=$? ;;

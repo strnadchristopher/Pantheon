@@ -15,7 +15,7 @@
 #
 # Environment: LANE_HOST=archie pins the machine, LANE_TARGET=darwin-arm64 picks the platform
 # (default linux-x86_64; a result only counts for the platform it ran on),
-# LANE_PROFILE=release makes accept use the release binary.
+# LANE_PROFILE=release makes accept rebuild the release binary whole, exactly as it ships.
 set -euo pipefail
 scripts="$(cd "$(dirname "$0")" && pwd)"
 here="${LANE_ROOT:-$(cd "$scripts/../../.." && pwd)}"  # LANE_ROOT: run this lane tooling against another worktree
