@@ -2068,10 +2068,10 @@ def _resolve_moa_context_length(model: str, custom_providers: list | None) -> Op
     """Step 0a: MoA virtual provider — ``model`` is a preset name, so every probe would miss. Resolve
     the aggregator's real provider+model (references are advisory). None on any failure."""
     try:
-        from hermes_cli.config import get_compatible_custom_providers, load_config
+        from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
         from hermes_cli.moa_config import resolve_moa_preset
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        config = load_config()
+        config = load_config_readonly()
         if custom_providers is None:
             custom_providers = get_compatible_custom_providers(config)
         agg = resolve_moa_preset(config.get("moa") or {}, model).get("aggregator") or {}

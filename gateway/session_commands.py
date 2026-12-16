@@ -471,9 +471,16 @@ async def dispatch_restart(connection, ref, params):
     if 'session:operator' not in actor.capabilities:
         raise AuthorityRefusal('permission_denied')
     _, arg = _parse(params, dispatch=True)
-    if arg.strip():
+    from gateway.restart_force import force_refusal, force_requested, handle_force_restart
+    force = force_requested(arg)
+    if arg.strip() and not (force and len(arg.split()) == 1):
         raise AuthorityRefusal('invalid_params', field='arg')
     _require_local_command_source(authority, ref)
+    if force:
+        # Confirmed in the client; escalates a pending graceful restart too, so admission may be closed.
+        await _pre_command_before(authority, ref, 'restart', 'restart', arg)
+        refusal = force_refusal(authority.runner)
+        return {'type': 'exec', 'output': refusal or handle_force_restart(authority.runner)}
     authority._require_admission_open()
     await _pre_command_before(authority, ref, 'restart', 'restart', arg)
     from gateway.restart import request_operator_restart

@@ -163,6 +163,7 @@ def seed(backend, gateway_cls, out: Path) -> dict:
     made, spec = {}, []
     now = time.time()
     try:
+        gw.call("model.options", explicit_only=True, refresh=True)
         for i in range(BACKGROUND):
             snap = gw.call("session.create", source="gui", request_id=str(uuid.uuid4()), title=f"Background chat {i:02d}")
             gw.call("session.detach", session_id=snap["session_id"], subscription_id=snap["subscription_id"])
@@ -171,7 +172,9 @@ def seed(backend, gateway_cls, out: Path) -> dict:
             snap = gw.call("session.create", source="gui", request_id=str(uuid.uuid4()), title=title)
             gw.call("session.detach", session_id=snap["session_id"], subscription_id=snap["subscription_id"])
             made[label] = snap["stored_session_id"]
-            spec.append([snap["stored_session_id"], count, now - 86400 + offset * 3600])
+            # Keep all four benchmark chats solidly inside "Last 7 days" (~70h ago, far from both the 24h
+            # Today/Yesterday and 48h Yesterday/Last 7 days boundaries so calibrate() and journey() always agree).
+            spec.append([snap["stored_session_id"], count, now - 86400 * 3 + 3600 + offset * 600])
     finally:
         gw.close()
     backend.stop()
@@ -253,6 +256,11 @@ def calibrate(binary: Path, out: Path, x11, sids: dict) -> dict:
             window.ids.key("Escape")
         window.ready()
         window.resize("wide")
+        # Production clients start on Home, which shifts the sidebar once Home resolves; wait for
+        # that same post-Home layout here so calibrated row points match journey() deterministically.
+        window.wait(lambda f: bool(f["state"].get("session")) and not f["state"].get("refreshing"),
+                    "calibration home session did not attach")
+        time.sleep(0.3)
         for label in OPEN_ORDER:
             anchor = f"stored:{sids[label]}"
             frame = window.wait(lambda f: anchor in f["anchors"], f"sidebar row for {label} not painted")
@@ -619,7 +627,11 @@ def main(out: Path, binaries: dict, trees: dict) -> int:
         sids = seed(backend, Gateway, out)
         report["sids"] = sids
         print(f"STEP seeded {sids}", flush=True)
-        points = calibrate(next(iter(binaries.values())), out, x11, sids)
+        os.environ["PARITY_HOME_ONLY"] = "1"
+        try:
+            points = calibrate(next(iter(binaries.values())), out, x11, sids)
+        finally:
+            os.environ.pop("PARITY_HOME_ONLY", None)
         report["points"] = points
         (out / "calibration.json").write_text(json.dumps(points, indent=1))
         print("STEP calibrated", flush=True)

@@ -271,6 +271,12 @@ fn main() -> ExitCode {
     // Pin the installed build id while this release directory is certainly present: an
     // update that runs while the app is open may later prune it from disk.
     let _ = hermes_desktop_gpui::native_update::installed_build_id();
+    // One taskbar button: the window and the pinned Start menu shortcut share this ID.
+    #[cfg(windows)]
+    {
+        hermes_desktop_gpui::windows_identity::adopt();
+        hermes_desktop_gpui::windows_identity::stamp_shortcut_in_background();
+    }
     let fixture_label = match launch.mode {
         Mode::Fixture { .. } => "Pantheon · Synthetic fixture",
         Mode::Attach { .. } => brand::NAME,
@@ -326,6 +332,10 @@ fn main() -> ExitCode {
         (true, false) => WindowBackgroundAppearance::Transparent,
         (true, true) => WindowBackgroundAppearance::Blurred,
     };
+    // Start attaching to the local gateway immediately in parallel with Vulkan/font/window setup
+    // so the connection is ready before the first frame even finishes painting.
+    let mut preconnect = (matches!(launch.mode, Mode::Attach { .. }) && launch.remote.is_none())
+        .then(|| hermes_desktop_gpui::gateway::Gateway::launch(&launch));
     let image_client = std::sync::Arc::new(plugin_images::Images::new(
         launch.python.clone(),
         matches!(launch.mode, Mode::Fixture { .. }),
@@ -373,8 +383,17 @@ fn main() -> ExitCode {
                     if let Err(error) = brand::set_window_icon(window) {
                         eprintln!("Could not set the Pantheon window icon: {error}");
                     }
+                    let preconnect = preconnect.take();
                     let workspace = cx.new(|cx| {
-                        Workspace::new(launch, state_dir, probe, portal_art, highlight_worker, cx)
+                        Workspace::new(
+                            launch,
+                            state_dir,
+                            probe,
+                            portal_art,
+                            highlight_worker,
+                            preconnect,
+                            cx,
+                        )
                     });
                     workspace.read(cx).focus.focus(window);
                     workspace.update(cx, |_, cx| {

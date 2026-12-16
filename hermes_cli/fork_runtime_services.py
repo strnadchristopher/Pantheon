@@ -243,6 +243,37 @@ def service_session(root, *, interactive=True):
                       interactive=interactive)
 
 
+def preflight_apply(root):
+    """Refuse an automatic apply BEFORE anything is stopped, or return None when it can proceed.
+
+    ``apply`` checks the recovery journal against the drop-ins only once both services are down, so
+    a drop-in edited outside this module (e.g. a hand-rolled release switch) turned every one-click
+    update into a guaranteed outage: stop, refuse, restart (2026-12-15 Noah). Read-only; safe to
+    call with the services running.
+    """
+    directory = _systemd_dir()
+    paths = [directory / f"{name}.d" / DROPIN for name in UNITS]
+    journal = directory / ".hermes-fork-runtime" / "services.json"
+    try:
+        record = json.loads(journal.read_text(encoding="utf-8-sig")) if journal.exists() else None
+        before = [_read_dropin(path) for path in paths]
+    except (OSError, ValueError) as exc:
+        return f"Could not read the backend service definitions: {exc}"
+    if record is None:
+        if any(text is not None for text in before):
+            return "An unmanaged fork runtime override already exists. Reconcile it before updating."
+        return None
+    if not isinstance(record, dict) or record.get("root") != str(root):
+        return "The backend service journal names another staging root. Reconcile it before updating."
+    if before != record.get("after"):
+        recorded = zip(before, record.get("before") or [], record.get("after") or [])
+        if len(before) == len(record.get("before") or []) and all(v in (old, new) for v, old, new in recorded):
+            return "Roll back the interrupted service change before installing another build; nothing was stopped."
+        return ("The backend services were switched outside the updater (their definitions no longer match "
+                "its journal). Reconcile them before updating; nothing was stopped.")
+    return None
+
+
 def services(root, action, build=None):
     with service_session(root) as change:
         return change(action, build)

@@ -66,7 +66,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The field, under New chat and Projects.
+    /// The field, under New chat and directly above Home and Projects.
     pub(crate) fn sidebar_search_field(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         crate::ui::tint_editor(&self.sidebar_search, palette, cx);
         let searching = self.sidebar_searching();
@@ -146,13 +146,14 @@ impl Workspace {
         rows
     }
 
-    pub(crate) fn sidebar_search_observation(&self, cx: &App) -> serde_json::Value {
+    pub(crate) fn sidebar_search_observation(&self, window: &Window, cx: &App) -> serde_json::Value {
         serde_json::json!({
             "text": self.sidebar_search.read(cx).text,
             "query": self.sidebar_query,
             "current": self.history_query == self.sidebar_query,
             "loading": self.history_loading,
             "results": self.history_rows.len(),
+            "focused": self.sidebar_search.read(cx).focus.is_focused(window),
         })
     }
 }

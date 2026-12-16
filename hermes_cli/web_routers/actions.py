@@ -466,16 +466,27 @@ def _source_release_label(status: dict[str, Any]) -> str:
 
 
 @router.get("/api/hermes/fork-runtime/check")
-async def check_fork_runtime_update(channel: Literal["stable", "beta"]):
-    """Read the requested Pantheon release feed for the connected backend."""
+async def check_fork_runtime_update(channel: Literal["stable", "beta"], stage: bool = True):
+    """Read the requested Pantheon release feed for the connected backend.
+
+    ``stage=false`` only reports; the release downloads when the desktop asks (POST .../stage).
+    """
     from hermes_cli.fork_runtime_release import runtime_update_status
 
-    return await asyncio.to_thread(runtime_update_status, channel)
+    return await asyncio.to_thread(runtime_update_status, channel, stage)
 
 
 class ForkRuntimeUpdateRequest(BaseModel):
     channel: Literal["stable", "beta"]
     build: str
+
+
+@router.post("/api/hermes/fork-runtime/stage")
+async def stage_fork_runtime(request: ForkRuntimeUpdateRequest):
+    """Download and install the checked Pantheon release without restarting (Update backend)."""
+    from hermes_cli.fork_runtime_update import start_stage
+
+    return await asyncio.to_thread(start_stage, request.channel, request.build)
 
 
 @router.post("/api/hermes/fork-runtime/update")

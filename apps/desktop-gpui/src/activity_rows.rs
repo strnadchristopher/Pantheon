@@ -119,8 +119,8 @@ pub fn render_background_result(
         )
         || kind == "failed_turn";
     let label = match kind {
-        "async_delegation_complete" if failed => "Subagent failed",
-        "async_delegation_complete" => "Subagent finished",
+        "async_delegation_complete" if failed => "Thrall failed",
+        "async_delegation_complete" => "Thrall finished",
         "process_complete" => "Background process finished",
         "model_switch" => "Model changed",
         "auto_continue" => "Turn resumed",

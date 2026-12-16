@@ -48,24 +48,21 @@ def wrapped_up(window):
 
 
 def turn_activity(window, out, log):
-    """A running turn: tool lines in the transcript, the progress on the input's
+    """A running turn: tool lines in the transcript, the activity edge on the input's
     top border from send until the turn ends, and only worker cards docked."""
     draft(window, "fixture activity")
     window.png(out / "activity-send-ready.png")
     window.click("send")
-    live = anchors(window, "turn-progress", "turn-progress-estimate", "composer-input-surface")
+    live = anchors(window, "turn-progress", "turn-progress-flow", "composer-input-surface")
     require(not any(key.startswith("praxis-") for key in live), "the removed activity dock came back")
     editor_left, editor_top, editor_right, _ = apply_rect(live["composer-input-surface"])
     track_left, track_top, track_right, _ = apply_rect(live["turn-progress"])
-    estimate_left, estimate_top, estimate_right, _ = apply_rect(live["turn-progress-estimate"])
     require(abs(track_top - editor_top) <= 2 and abs(track_left - editor_left) <= 2
-            and abs(track_right - editor_right) <= 2, "progress is not on the input's top border")
-    require(estimate_top == track_top and estimate_left == track_left and estimate_right < track_right,
-            "live estimate does not occupy part of the composer's top border")
-    if "session-cards" in live:
-        card_left, _, card_right, card_bottom = apply_rect(live["session-cards"])
-        require(abs(card_bottom - editor_top) <= 2 and abs(card_left - editor_left) <= 2
-                and abs(card_right - editor_right) <= 2, "worker cards are detached from the editor")
+            and abs(track_right - editor_right) <= 2, "the activity edge is not on the input's top border")
+    from activity_edge_acceptance import check_flow, check_idle
+    check_flow(window, out)
+    require("session-cards" not in live and not any(k.startswith("session-card/") for k in live),
+            "Thrall tabs docked above the composer")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
                         "the running turn shows no tool line")["anchors"]
     summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]
@@ -75,7 +72,8 @@ def turn_activity(window, out, log):
     log.with_name("activity-stage").write_text("finished", encoding="utf-8")
     window.ids.key("Escape")
     window.wait(lambda f: not f["state"]["running"] and "turn-progress" not in f["anchors"],
-                "the progress border outlived the turn")
+                "the activity edge outlived the cancelled turn")
+    check_idle(window, out, "activity-edge-cancelled")
     log.with_name("activity-stage").unlink()
 
 

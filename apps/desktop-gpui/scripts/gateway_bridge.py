@@ -119,6 +119,19 @@ class ConnectionStats:
         # every transcript row) are never parsed here.
         if '"running"' not in message and '"message.start"' not in message and '"message.complete"' not in message:
             return
+        # Large replies (e.g. session.resume with 2,000 messages) carry `session_id` near the start
+        # and `running` near the tail; avoid a 10ms full json.loads just for disconnect stats.
+        if len(message) > 16384 and '"method":"event"' not in message[:256]:
+            head = message[:512]
+            tail = message[-4096:]
+            m_sid = re.search(r'"session_id"\s*:\s*"([^"]+)"', head) or re.search(r'"session_id"\s*:\s*"([^"]+)"', tail)
+            m_run = re.search(r'"running"\s*:\s*(true|false)', tail)
+            if m_sid and m_run:
+                if m_run.group(1) == "true":
+                    self.running.add(m_sid.group(1))
+                else:
+                    self.running.discard(m_sid.group(1))
+                return
         frame = json.loads(message)
         payload = frame.get("params") if frame.get("method") == "event" else frame.get("result")
         if not isinstance(payload, dict):

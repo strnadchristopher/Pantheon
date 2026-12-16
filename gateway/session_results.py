@@ -102,6 +102,17 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
     # result is not history, so a reopened chat would otherwise show nothing about the refusal.
     from gateway.session_settlement_recovery import gateway_refusal_boundary, owner_stop_notice
     notice, display_metadata = owner_stop_notice(result, outcome, row), None
+    # A person's turn a restart cut short is picked back up by the next owner (session_restart_resume):
+    # the intent is durable before the row goes terminal, and only then does the notice promise it.
+    from gateway import session_restart_resume as restart_resume
+    if notice == restart_resume.RESUMING_NOTICE and not restart_resume.mark(store, row):
+        from gateway.session_settlement_recovery import RESTART_INTERRUPT_NOTICE
+        notice = RESTART_INTERRUPT_NOTICE
+    # A continuation the backend could not run at all (its provider did not resolve) waits for a
+    # healthy backend instead of spending its one chance; the notice replaces the failed-turn closer.
+    if (notice is None and outcome == 'failed' and restart_resume.PAYLOAD_KEY in (row.get('payload') or {})
+            and restart_resume.backend_unavailable(result) and restart_resume.wait_for_backend(store, row)):
+        notice = restart_resume.WAITING_NOTICE
     if notice is None and (refusal := gateway_refusal_boundary(result, outcome)) is not None:
         notice, display_metadata = refusal
     boundary = None if notice is None else TurnBoundary(

@@ -122,8 +122,13 @@ def update_token_counts(
     # writer it must carry the agent's real source: the turn lease treats an existing row as
     # proof the create already happened, so the creator never returns to repair an anonymous
     # ``unknown`` placeholder and the session stays a phantom for life (#111999).
-    _insert_session_row(holder, session_id, source or "unknown", model=model)
-    holder._execute_write(lambda conn: _update_token_counts_in_transaction(holder, conn, session_id, **values))
+    from persistence.sqlite.conversation._store.worker_lifecycle import insert_session_row_in_transaction
+
+    def _do(conn):
+        insert_session_row_in_transaction(holder, conn, session_id=session_id, source=source or "unknown", model=model)
+        _update_token_counts_in_transaction(holder, conn, session_id, **values)
+
+    holder._execute_write(_do, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
 def _update_token_counts_in_transaction(

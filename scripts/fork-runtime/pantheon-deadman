@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Run every minute by pantheon-deadman.timer. Rolls the gateway back when it has been really broken
+# for longer than any legitimate stop, and only to a release proven to run today's config.
+#
+# Stands down (and resets its count) while:
+#   - <runtime>/deadman-paused exists (manual hold),
+#   - a cutover or pantheon-switch holds <runtime>/switching (live pid, unexpired),
+#   - the updater's job is running (update-job.json state=running with a live pid),
+#   - systemd is mid-transition on the gateway (activating/deactivating/reloading = a stop or start
+#     in progress, which is not a crash; on 2026-12-15 a 92s stop was counted as three failures).
+# Otherwise it counts failed health checks (process up AND turn-ready, see pantheon-switch) and rolls
+# back after FAILS consecutive failures spanning at least WINDOW seconds, where WINDOW defaults to the
+# gateway's own TimeoutStopSec + 90s, so it always exceeds the longest legitimate stop.
+#
+# Env: HERMES_FORK_RUNTIME_ROOT, PANTHEON_SWITCH, PANTHEON_DEADMAN_FAILS, PANTHEON_DEADMAN_WINDOW_S,
+#      PANTHEON_NOTIFY_PY (python with hermes_notify on ~/.hermes/scripts/notify), PANTHEON_NO_NOTIFY.
+set -uo pipefail
+RT=${HERMES_FORK_RUNTIME_ROOT:-$HOME/.local/share/hermes-fork-runtime}
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+SWITCH=${PANTHEON_SWITCH:-$HERE/pantheon-switch}
+[ -x "$SWITCH" ] || SWITCH=$HOME/.local/bin/pantheon-switch
+FAILS=${PANTHEON_DEADMAN_FAILS:-5}
+C=$RT/deadman-fails            # "<count> <epoch of first failure>"
+log() { logger -t pantheon-deadman "$*" 2>/dev/null; echo "$*"; }
+reset() { rm -f "$C"; }
+now=$(date +%s)
+
+notify() {  # $1 title, $2 body
+  [ -n "${PANTHEON_NO_NOTIFY:-}" ] && return 0
+  local py=${PANTHEON_NOTIFY_PY:-$HOME/.hermes/tools/python-3.14.9+20261021-linux-x64/bin/python3}
+  [ -x "$py" ] || return 0
+  "$py" -I -c "
+import sys; sys.path.insert(0, '$HOME/.hermes/scripts/notify')
+from hermes_notify import notify
+notify(sys.argv[1], sys.argv[2], level='urgent', channels=('iphone',))
+" "$1" "$2" 2>&1 | logger -t pantheon-deadman
+}
+
+pid_live() { [ -n "${1:-}" ] && [ "$1" -gt 0 ] 2>/dev/null && kill -0 "$1" 2>/dev/null; }
+json_field() {  # $1 file, $2 key -> value (strings unquoted), empty when missing
+  sed -nE "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"?([^\",}]*)\"?.*/\1/p" "$1" 2>/dev/null | head -1
+}
+
+[ -e "$RT/deadman-paused" ] && { reset; exit 0; }
+if [ -f "$RT/switching" ]; then
+  until_s=$(json_field "$RT/switching" until); until_s=${until_s%%.*}
+  if pid_live "$(json_field "$RT/switching" pid)" && [ "${until_s:-0}" -gt "$now" ]; then
+    log "switch in progress ($(json_field "$RT/switching" reason)); standing down"; reset; exit 0
+  fi
+fi
+# A running cutover job (not a download/stage job, which never stops the services) also holds it.
+job=$RT/update-job.json
+if [ "$(json_field "$job" action)" = cutover ] && [ "$(json_field "$job" state)" = running ] \
+   && pid_live "$(json_field "$job" pid)"; then
+  log "update job running; standing down"; reset; exit 0
+fi
+state=$(systemctl --user show hermes-gateway -p ActiveState --value 2>/dev/null)
+case "$state" in activating|deactivating|reloading)
+  log "gateway is $state (a stop/start in progress, not a crash); standing down"; exit 0 ;;
+esac
+
+status=$("$SWITCH" status 2>&1)
+if grep -q "health:     ok" <<<"$status"; then reset; exit 0; fi
+ACTIVE=$(sed -n 's/^active:[[:space:]]*//p' <<<"$status")
+GOOD=$(sed -n 's/^known-good:[[:space:]]*//p' <<<"$status")
+read -r n first < "$C" 2>/dev/null; n=$(( ${n:-0} + 1 )); first=${first:-$now}
+echo "$n $first" > "$C"
+reason=$(sed -n 's/^health:[[:space:]]*//p' <<<"$status")
+log "health check failed ($n/$FAILS) on $ACTIVE: $reason"
+
+if [ -z "${PANTHEON_DEADMAN_WINDOW_S:-}" ]; then
+  stop=$(systemctl --user show hermes-gateway -p TimeoutStopUSec --value 2>/dev/null)
+  secs=0; for part in $stop; do case "$part" in
+    *min) secs=$(( secs + ${part%min} * 60 ));; *ms) ;; *s) secs=$(( secs + ${part%s} ));; esac; done
+  [ "$secs" -gt 0 ] || secs=90
+  WINDOW=$(( secs + 90 ))
+else
+  WINDOW=$PANTHEON_DEADMAN_WINDOW_S
+fi
+[ "$n" -lt "$FAILS" ] && exit 0
+[ $(( now - first )) -lt "$WINDOW" ] && exit 0
+
+reset
+log "rolling back from $ACTIVE (known-good $GOOD) after $n failures over $(( now - first ))s"
+out=$("$SWITCH" back 2>&1); rc=$?
+log "$out"
+case $rc in
+  0) notify "Noah rolled back from Pantheon" "Gateway failed $n health checks on $ACTIVE ($reason); rolled back: $(tail -1 <<<"$out")" ;;
+  3) touch "$RT/deadman-paused"
+     notify "Noah is down and NOT rolled back" "Gateway failed on $ACTIVE ($reason) and no rollback target can run the current config. Dead-man paused; needs a hand." ;;
+  *) notify "Noah rollback did not recover" "Gateway failed on $ACTIVE ($reason); pantheon-switch back rc=$rc: $(tail -1 <<<"$out")" ;;
+esac

@@ -31,7 +31,22 @@ impl Workspace {
                     div()
                         .relative()
                         .ml(px(10.))
-                        .children(probe::region(&self.probe, "home-row-label", None))
+                        .children(self.probe.clone().map(|probe| {
+                            let label = self.home_name().to_owned();
+                            canvas(
+                                |_, _, _| (),
+                                move |bounds, _, _, _| {
+                                    probe.record(
+                                        "home-row-label".into(),
+                                        bounds,
+                                        None,
+                                        Some(serde_json::json!({"label": label})),
+                                    )
+                                },
+                            )
+                            .absolute()
+                            .inset_0()
+                        }))
                         .min_w_0()
                         .line_clamp(1)
                         .child(self.home_name().to_owned()),

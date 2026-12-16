@@ -1553,7 +1553,7 @@ impl Workspace {
                     let title = task.title.to_owned();
                     let link = button(
                         SharedString::from(format!("home-task-{msg_ix}-{}", session)),
-                        "Open session",
+                        "Open Thrall",
                         palette,
                     )
                     .on_click(cx.listener(move |app, _, window, cx| {
@@ -1980,13 +1980,45 @@ impl Workspace {
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
                 let fade = tile.running || !tile.reveal.done(&tile.stream);
+                // A reference still arriving would paint its raw id, then jump to a title.
+                let visible = if fade {
+                    hermes_desktop_gpui::session_ref::settled_prefix(&visible)
+                } else {
+                    &visible
+                };
+                let blocks = crate::markdown::parse_live(visible, !fade);
+                // A board pasted mid-stream mounts as soon as its tag line ends.
+                let native = blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, block)| {
+                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
+                            block
+                        else {
+                            return None;
+                        };
+                        self.native_directive(
+                            name,
+                            resource,
+                            tile.stored.clone(),
+                            palette,
+                            probe,
+                            cx,
+                        )
+                        .map(|board| {
+                            let region = probe.map(|p| p.region("stream-plugin-block", None));
+                            (ix, board.children(region))
+                        })
+                    })
+                    .collect();
                 render_stream_message(
-                    &visible,
+                    &blocks,
                     fade,
                     palette,
                     probe,
                     self.highlighting.as_ref().map(|model| (model, &**cx)),
                     Some((&tile.selection, tile.messages.len(), &**cx)),
+                    native,
                 )
             }
             crate::workspace::ThreadItem::Outbox(index) => {
@@ -2442,7 +2474,7 @@ impl Workspace {
         state["checkpoint"] = self.checkpoint_observation(cx);
         state["contextUse"] = self.context_observation();
         state["nextPrompt"] = self.next_prompt_observation();
-        state["sidebarSearch"] = self.sidebar_search_observation(cx);
+        state["sidebarSearch"] = self.sidebar_search_observation(window, cx);
         state["screen"] = self.screen_observation();
         state["upstream"] = self.upstream_observation();
         state["childSession"] = tile.child_session.as_ref().map_or(serde_json::Value::Null, |child| {
@@ -2456,6 +2488,9 @@ impl Workspace {
         });
         state["activityStack"] = json!({
             "subagents": tile.live_activity.active_subagents().count(),
+            "thralls": self.thrall_count(tile),
+            "thrallTree": tile.live_activity.thrall_tree().into_iter()
+                .map(|(child, level)| json!([child.subagent_id, level])).collect::<Vec<_>>(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
             "cards": tile.live_activity.active_subagents().map(|child| json!({
                 "id": child.subagent_id,
@@ -3395,23 +3430,14 @@ pub(crate) fn render_md_block(
 }
 
 fn render_stream_message(
-    visible: &str,
+    blocks: &[crate::markdown::MdBlock],
     fade: bool,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
+    mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
-    // A reference still arriving would paint its raw id, then jump to a title.
-    let visible = if fade {
-        hermes_desktop_gpui::session_ref::settled_prefix(visible)
-    } else {
-        visible
-    };
-    if visible.is_empty() {
-        return div();
-    }
-    let blocks = crate::markdown::parse_live(visible, !fade);
     if blocks.is_empty() {
         return div();
     }
@@ -3426,14 +3452,16 @@ fn render_stream_message(
         .w_full()
         .gap(px(10.))
         .children(blocks.iter().enumerate().map(|(ix, block)| {
-            render_md_block(
-                block,
-                palette,
-                probe,
-                highlighting,
-                last_text == Some(ix),
-                text_binding(selection, ix, palette),
-            )
+            native.remove(&ix).unwrap_or_else(|| {
+                render_md_block(
+                    block,
+                    palette,
+                    probe,
+                    highlighting,
+                    last_text == Some(ix),
+                    text_binding(selection, ix, palette),
+                )
+            })
         }))
 }
 

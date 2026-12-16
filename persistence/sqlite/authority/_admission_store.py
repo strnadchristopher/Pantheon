@@ -65,7 +65,8 @@ __all__ = [
 def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: str,
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
-                        hosted=None, fold=None, resume_interrupted: str | None = None) -> tuple[dict, bool]:
+                        hosted=None, fold=None, resume_interrupted: str | None = None,
+                        ahead: bool = False) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
     existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay."""
@@ -99,7 +100,9 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             lost = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? "
                                 "AND status='unknown' AND owner_epoch<? ORDER BY seq", (session_id, epoch)).fetchall()
         # A fresh human input can release a full FIFO once. The admitted followers keep their places.
-        if queued >= ADMISSION_QUEUE_MAX + bool(lost):
+        # A restart continuation (``ahead``) resumes a turn that was already running, so it never
+        # counts against the FIFO it is put in front of.
+        if queued >= ADMISSION_QUEUE_MAX + bool(lost) + bool(ahead):
             raise AuthorityRefusal('queue_full')
         raise_gate(gate)
         authorize_admission(holder, conn, epoch=epoch, principal_id=principal_id, session_id=session_id,
@@ -112,8 +115,20 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
             VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
+        if ahead:
+            _queue_behind(conn, session_id, admission_id)
         return _row(_admission(conn, admission_id)), True
     return holder._execute_write(write)
+
+
+def _queue_behind(conn, session_id, admission_id):
+    """Move the target's other queued rows behind ``admission_id``, keeping their order: each takes the next
+    ``seq`` in FIFO order (no foreign key names ``seq``; AUTOINCREMENT never reuses one)."""
+    followers = conn.execute("SELECT admission_id FROM session_admissions WHERE target_session_id=? "
+                             "AND status='queued' AND admission_id!=? ORDER BY seq", (session_id, admission_id)).fetchall()
+    for (follower,) in followers:
+        conn.execute('UPDATE session_admissions SET seq=(SELECT MAX(seq)+1 FROM session_admissions) '
+                     'WHERE admission_id=?', (follower,))
 
 
 def get_session_admission(holder, *, admission_id: str) -> dict | None:

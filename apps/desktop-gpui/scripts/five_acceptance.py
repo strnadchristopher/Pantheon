@@ -67,9 +67,10 @@ def journey(window, out, log):
         for _ in range(12):
             frame = window.read()
             _, top, _, bottom = apply_rect(frame["anchors"]["sidebar"])
-            # The list scrolls under the sidebar's fixed head (search field included).
-            head = frame["anchors"].get("sidebar-search")
-            top = apply_rect(head)[3] + 6 if head else top + 150
+            # The list scrolls under the sidebar's fixed head (search, Home and Projects included).
+            heads = [apply_rect(frame["anchors"][name])[3]
+                     for name in ("sidebar-search", "noah-home", "projects-menu") if name in frame["anchors"]]
+            top = max(heads) + 6 if heads else top + 150
             if name in frame["anchors"]:
                 row_top, row_bottom = apply_rect(frame["anchors"][name])[1::2]
                 if row_top >= top and row_bottom <= bottom - 4:
@@ -106,7 +107,10 @@ def journey(window, out, log):
     shot("proof-collapsed")
     window.click("proof-toggle")
     frame = need(lambda f: "proof-body" in f["anchors"] and "proof-check-1" in f["anchors"], "proof drawer did not open")
-    for anchor in ("proof-toggle", "proof-body", "proof-check-0", "proof-check-1", "proof-uncertain", "proof-review"):
+    lines = [f"proof-uncertain-{i}" for i in range(len(evidence(frame)["uncertain"]))]
+    require(lines and all(line in frame["anchors"] for line in lines), "the To verify lines were not painted")
+    # Each line wraps inside the drawer; none runs past the panel's edge.
+    for anchor in ("proof-toggle", "proof-body", "proof-check-0", "proof-check-1", "proof-uncertain", "proof-review", *lines):
         inside(frame, anchor, "rightbar-panel", vertical=False)
     shot("proof-open")
     window.click("proof-check-0")

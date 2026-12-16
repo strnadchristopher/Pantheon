@@ -24,7 +24,7 @@ impl Workspace {
     }
 
     pub(crate) fn home_name(&self) -> &str {
-        "Home"
+        "Oracle"
     }
 
     pub(crate) fn is_home(&self, tile: &Tile) -> bool {
@@ -80,7 +80,7 @@ impl Workspace {
             return;
         } else if self.layout_count() >= 8 {
             if let Some(tile) = self.tile_mut(self.active) {
-                tile.notice = Some("Close a tile to open Home.".into());
+                tile.notice = Some("Close a tile to open Oracle.".into());
             }
             cx.notify();
             return;

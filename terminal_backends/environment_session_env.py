@@ -135,8 +135,136 @@ def _can_capture_pipestatus(command: str) -> bool:
 
 def _cwd_marker_printf(marker: str) -> str:
     """Emit the CWD marker on its own line (leading ``\\n`` guards against a
-    command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
-    return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
+    command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it).
+    Uses ``builtin cd -P .`` + ``$PWD`` (preserving ``OLDPWD``) to avoid a ``$(pwd -P)``
+    subshell fork on every command, falling back to ``$(pwd -P)`` only if the directory
+    is unenterable (e.g. deleted mid-command)."""
+    return (
+        '__hermes_opwd=${OLDPWD-}; '
+        f"if builtin cd -P . 2>/dev/null; then builtin printf '\\n{marker}%s{marker}\\n' \"$PWD\"; "
+        'OLDPWD=$__hermes_opwd; '
+        f"else builtin printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\"; fi"
+    )
+
+
+_ENV_MUTATING_WORDS = frozenset({
+    "export", "unset", "declare", "typeset", "local", "readonly", "set", "shopt",
+    "source", ".", "eval", "exec", "read", "mapfile", "readarray", "alias", "unalias",
+    "function", "builtin", "command", "let", "select", "for", "while", "until", "if",
+    "case", "time", "coproc", "trap", "enable", "hash", "shift", "getopts", "cd",
+    "pushd", "popd", "bg", "fg",
+})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_REDIR_WORD_RE = re.compile(r"^[0-9]*[<>].*$")
+
+
+_REDIR_WITH_TARGET = frozenset({"<", ">", ">>", "<>", ">|", "&>", "&>>"})
+
+
+def _scan_double_quoted(command: str, start: int, cur: list[str]) -> int | None:
+    """Advance past a double-quoted span; return new index or None if it contains expansion."""
+    i, n = start, len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            cur.append(command[i + 1])
+            i += 2
+        elif ch == '"':
+            return i + 1
+        elif ch == "`" or (ch == "$" and i + 1 < n and command[i + 1] in "({"):
+            return None
+        else:
+            cur.append(ch)
+            i += 1
+    return None
+
+
+def _scan_single_quoted(command: str, start: int, cur: list[str]) -> int | None:
+    """Advance past a single-quoted span; return new index or None if unterminated."""
+    end = command.find("'", start)
+    if end == -1:
+        return None
+    cur.append(command[start:end])
+    return end + 1
+
+
+def _split_shell_segments(command: str) -> list[list[str]] | None:
+    """Split a simple shell command into separator-delimited word lists, or return None
+    when any subshell, command substitution, group, or unterminated quote is present."""
+    segments: list[list[str]] = [[]]
+    cur: list[str] = []
+    i, n = 0, len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and i + 1 < n:
+            cur.append(command[i + 1])
+            i += 2
+        elif ch == "'":
+            nxt = _scan_single_quoted(command, i + 1, cur)
+            if nxt is None:
+                return None
+            i = nxt
+        elif ch == '"':
+            nxt = _scan_double_quoted(command, i + 1, cur)
+            if nxt is None:
+                return None
+            i = nxt
+        elif ch == "#" and not cur:
+            nl = command.find("\n", i)
+            i = n if nl == -1 else nl
+        elif ch in "`(){}" or (ch == "$" and i + 1 < n and command[i + 1] in "({") or (
+            ch in "<>" and i + 1 < n and command[i + 1] == "("
+        ):
+            return None
+        elif ch in ";|\n&" and not (
+            ch == "&" and ((cur and cur[-1] in "<>") or (i + 1 < n and command[i + 1] == ">"))
+        ):
+            if cur:
+                segments[-1].append("".join(cur))
+                cur = []
+            if segments[-1]:
+                segments.append([])
+            i += 2 if (i + 1 < n and command[i + 1] == ch and ch in "&|") else 1
+        elif ch in " \t\r":
+            if cur:
+                segments[-1].append("".join(cur))
+                cur = []
+            i += 1
+        else:
+            cur.append(ch)
+            i += 1
+    if cur:
+        segments[-1].append("".join(cur))
+    return segments
+
+
+def _segment_may_mutate_env(words: list[str], shell_callables: frozenset[str]) -> bool:
+    """Return True if a single tokenized pipeline/command segment may mutate exported env."""
+    idx = 0
+    while idx < len(words) and _REDIR_WORD_RE.match(words[idx]):
+        idx += 2 if words[idx].rstrip("0123456789") in _REDIR_WITH_TARGET else 1
+    if idx >= len(words):
+        return False
+    cmd_word = words[idx]
+    if cmd_word == "!" and idx + 1 < len(words):
+        idx += 1
+        cmd_word = words[idx]
+    if _ENV_ASSIGN_RE.match(cmd_word) or any(c in cmd_word for c in "$*?[]~"):
+        return True
+    if cmd_word in _ENV_MUTATING_WORDS or cmd_word in shell_callables:
+        return True
+    return cmd_word == "printf" and any(w == "-v" or w.startswith("-v") for w in words[idx + 1 :])
+
+
+def _command_may_mutate_env(command: str, shell_callables: frozenset[str] = frozenset()) -> bool:
+    """Conservatively return False only when *command* provably cannot mutate exported
+    shell variables (allowing the wrapper to skip the per-command env re-dump)."""
+    if not command or not command.strip():
+        return False
+    segments = _split_shell_segments(command)
+    if segments is None:
+        return True
+    return any(_segment_may_mutate_env(words, shell_callables) for words in segments if words)
 
 
 def _any_case(glob: str) -> str:
@@ -325,16 +453,23 @@ def _wrap_command_script(
         parts.append(f"source {quoted_snap} >/dev/null 2>&1 || true")
     parts += restore
     run = _eval_capturing_pipestatus(escaped) if capture else f"eval '{escaped}'"
+    do_dump = snapshot_ready and persist_env
+    close_fds = []
+    if do_dump and secret_fd:
+        close_fds.append(f"{secret_fd}>&-")
+    if snapshot_ready and secret_src:
+        close_fds.append(f"{secret_src}>&-")
+        close_fds.append(f"{secret_restore}<&-")
+    close_suffix = f" {' '.join(close_fds)}" if close_fds else ""
     parts += [
         'export AI_AGENT="${AI_AGENT:-hermes-agent}" HERMES_AGENT="${HERMES_AGENT:-true}"',
         'export GIT_PAGER="${GIT_PAGER:-cat}" PAGER="${PAGER:-cat}"',
         # ``--`` keeps hyphen-prefixed directory names from being parsed as options.
         _cd_with_fallback(quoted_cwd, cwd_fallback_marker),
-        f"{run} {secret_fd}>&-{f' {secret_src}>&- {secret_restore}<&-' if snapshot_ready and secret_src else ''}"
-        if secret_fd else run,
+        f"{run}{close_suffix}",
         "__hermes_ec=$?",
         "umask 077"]
-    if snapshot_ready and persist_env:
+    if do_dump:
         dump = _export_dump_excluding_session_vars(
             _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)
         parts.append(

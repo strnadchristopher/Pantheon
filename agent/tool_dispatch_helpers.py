@@ -182,6 +182,15 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
+def _is_parallel_safe_delegate_task(args: dict) -> bool:
+    """Spawn-only ``delegate_task`` calls can run concurrently when emitted as multiple tool calls
+    in one turn; control actions (stop/steer/list/status/wait/continue) stay sequential barriers."""
+    action = args.get("action")
+    if action is not None and str(action).strip().lower() not in ("", "spawn"):
+        return False
+    return bool(args.get("goal") or args.get("tasks"))
+
+
 def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
     """Classify one call for the planner: ``None`` = sequential barrier, else
     ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
@@ -204,6 +213,8 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
     name, args = _peel_bridge_call(tool_name, function_args)
     if name in _NEVER_PARALLEL_TOOLS or _requires_extended_tool_deadline(name):
         return None
+    if name == "delegate_task":
+        return (name, [], False) if _is_parallel_safe_delegate_task(args) else None
     if name in _PATH_SCOPED_TOOLS:
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
         return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
@@ -226,6 +237,8 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
     segments: list[tuple] = []
     current: list = []
     reserved_paths: list[tuple[Path, bool]] = []  # (canonical_path, is_writer) for the current run
+    has_delegate = False
+    has_writer = False
 
     def _extend_sequential(calls: list) -> None:
         if segments and segments[-1][0] == "sequential":
@@ -234,12 +247,12 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             segments.append(("sequential", list(calls)))
 
     def _close_parallel() -> None:
-        nonlocal current, reserved_paths
+        nonlocal current, reserved_paths, has_delegate, has_writer
         if len(current) >= 2:
             segments.append(("parallel", current))
         elif current:
             _extend_sequential(current)
-        current, reserved_paths = [], []
+        current, reserved_paths, has_delegate, has_writer = [], [], False, False
 
     for tool_call in tool_calls:
         admission = _batch_admission(tool_call, execution_cwd)
@@ -248,12 +261,19 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             _extend_sequential([tool_call])
             continue
         _name, scoped_paths, is_writer = admission
-        if any(
+        is_delegate = _name == "delegate_task"
+        # Subagents may read or write files in the workspace: keep a write/delegate ordering
+        # boundary while allowing multiple delegate_task spawns and read-only lookups in parallel.
+        if (is_delegate and has_writer) or (is_writer and has_delegate) or any(
             (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
             for scoped_path in scoped_paths
             for existing, existing_is_writer in reserved_paths
         ):
             _close_parallel()
+        if is_delegate:
+            has_delegate = True
+        if is_writer:
+            has_writer = True
         reserved_paths.extend((p, is_writer) for p in scoped_paths)
         current.append(tool_call)
 
