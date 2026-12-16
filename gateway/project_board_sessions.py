@@ -486,8 +486,8 @@ def _creates_pull_request(name, arguments):
     return bool(_GH_PR_CREATE.search(text) or (_GH_API_PULLS.search(text) and _GH_API_WRITE.search(text)))
 
 
-def _opened_number(content, repo):
-    """The pull request number a creating call's result names in *repo*, else None. The created
+def _opened_match(content):
+    """The pull request URL match a creating call's result names, else None. The created
     pull request is the first URL (``gh pr create`` prints it; an API reply opens with its
     ``html_url`` before a body that may cite others)."""
     text = _text(content)
@@ -500,10 +500,38 @@ def _opened_number(content, repo):
             return None  # e.g. "a pull request for branch ... already exists"
         if isinstance(result.get('html_url'), str):
             text = result['html_url']
-    match = _PR_URL.search(text)
+    return _PR_URL.search(text)
+
+
+def _opened_number(content, repo):
+    """The pull request number a creating call's result names in *repo*, else None."""
+    match = _opened_match(content)
     if match is None or f'{match[1]}/{match[2]}'.lower() != repo.lower():
         return None
     return int(match[3])
+
+
+def opened_pull_requests(store, sid):
+    """URLs of the pull requests the chat's own calls opened, oldest first. The same strict
+    rule as card linking: a URL in prose or in any other tool's output does not count."""
+    opened = []
+    for segment in store.lineage.chain(sid) or (sid,):
+        after, calls = MessageId(0), {}
+        while True:
+            page = store.messages.read_transcript(segment, TranscriptRead(
+                view=TranscriptView.ALL, limit=_SCAN_PAGE, after_id=after))
+            for message in page:
+                if message.role == 'assistant' and message.tool_calls:
+                    calls.update(_calls(message.tool_calls))
+                elif message.role == 'tool' and message.tool_call_id:
+                    name, arguments = calls.get(message.tool_call_id, (message.tool_name or '', '{}'))
+                    if _creates_pull_request(name, arguments) and (match := _opened_match(message.content)):
+                        if match[0] not in opened:
+                            opened.append(match[0])
+            if len(page) < _SCAN_PAGE:
+                break
+            after = page[-1].id
+    return opened
 
 
 def _scan_opened_pull_requests(authority, row, config):

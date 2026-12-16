@@ -667,7 +667,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
     if event.metadata.get('home_result') is True:
         descriptor['home_result'] = True
         if isinstance(task := event.metadata.get('home_task'), dict):
-            descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase')
+            descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase', 'outcome',
+                                                                  'recap', 'pr')
                                        if isinstance(task.get(key), str)}
         reference = event.metadata.get('home_routine')
         if isinstance(reference, dict):

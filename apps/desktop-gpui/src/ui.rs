@@ -1547,27 +1547,10 @@ impl Workspace {
                     };
                 }
                 if self.is_home(tile)
-                    && let Some(task) = transcript::HomeTask::from_notice(item)
+                    && let Some(task) = transcript::TaskNotice::from_message(item)
                 {
-                    let session = task.session.to_owned();
-                    let title = task.title.to_owned();
-                    let link = button(
-                        SharedString::from(format!("home-task-{msg_ix}-{}", session)),
-                        "Open Thrall",
-                        palette,
-                    )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.open_stored(session.clone(), title.clone(), window, cx);
-                    }));
-                    return self.thread_row(
-                        column()
-                            .w_full()
-                            .gap(px(4.))
-                            .items_start()
-                            .child(muted(item.text(), palette))
-                            .child(link)
-                            .into_any_element(),
-                    );
+                    let card = self.task_notice_card(msg_ix, task, palette, cx);
+                    return self.thread_row(card);
                 }
                 // Thinking reads as its own row (open per the Expand thinking
                 // setting); each tool call as one quiet explanation line
