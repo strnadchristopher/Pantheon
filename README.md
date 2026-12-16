@@ -85,11 +85,13 @@ These are results on our fixtures and hardware, not a promise for every model, m
 
 Ask an agent to fix a crash and it might spend the next half hour reading code, trying patches and running tests. Pantheon's desktop is built around that half hour.
 
-**Keep the evidence close.** Praxis sits above the composer. Collapse it to a single line when you want the space back. The top edge shows estimated progress when there's a plan to measure against. The transcript tells you what happened in plain language. Open a step to inspect the command and its output.
+**Keep the evidence close.** Praxis sits above the composer. Collapse it to a single line when you want the space back. While a turn runs, the composer's top edge flows with color, so you can tell it's working without a guessed percentage. The transcript tells you what happened in plain language. Open a step to inspect the command and its output. Artifacts list newest first, with thumbnails for images and video, and videos play right in the panel.
 
 **Work in parallel.** Put the crash investigation beside the session writing the regression test. Each tile keeps its own draft. Open the changes panel to read the diff while the agent is still working.
 
-**Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open.
+**Hand work off and hear back.** Ask **Oracle**, your Home chat, to take care of something and it dispatches a **Thrall**, a separate agent session for that task. One activity item counts the live Thralls. Open it to read any Thrall's transcript or steer it from its own composer. When a task ends, Oracle gets a small outcome card with a one-line recap and a link to the pull request the task opened, if it opened one. A mention like `@session:…` shows up as the session's title, and clicking it opens that session.
+
+**Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open. Its engine settings, such as `voice.gpt_live.auth`, can be set with `hermes config set`.
 
 **Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it.
 
@@ -99,11 +101,13 @@ Ask an agent to fix a crash and it might spend the next half hour reading code, 
 
 ## A spinner can't tell you a build is stuck
 
-Pantheon uses tool calls, process heartbeats and output to distinguish **Working**, **Waiting**, **Idle** and **Stalled**. The desktop and terminal share that record. If a turn promises more work but leaves nothing running, a watcher can nudge it once. If it stays stuck, you can see that too.
+Pantheon uses tool calls, process heartbeats and output to distinguish **Working**, **Waiting**, **Idle** and **Stalled**. The desktop and terminal share that record. If a turn promises more work but leaves nothing running, a watcher can nudge it once. If it stays stuck, you can see that too. If the gateway has to restart, even after a hard kill, interrupted chats pick up where they left off instead of quietly ending. When a stuck gateway won't stop gracefully, **Force restart** (`/restart --force`, or Settings › System) names the chats and jobs it will interrupt and asks before acting.
 
 Long jobs leave things behind. **Janitor** checks whether a worktree is clean and its commits will stay reachable before reclaiming it. It can also clear ignored, rebuildable output from idle checkouts. Run `hermes cleanup` to preview the decisions or `hermes cleanup --audit` to see what it removed.
 
 ## An agent you can make your own
+
+**Make it readable.** One app-wide **Text size** (Small, Default, Large or Larger) scales the whole desktop.
 
 **Talk like me** learns writing preferences from words you typed. You can inspect the rules with `hermes talk-like-me view`, turn learning off in Settings or clear the rules with `hermes talk-like-me reset`.
 
@@ -125,7 +129,7 @@ Use **[this fork's Releases page](https://github.com/strnadchristopher/Pantheon/
 - **Windows x64:** download `install-gpui.ps1` from the release and run it with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install-gpui.ps1`. The Start menu entry is **Pantheon**.
 - With the CLI installed, `hermes desktop` (or `hermes gui`) launches the installed desktop.
 
-Details, file layout and update behavior: [native release notes](apps/desktop-gpui/packaging/README.md).
+**Updating:** Update App checks the channel first, so nothing downloads unless a newer release exists. It then walks the app and backend through **Downloading → Installing → Restart needed**. Details, file layout and update behavior: [native release notes](apps/desktop-gpui/packaging/README.md).
 
 **Rollback:** installs keep the previous build beside the current one (`previous` and `current` under the install root). If an update causes trouble, quit Pantheon and switch back: on Windows re-run the bootstrap with `-Rollback`; on Linux point the `current` symlink at the `previous` release. Do not delete your user data to roll back. Back up configuration and state before changing backend versions; keeping an old app binary is not a guarantee that every future data migration is reversible.
 
