@@ -102,6 +102,13 @@ plan_verify() {
 }
 plan_only=0
 if [ "${1:-}" = --plan ]; then plan_only=1; shift; fi
+# A journey filter in the environment never reaches the journey, which then runs whole and slow.
+for kv in $(compgen -e PARITY_ || true); do
+  case " $* " in *" $kv="*) ;; *)
+    echo "lane: $kv is set in the environment, where the journey cannot see it. Pass it as an argument: lane ${cmd} $kv=${!kv}" >&2
+    exit 2 ;;
+  esac
+done
 case "$cmd" in
   verify) plan_verify ;;
   check|test|build|fullshell|accept|perf|pytest) steps=("$cmd${*:+ $*}") ;;

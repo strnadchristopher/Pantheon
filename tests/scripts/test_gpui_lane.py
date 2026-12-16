@@ -116,3 +116,12 @@ def test_where_says_how_to_teach_it_a_word_it_does_not_know(tmp_path: Path):
                          capture_output=True, text=True, timeout=30, check=False)
     assert run.returncode == 1
     assert "where-words" in run.stdout
+
+
+def test_a_journey_filter_left_in_the_environment_is_refused_with_the_command_to_run(checkout: Path, tmp_path: Path):
+    env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"),
+               PARITY_PROJECT_BOARD_ONLY="1")
+    run = subprocess.run(["bash", str(SCRIPTS / "lane"), "accept"], env=env, capture_output=True, text=True,
+                         timeout=30, check=False)
+    assert run.returncode == 2
+    assert "lane accept PARITY_PROJECT_BOARD_ONLY=1" in run.stderr
