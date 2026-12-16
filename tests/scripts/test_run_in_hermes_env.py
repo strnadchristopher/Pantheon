@@ -165,6 +165,20 @@ def test_input_mtime_differing_from_its_stamp_resyncs(checkout: Path, input_name
     assert _synced(checkout)
 
 
+@pytest.mark.parametrize("sentinel", [None, "{root}/gone", "1", "{root}/elsewhere/facts.json"],
+                         ids=["cold", "dangling", "legacy-1", "another-checkouts"])
+def test_a_current_install_is_used_whatever_the_caller_inherited(checkout: Path, sentinel: str | None):
+    """An agent's terminal starts cold, or inside the running Hermes's environment. Neither says
+    this checkout's install is stale: its own record does, and a current one costs no sync."""
+    _record(checkout)
+    (checkout / "elsewhere").mkdir()
+    (checkout / "elsewhere" / "facts.json").touch()
+    run = _run_in(checkout, "bash", "-c", 'echo "$__HERMES_ACTIVATED"', sentinel=sentinel)
+    assert run.returncode == 0, run.stderr
+    assert "SYNCED" not in run.stderr
+    assert run.stdout.strip() == f"{posix(checkout)}/state/facts.json"
+
+
 @pytest.mark.parametrize("sentinel", [None, "{root}/gone", "1", "{root}/state/facts.json"],
                          ids=["cold", "dangling", "legacy-1", "no-stamps"])
 def test_unusable_sentinel_syncs(checkout: Path, sentinel: str | None):
