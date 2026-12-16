@@ -21,6 +21,7 @@ from typing import Dict, List, Optional
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
+from gateway.platforms.base_auto_tts import report_voice_reply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 
@@ -458,29 +459,26 @@ class GatewayVoiceMixin:
             channel_prompt=channel_prompt, auto_skill=auto_skill)
         await adapter.handle_message(event)
 
-    def _should_send_voice_reply(
-        self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
-    ) -> bool:
-        """False when voice_mode is off for this chat, the response is empty/an error, the agent
-        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
-        — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
-        if not response or response.startswith("Error:"):
-            return False
+    def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
+        """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
+        also read at turn start so the model is told its reply will be heard)."""
         # A2A is agent-to-agent text. The adapter has no native send_voice, so
         # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
         # an MP3 and then fail delivery with "Couldn't deliver the audio
         # attachment." — the peer sees the failure instead of the text reply the
         # agent already produced (#90103). Keep /voice scoped to human platforms.
-        if getattr(event.source.platform, "value", None) == "a2a":
+        if getattr(source.platform, "value", None) == "a2a":
             return False
         # A local session's speech plays in its own client: LocalSessionAdapter has no audio delivery,
         # so an owner-side synthesis would be a paid provider call nobody hears.
-        if event.source.platform == Platform.LOCAL:
+        if source.platform == Platform.LOCAL:
             return False
-        chat_id = event.source.chat_id
-        voice_mode = self._voice_mode.get(self._voice_key_for_source(event.source))
-        is_voice_input = event.message_type == MessageType.VOICE
-        adapter = self._delivery_adapter_for(event.source)
+        chat_id = source.chat_id
+        # Also read at every messaging turn's start: a runner built without __init__ has no saved modes.
+        voice_mode = (getattr(self, "_voice_mode", None) or {}).get(self._voice_key_for_source(source))
+        is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
+        # The runner's authz mixin provides it (every GatewayRunner composes both mixins).
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
         adapter_auto_tts = False
         adapter_auto_tts_mode = "all"
         with suppress(Exception):  # adapters without the probe read as False
@@ -493,8 +491,21 @@ class GatewayVoiceMixin:
                     and (adapter_auto_tts_mode == "all" or is_voice_input))):
             logger.debug(
                 "Auto voice reply skipped: mode=%s adapter_auto_tts=%s chat=%s platform=%s",
-                voice_mode, adapter_auto_tts, chat_id, event.source.platform.value)
+                voice_mode, adapter_auto_tts, chat_id, source.platform.value)
             return False
+        return True
+
+    def _should_send_voice_reply(
+        self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
+    ) -> bool:
+        """False when voice_mode is off for this chat, the response is empty/an error, the agent
+        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
+        — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
+        if not response or response.startswith("Error:"):
+            return False
+        if not self._reply_will_be_spoken(event.source, event.message_type):
+            return False
+        is_voice_input = event.message_type == MessageType.VOICE
         # Dedup: agent already called the TTS tool in THIS turn (from the last user message on).
         start = next((i for i, m in reversed(list(enumerate(agent_messages)))
                       if m.get("role") == "user"), 0)
@@ -513,7 +524,7 @@ class GatewayVoiceMixin:
         """Generate TTS audio and send as a voice message before the text reply. The TTS tool
         may return one combined file or several separately valid ones (combination unavailable /
         over a platform limit); legacy single-file results keep working."""
-        audio_path, actual_paths = None, []
+        audio_path, actual_paths, error = None, [], None
         try:
             from speech.synthesis.text_normalize import _strip_markdown_for_tts
             from tools.tts_tool import text_to_speech_tool
@@ -530,17 +541,24 @@ class GatewayVoiceMixin:
             except (json.JSONDecodeError, TypeError):
                 logger.warning("Auto voice reply TTS returned invalid JSON: %s",
                                raw[:200] if raw else raw)
+                error = "the speech engine returned an unreadable result"
                 return
             candidates = result.get("file_paths") or [result.get("file_path", audio_path)]
             paths = [str(p) for p in candidates if p and os.path.isfile(p)]
             if not result.get("success") or not paths:
                 logger.warning("Auto voice reply TTS failed: %s", result.get("error"))
+                error = result.get("error") or "the speech engine wrote no audio file"
                 return
             actual_paths = paths
             await self._deliver_voice_reply(event, actual_paths)
         except Exception as e:
             logger.warning("Auto voice reply failed: %s", e, exc_info=True)
+            error = str(e) or type(e).__name__
         finally:
+            # The chat hears why once per failure streak; a delivered voice reply re-arms it.
+            adapter = self._delivery_adapter_for(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if adapter is not None and (error is not None or actual_paths):
+                await report_voice_reply(adapter, event.source, error)
             for p in ({audio_path, *actual_paths} - {None}):
                 with suppress(OSError):
                     os.unlink(p)

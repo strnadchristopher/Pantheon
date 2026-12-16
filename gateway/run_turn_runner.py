@@ -408,6 +408,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         stream_delta_cb = None
         local_viewer_route = getattr(ctx.source, "platform", None) == Platform.LOCAL
         segment_has_deltas = False
+        if local_viewer_route:
+            def seal_streamed_reply() -> None:
+                nonlocal segment_has_deltas
+                if segment_has_deltas and ctx._run_still_current():
+                    # Seal only what viewers already saw. The follow-up owns message.complete.
+                    self._publish_execution("message.interim", {"text": "", "already_streamed": True})
+                    segment_has_deltas = False
+
+            ctx.seal_streamed_reply = seal_streamed_reply
+
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
                 nonlocal segment_has_deltas
@@ -632,10 +642,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         notes = runner._consume_pending_turn_sidecar_notes(ctx.session_key)
         if self._approval_owner is not None and ctx.source.platform == Platform.LOCAL:
             from gateway.project_board_sessions import project_guidance
+            from gateway.session_home_dispatch import guidance as home_guidance
             authority, session_id, _ = self._approval_owner
             if guidance := project_guidance(authority, session_id):
                 notes = [*notes, guidance]
-        arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn)
+            if guidance := home_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
+                notes = [*notes, guidance]
+        arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn,
+                         spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
         agent.background_review_callback, bg_release = self._make_bg_review_callbacks()
         # Register the release hook on the adapter so base.py's finally block fires it after the
         # main response is delivered.
@@ -1126,6 +1140,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if api is not None and isinstance(api.get('content'), list):
             return api['content']
         native_imgs = self._runner._consume_pending_native_image_paths(ctx.session_key)
+        from gateway.run_inbound_native_media import consume_native_media, native_media_run_content
+        if media := consume_native_media(self._runner, ctx.session_key or ""):  # audio files / videos
+            return native_media_run_content(self, ctx.message, native_imgs, media)
         if not native_imgs:
             return ctx.message
         try:
@@ -1153,6 +1170,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         register_gateway_notify(session_key, approval_transport(self))
         try:
             run_message = self._native_image_run_message()
+            if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
+                    and isinstance(ctx.message, str) and run_message != ctx.message and run_message.endswith(ctx.message)):
+                # A clip that could not be attached natively left a path note: keep it in the saved row.
+                persist_user_message_override = run_message[:-len(ctx.message) or None] + persist_user_message_override
             api_message = _wrap_current_message_with_observed_context(run_message, observed_group_context)
             kwargs = {"conversation_history": agent_history, "task_id": ctx.session_id}
             from gateway.session_api_turn import api_execution
@@ -1410,7 +1431,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
-                    result = self._run_sync_scoped()
+                    from gateway.session_home_dispatch import tool_scope
+                    with tool_scope(self._ctx, self._approval_owner, policy):
+                        result = self._run_sync_scoped()
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
             from gateway.session_results import execution_result
@@ -1507,8 +1530,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             logger.warning("Model resolution failed for session %s: %s", ctx.session_key or "", exc, exc_info=True)
             from agent.turn_failure_copy import stamp_failure
             text, reason, retryable = _resolution_failure_reply(exc, ctx.source.platform)
+            # ``resolution_failed``: the backend could not run this turn at all (a restart's continuation waits on it).
             return stamp_failure({"final_response": text, "messages": [], "api_calls": 0, "tools": [],
-                                  "failed": True, "completed": False, "error": str(exc),
+                                  "failed": True, "completed": False, "error": str(exc), "resolution_failed": True,
                                   **_resolution_failure_identity(exc, policy, runner)}, reason, retryable)
         from gateway.session_authorities import active_authority
         from gateway.session_worker_construct import session_routing

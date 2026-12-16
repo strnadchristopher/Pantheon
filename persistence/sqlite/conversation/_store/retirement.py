@@ -3,6 +3,7 @@
 
 import json
 import time
+from persistence.authority.vocabulary import HOME_SESSION_KEY
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._state.keys import admission_fingerprint
 from persistence.core.canonical import canonical_json as _json
@@ -94,6 +95,16 @@ _LIVE_LEDGER_SQL = """SELECT 1 FROM session_admissions WHERE target_session_id=?
     UNION ALL SELECT 1 FROM worker_executions WHERE session_id=? AND status IN ('registered','running','unknown') LIMIT 1"""
 
 
+def includes_shared_home(conn, session_ids):
+    if not session_ids:
+        return False
+    home = conn.execute('SELECT value FROM state_meta WHERE key=?', (HOME_SESSION_KEY,)).fetchone()
+    if home is None:
+        return False
+    from persistence.sqlite.conversation._store.local import owned_lineage_ids
+    return not set(owned_lineage_ids(conn, home[0])).isdisjoint(session_ids)
+
+
 def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     """The complete deletion fence for ids that are being deleted in this transaction.
 
@@ -103,6 +114,9 @@ def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     admitted a second time against it. Every delete path (canonical mutate, legacy
     ``delete_session*``, prunes and sweeps) must publish the whole fence, so it lives here once.
     The marker of an id in *expiring* (a housekeeping sweep's) ages out at the retry horizon."""
+    if includes_shared_home(conn, session_ids):
+        raise AuthorityRefusal('session_protected', field='session_id',
+                               detail='Shared Home is permanent. Use /reset to start a fresh conversation in Home.')
     from persistence.sqlite.conversation._store.media import retire_spillover
     retire_spillover(conn, session_ids)  # before the caller's DELETEs take the pointers away
     retire_terminal_receipts(conn, session_ids, media_root=media_root)
@@ -188,6 +202,9 @@ def retire_prunable(conn, session_ids, *, media_root, filter_quiet=None):
     A Bot Chat's mailbox receipts also outlive the horizon. A caller-named API id is not derived:
     its marker ages out, so the caller can use that id again, as for any other swept session."""
     swept, (conversations, derived) = set(session_ids), _local_conversations(conn)
+    home = conn.execute('SELECT value FROM state_meta WHERE key=?', (HOME_SESSION_KEY,)).fetchone()
+    if home is not None:
+        swept.difference_update(conversations.get(home[0], (home[0],)))
 
     def removable(sid):
         whole = conversations.get(sid, (sid,))

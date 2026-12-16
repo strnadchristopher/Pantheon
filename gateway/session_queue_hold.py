@@ -18,9 +18,77 @@ decision too: new input lifts the hold in its admission's commit step, only when
 the row (a duplicate's receipt never does), and a drain exits on a hold only if the hold still names
 the head in the step it exits in, so a Resume that lands mid-claim is never lost.
 
-The hold is in memory: a gateway restart releases it, as it ends the turn the Stop was about.
+The hold is durable: each change mirrors the session's held ids into ``state_meta`` (off the loop,
+latest state wins), and the next owner adopts them before its first drain (``load_boot_holds``,
+``adopt``), so a restart, forced or not, never runs input a person paused.
 """
+import asyncio
+import json
+import logging
+import threading
 from dataclasses import asdict
+
+logger = logging.getLogger(__name__)
+
+HOLD_PREFIX = 'gateway.queue_hold.v1.'
+_write_lock = threading.Lock()
+
+
+def _write_hold(store, live, session_id):
+    """Store the hold as it is when this write runs: any order of queued writes ends on the latest set."""
+    with _write_lock:
+        try:
+            store.state_meta.set(HOLD_PREFIX + session_id, json.dumps(sorted(live.held_requests)))
+        except Exception:
+            logger.warning('Could not persist the queue hold for %s', session_id, exc_info=True)
+
+
+def _persist(authority, session_id):
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return
+    from gateway.session_authority import authority_persistence
+    store = authority_persistence(authority)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        _write_hold(store, live, session_id)
+        return
+    loop.run_in_executor(None, _write_hold, store, live, session_id)
+
+
+def load_boot_holds(persistence):
+    """``{session_id: request ids}`` the previous owner held; read once at boot, before any drain."""
+    holds = {}
+    for entry in persistence.state_meta.list_prefix(HOLD_PREFIX):
+        try:
+            ids = {str(value) for value in json.loads(entry.value or '[]')}
+        except (TypeError, ValueError):
+            continue
+        if ids:
+            holds[entry.key[len(HOLD_PREFIX):]] = ids
+    return holds
+
+
+def adopt(authority, session_id, live):
+    """Fold the hold a previous owner persisted into ``live`` (once, the first time this owner reads it)."""
+    boot = getattr(authority, 'boot_holds', None)
+    if boot and session_id in boot:
+        live.held_requests |= boot.pop(session_id)
+
+
+def adopted(authority, session_id):
+    """The session's live state with any persisted hold folded in."""
+    live = authority.sessions[session_id]
+    adopt(authority, session_id, live)
+    return live
+
+
+def held_at_boot(authority, session_id):
+    """Whether the previous owner left this session's queue held by a person's Stop."""
+    live = authority.sessions.get(session_id)
+    return bool((getattr(authority, 'boot_holds', None) or {}).get(session_id)
+                or (live is not None and live.held_requests))
 
 
 def holds_head(live, pending, first):
@@ -44,6 +112,7 @@ def hold(authority, ref, generation):
     if not queued:
         return False
     live.held_requests |= queued
+    _persist(authority, ref.session_id)
     authority._publish_pending(ref)
     return True
 
@@ -53,12 +122,20 @@ def inherit(authority, ref, old_request_id, new_request_id):
     live = authority.sessions.get(ref.session_id)
     if live is not None and old_request_id in live.held_requests:
         live.held_requests.add(new_request_id)
+        _persist(authority, ref.session_id)
 
 
-def lift(live):
+def lift(authority, session_id):
     """Clear the hold; the caller publishes and schedules (``release``, or the admission of a
     person's new input, whose own publish and drain scheduling follow in the same step)."""
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return
+    adopt(authority, session_id, live)
+    had = bool(live.held_requests)
     live.held_requests.clear()
+    if had:
+        _persist(authority, session_id)
 
 
 def release(authority, ref):
@@ -66,9 +143,12 @@ def release(authority, ref):
     running (one returning a claim the hold caught) re-checks the hold before it exits, so the
     ``rescan`` this schedule leaves it claims the head (``SessionAuthority._claim_with_retry``)."""
     live = authority.sessions.get(ref.session_id)
-    if live is None or not live.held_requests:
+    if live is None:
         return False
-    lift(live)
+    adopt(authority, ref.session_id, live)
+    if not live.held_requests:
+        return False
+    lift(authority, ref.session_id)
     authority._publish_pending(ref)
     authority._schedule(ref)
     return True

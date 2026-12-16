@@ -46,7 +46,9 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call
 from agent.turn_api_error import handle_api_error
 from agent.turn_api_request import build_api_request
-from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, site_copy
+from agent.turn_failure_copy import (
+    FAILED_TURN_DISPLAY_KIND, OPEN_TURN_TAIL_ROLES, failed_turn_notice, quota_failure_line, site_copy,
+)
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
 from agent.turn_iteration_prep import (
@@ -55,7 +57,7 @@ from agent.turn_iteration_prep import (
     begin_iteration,
     prepare_iteration,
 )
-from agent.turn_loop_errors import handle_outer_loop_error
+from agent.turn_loop_errors import _failed_turn_display_metadata, handle_outer_loop_error
 from agent.turn_preflight_gate import run_preflight_gate
 from agent.turn_proactive_prune import route_change_offload
 from agent.turn_request_assembly import assemble_api_request
@@ -364,7 +366,9 @@ def _apply_active_turn_redirect(agent: Any, messages: list[dict[str, Any]], text
         # as assistant text the model echoes it (#81841).
         append_message(messages, {"role": "assistant", "content": visible} if visible else hidden_interrupt_placeholder_row())
     # Transcript shows the user's own words; the provider replays the scaffolded form.
-    append_message(messages, {"role": "user", "content": text, "api_content": correction})
+    row = {"role": "user", "content": text, "api_content": correction}
+    from agent.voice_turn_route import flag_spoken_redirect
+    append_message(messages, flag_spoken_redirect(agent, row))
 
     # Stateful scrubber for <memory-context> spans split across stream deltas (#5719).  sanitize_context()
     # alone can't survive chunk boundaries because the block regex needs both tags in one string.
@@ -758,6 +762,16 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
     try:
         from agent.agent_init_session import agent_interface
         store = agent_interface(agent)
+        if persist_tools and store is not None:
+            from agent.tool_snapshot import _record_pinned_snapshot, build_agent_tool_pin
+            try:
+                pin = build_agent_tool_pin(agent)
+                store.sessions.update_system_prompt(
+                    agent.session_id, agent._cached_system_prompt, tool_pin=pin)
+                _record_pinned_snapshot(agent, agent.session_id)
+                return
+            except TypeError:
+                pass  # test doubles without the optional tool_pin kwarg fall through below
         (store.sessions if store is not None else agent._session_db).update_system_prompt(
             agent.session_id, agent._cached_system_prompt)
         if persist_tools:
@@ -1494,6 +1508,7 @@ class _LoopState:
     _should_review_memory: Any
     _plugin_user_context: Any
     _ext_prefetch_cache: Any
+    _spoken_reply_note: Any
     # Turn-scoped state (rebound by the phases).
     messages: Any
     active_system_prompt: Any
@@ -1560,7 +1575,7 @@ class _LoopState:
 _CTX_FIELDS = frozenset({
     "user_message", "original_user_message", "conversation_history", "effective_task_id", "turn_id",
     "_should_review_memory", "_plugin_user_context", "_ext_prefetch_cache", "messages",
-    "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked",
+    "active_system_prompt", "current_turn_user_idx", "_preflight_compression_blocked", "_spoken_reply_note",
 })
 # Keyword names each phase helper takes (minus ``agent``), cached per function object.
 _PHASE_PARAMS: dict[Any, tuple] = {}
@@ -1644,8 +1659,13 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
     """The codex app-server's result for this turn, or None when its failure activated a fallback and the
     generic loop retries the same user turn."""
+    # The codex thread takes no api_content sidecar and keeps every input, so only the spoken-reply
+    # note rides it (the reply must be brief); per-turn pre_llm_call context would pile up there.
+    user_input = s.user_message
+    if isinstance(user_input, str) and s._spoken_reply_note:
+        user_input = f"{user_input}\n\n{s._spoken_reply_note}"
     codex_result = agent._run_codex_app_server_turn(
-        user_message=s.user_message, original_user_message=s.original_user_message,
+        user_message=user_input, original_user_message=s.original_user_message,
         messages=s.messages, effective_task_id=s.effective_task_id,
         should_review_memory=s._should_review_memory, turn_id=s.turn_id,
     )
@@ -1895,50 +1915,6 @@ def run_conversation(
     return result
 
 
-_FAILED_TURN_ERROR_MAX_CHARS = 2000
-
-
-def _failed_turn_display_metadata(agent, result: dict) -> dict:
-    """The error text and ``error_surface`` a client needs to redraw the failed turn's error
-    card from the transcript, after the live ``message.complete`` frame is gone. Every
-    string is redacted with ``force=True``: the error came from a provider/tool, so a
-    secret echoed in it must not reach the durable store (the redaction e2e boundary)."""
-    from agent.error_surface import build_error_surface_from_result
-
-    try:
-        surface = build_error_surface_from_result(
-            result, provider=agent.provider or "", model=agent.model or ""
-        )
-    except Exception:
-        logger.debug("failed-turn error surface unavailable", exc_info=True)
-        surface = None
-    error = str(result.get("error") or "").strip()[:_FAILED_TURN_ERROR_MAX_CHARS]
-    metadata = {k: v for k, v in (("error", error), ("error_surface", surface)) if v}
-    return _redact_display_metadata(metadata)
-
-
-def _redact_display_metadata(metadata: dict) -> dict:
-    """Force-redact every string in a display_metadata payload (dicts and lists included).
-
-    display_metadata is persisted via ``SessionDB.append_message`` and re-delivered to
-    clients, so it sits downstream of the turn's own content redaction: an error string
-    that escaped a provider or tool would otherwise reach the 'store' and 'export' sinks
-    verbatim. ``force=True`` keeps the boundary closed even when ``security.redact_secrets``
-    is off, matching the compressor's persistence boundary."""
-    from agent.redact import redact_sensitive_text
-
-    def _redact(value):
-        if isinstance(value, str):
-            return redact_sensitive_text(value, force=True)
-        if isinstance(value, dict):
-            return {k: _redact(v) for k, v in value.items()}
-        if isinstance(value, list):
-            return [_redact(v) for v in value]
-        return value
-
-    return {k: _redact(v) for k, v in metadata.items()}
-
-
 def _close_durable_failed_turn(agent, result: Any) -> None:
     """Append a Hermes-authored assistant boundary when a failed turn left its durable tail open
     (``OPEN_TURN_TAIL_ROLES``: the accepted ``user`` row, or a ``tool`` row when a call ran before
@@ -1985,10 +1961,13 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
+        failure = _failed_turn_display_metadata(agent, result)
         boundary = {
-            "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
+            "role": "assistant", "display_kind": FAILED_TURN_DISPLAY_KIND,
+            # A quota failure says what happened and when it lifts; every other failure keeps the generic boundary.
+            "content": quota_failure_line(failure.get("error_surface")) or failed_turn_notice(turn_messages),
         }
-        if failure := _failed_turn_display_metadata(agent, result):
+        if failure:
             boundary["display_metadata"] = failure
         append_message(messages, boundary)
         agent._flush_messages_to_session_db(messages)

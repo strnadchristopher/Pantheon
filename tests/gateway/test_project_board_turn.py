@@ -71,7 +71,14 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
         results = [m for m in messages if m.get('role') == 'tool']
         follow_up = external and any(m.get('role') == 'user' and 'Summarize the work' in str(m.get('content'))
                                      for m in messages)
-        if follow_up and not any(m.get('tool_call_id') == 'next-question' for m in results):
+        reopened = sum(m.get('role') == 'user' and 'Implement the synthetic code change' in str(m.get('content'))
+                       for m in messages) > 1
+        if reopened and not any(m.get('tool_call_id') == 'finish' for m in results):
+            # Finished, verified work with nothing to review: the agent declares it complete.
+            message = dict(role='assistant', content=None, tool_calls=[{
+                'id': 'finish', 'type': 'function', 'function': {
+                    'name': 'desktop_project', 'arguments': '{"action":"complete"}'}}])
+        elif follow_up and not any(m.get('tool_call_id') == 'next-question' for m in results):
             message = dict(role='assistant', content=None, tool_calls=[{
                 'id': 'next-question', 'type': 'function', 'function': {
                     'name': 'clarify', 'arguments': json.dumps({'questions': [
@@ -209,16 +216,26 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
         if external:
             assert continued['status'] == 'pr_open' and continued['pr']['number'] == 8
         else:
-            assert continued['status'] == 'done' and continued['pr'] is None
+            # A clean finish with no pull request and no declared completion waits for the person.
+            assert (continued['status'], continued['pr'], continued['detail']) == (
+                'needs_you', None, 'Synthetic work complete'), continued
         snapshot = await rpc('session.resume', session_id=sid, include_inventory=False)
         assert any('Synthetic work complete' in str(row.get('content')) for row in snapshot['messages'])
         if not external:
-            await rpc('projects.board.act', **args, revision=continued['revision'], action='reopen')
+            await rpc('projects.board.act', **args, revision=continued['revision'], action='retry')
             ledger = authority.persistence.admissions
             await async_wait_until(lambda: not authority._board_jobs and not ledger.list(session_id=sid),
-                                   timeout=25, what='reopened turn settled')
+                                   timeout=25, what='retried turn settled')
+            assert any(m.get('tool_call_id') == 'finish' and '"success": true' in str(m.get('content'))
+                       for m in requests[-1]), requests[-1][-2:]
             complete, = (await rpc('projects.board.list', project_id=pid))['cards']
             assert (complete['status'], complete['pr'], complete['session_id']) == ('done', None, sid)
+            # Reopen is new work: the declaration is cleared and this run finishes without one.
+            await rpc('projects.board.act', **args, revision=complete['revision'], action='reopen')
+            await async_wait_until(lambda: not authority._board_jobs and not ledger.list(session_id=sid),
+                                   timeout=25, what='reopened turn settled')
+            reopened, = (await rpc('projects.board.list', project_id=pid))['cards']
+            assert (reopened['status'], reopened['detail']) == ('needs_you', 'Synthetic work complete'), reopened
             await rpc('prompt.submit', session_id=sid, input_id='hold', text='Hold this synthetic turn')
             await async_wait_until(stop_entered.is_set, timeout=15, what='active turn ready to stop')
             await rpc('prompt.submit', session_id=sid, input_id='queued', text='Preserve this follow-up', queued=True)

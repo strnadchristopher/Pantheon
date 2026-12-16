@@ -12,7 +12,112 @@ mod strike;
 pub(crate) use strike::Strike;
 const COMPACT_TOOLBAR_WIDTH: f32 = 610.;
 
+/// A session picked up by its chat header or sidebar row. Dropped on a
+/// composer it inserts `reference`.
+#[derive(Clone)]
+pub(crate) struct SessionDrag {
+    reference: String,
+    title: String,
+    palette: Palette,
+}
+
+/// The chip that follows the pointer. GPUI paints a drag view at the pointer
+/// less the grab offset, so the offset is padded back in to keep it at the pointer.
+pub(crate) struct SessionDragPreview {
+    drag: SessionDrag,
+    grab: Point<Pixels>,
+}
+
+pub(crate) fn session_drag_preview(
+    drag: &SessionDrag,
+    grab: Point<Pixels>,
+    _: &mut Window,
+    cx: &mut App,
+) -> Entity<SessionDragPreview> {
+    let drag = drag.clone();
+    cx.new(|_| SessionDragPreview { drag, grab })
+}
+
+impl Render for SessionDragPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.drag.palette;
+        let chip = row()
+            .gap(px(6.))
+            .h(px(28.))
+            .max_w(px(280.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(palette.elevated)
+            .border_1()
+            .border_color(palette.brand_ink.opacity(0.5))
+            .shadow_md()
+            .text_size(crate::theme::scaled(12.5))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.brand_ink)
+                    .child("@"),
+            )
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.ink)
+                    .child(self.drag.title.clone()),
+            );
+        div()
+            .pl(self.grab.x + px(10.))
+            .pt(self.grab.y + px(10.))
+            .child(chip)
+    }
+}
+
 impl Workspace {
+    /// The drag payload for a stored session, when it can be referenced.
+    pub(crate) fn session_drag(
+        &self,
+        session_id: &str,
+        title: &str,
+        profile: Option<&str>,
+        palette: Palette,
+    ) -> Option<SessionDrag> {
+        let profile = profile
+            .filter(|name| !name.trim().is_empty())
+            .or(self.profile_name.as_deref());
+        let reference = hermes_desktop_gpui::session_ref::token(profile, session_id)?;
+        let title = match title.trim() {
+            "" => "Untitled chat".to_owned(),
+            title => title.to_owned(),
+        };
+        Some(SessionDrag {
+            reference,
+            title,
+            palette,
+        })
+    }
+
+    fn drop_session(
+        &mut self,
+        key: u64,
+        drag: &SessionDrag,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self
+            .tabs
+            .iter()
+            .find(|tile| tile.key == key)
+            .map(|tile| tile.draft.clone())
+        else {
+            return;
+        };
+        self.activate_tile(key, cx);
+        draft.update(cx, |editor, cx| {
+            editor.insert_reference(&drag.reference, window, cx);
+        });
+    }
+
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {
         let cwd = tile.cwd.as_deref()?;
         let name = cwd
@@ -35,7 +140,7 @@ impl Workspace {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(ink)
                         .child(name.to_owned()),
                 ),
@@ -69,6 +174,7 @@ impl Workspace {
             || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
         let key = tile.key;
         let width = tile.composer_width.clone();
+        let top = tile.composer_top.clone();
         let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
         let inset = if !landing && self.tight_composer {
@@ -89,53 +195,26 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
-        let dock = self.praxis_dock(tile, palette, cx);
-        let progress = dock.as_ref().map(|_| self.praxis_progress(tile));
+        let active = self.turn_active(tile);
         column()
             .relative()
             .w_full()
             .items_center()
             .px(px(0.))
             .gap(px(8.))
-            .child(self.status_stack(tile, palette, cx))
+            .when(!self.is_home(tile), |view| {
+                view.child(self.status_stack(tile, palette, cx))
+            })
             .children(self.voice_panel(tile, palette, cx))
             .when_some(tile.notice.clone(), |view, notice| {
-                view.child(muted(notice, palette).text_color(palette.error))
+                view.child(
+                    muted(notice, palette)
+                        .relative()
+                        .text_color(palette.error)
+                        .children(probe::region(&probe, "composer-notice", None)),
+                )
             })
-            .when_some(
-                tile.model_confirm.clone().filter(|ask| {
-                    !tile.running
-                        && tile
-                            .session
-                            .as_ref()
-                            .is_some_and(|session| session.session_id == ask.session)
-                }),
-                |view, ask| {
-                    view.child(
-                        row()
-                            .w_full()
-                            .justify_between()
-                            .gap(px(10.))
-                            .child(muted(ask.message, palette).flex_1())
-                            .child(
-                                row()
-                                    .gap(px(6.))
-                                    .child(
-                                        button("model-confirm-keep", "Keep current model", palette)
-                                            .on_click(
-                                                cx.listener(|app, _, _, cx| app.keep_model(cx)),
-                                            ),
-                                    )
-                                    .child(
-                                        button("model-confirm-switch", "Switch anyway", palette)
-                                            .on_click(
-                                                cx.listener(|app, _, _, cx| app.confirm_model(cx)),
-                                            ),
-                                    ),
-                            ),
-                    )
-                },
-            )
+            .children(self.model_confirmation(tile, palette, cx))
             .when_some(
                 tile.submission
                     .recovery()
@@ -191,7 +270,7 @@ impl Workspace {
                             .px(px(8.))
                             .min_w_0()
                             .h(px(18.))
-                            .line_height(px(18.))
+                            .line_height(crate::theme::scaled(18.))
                             .line_clamp(1)
                             .text_ellipsis()
                     }),
@@ -282,22 +361,21 @@ impl Workspace {
                         div()
                             .absolute()
                             .right(px(8.))
+                            .max_w(relative(1.))
                             .bottom(px(2.))
                             .child(self.activity_bar(tile, palette, cx)),
-                    )
-                    .when(self.activity_open == Some(key), |view| {
-                        view.child(self.activity_popover(tile, palette, cx))
-                    }),
+                    ),
             )
             .child(
-                // The live Praxis run docks flush on the input's top edge.
-                column().w_full().children(dock).child(
+                // The textbox is just a textbox: Thralls live in the activity roster.
+                column().w_full().child(
                     column()
                         .w_full()
                         .relative()
                         .child(
                             canvas(
                                 move |bounds, window, _| {
+                                    top.set(bounds.top());
                                     let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
                                     width.set(bounds.size.width);
                                     if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
@@ -316,16 +394,25 @@ impl Workspace {
                             app.attach_paths(key, paths.paths().to_vec(), cx);
                             cx.stop_propagation();
                         }))
+                        .on_drop(cx.listener(move |app, drag: &SessionDrag, window, cx| {
+                            app.drop_session(key, drag, window, cx);
+                            cx.stop_propagation();
+                        }))
                         .border_t_1()
                         .border_color(palette.line.opacity(0.55))
                         .when(palette.glass, |card| {
                             card.bg(palette.elevated.opacity(0.28))
                         })
-                        .children(progress.map(|progress| {
-                            crate::workspace::praxis_ui::progress_meter(
-                                key, progress, palette, &probe,
-                            )
-                        }))
+                        .drag_over::<SessionDrag>(move |style, _, _, _| {
+                            style
+                                .bg(palette.brand_ink.opacity(0.08))
+                                .border_color(palette.brand_ink.opacity(0.7))
+                        })
+                        .when(active, |card| {
+                            card.child(crate::workspace::praxis_ui::activity_edge(
+                                key, palette, &probe,
+                            ))
+                        })
                         .children(probe::region(&probe, "composer-input-surface", None))
                         .px(px(if !landing && self.tight_composer {
                             12.
@@ -359,8 +446,8 @@ impl Workspace {
                                     column()
                                         .font_family(family)
                                         .font_weight(FontWeight::NORMAL)
-                                        .text_size(px(hermes_desktop_gpui::landing::CHAT_TEXT))
-                                        .line_height(px(hermes_desktop_gpui::landing::CHAT_LINE))
+                                        .text_size(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_TEXT))
+                                        .line_height(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_LINE))
                                         .child(
                                             div().text_color(palette.ink).child(
                                                 "Bright letters on glass. Il1 O0 Wm 0123456789",
@@ -372,7 +459,8 @@ impl Workspace {
                                 )
                             },
                         )
-                        .child(tile.draft.clone())
+                        .child(self.slash_keys(key, tile.draft.clone().into_any_element(), cx))
+                        .children(self.slash_popover(tile, palette, cx))
                         .when(compact, |card| card.children(instruments.take()))
                         .child(
                             row()
@@ -400,6 +488,7 @@ impl Workspace {
                                 )
                                 .child(self.dictation_button(tile, palette, cx).flex_none())
                                 .child(self.voice_button(tile, palette, cx).flex_none())
+                                .children(self.composer_context_meter(tile, palette, cx))
                                 .child(div().flex_auto().min_w_0())
                                 .children(instruments.take())
                                 .when(tile.running, |footer| {
@@ -429,7 +518,7 @@ impl Workspace {
                                             .px_0()
                                             .justify_center()
                                             .gap(px(6.))
-                                            .text_size(px(12.5))
+                                            .text_size(crate::theme::scaled(12.5))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(ink)
                                             .when(!compact && !tile.interrupting, |key| {
@@ -540,7 +629,7 @@ impl Workspace {
     }
 
     fn press_key(&self, key: u64, down: bool, cx: &mut Context<Self>) {
-        if let Some(tile) = self.tabs.iter().find(|t| t.key == key) {
+        if let Some(tile) = self.tile_ref(key) {
             tile.strike.update(cx, |s, cx| {
                 if s.pressed != down {
                     s.pressed = down;

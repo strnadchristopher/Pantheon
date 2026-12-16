@@ -8,6 +8,8 @@ pub trait Method: Serialize {
     const NAME: &'static str;
     const HTTP_GET: bool = false;
     const HTTP_POST: bool = false;
+    /// A scoped write the transports allow by route (`/api/tools/toolsets/stt/provider`).
+    const HTTP_PUT: bool = false;
     type Reply: DeserializeOwned;
 }
 
@@ -31,6 +33,51 @@ method!(SetApprovalMode, "config.set", ApprovalSetting, {
     pub value: ApprovalMode,
 });
 method!(ReadReasoning, "config.get", ReasoningSetting, { pub key: ReasoningKey });
+method!(ReadPromptCap, "config.get", PromptCap, { pub key: &'static str });
+method!(SetPromptCap, "config.set", PromptCap, { pub key: &'static str, pub value: u64 });
+
+#[derive(Debug, Deserialize)]
+pub struct PromptCap {
+    pub value: u64,
+}
+method!(ReadLiveAccess, "config.get", LiveAccess, { pub key: &'static str });
+method!(SetLiveAuth, "config.set", LiveAuth, { pub key: &'static str, pub value: &'static str });
+
+/// `config.get voice.live_access`: each subscription-capable live engine's sign-in choice.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct LiveAccess {
+    #[serde(default)]
+    pub engines: std::collections::BTreeMap<String, EngineAccess>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct EngineAccess {
+    #[serde(default)]
+    pub auth: String,
+    #[serde(default)]
+    pub credentials: AccessCredentials,
+    /// `subscription` | `api_key` | `nous` (GPT-Live only): what the next native call bills;
+    /// `None` when none can start.
+    #[serde(default)]
+    pub next: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+pub struct AccessCredentials {
+    #[serde(default)]
+    pub subscription: bool,
+    #[serde(default)]
+    pub api_key: bool,
+    /// GPT-Live only: a Nous account with paid access on the gateway profile. `None` from a
+    /// gateway or engine without a Nous route.
+    #[serde(default)]
+    pub nous: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LiveAuth {
+    pub value: String,
+}
 method!(SetReasoning, "session.mutate", ReasoningReceipt, {
     pub session_id: String,
     pub request_id: String,
@@ -74,6 +121,8 @@ pub enum ModelReply {
 pub struct ModelReceipt {
     #[serde(default)]
     pub provider: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
     pub session_id: String,
     pub revision: u64,
     pub execution_generation: u64,
@@ -92,6 +141,68 @@ pub struct ModelConfirmation {
     pub confirm_message: String,
     #[serde(default)]
     pub target_model: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<ModelWarning>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ModelWarning {
+    pub kind: String,
+}
+
+impl ModelConfirmation {
+    pub fn offers_compaction(&self) -> bool {
+        self.warnings
+            .iter()
+            .any(|warning| matches!(warning.kind.as_str(), "context" | "context_cache"))
+    }
+}
+
+method!(CompressSession, "session.mutate", CompressionReply, {
+    pub session_id: String,
+    pub request_id: String,
+    pub operation: &'static str,
+    pub expected_revision: u64,
+    pub expected_generation: u64,
+    pub payload: CompressPayload,
+});
+
+#[derive(Debug, Serialize)]
+pub struct CompressPayload {}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+pub enum CompressionReply {
+    Unchanged(CompressionNoop),
+    Applied(CompressionReceipt),
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompressionNoop {
+    pub status: Noop,
+    pub summary: CompressionSummary,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompressionSummary {
+    pub headline: String,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CompressionReceipt {
+    pub session_id: String,
+    pub revision: u64,
+    pub execution_generation: u64,
+}
+
+impl CompressionReceipt {
+    pub fn matches_snapshot(&self, snapshot: &Snapshot) -> bool {
+        snapshot.session_id == self.session_id
+            && snapshot.revision == Some(self.revision)
+            && snapshot.execution_generation == self.execution_generation
+            && !snapshot.running
+    }
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +333,7 @@ pub struct CleanupLastRun {
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
 pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
+pub const COMPACT_WIRE_V2_CAPABILITY: &str = "compact-wire-v2";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
 
@@ -279,6 +391,14 @@ method!(Create, "session.create", Snapshot, {
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub model: Option<crate::model_catalog::ModelChoice>,
 });
+// Same resume protocol, with server-owned Home resolution before attachment.
+method!(ResumeHome, "session.resume", Snapshot, {
+    pub session_id: String,
+    pub home: bool,
+    pub display_projection: bool,
+    pub display_only: bool,
+    pub include_inventory: bool,
+});
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
     pub display_projection: bool,
@@ -288,6 +408,25 @@ method!(Resume, "session.resume", Snapshot, {
     pub display_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_inventory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_message_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_display_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix_etag: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_artifacts: bool,
+});
+method!(PollActivity, "session.poll_activity", PollActivityReply, {
+    pub session_ids: Vec<String>,
+    pub git_paths: Vec<String>,
+    pub include_active_list: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -312,6 +451,16 @@ method!(Submit, "prompt.submit", SubmitReply, {
     /// A spoken delegation to the attached agent and its normal approval flow.
     #[serde(flatten)]
     pub voice: Option<VoiceTurn>,
+});
+
+pub const OUTBOX_REPLAY_CAPABILITY: &str = "outbox-replay-v1";
+
+method!(OutboxSubmit, "prompt.submit", SubmitReply, {
+    #[serde(flatten)]
+    pub submit: Submit,
+    /// For gateways advertising outbox replay, preserve the interruption fence.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub outbox_replay: bool,
 });
 
 /// The voice fields of a `prompt.submit` (all absent for typed turns).
@@ -363,17 +512,48 @@ method!(Steer, "session.steer", SteerReply, {
     pub session_id: String,
     pub execution_generation: u64,
     pub text: String,
+    /// Said aloud to a voice chat (agent/voice_turn_route.py): the row keeps the user's
+    /// words, the model's copy carries the mode's note. Absent for typed steers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voice_aside: Option<VoiceAside>,
+    /// `steer-attachments-v1` only: staged images, `prompt.submit`'s shape. Absent when empty, so an
+    /// owner without the capability never sees the key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 });
+/// `{spoken: true, mode}`: `live` when a live voice already answered the user aloud.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct VoiceAside {
+    pub spoken: bool,
+    pub mode: &'static str,
+}
+impl VoiceAside {
+    pub const LIVE: Self = Self {
+        spoken: true,
+        mode: "live",
+    };
+}
 #[derive(Debug, Deserialize)]
 pub struct SteerReply {
     pub status: String,
     pub execution_generation: u64,
     pub authority_epoch: u64,
+    /// The text was steered; the attachments, with the same text, were queued as the next prompt.
+    #[serde(default)]
+    pub attachments_queued: bool,
 }
+pub const STEER_ATTACHMENTS_CAPABILITY: &str = "steer-attachments-v1";
 method!(StageImage, "image.attach_bytes", StagedImage, {
     pub session_id: String,
     pub content_base64: String,
     pub ext: String,
+});
+// An audio file or video; `ext` decides which. The reply mirrors `image.attach_bytes`.
+method!(StageMedia, "media.attach_bytes", StagedImage, {
+    pub session_id: String,
+    pub content_base64: String,
+    pub ext: String,
+    pub filename: String,
 });
 #[derive(Debug, Deserialize)]
 pub struct StagedImage {
@@ -606,6 +786,48 @@ where
     Ok(Option::<T>::deserialize(de)?.unwrap_or_default())
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub color: String,
+    #[serde(default)]
+    pub instructions: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
+    pub auto_created: bool,
+}
+
+impl Project {
+    pub fn reference(&self) -> ProjectRef {
+        ProjectRef {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            color: self.color.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProjectPage {
+    pub projects: Vec<Project>,
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ListProjects {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+}
+
+impl Method for ListProjects {
+    const NAME: &'static str = "projects.list";
+    type Reply = ProjectPage;
+}
+
 impl SessionRow {
     /// Sidebar label: the title, else the preview's first line, else "Untitled".
     pub fn display_title(&self) -> String {
@@ -646,12 +868,59 @@ mod attachment_tests {
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
         );
     }
+
+    #[test]
+    fn outbox_submit_marks_replay_when_the_gateway_supports_it() {
+        let mut request = OutboxSubmit {
+            submit: Submit {
+                session_id: "s".into(),
+                input_id: "offline".into(),
+                text: "saved offline".into(),
+                typed_style: Some(true),
+                queued: None,
+                attachments: Vec::new(),
+                enhance: None,
+                voice: None,
+            },
+            outbox_replay: true,
+        };
+        let mut params = serde_json::to_value(&request.submit).unwrap();
+        assert!(params.get("outbox_replay").is_none());
+        params["outbox_replay"] = true.into();
+        assert_eq!(serde_json::to_value(&request).unwrap(), params);
+        request.outbox_replay = false;
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::to_value(&request.submit).unwrap()
+        );
+    }
+
+    #[test]
+    fn staged_media_keeps_the_backend_mime() {
+        assert_eq!(StageMedia::NAME, "media.attach_bytes");
+        let staged: StagedImage =
+            serde_json::from_str(r#"{"path":"/p/a.mp3","mime":"audio/mpeg"}"#).unwrap();
+        assert_eq!(staged.attachment("mp3").mime, "audio/mpeg");
+    }
 }
 
 #[cfg(test)]
 mod pantheon_wire_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn prompt_cap_uses_a_profile_integer_and_preserves_zero() {
+        let key = "compression.max_prompt_tokens";
+        assert_eq!(ReadPromptCap::NAME, "config.get");
+        assert_eq!(SetPromptCap::NAME, "config.set");
+        assert_eq!(
+            serde_json::to_value(SetPromptCap { key, value: 0 }).unwrap(),
+            json!({"key": key, "value": 0})
+        );
+        let loaded: PromptCap = serde_json::from_value(json!({"value": 150_000})).unwrap();
+        assert_eq!(loaded.value, 150_000);
+    }
 
     #[test]
     fn rows_info_and_messages_read_round_five_fields_and_tolerate_their_absence() {
@@ -840,6 +1109,42 @@ pub struct Snapshot {
     #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
     pub info: SessionInfo,
+    #[serde(default)]
+    pub transcript_etag: Option<String>,
+    #[serde(default)]
+    pub prefix_etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
+    #[serde(default)]
+    pub delta: Option<bool>,
+    #[serde(default)]
+    pub base_message_count: Option<usize>,
+    #[serde(default)]
+    pub base_display_count: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct PollSessionEntry {
+    #[serde(default)]
+    pub subagents: Option<Vec<Value>>,
+    #[serde(default)]
+    pub processes: Option<Vec<crate::activity_state::Process>>,
+    #[serde(default)]
+    pub activity: Option<SessionActivity>,
+}
+
+#[derive(Deserialize)]
+pub struct PollActivityReply {
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
+    #[serde(default)]
+    pub sessions: std::collections::BTreeMap<String, PollSessionEntry>,
+    #[serde(default)]
+    pub git: std::collections::BTreeMap<String, Option<crate::activity_state::GitStatus>>,
+    #[serde(default)]
+    pub active_sessions: Vec<ActiveSession>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -879,6 +1184,12 @@ pub struct SessionInfo {
     /// folder project the cwd falls in) and is not read.
     #[serde(default)]
     pub session_project: Option<ProjectRef>,
+    /// A subagent session's parent (only subagent sessions carry it) and that
+    /// parent's title. Absent from older backends.
+    #[serde(default)]
+    pub parent_session_id: Option<String>,
+    #[serde(default)]
+    pub parent_title: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -919,6 +1230,9 @@ pub struct Message {
     /// Round 5: the difference is a prompt enhancement (not only a project block).
     #[serde(default)]
     pub enhanced: Option<bool>,
+    /// `compact-wire-v2`: index into `display_messages` carrying this assistant row's text.
+    #[serde(default)]
+    pub display_ref: Option<usize>,
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -1025,6 +1339,7 @@ impl Message {
             thinking_started_at: None,
             original_text: None,
             enhanced: None,
+            display_ref: None,
         }
     }
 
@@ -1134,6 +1449,22 @@ mod pending_admission_tests {
         serde_json::from_value::<PendingAdmission>(value)
             .unwrap()
             .is_human_input()
+    }
+
+    #[test]
+    fn a_spoken_steer_says_so_and_a_typed_one_stays_bare() {
+        let steer = |voice_aside| Steer {
+            session_id: "s".into(),
+            execution_generation: 3,
+            text: "Swap Paris for Rome.".into(),
+            voice_aside,
+            attachments: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(steer(Some(VoiceAside::LIVE))).unwrap()["voice_aside"],
+            json!({"spoken": true, "mode": "live"})
+        );
+        assert!(serde_json::to_value(steer(None)).unwrap().get("voice_aside").is_none());
     }
 
     #[test]
@@ -1380,11 +1711,43 @@ pub struct UpdatesSession {
 pub struct UpstreamStatus {
     pub count: usize,
     pub groups: Vec<UpstreamGroup>,
+    /// When the ledger was last scanned (ISO 8601, UTC); `None` before any scan.
+    #[serde(default)]
+    pub scanned_at: Option<String>,
+    /// The scanned checkout's HEAD when this briefing was read; `None` when unreadable or from an
+    /// older gateway.
+    #[serde(default)]
+    pub head: Option<String>,
 }
 
 impl UpstreamStatus {
     pub fn badge(&self) -> Option<String> {
         (self.count > 0).then(|| self.count.to_string())
+    }
+
+    /// "Last scanned 2026-12-14 09:30 UTC", from the ledger's own time.
+    pub fn scanned(&self) -> String {
+        match self.scanned_at.as_deref() {
+            None | Some("") => "Not scanned yet".into(),
+            Some(at) => {
+                let readable = at.get(..16).filter(|s| s.as_bytes().get(10) == Some(&b'T'));
+                match readable {
+                    Some(prefix) if at.ends_with("+00:00") || at.ends_with('Z') => {
+                        format!("Last scanned {} UTC", prefix.replace('T', " "))
+                    }
+                    _ => format!("Last scanned {at}"),
+                }
+            }
+        }
+    }
+
+    /// Some undecided group was checked against a commit other than the checkout's HEAD now.
+    pub fn checkout_moved(&self) -> bool {
+        self.head.as_deref().is_some_and(|head| {
+            self.groups
+                .iter()
+                .any(|group| group.pending() && !group.base.is_empty() && group.base != head)
+        })
     }
 }
 
@@ -1398,6 +1761,110 @@ pub struct UpstreamGroup {
     pub conflict: bool,
     pub state: UpstreamState,
     pub reason: String,
+    #[serde(default)]
+    pub pantheon_commit: Option<String>,
+    /// The Pantheon commit the scan's conflict check ran against.
+    #[serde(default)]
+    pub base: String,
+    /// Paths the dry cherry-pick left unmerged; `None` when the scan did not record them.
+    #[serde(default)]
+    pub conflict_files: Option<Vec<String>>,
+    #[serde(default)]
+    pub review_branch: Option<String>,
+    /// Focused test commands that passed on the take's branch; `Some([])`: none matched.
+    #[serde(default)]
+    pub checks: Option<Vec<String>>,
+}
+
+/// How a recorded fact reads on an Updates card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FactTone {
+    Plain,
+    Good,
+    Warn,
+    /// A command, branch or commit: shown in the code face.
+    Code,
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..10).unwrap_or(sha)
+}
+
+impl UpstreamGroup {
+    pub fn pending(&self) -> bool {
+        self.state == self.category
+    }
+
+    /// The card's conflict, readiness and test facts. Each comes from a recorded source;
+    /// an unrecorded one says so instead of implying a result.
+    pub fn facts(&self, head: Option<&str>) -> Vec<(String, FactTone)> {
+        let mut facts: Vec<(String, FactTone)> = Vec::new();
+        if self.pending() {
+            match (&self.conflict_files, self.conflict) {
+                (Some(files), true) if !files.is_empty() => {
+                    let shown = files.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+                    let more = files.len().saturating_sub(4);
+                    facts.push((
+                        if more > 0 {
+                            format!("Conflicts in {shown} and {more} more")
+                        } else {
+                            format!("Conflicts in {shown}")
+                        },
+                        FactTone::Warn,
+                    ));
+                }
+                (_, true) => facts.push((
+                    "The scan didn't record which paths conflict".into(),
+                    FactTone::Plain,
+                )),
+                (_, false) if !self.base.is_empty() => facts.push((
+                    format!("Applies cleanly to {}", short_sha(&self.base)),
+                    FactTone::Good,
+                )),
+                _ => {}
+            }
+            if !self.base.is_empty() {
+                facts.push(match head {
+                    Some(head) if head == self.base => {
+                        ("Checked against the current checkout".into(), FactTone::Good)
+                    }
+                    Some(head) => (
+                        format!(
+                            "The checkout moved to {} after this check; rescan for a current result",
+                            short_sha(head)
+                        ),
+                        FactTone::Warn,
+                    ),
+                    None => (
+                        "The checkout's current commit is unknown, so this check may be out of date"
+                            .into(),
+                        FactTone::Plain,
+                    ),
+                });
+            }
+            return facts;
+        }
+        if let Some(branch) = &self.review_branch {
+            facts.push((format!("Review branch {branch}"), FactTone::Code));
+        }
+        if let Some(commit) = &self.pantheon_commit {
+            facts.push((format!("Commit {}", short_sha(commit)), FactTone::Code));
+        }
+        if self.state == UpstreamState::Taken {
+            match &self.checks {
+                Some(checks) if !checks.is_empty() => {
+                    facts.push(("Focused tests passed".into(), FactTone::Good));
+                    facts.extend(checks.iter().map(|c| (c.clone(), FactTone::Code)));
+                }
+                Some(_) => facts.push(("No matching test suite ran".into(), FactTone::Warn)),
+                None => facts.push((
+                    "Test results weren't recorded for this take".into(),
+                    FactTone::Plain,
+                )),
+            }
+        }
+        facts
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1428,8 +1895,54 @@ impl UpstreamState {
 
 #[cfg(test)]
 mod updates_tests {
-    use super::{Method, ReadUpstream};
+    use super::{FactTone, Method, ReadUpstream};
     use serde_json::json;
+
+    fn group(extra: serde_json::Value) -> serde_json::Value {
+        let mut base = json!({"id": "g", "title": "fix: x", "category": "recommended", "why": "w",
+            "files": ["a.py"], "conflict": false, "state": "recommended", "reason": "", "pantheon_commit": null});
+        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        base
+    }
+
+    #[test]
+    fn upstream_facts_come_only_from_recorded_sources() {
+        let status: <ReadUpstream as Method>::Reply = serde_json::from_value(json!({
+            "count": 2, "scanned_at": "2026-12-14T09:30:12.5+00:00", "head": "bbbbbbbbbbbb",
+            "groups": [
+                group(json!({"id": "clean", "base": "bbbbbbbbbbbb", "conflict_files": []})),
+                group(json!({"id": "conflict", "category": "conflicts", "state": "conflicts", "conflict": true,
+                             "base": "aaaaaaaaaaaa", "conflict_files": ["overlap.txt"]})),
+                group(json!({"id": "old", "category": "conflicts", "state": "conflicts", "conflict": true})),
+                group(json!({"id": "taken", "state": "taken", "pantheon_commit": "cccccccccccc",
+                             "review_branch": "upstream/x", "checks": ["bash scripts/run_tests.sh tests/a"]})),
+                group(json!({"id": "none-ran", "state": "taken", "checks": []})),
+                group(json!({"id": "unrecorded", "state": "taken"})),
+            ]})).unwrap();
+        assert_eq!(status.scanned(), "Last scanned 2026-12-14 09:30 UTC");
+        assert!(status.checkout_moved());
+        let head = status.head.as_deref();
+        let facts = |i: usize| status.groups[i].facts(head);
+        let fact = |text: &str, tone| (text.to_owned(), tone);
+        assert_eq!(facts(0), [fact("Applies cleanly to bbbbbbbbbb", FactTone::Good),
+                              fact("Checked against the current checkout", FactTone::Good)]);
+        assert_eq!(facts(1)[0], fact("Conflicts in overlap.txt", FactTone::Warn));
+        assert_eq!(facts(1)[1].1, FactTone::Warn, "checked against an older commit");
+        assert_eq!(facts(2), [fact("The scan didn't record which paths conflict", FactTone::Plain)],
+                   "an older ledger claims no readiness");
+        assert_eq!(facts(3), [fact("Review branch upstream/x", FactTone::Code),
+                              fact("Commit cccccccccc", FactTone::Code),
+                              fact("Focused tests passed", FactTone::Good),
+                              fact("bash scripts/run_tests.sh tests/a", FactTone::Code)]);
+        assert_eq!(facts(4), [fact("No matching test suite ran", FactTone::Warn)]);
+        assert_eq!(facts(5), [fact("Test results weren't recorded for this take", FactTone::Plain)]);
+        assert!(status.groups[0].facts(None)[1].0.contains("unknown"));
+
+        let older: <ReadUpstream as Method>::Reply =
+            serde_json::from_value(json!({"count": 0, "groups": []})).unwrap();
+        assert_eq!(older.scanned(), "Not scanned yet");
+        assert!(!older.checkout_moved());
+    }
 
     #[test]
     fn upstream_rail_badge_shows_only_a_nonzero_undecided_count() {
@@ -1565,7 +2078,41 @@ mod model_reply_tests {
             "confirm_message": "This chat is larger than small's context window.",
             "warnings": [{"kind": "context", "title": "t", "message": "m"}]}));
         assert!(matches!(reply, ModelReply::Confirm(c) if c.confirm == "tok"
-            && c.target_model.as_deref() == Some("small")));
+            && c.target_model.as_deref() == Some("small") && c.offers_compaction()));
+    }
+
+    #[test]
+    fn a_completed_compaction_carries_the_fences_for_the_next_switch() {
+        let reply = serde_json::from_value::<super::CompressionReply>(json!({
+            "session_id": "s", "operation": "compress", "revision": 8, "execution_generation": 3,
+            "target_session_id": "continuation", "previous_target_session_id": "s",
+        }))
+        .unwrap();
+        let super::CompressionReply::Applied(receipt) = reply else {
+            panic!("expected a committed compression");
+        };
+        let mut snapshot = serde_json::from_value::<super::Snapshot>(json!({
+            "session_id": "s", "stored_session_id": "s", "revision": 8, "execution_generation": 3,
+            "running": false, "authority_epoch": 1, "replay_epoch": "1", "last_sequence": 7,
+            "subscription_id": "new-subscription", "info": {}
+        }))
+        .unwrap();
+        assert!(receipt.matches_snapshot(&snapshot));
+        snapshot.running = true;
+        assert!(!receipt.matches_snapshot(&snapshot));
+        snapshot.running = false;
+        snapshot.revision = Some(7);
+        assert!(!receipt.matches_snapshot(&snapshot));
+    }
+
+    #[test]
+    fn a_compression_noop_preserves_the_owners_reason() {
+        let reply = serde_json::from_value::<super::CompressionReply>(json!({
+            "status": "noop", "summary": {"headline": "Compression aborted", "note": "Summarizer unavailable"},
+        }))
+        .unwrap();
+        assert!(matches!(reply, super::CompressionReply::Unchanged(r)
+            if r.summary.note.as_deref() == Some("Summarizer unavailable")));
     }
 
     #[test]
@@ -1577,5 +2124,41 @@ mod model_reply_tests {
         assert!(
             matches!(reply, ModelReply::Unchanged(n) if n.note.as_deref() == Some("Already on m"))
         );
+    }
+}
+
+#[cfg(test)]
+mod shared_home_tests {
+    use super::*;
+
+    #[test]
+    fn home_resolves_over_resume_with_only_an_optional_migration_candidate() {
+        let request = ResumeHome {
+            session_id: "old-local-home".into(),
+            home: true,
+            display_projection: true,
+            display_only: true,
+            include_inventory: false,
+        };
+        assert_eq!(ResumeHome::NAME, "session.resume");
+        let value = serde_json::to_value(request).unwrap();
+        assert_eq!(value["home"], true);
+        assert_eq!(value["session_id"], "old-local-home");
+        assert!(value.get("request_id").is_none());
+    }
+
+    #[test]
+    fn subagent_lineage_is_optional_on_session_info() {
+        let info: SessionInfo = serde_json::from_value(serde_json::json!({
+            "source": "subagent", "parent_session_id": "p1", "parent_title": "Release notes"
+        }))
+        .unwrap();
+        assert_eq!(info.source.as_deref(), Some("subagent"));
+        assert_eq!(info.parent_session_id.as_deref(), Some("p1"));
+        assert_eq!(info.parent_title.as_deref(), Some("Release notes"));
+        let older: SessionInfo =
+            serde_json::from_value(serde_json::json!({"desktop_protocol": "hermes-gateway-v1"}))
+                .unwrap();
+        assert!(older.parent_session_id.is_none() && older.parent_title.is_none());
     }
 }

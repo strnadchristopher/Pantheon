@@ -42,7 +42,7 @@ class ProcessNotificationBatch:
                   "preserve failures and actionable results.]")
         # Each single notice carries the silence note; say it once for the batch.
         suffix = f"\n{STALE_NOTICE_SILENCE_NOTE}"
-        bodies = [m[:-len(suffix)] if m.endswith(suffix) else m for m in messages]
+        bodies = [m.removesuffix(suffix) for m in messages]
         return "\n\n".join((header, *bodies, STALE_NOTICE_SILENCE_NOTE))
 
     def display_text(self, registry) -> str:

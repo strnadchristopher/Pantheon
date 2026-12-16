@@ -82,15 +82,16 @@ _CAS_TRIES = 8
 
 
 def _db_path_for(parent_agent: Any = None) -> Any:
-    """The profile store the parent's children write their transcripts to (its ``state.db`` path, or the scope of a
-    storage handle), else this scope's profile; None in a managed worker, which owns no ledger."""
+    """The profile store the parent's children write their transcripts to (an already-open
+    writable ``Persistence`` handle when available, its ``state.db`` path, or this scope's
+    profile); None in a managed worker, which owns no ledger."""
     from agent.runtime_session_store import is_worker_process
     if is_worker_process():
         return None
     from persistence_assembly import Persistence, profile_scope
     db = getattr(parent_agent, "_session_db", None)
     if isinstance(db, Persistence):
-        return db.scope
+        return db if not db.read_only else db.scope
     path = getattr(db, "db_path", None)
     if isinstance(path, (str, Path)):
         return Path(path)
@@ -98,13 +99,30 @@ def _db_path_for(parent_agent: Any = None) -> Any:
 
 
 def _write(target: Any, fn) -> Any:
-    """``fn(ledger)`` on the subagent records of *target*'s profile store (a ``state.db`` path or a profile scope);
-    None when there is no store to write or the write failed."""
+    """``fn(ledger)`` on the subagent records of *target*'s profile store (an open ``Persistence``,
+    a ``state.db`` path or a profile scope); None when there is no store to write or the write failed."""
     if target is None:
         return None
     from persistence import ProfileScope
-    from persistence_assembly import open_persistence, profile_scope
-    scope = target if isinstance(target, ProfileScope) else profile_scope(home=Path(target).parent)
+    from persistence_assembly import Persistence, open_persistence, profile_scope
+    if isinstance(target, Persistence):
+        scope = target.scope
+        if not scope.profile_dir.is_dir():
+            logger.debug("resumable subagent record skipped: %s is gone", scope.profile_dir)
+            return None
+        try:
+            return fn(target.coordination)
+        except RuntimeError:
+            # Handle was closed concurrently (e.g. teardown race): fall back to a fresh handle.
+            pass
+        except FileNotFoundError:  # its profile was removed: a late write must not recreate it
+            logger.debug("resumable subagent record skipped: %s is gone", scope.profile_dir)
+            return None
+        except Exception:
+            logger.warning("resumable subagent record write failed (%s)", target, exc_info=True)
+            return None
+    else:
+        scope = target if isinstance(target, ProfileScope) else profile_scope(home=Path(target).parent)
     try:
         with open_persistence(scope, eager=True) as store:
             return fn(store.coordination)
@@ -160,7 +178,23 @@ def _apply_limits(ledger) -> None:
 
 
 # ── worktrees ──────────────────────────────────────────────────────────────
+def _has_git_marker(cwd: str) -> bool:
+    """Fast pure-Python upward check for a ``.git`` file/dir so non-repo workspaces skip spawning ``git``."""
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
+        return True
+    cur = os.path.abspath(cwd)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
 def _git_lines(args: list[str], cwd: str) -> list[str]:
+    if not _has_git_marker(cwd):
+        return []
     from hermes_cli._subprocess_compat import noninteractive_repo_git_env
     env = noninteractive_repo_git_env(cwd)
     if env is None:
@@ -250,10 +284,19 @@ def endpoint_identity(provider: Any, base_url: Any) -> tuple[Any, Optional[str]]
     return provider, (hashlib.sha256(str(base_url).encode("utf-8")).hexdigest() if base_url is not None else None)
 
 
+_OWNER_IDENTITY_CACHE: Optional[tuple[int, Any]] = None
+
+
 def _owner_identity() -> dict[str, Any]:
+    global _OWNER_IDENTITY_CACHE
+    pid = os.getpid()
+    cached = _OWNER_IDENTITY_CACHE
+    if cached is not None and cached[0] == pid:
+        return {"owner_pid": pid, "owner_started_at": cached[1]}
     from gateway.status import get_process_start_time
-    started = get_process_start_time(os.getpid())
-    return {"owner_pid": os.getpid(), "owner_started_at": started}
+    started = get_process_start_time(pid)
+    _OWNER_IDENTITY_CACHE = (pid, started)
+    return {"owner_pid": pid, "owner_started_at": started}
 
 
 def _spec(child: Any) -> Optional[dict[str, Any]]:
@@ -281,15 +324,16 @@ def record_start(run: Any) -> None:
     from agent.subagents.registry import _recent_subagents, _active_subagents_lock
     owners = {str(getattr(child, "_parent_session_id", "") or "") or str(getattr(run.parent_agent, "session_id", "")
                                                                          or "")}
-    # The git probes run before the write transaction (seconds on a slow repo; no state.db lock held through them).
-    earlier = _write(path, lambda ledger: _row(ledger, sid)) or {}
+    # Who started this run: a parent's spawn, a parent's continue (no automatic resume after it), the scheduler.
+    origin = getattr(child, "_delegate_run_origin", None)
+    origin = origin if origin in ("continue", "auto") else "spawn"
+    # Fresh spawns use a newly minted subagent_id and have no prior row; only continue/auto
+    # need the pre-read before probing git. (_do still reads stored state inside its CAS loop.)
+    earlier = {} if origin == "spawn" else (_write(path, lambda ledger: _row(ledger, sid)) or {})
     start_cwd = earlier.get("start_cwd") or cwd
     start_trees = _worktrees_of(start_cwd)
     # ``lock`` serializes the start-record retries (heartbeat thread vs the stop path) with the terminal write, so a
     # retry still waiting on the busy timeout can never land after ``record_stop`` and flip the row back to running.
-    # Who started this run: a parent's spawn, a parent's continue (no automatic resume after it), the scheduler.
-    origin = getattr(child, "_delegate_run_origin", None)
-    origin = origin if origin in ("continue", "auto") else "spawn"
     auto = {"auto_attempts": int(earlier.get("auto_attempts") or 0), "auto_off": earlier.get("auto_off")
             or ("the parent continued it itself" if origin == "continue" else None),
             # The automatic-resume deadline counts from the FIRST stop, across every resumed run.
@@ -297,7 +341,8 @@ def record_start(run: Any) -> None:
     durable: dict[str, Any] = {"db": path, "cwd": cwd, "start_main": start_trees[0] if start_trees else None,
                                "baselines": dict(earlier.get("repo_baselines") or {}), "lock": threading.RLock(),
                                "auto": auto}
-    _note_repo(durable["baselines"], durable["start_main"], cwd)
+    if cwd != start_cwd:
+        _note_repo(durable["baselines"], durable["start_main"], cwd)
 
     def _do(ledger):
         for _ in range(_CAS_TRIES):

@@ -526,6 +526,8 @@ class SessionQuery:
     #: Only rows in this workspace (``hermes -c``'s rule): the git repo root equals it, or a row without one has its cwd at or under it.
     workspace_key: Optional[str] = None
     require_user_message: bool = False
+    #: In LAST_ACTIVE order, also match an indexed phrase in visible user/assistant content on the compression chain.
+    search_message_content: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -894,6 +896,10 @@ class SessionRepository(Protocol):
     """Session rows of one store."""
 
     # ── writes ──
+
+    def bind_home(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        """Publish the profile's Home and detach its entire local lineage from projects atomically."""
+        ...
 
     def create(self, spec: NewSession) -> SessionId:
         """Upsert the row and return its id. An existing row keeps every column an earlier writer set (a placeholder ``unknown`` source takes the spec's; ``user_id`` is never filled later) and fills the unset ones; a config holding only a ``_reset_from`` marker takes the spec's config with the marker kept. A child fills unset cwd and git columns from its parent, and its owner within the same ``agent:<ns>:`` key namespace; a compression continuation (parent ended by compression, not a delegate or branch fork of it) also fills its routing and peer columns. A retired absent id raises ``RetiredSessionError('not_found')``."""

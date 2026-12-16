@@ -141,6 +141,7 @@ pub struct Editor {
     dragging: bool,
     focus_pointer: Option<Point<Pixels>>,
     focus_listener: Option<Subscription>,
+    preserve_caret_on_focus: bool,
     pub observation: Option<(crate::probe::Probe, String, &'static str)>,
     scroll: Pixels,
     reveal_caret: bool,
@@ -153,6 +154,23 @@ pub struct Editor {
     caret_motion: Cell<caret::CaretMotion>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
+    ghost: Option<Ghost>,
+    /// The last paint showed the ghost on the caret's row; only then can it be taken.
+    ghost_painted: Cell<bool>,
+}
+
+/// Dim text painted after the draft on the caret's row: a past-prompt
+/// suggestion, or dictation's live words. It is paint only and never joins the
+/// layout, so it cannot move anything; it is never part of `text`, so Enter
+/// never sends it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ghost {
+    /// The draft it was computed for. Any other draft hides it.
+    pub base: String,
+    pub text: SharedString,
+    /// A suggestion Right or End takes. Live words are display-only and show
+    /// their newest end when the row is too short.
+    pub takeable: bool,
 }
 
 const LINE: Pixels = px(22.);
@@ -205,20 +223,29 @@ impl Editor {
     }
 
     fn font_size(&self) -> Pixels {
+        let scale = hermes_desktop_gpui::ui_settings::text_scale();
         if self.single_line || self.compact_landing {
-            TEXT
+            TEXT * scale
         } else {
-            px(hermes_desktop_gpui::landing::CHAT_TEXT)
+            px(hermes_desktop_gpui::landing::CHAT_TEXT * scale)
         }
     }
 
     fn line_height(&self) -> Pixels {
-        if self.compact_landing {
+        let scale = hermes_desktop_gpui::ui_settings::text_scale();
+        let line = if self.compact_landing {
             COMPACT_LINE
         } else if self.single_line {
             LINE
         } else {
             px(hermes_desktop_gpui::landing::CHAT_LINE)
+        };
+        // A scaled line is snapped up to whole pixels so the composer's box
+        // (whole pixels) never falls a fraction short and shows a scrollbar.
+        if scale == 1.0 {
+            line
+        } else {
+            (line * scale).ceil()
         }
     }
     pub fn new(
@@ -248,6 +275,7 @@ impl Editor {
             dragging: false,
             focus_pointer: None,
             focus_listener: None,
+            preserve_caret_on_focus: false,
             observation: None,
             scroll: px(0.),
             reveal_caret: true,
@@ -259,7 +287,51 @@ impl Editor {
             probe_frame: Cell::new(0),
             caret_motion: Cell::default(),
             pasted: Vec::new(),
+            ghost: None,
+            ghost_painted: Cell::new(false),
         }
+    }
+
+    pub fn set_ghost(&mut self, ghost: Option<Ghost>, cx: &mut Context<Self>) {
+        if self.ghost != ghost {
+            self.ghost = ghost;
+            cx.notify();
+        }
+    }
+
+    pub fn ghost(&self) -> Option<&Ghost> {
+        self.ghost.as_ref()
+    }
+
+    /// The ghost as it applies right now: computed for this draft, with a
+    /// collapsed caret at its very end and no IME composition.
+    fn showable_ghost(&self) -> Option<&Ghost> {
+        self.ghost.as_ref().filter(|ghost| {
+            !ghost.text.is_empty()
+                && !self.single_line
+                && self.marked.is_none()
+                && self.anchor == self.caret
+                && self.caret == self.text.len()
+                && ghost.base == self.text
+        })
+    }
+
+    /// Right or End over a painted suggestion takes it, as one undoable edit.
+    fn accept_ghost(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self
+            .showable_ghost()
+            .filter(|ghost| ghost.takeable && self.ghost_painted.get())
+            .map(|ghost| ghost.text.to_string())
+        else {
+            return false;
+        };
+        let end = self.text.len();
+        self.history.break_burst();
+        if self.replace(end..end, &text, cx).is_ok() {
+            self.typed_only = false;
+        }
+        self.history.break_burst();
+        true
     }
 
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
@@ -291,10 +363,57 @@ impl Editor {
         }
     }
 
+    /// Insert a dropped `@session:` reference at the caret as its own word.
+    pub fn insert_reference(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let range = self.selection();
+        let text = hermes_desktop_gpui::session_ref::padded(
+            &self.text[..range.start],
+            &self.text[range.end..],
+            token,
+        );
+        self.insert(&text, cx);
+        // A drop can focus a different pane. Keep the caret beside the inserted token.
+        if !self.focus.is_focused(window) {
+            self.focus.focus(window);
+            self.preserve_caret_on_focus = self.focus.is_focused(window);
+        }
+    }
+
     pub fn finish_focus(&mut self, cx: &mut Context<Self>) {
-        if !self.single_line {
+        if !self.single_line && !std::mem::take(&mut self.preserve_caret_on_focus) {
             self.move_to(self.text.len(), false, cx);
         }
+    }
+
+    /// Byte offset of the caret (the moving end of the selection).
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// Whether a range is selected rather than a bare caret.
+    pub fn has_selection(&self) -> bool {
+        self.anchor != self.caret
+    }
+
+    /// Replace `range` (byte offsets) as one undoable edit, caret after the new text.
+    /// A completion pick: it keeps the draft's typed provenance.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let valid = range.start <= range.end
+            && range.end <= self.text.len()
+            && self.text.is_char_boundary(range.start)
+            && self.text.is_char_boundary(range.end);
+        if !valid {
+            return false;
+        }
+        self.history.break_burst();
+        let replaced = self.replace(range, text, cx).is_ok();
+        self.history.break_burst();
+        replaced
     }
 
     pub fn has_typed_provenance(&self) -> bool {

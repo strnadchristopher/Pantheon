@@ -10,6 +10,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from session_rules.automation import DEFAULT_MAX_TURNS
+
 if TYPE_CHECKING:
     # bind_module supplies these globals from the serving module at runtime.
     def get_process_hermes_home() -> Path: ...
@@ -742,7 +744,7 @@ def _cmd_retry(rid, params, session, name, arg):
     with session["history_lock"]:
         if busy := _busy_error(rid, session, "retry"):
             return busy
-        if session.get("attached_images"):
+        if session.get("attached_images") or session.get("attached_media"):
             return _err(rid, 4018, "retry cannot safely reconstruct or combine attached media")
         history, user_indices, err = _rewind_prelude(rid, session, "retry", "no previous user message to retry")
         if err:
@@ -783,9 +785,9 @@ def _cmd_goal(rid, params, session, name, arg):
         if err:
             return err
         try:
-            max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+            max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
         except Exception:
-            max_turns = 20
+            max_turns = DEFAULT_MAX_TURNS
         mgr = goals.GoalManager(session_id=sid_key, default_max_turns=max_turns)
         from hermes_cli.goal_command import dispatch_goal_command
         result = dispatch_goal_command(
@@ -799,7 +801,7 @@ def _cmd_goal(rid, params, session, name, arg):
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
             payload["notice"] += "\nContinuing now — taking the next step."
-            payload["display"] = "/goal resume"
+            payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
 
 
@@ -1806,7 +1808,8 @@ def _plugins_update(rid, params):
         return _err(rid, 4021, result.get("error") or "update failed")
     payload = {"ok": True, "unchanged": bool(result.get("unchanged")), "name": result.get("name") or name,
                "warnings": list(result.get("warnings") or []),
-               **{k: result[k] for k in ("sha", "gateway_reloaded", "activation", "restart_required") if k in result}}
+               **{k: result[k] for k in ("sha", "gateway_reloaded", "platforms_restarted", "activation", "restart_required")
+                  if k in result}}
     if result.get("unchanged"):
         return _ok(rid, payload)
     return _ok(rid, _with_activation(payload, payload["name"]))
@@ -1908,7 +1911,7 @@ def _(rid, params: dict) -> dict:
     return _run_action(rid, params, _PLUGINS_ACTIONS, "plugins")
 
 
-@method("shell.exec")
+@_scoped_rpc("shell.exec", 5003)
 def _(rid, params: dict) -> dict:
     cmd = params.get("command", "")
     if not cmd:
@@ -1935,7 +1938,7 @@ def _(rid, params: dict) -> dict:
 
     # shell=True preserves the user-facing !cmd grammar (pipes, redirects and interpolation).
     # The child must not inherit credentials held by the long-lived gateway process.
-    env = _tools_mod("terminal_backends.local").build_subprocess_env()
+    env = _tools_mod("terminal_backends.local").build_subprocess_env(strip_launch_profile=True)
     return _captured_exec(  # noqa: S604 -- !cmd typed by the user; shell grammar is the feature (comment above)
         rid, cmd, 30, shell=True, env=env, fail_code=5003,
         timeout_err=(5002, "command timed out (30s)"), on_result=done)

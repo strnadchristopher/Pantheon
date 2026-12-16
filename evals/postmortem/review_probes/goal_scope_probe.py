@@ -12,7 +12,7 @@ sys.path.insert(0,os.getcwd())
 home=tempfile.TemporaryDirectory(prefix='goals-probe-')
 os.environ['HERMES_HOME']=home.name
 os.environ['HERMES_TEST_MODE']='1'
-from hermes_cli import goals
+from hermes_cli.goals import manager as goals
 from agent.subagents import background as ad
 from terminal_backends import process_registry as pr
 from hermes_cli.cli_loops_mixin import CLILoopsMixin
@@ -38,7 +38,7 @@ try:
   c=CLI();c.session_id='root';c.agent=SimpleNamespace(session_id='root');c._pending_input=queue.Queue();c.conversation_history=[{'role':'assistant','content':'Waiting on workers'}]
   class GW(GatewayGoalsMixin):
    async def _post_turn_manager(self,*a):return self.mgr
-   async def _run_in_executor_with_context(self,fn):return fn()
+   async def _run_in_executor_with_context(self,func,*args):return func(*args)
   g=GW()
   with patch.object(goals,'judge_goal',side_effect=judge):
    for label in ['cli','gateway','tui']:
@@ -56,7 +56,7 @@ try:
   m.stop_waiting();m.wait_for_seconds(1200,reason='delegates');deleg['d']['status']='completed'
   with patch.object(goals,'judge_goal',side_effect=judge):
    before=len(captured)
-   kw={'active_delegations':0} if hasattr(goals,'count_active_delegations') else {}
+   kw: dict={'active_delegations':0} if hasattr(goals,'count_active_delegations') else {}
    out['after_delegation_complete']=m.evaluate_after_turn('Workers finished; next step is integration',**kw)
    out['completion_judge_calls']=len(captured)-before
   out['persisted_wait_until']=goals.GoalManager(session_id='expiry').state.waiting_until

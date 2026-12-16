@@ -7,7 +7,8 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     gateway::Reply,
     wire::{
-        DecideUpstream, OpenUpdates, ReadUpstream, UpstreamGroup, UpstreamState, UpstreamStatus,
+        DecideUpstream, FactTone, OpenUpdates, ReadUpstream, UpstreamGroup, UpstreamState,
+        UpstreamStatus,
     },
 };
 
@@ -46,6 +47,21 @@ impl Updates {
 }
 
 impl Workspace {
+    pub(crate) fn upstream_observation(&self) -> serde_json::Value {
+        let Some(briefing) = &self.updates.briefing else {
+            return serde_json::Value::Null;
+        };
+        serde_json::json!({
+            "scanned": briefing.scanned(),
+            "moved": briefing.checkout_moved(),
+            "groups": briefing.groups.iter().map(|group| serde_json::json!({
+                "id": group.id,
+                "state": group.state.label(),
+                "facts": group.facts(briefing.head.as_deref()).into_iter().map(|(text, _)| text).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+        })
+    }
+
     pub(super) fn refresh_upstream(&mut self, cx: &mut Context<Self>) {
         // The watcher can signal a new ledger while an earlier read is in flight. Keep both
         // requests on the owning socket, whose responses follow request order.
@@ -156,10 +172,30 @@ impl Workspace {
             .children(crate::probe::region(&self.probe, "upstream-briefing", None))
             .child(
                 div()
-                    .text_size(px(22.))
+                    .text_size(crate::theme::scaled(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Upstream briefing"),
             )
+            .when_some(self.updates.briefing.as_ref(), |content, briefing| {
+                content
+                    .child(
+                        muted(briefing.scanned(), palette)
+                            .text_size(px(12.))
+                            .children(crate::probe::region(&self.probe, "upstream-scanned", None)),
+                    )
+                    .when(briefing.checkout_moved(), |content| {
+                        content.child(
+                            muted(
+                                "The checkout moved since the last scan, so some conflict checks below \
+                                 are out of date. Rescan before taking those.",
+                                palette,
+                            )
+                            .text_size(px(12.))
+                            .text_color(palette.brand_ink)
+                            .children(crate::probe::region(&self.probe, "upstream-moved", None)),
+                        )
+                    })
+            })
             .when_some(self.updates.error.clone(), |content, error| {
                 content.child(muted(error, palette).text_color(palette.error))
             })
@@ -220,7 +256,7 @@ impl Workspace {
                 .px(px(5.))
                 .py(px(2.))
                 .rounded(px(3.))
-                .text_size(px(11.))
+                .text_size(crate::theme::scaled(11.))
                 .text_color(color)
                 .bg(color.opacity(0.12))
                 .child(label)
@@ -237,13 +273,32 @@ impl Workspace {
                 .when(!pending, |badges| badges.child(chip(group.state.label(), palette.brand_ink))))
             .child(muted(group.why.clone(), palette))
             .when(!group.files.is_empty(), |card| {
-                card.child(muted(group.files.join(" · "), palette).font_family("JetBrains Mono").text_size(px(11.)))
+                card.child(muted(group.files.join(" · "), palette).font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)))
             })
             .when(!pending, |card| card.child(muted(group.reason.clone(), palette)))
+            .children({
+                let head = self.updates.briefing.as_ref().and_then(|b| b.head.as_deref());
+                let facts = group.facts(head);
+                (!facts.is_empty()).then(|| {
+                    column()
+                        .gap(px(3.))
+                        .children(crate::probe::region(&self.probe, format!("upstream-facts-{}", group.id), None))
+                        .children(facts.into_iter().map(|(text, tone)| {
+                            let line = muted(text, palette).text_size(px(12.));
+                            match tone {
+                                FactTone::Plain => line,
+                                FactTone::Good => line.text_color(palette.online),
+                                FactTone::Warn => line.text_color(palette.brand_ink),
+                                FactTone::Code => line.font_family("JetBrains Mono").text_size(px(11.)),
+                            }
+                        }))
+                })
+            })
             .child(row().gap(px(6.))
                 .when(pending && !busy, |actions| actions
                     .child(button(button_id("take"), "Take", palette)
                         .bg(palette.brand).text_color(palette.on_brand)
+                        .children(crate::probe::region(&self.probe, format!("upstream-take-{}", group.id), None))
                         .on_click(cx.listener(move |app, _, _, cx| app.decide_upstream(take_id.clone(), "take", String::new(), cx))))
                     .child(button(button_id("skip"), "Skip", palette)
                         .on_click(cx.listener(move |app, _, window, cx| {

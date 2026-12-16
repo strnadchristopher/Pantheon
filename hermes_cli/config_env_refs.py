@@ -8,12 +8,43 @@ refs read ``os.environ`` without importing it.
 from __future__ import annotations
 
 import functools
+import logging
 import os
+import re
 import sys
+import threading
 from contextlib import nullcontext
+from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar, cast
 
 _F = TypeVar("_F", bound=Callable[..., Any])
+logger = logging.getLogger("hermes_cli.config")
+_warned_missing_refs: set[tuple[Path, str]] = set()
+_warning_lock = threading.Lock()
+
+
+def _is_non_env_secret_ref(ref: str) -> bool:
+    """True for a SecretRef body with a non-env source."""
+    return ":" in ref and re.match(r"^[a-z][a-z0-9_-]*:", ref) is not None
+
+
+def _env_ref_var_name(ref: str) -> Optional[str]:
+    """Env-var name a reference reads, or None for a non-env source or empty explicit name."""
+    ref = ref.strip()
+    if ref.startswith("env:"):
+        return ref[len("env:"):].strip() or None
+    if _is_non_env_secret_ref(ref):
+        return None
+    return ref
+
+
+def warn_missing_env_ref(home: Path, raw: str, name: str) -> None:
+    key = (home, raw)
+    with _warning_lock:
+        first = key not in _warned_missing_refs
+        _warned_missing_refs.add(key)
+    (logger.warning if first else logger.debug)(
+        "Config ref %r: %s is not set in the active profile; keeping the literal placeholder", raw, name)
 
 
 def _env_ref_lookup(name: str) -> Optional[str]:

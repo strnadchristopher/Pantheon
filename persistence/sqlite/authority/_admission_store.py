@@ -65,7 +65,8 @@ __all__ = [
 def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: str,
                         request_id: str, payload: Mapping[str, Any], intent: str = 'queue',
                         gate=None, replaces=None, supersedes=None, api_target=None, rewrite=None,
-                        hosted=None, fold=None) -> tuple[dict, bool]:
+                        hosted=None, fold=None, resume_interrupted: str | None = None,
+                        ahead: bool = False) -> tuple[dict, bool]:
     """Admit input; ``(row, created)``. ``gate`` (the owner's ``GateRefusal``, or a callable answered here on every
     attempt) refuses a NEW write after the queue cap, then the typed extras run in the same write before the insert. Exact
     existing and terminal replays bypass both; ``replaces`` runs its replay check on the exact live replay."""
@@ -90,24 +91,44 @@ def admit_session_input(holder, *, epoch: int, principal_id: str, session_id: st
             if replaces is not None:
                 check_replaced_input(conn, replaces.admission_id,
                                      replacement_binding(principal_id, session_id, request_id))
+            # A resend of an older input cannot acknowledge a turn lost since that input ran.
             return _row(old), False
         queued = conn.execute('''SELECT COUNT(*) FROM session_admissions WHERE target_session_id=?
             AND status='queued' ''', (session_id,)).fetchone()[0]
-        # Main's cap holds in both states: a FIFO paused behind an unknown turn runs every accepted
-        # input after Discard, so it must not grow without bound while nobody resolves it.
-        if queued >= ADMISSION_QUEUE_MAX:
+        lost = ()
+        if resume_interrupted is not None and intent == 'queue':
+            lost = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? "
+                                "AND status='unknown' AND owner_epoch<? ORDER BY seq", (session_id, epoch)).fetchall()
+        # A fresh human input can release a full FIFO once. The admitted followers keep their places.
+        # A restart continuation (``ahead``) resumes a turn that was already running, so it never
+        # counts against the FIFO it is put in front of.
+        if queued >= ADMISSION_QUEUE_MAX + bool(lost) + bool(ahead):
             raise AuthorityRefusal('queue_full')
         raise_gate(gate)
         authorize_admission(holder, conn, epoch=epoch, principal_id=principal_id, session_id=session_id,
                             request_id=request_id, replaces=replaces, supersedes=supersedes,
                             api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold)
+        for row in lost:
+            _finish_unknown(holder, conn, row, 'interrupted', resume_interrupted)
         admission_id = uuid.uuid4().hex
         conn.execute('''INSERT INTO session_admissions(admission_id,request_id,principal_id,
             target_session_id,lineage_json,payload_json,payload_digest,intent,status,owner_epoch)
             VALUES(?,?,?,?,?,?,?,?,'queued',?)''',
             (admission_id, request_id, principal_id, session_id, json.dumps([session_id]), stored_payload, digest, intent, epoch))
+        if ahead:
+            _queue_behind(conn, session_id, admission_id)
         return _row(_admission(conn, admission_id)), True
     return holder._execute_write(write)
+
+
+def _queue_behind(conn, session_id, admission_id):
+    """Move the target's other queued rows behind ``admission_id``, keeping their order: each takes the next
+    ``seq`` in FIFO order (no foreign key names ``seq``; AUTOINCREMENT never reuses one)."""
+    followers = conn.execute("SELECT admission_id FROM session_admissions WHERE target_session_id=? "
+                             "AND status='queued' AND admission_id!=? ORDER BY seq", (session_id, admission_id)).fetchall()
+    for (follower,) in followers:
+        conn.execute('UPDATE session_admissions SET seq=(SELECT MAX(seq)+1 FROM session_admissions) '
+                     'WHERE admission_id=?', (follower,))
 
 
 def get_session_admission(holder, *, admission_id: str) -> dict | None:
@@ -383,7 +404,7 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
 
 
 def recover_session_inputs(holder, *, epoch: int) -> int:
-    """Never replay started work. Live worker adoption is a separate explicit operation."""
+    """Fence lost work. Only Home notes can replay: their transcript insert is keyed by admission."""
     def write(conn):
         _epoch(conn, epoch)
         from ..workers._runtime_workers import retire_stale_children
@@ -392,6 +413,13 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
+        conn.execute(
+            """UPDATE session_admissions SET status='queued', owner_epoch=NULL, generation=NULL
+               WHERE status='started' AND owner_epoch!=? AND principal_id LIKE 'automation:%'
+                 AND request_id LIKE '["cron",%'
+                 AND json_extract(payload_json, '$.local_automation_v1.home_result') = 1""",
+            (epoch,),
+        )
         status = transition_admission(AdmissionStatus.STARTED, AdmissionStatus.UNKNOWN)
         return conn.execute("UPDATE session_admissions SET status=? WHERE status=? AND owner_epoch!=?",
                             (status, AdmissionStatus.STARTED, epoch)).rowcount
@@ -411,6 +439,15 @@ def _canonical_chain(conn, session_id):
             raise AuthorityRefusal('admission_conflict')
         chain.append(child['id'])
     raise AuthorityRefusal('admission_conflict')
+
+
+def _finish_unknown(holder, conn, row, outcome, notice):
+    close_discarded_turn(holder, conn, row, notice)
+    _retire_admission_workers(conn, row, row['owner_epoch'])
+    status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
+    conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?",
+                 (status, outcome, row['admission_id']))
+    conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
@@ -442,11 +479,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
                          (RESULT_PREFIX + admission_id, _sqlite_text(_json(encode_result(compact_result(
                              stored, user_message=json.loads(row['payload_json']).get('text')))))))
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
-        close_discarded_turn(holder, conn, row, None if (
+        _finish_unknown(holder, conn, row, outcome, None if (
             _captured is not None and row['owner_epoch'] == epoch) else notice)
-        _retire_admission_workers(conn, row, row['owner_epoch'])
-        status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
-        conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?", (status, outcome, admission_id))
-        conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

@@ -5,9 +5,10 @@
 use super::{Operation, Workspace};
 use crate::editor::Editor;
 use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, Point, Window};
+pub(crate) use hermes_desktop_gpui::wire::Project;
 use hermes_desktop_gpui::{
     gateway::Reply,
-    wire::{Method, ProjectRef, SessionRow},
+    wire::{ListProjects, Method, ProjectPage, ProjectRef, SessionRow},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,36 +29,24 @@ pub(crate) const FALLBACK_COLORS: [&str; 10] = [
     "#84cc16", "#94a3b8",
 ];
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-pub(crate) struct Project {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub color: String,
-    #[serde(default)]
-    pub instructions: Option<String>,
-    #[serde(default)]
-    pub auto_created: bool,
-}
-
-impl Project {
-    pub(crate) fn reference(&self) -> ProjectRef {
-        ProjectRef {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            color: self.color.clone(),
-        }
+/// A `projects.list` reply as a page, or why it is not one. A shape mismatch carries serde's message
+/// (which field, which type) so the sidebar can say more than "unexpected response".
+pub(crate) fn decode_project_page(reply: Reply) -> Result<ProjectPage, String> {
+    match reply {
+        Reply::Result(result) => serde_json::from_value(result)
+            .map_err(|err| format!("Unexpected projects.list response: {err}")),
+        other => other.decode::<ListProjects>(),
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct ProjectPage {
-    #[serde(default)]
-    pub projects: Vec<Project>,
-    #[serde(default)]
-    pub etag: Option<String>,
-    #[serde(default)]
-    pub not_modified: Option<bool>,
+/// One line of a load failure for the sidebar and Settings: whitespace collapsed, cut at `max` characters.
+pub(crate) fn one_line_reason(reason: &str, max: usize) -> String {
+    let line = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= max {
+        return line;
+    }
+    let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,10 +110,6 @@ macro_rules! r5_method {
     };
 }
 
-r5_method!(ListProjects, "projects.list", ProjectPage, {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub if_none_match: Option<String>,
-});
 r5_method!(ProjectPalette, "projects.palette", PaletteReply, {});
 r5_method!(CreateProject, "projects.create", ProjectReply, {
     pub name: String,
@@ -296,6 +281,80 @@ pub(crate) struct ProjectEdit {
     pub confirm_delete: bool,
 }
 
+const PROJECT_RETRY_DELAYS_MS: [u64; 3] = [500, 1_000, 2_000];
+
+#[derive(Default, PartialEq, Eq)]
+enum ProjectRead {
+    #[default]
+    Idle,
+    InFlight,
+    Backoff,
+}
+
+#[derive(Default)]
+struct ProjectRefresh {
+    read: ProjectRead,
+    retries: usize,
+    invalidated: bool,
+}
+
+impl ProjectRefresh {
+    fn begin(&mut self) -> bool {
+        if self.read != ProjectRead::Idle {
+            return false;
+        }
+        self.read = ProjectRead::InFlight;
+        self.invalidated = false;
+        true
+    }
+
+    fn failed(&mut self, transient: bool) -> Option<Duration> {
+        let delay = PROJECT_RETRY_DELAYS_MS
+            .get(self.retries)
+            .filter(|_| transient);
+        if let Some(delay) = delay {
+            self.retries += 1;
+            self.read = ProjectRead::Backoff;
+            Some(Duration::from_millis(*delay))
+        } else {
+            *self = Self::default();
+            None
+        }
+    }
+
+    fn recovered(&mut self) -> bool {
+        std::mem::take(self).invalidated
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn project_reads_coalesce_and_retry_with_a_fresh_budget_after_recovery() {
+    let mut refresh = ProjectRefresh::default();
+    assert!(refresh.begin());
+    assert!(!refresh.begin());
+    refresh.invalidated = true;
+    assert!(refresh.recovered());
+
+    for delay in PROJECT_RETRY_DELAYS_MS {
+        assert!(refresh.begin());
+        assert_eq!(refresh.failed(true), Some(Duration::from_millis(delay)));
+        assert!(!refresh.begin());
+        refresh.read = ProjectRead::Idle;
+    }
+    assert!(refresh.begin());
+    assert_eq!(refresh.failed(true), None);
+    assert!(refresh.begin());
+    assert_eq!(refresh.failed(false), None);
+    assert!(refresh.begin());
+    assert_eq!(refresh.failed(true), Some(Duration::from_millis(500)));
+    refresh.read = ProjectRead::Idle;
+    assert!(refresh.begin());
+    assert!(!refresh.recovered());
+    assert!(refresh.begin());
+    assert_eq!(refresh.failed(true), Some(Duration::from_millis(500)));
+}
+
 #[derive(Default)]
 pub(crate) struct Pantheon {
     pub supported: bool,
@@ -304,7 +363,7 @@ pub(crate) struct Pantheon {
     pub projects_etag: Option<(String, Vec<Project>)>,
     pub projects_loaded: bool,
     pub projects_error: Option<String>,
-    projects_stale: bool,
+    project_refresh: ProjectRefresh,
     pub palette: Vec<String>,
     pub helper: Option<HelperOptions>,
     pub helper_error: Option<String>,
@@ -335,6 +394,10 @@ pub(crate) struct Pantheon {
 }
 
 impl Pantheon {
+    pub(super) fn disconnect_projects(&mut self) {
+        self.project_refresh = ProjectRefresh::default();
+    }
+
     pub(super) fn reset_profile(&mut self) {
         // Delayed edit and delete callbacks must never match the new profile.
         *self = Self {
@@ -422,13 +485,17 @@ impl Workspace {
     }
 
     /// After `runtime.describe`: learn whether this backend speaks round 5.
-    pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mark_pantheon_supported(&mut self) {
         self.pantheon.supported = self.runtime.as_ref().is_some_and(|runtime| {
             runtime
                 .capabilities
                 .iter()
                 .any(|capability| capability == CAPABILITY)
         });
+    }
+
+    pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
+        self.mark_pantheon_supported();
         if self.pantheon.supported {
             self.load_projects(cx);
             if self.pantheon.palette.is_empty() {
@@ -446,13 +513,9 @@ impl Workspace {
 
     pub(crate) fn load_projects(&mut self, cx: &mut Context<Self>) {
         if !self.pantheon.supported
-            || self
-                .requests
-                .values()
-                .any(|op| matches!(op, Operation::Pantheon(PantheonOp::Projects)))
+            || self.runtime.is_none()
+            || !self.pantheon.project_refresh.begin()
         {
-            // One read at a time; one more follows if this one may be stale.
-            self.pantheon.projects_stale = self.pantheon.supported;
             return;
         }
         let if_none_match = self.compact_wire_supported().then(|| {
@@ -461,11 +524,49 @@ impl Workspace {
                 .as_ref()
                 .map_or_else(String::new, |(etag, _)| etag.clone())
         });
-        self.call(
+        if !self.call(
             Operation::Pantheon(PantheonOp::Projects),
             ListProjects { if_none_match },
             cx,
-        );
+        ) {
+            self.fail_projects(
+                "Gateway connection cannot accept the request".into(),
+                true,
+                cx,
+            );
+        }
+    }
+
+    fn invalidate_projects(&mut self, cx: &mut Context<Self>) {
+        if self.pantheon.project_refresh.read == ProjectRead::InFlight {
+            self.pantheon.project_refresh.invalidated = true;
+        }
+        self.load_projects(cx);
+    }
+
+    pub(super) fn fail_projects(
+        &mut self,
+        reason: String,
+        transient: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.pantheon.projects_error = Some(reason);
+        if let Some(delay) = self.pantheon.project_refresh.failed(transient) {
+            let connection = self.connection;
+            cx.spawn(async move |app, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = app.update(cx, |app, cx| {
+                    if app.connection == connection
+                        && app.pantheon.project_refresh.read == ProjectRead::Backoff
+                    {
+                        app.pantheon.project_refresh.read = ProjectRead::Idle;
+                        app.load_projects(cx);
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
     }
 
     pub(crate) fn load_helper(&mut self, cx: &mut Context<Self>) {
@@ -497,7 +598,7 @@ impl Workspace {
     /// The project shown for a tile: its row's (with edits), else the
     /// session info's (a brand-new chat before the list catches up).
     pub(crate) fn tile_project(&self, tile: &super::Tile) -> Option<ProjectRef> {
-        if !self.pantheon.supported {
+        if !self.pantheon.supported || self.is_home(tile) {
             return None;
         }
         let sid = tile.stored.as_deref()?;
@@ -614,7 +715,7 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|project| !known(&project.id))
         });
-        if unknown {
+        if unknown && self.pantheon.projects_error.is_none() {
             self.load_projects(cx);
         }
     }
@@ -1429,7 +1530,7 @@ impl Workspace {
                                 auto_created: true,
                             });
                         }
-                        self.load_projects(cx);
+                        self.invalidate_projects(cx);
                     }
                 }
                 cx.notify();
@@ -1477,7 +1578,7 @@ impl Workspace {
 
     pub(super) fn finish_pantheon(&mut self, op: PantheonOp, reply: Reply, cx: &mut Context<Self>) {
         match op {
-            PantheonOp::Projects => match reply.decode::<ListProjects>() {
+            PantheonOp::Projects => match decode_project_page(reply) {
                 Ok(mut page) => {
                     // `not_modified` stands for the cached page it matched: install that page as a
                     // full reply would be (optimistic local edits are replaced either way).
@@ -1489,7 +1590,11 @@ impl Workspace {
                             .filter(|(etag, _)| page.etag.as_ref() == Some(etag))
                         else {
                             self.pantheon.projects_etag = None;
-                            self.load_projects(cx);
+                            self.fail_projects(
+                                "Unexpected projects.list response".into(),
+                                false,
+                                cx,
+                            );
                             return;
                         };
                         page.projects = projects.clone();
@@ -1509,11 +1614,17 @@ impl Workspace {
                     self.pantheon.projects.extend(pending);
                     self.pantheon.projects_loaded = true;
                     self.pantheon.projects_error = None;
-                    if std::mem::take(&mut self.pantheon.projects_stale) {
+                    if self.pantheon.project_refresh.recovered() {
                         self.load_projects(cx);
                     }
                 }
-                Err(reason) => self.pantheon.projects_error = Some(reason),
+                Err(reason) => {
+                    let transient = matches!(
+                        reason.as_str(),
+                        "projects busy" | "runtime draining" | "queue full"
+                    );
+                    self.fail_projects(reason, transient, cx);
+                }
             },
             PantheonOp::Palette => {
                 if let Ok(palette) = reply.decode::<ProjectPalette>() {
@@ -1562,7 +1673,7 @@ impl Workspace {
                         edit.id = id.clone();
                         self.open_board_fields(id.clone(), cx);
                     }
-                    self.load_projects(cx);
+                    self.invalidate_projects(cx);
                     // Edits made while it was being created follow now.
                     if let Some(local) = local {
                         let name = (local.name != created.project.name).then_some(local.name);
@@ -1620,7 +1731,7 @@ impl Workspace {
             PantheonOp::ProjectDelete { project, index } => {
                 match reply.decode::<DeleteProject>() {
                     Ok(_) => {
-                        self.load_projects(cx);
+                        self.invalidate_projects(cx);
                         // Its chats stay, without a project.
                         for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
                             if row.project.as_ref().is_some_and(|p| p.id == project.id) {
@@ -1733,6 +1844,11 @@ impl Workspace {
                             omit_messages: true,
                             display_only: false,
                             include_inventory: self.compact_wire_supported().then_some(false),
+                            if_none_match: None,
+                            after_message_count: None,
+                            after_display_count: None,
+                            prefix_etag: None,
+                            compact_artifacts: false,
                         },
                         cx,
                     ) {
@@ -2101,5 +2217,81 @@ mod tests {
             "revision_conflict"
         );
         assert_eq!(short_reason(""), "refused");
+    }
+
+    /// `projects.list` exactly as tui_gateway/methods_projects.py answers a client that sends no
+    /// `if_none_match` (tests/tui_gateway/test_projects_list_wire_shape.py pins the same shape):
+    /// no `etag`, a folder project's `color` is an explicit null, and a Windows folder path.
+    fn non_compact_projects_list() -> serde_json::Value {
+        serde_json::json!({
+            "projects": [
+                {
+                    "id": "p1", "slug": "plain", "name": "Plain", "description": null, "icon": null,
+                    "color": null, "board_slug": null, "primary_path": "C:\\Users\\Noah\\src\\plain",
+                    "instructions": "", "auto_created": false, "archived": false, "created_at": 1,
+                    "folders": [{
+                        "path": "C:\\Users\\Noah\\src\\plain", "label": null,
+                        "is_primary": true, "added_at": 1
+                    }]
+                },
+                {
+                    "id": "p2", "slug": "tinted", "name": "Tinted", "description": null, "icon": null,
+                    "color": "#4f9dff", "board_slug": null, "primary_path": null,
+                    "instructions": "Be brief", "auto_created": true, "archived": false,
+                    "created_at": 2, "folders": []
+                }
+            ],
+            "active_id": null
+        })
+    }
+
+    #[test]
+    fn the_non_compact_projects_list_decodes() {
+        let page = decode_project_page(Reply::Result(non_compact_projects_list()))
+            .expect("the gateway's own projects.list reply decodes");
+        assert_eq!(page.etag, None);
+        assert_eq!(page.not_modified, None);
+        assert_eq!(page.projects.len(), 2);
+        assert_eq!(page.projects[0].color, "");
+        assert!(!page.projects[0].auto_created);
+        assert_eq!(page.projects[1].color, "#4f9dff");
+        assert_eq!(page.projects[1].instructions.as_deref(), Some("Be brief"));
+        assert!(page.projects[1].auto_created);
+    }
+
+    #[test]
+    fn the_compact_projects_list_still_decodes() {
+        let mut reply = non_compact_projects_list();
+        reply["etag"] = "0123456789abcdef".into();
+        let page = decode_project_page(Reply::Result(reply)).unwrap();
+        assert_eq!(page.etag.as_deref(), Some("0123456789abcdef"));
+        let page = decode_project_page(Reply::Result(
+            serde_json::json!({"projects": [], "etag": "0123456789abcdef", "not_modified": true}),
+        ))
+        .unwrap();
+        assert_eq!(page.not_modified, Some(true));
+    }
+
+    #[test]
+    fn a_shape_mismatch_names_the_field_and_a_refusal_keeps_its_reason() {
+        let reason = decode_project_page(Reply::Result(
+            serde_json::json!({"projects": [{"id": "p", "name": null}]}),
+        ))
+        .unwrap_err();
+        assert!(reason.starts_with("Unexpected projects.list response: "));
+        assert!(reason.contains("expected a string"), "{reason}");
+        assert_eq!(
+            decode_project_page(Reply::Refused("permission denied".into())).unwrap_err(),
+            "permission denied"
+        );
+    }
+
+    #[test]
+    fn a_load_failure_shows_as_one_truncated_line() {
+        assert_eq!(one_line_reason("permission\n denied", 40), "permission denied");
+        let long = "x".repeat(100);
+        let line = one_line_reason(&long, 20);
+        assert_eq!(line.chars().count(), 20);
+        assert!(line.ends_with('…'));
     }
 }

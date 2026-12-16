@@ -11,6 +11,8 @@ use hermes_desktop_gpui::{gateway::Reply, wire::*};
 use std::{io::Read, path::PathBuf};
 
 const MAX_ATTACHMENT: u64 = 5 * 1024 * 1024;
+/// The backend's decoded cap for `media.attach_bytes` (`_MEDIA_ATTACH_BYTES_MAX_BYTES`).
+const MAX_MEDIA_ATTACHMENT: u64 = 64 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 8;
 
 impl Workspace {
@@ -107,20 +109,25 @@ impl Workspace {
         let read = cx.background_executor().spawn(async move {
             jobs.into_iter()
                 .map(|(id, path)| {
+                    let (limit, limit_label) = if is_media_extension(image_extension(&path)) {
+                        (MAX_MEDIA_ATTACHMENT, "64 MB")
+                    } else {
+                        (MAX_ATTACHMENT, "5 MB")
+                    };
                     let bytes = std::fs::metadata(&path)
                         .map_err(|_| "Could not read this file".to_owned())
                         .and_then(|meta| {
-                            if !meta.is_file() || meta.len() > MAX_ATTACHMENT {
-                                return Err("Choose a file smaller than 5 MB".into());
+                            if !meta.is_file() || meta.len() > limit {
+                                return Err(format!("Choose a file smaller than {limit_label}"));
                             }
                             let mut bytes = Vec::new();
                             std::fs::File::open(path)
-                                .and_then(|file| {
-                                    file.take(MAX_ATTACHMENT + 1).read_to_end(&mut bytes)
-                                })
+                                .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
                                 .map_err(|_| "Could not read this file".to_owned())?;
-                            if bytes.is_empty() || bytes.len() as u64 > MAX_ATTACHMENT {
-                                return Err("Choose a nonempty file smaller than 5 MB".into());
+                            if bytes.is_empty() || bytes.len() as u64 > limit {
+                                return Err(format!(
+                                    "Choose a nonempty file smaller than {limit_label}"
+                                ));
                             }
                             Ok(bytes)
                         });
@@ -163,7 +170,7 @@ impl Workspace {
         continuation: Option<(String, bool)>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         if tile.staging {
@@ -190,6 +197,18 @@ impl Workspace {
                     session_id,
                     data_url: format!("data:application/octet-stream;base64,{content_base64}"),
                     name: image.name.clone(),
+                },
+                cx,
+            )
+        } else if is_media_extension(image.ext) {
+            // Audio files and videos reach the model natively; the reply has the same shape as an image's.
+            self.call(
+                Operation::StageImage(key, id, continuation),
+                StageMedia {
+                    session_id,
+                    content_base64,
+                    ext: image.ext.to_owned(),
+                    filename: image.name.clone(),
                 },
                 cx,
             )
@@ -307,7 +326,7 @@ impl Workspace {
                             format!("{}{status}", image.name),
                             palette,
                         )
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(if error.is_some() {
                             palette.error
                         } else {
@@ -337,7 +356,7 @@ impl Workspace {
                             .justify_center()
                             .relative()
                             .child(crate::icons::icon("close", palette.muted, 12.))
-                            .text_size(px(14.))
+                            .text_size(crate::theme::scaled(14.))
                             .children(probe::region(
                                 &self.probe,
                                 format!("composer-attachment-remove/{key}-{id}"),
@@ -527,6 +546,34 @@ fn image_extension(path: &std::path::Path) -> &'static str {
         "webp" => "webp",
         "gif" => "gif",
         "bmp" => "bmp",
+        // Audio and video the backend takes through `media.attach_bytes` (`agent/media_input.py`).
+        "wav" => "wav",
+        "mp3" => "mp3",
+        "m4a" => "m4a",
+        "aac" => "aac",
+        "ogg" => "ogg",
+        "oga" => "oga",
+        "opus" => "opus",
+        "flac" => "flac",
+        "weba" => "weba",
+        "aiff" => "aiff",
+        "aif" => "aif",
+        "amr" => "amr",
+        "mp4" => "mp4",
+        "mov" => "mov",
+        "m4v" => "m4v",
+        "mkv" => "mkv",
+        "avi" => "avi",
+        "mpeg" => "mpeg",
+        "mpg" => "mpg",
+        "3gp" => "3gp",
+        "wmv" => "wmv",
+        "flv" => "flv",
+        "webm" => "webm",
         _ => "",
     }
+}
+
+fn is_media_extension(ext: &str) -> bool {
+    !matches!(ext, "" | "png" | "jpg" | "webp" | "gif" | "bmp")
 }

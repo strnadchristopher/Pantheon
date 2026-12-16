@@ -6,13 +6,19 @@ import subprocess
 
 from gateway.session_policy import active_policy
 from hermes_cli.upstream.intake import Intake
-from hermes_cli.upstream.ledger import PENDING, State
+from hermes_cli.upstream.ledger import PENDING, GroupView, State
 from tools.registry import registry
 
 
 def _in_updates() -> bool:
     policy = active_policy()
     return policy is not None and policy.source == "updates"
+
+
+def _view(group: GroupView) -> dict:
+    """A group as the model reads it: recorded facts only. The scan's base commit and unrecorded
+    (null) fields are for the Updates card; they would only add tokens here."""
+    return {key: value for key, value in group.items() if key != "base" and value is not None}
 
 
 def _read_briefing(intake: Intake, args: dict) -> dict:
@@ -22,7 +28,7 @@ def _read_briefing(intake: Intake, args: dict) -> dict:
         group = next((group for group in snapshot["groups"] if group["id"] == group_id), None)
         if group is None:
             raise ValueError(f"Unknown upstream group {group_id!r}")
-        return {"group": group}
+        return {"group": _view(group)}
     query = args.get("query") or ""
     offset = args.get("offset", 0)
     if not isinstance(query, str) or type(offset) is not int or offset < 0:
@@ -35,7 +41,7 @@ def _read_briefing(intake: Intake, args: dict) -> dict:
     limit = 20
     return {
         "undecided": snapshot["count"], "matches": len(groups),
-        "groups": groups[offset:offset + limit],
+        "groups": [_view(group) for group in groups[offset:offset + limit]],
         "next_offset": offset + limit if offset + limit < len(groups) else None,
     }
 
@@ -55,7 +61,7 @@ def _review(args: dict, **_kwargs) -> str:
             raise ValueError("The reason must be text")
         state = State.TAKEN if action == "take" else State.SKIPPED
         snapshot = intake.decide(args["group"], state, reason)
-        return json.dumps(next(group for group in snapshot["groups"] if group["id"] == args["group"]))
+        return json.dumps(_view(next(group for group in snapshot["groups"] if group["id"] == args["group"])))
     except (ValueError, OSError, TimeoutError, subprocess.TimeoutExpired) as exc:
         return json.dumps({"error": str(exc)})
 

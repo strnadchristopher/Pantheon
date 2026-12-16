@@ -13,6 +13,7 @@ from functools import partial
 from persistence.authority.runtime import (
     COMPACTED_TARGET_DETAIL, ClaimHistory, SessionGone, mutation_receipt_key, parse_mutation, parse_project_membership,
 )
+from persistence.authority.vocabulary import HOME_SESSION_KEY
 from persistence.core.errors import AuthorityRefusal
 from session_rules.legacy_local import bindings_agree
 from session_rules.turns import typed_prompt_content
@@ -161,6 +162,15 @@ def apply_action(holder, conn, session_id, operation, payload, *, prepared=None,
         elif key == 'project_membership':
             membership = parse_project_membership(value)
             stored = membership.stored_value()
+            # A legacy compression ancestor can target the adopted tip without sharing its chat_id.
+            # Check the same rows the lineage-wide membership write below would modify.
+            if stored != '' and conn.execute(_LINEAGE_CTE_SQL + '''
+                SELECT 1 FROM lineage JOIN sessions s ON s.id = lineage.id
+                JOIN state_meta m ON (m.value = s.id OR m.value = s.chat_id)
+                WHERE m.key = ? LIMIT 1
+                ''', (session_id, session_id, HOME_SESSION_KEY)).fetchone():
+                raise AuthorityRefusal('invalid_project', field='project_id',
+                                       detail='Shared Home does not belong to a project.')
             affected.update(_set_lineage_column_in_transaction(holder, conn, 'project_id', session_id, stored))
             result['project_membership'] = membership.to_wire()
             result['project_id'] = stored

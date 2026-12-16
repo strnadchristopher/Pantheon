@@ -73,7 +73,7 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(16.))
+                            .text_size(crate::theme::scaled(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .line_clamp(3)
                             .child(job.name.clone()),
@@ -92,11 +92,11 @@ impl Workspace {
             )
             .child(
                 muted(format!("{source} · {state} · {}", job.schedule), palette)
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .line_clamp(3),
             )
             .when_some(job.why.as_ref(), |body, why| {
-                body.child(div().text_size(px(13.)).line_clamp(4).child(why.clone()))
+                body.child(div().text_size(crate::theme::scaled(13.)).line_clamp(4).child(why.clone()))
             })
             .when_some(job.review.as_ref(), |body, review| {
                 body.child(
@@ -105,7 +105,7 @@ impl Workspace {
                         .p(px(8.))
                         .rounded(px(8.))
                         .bg(palette.elevated)
-                        .child(div().text_size(px(13.)).line_clamp(3).child(review.clone()))
+                        .child(div().text_size(crate::theme::scaled(13.)).line_clamp(3).child(review.clone()))
                         .child(
                             row().child(
                                 self.routine_action(
@@ -134,18 +134,18 @@ impl Workspace {
             .child(
                 column()
                     .gap(px(4.))
-                    .child(muted(mode, palette).text_size(px(12.)))
-                    .child(muted(cost, palette).text_size(px(12.)))
+                    .child(muted(mode, palette).text_size(crate::theme::scaled(12.)))
+                    .child(muted(cost, palette).text_size(crate::theme::scaled(12.)))
                     .when_some(job.last_at.as_deref(), |body, at| {
                         body.child(
                             muted(format!("Last run · {}", display_time(at)), palette)
-                                .text_size(px(12.)),
+                                .text_size(crate::theme::scaled(12.)),
                         )
                     })
                     .when_some(job.next_at.as_deref(), |body, at| {
                         body.child(
                             muted(format!("Next run · {}", display_time(at)), palette)
-                                .text_size(px(12.)),
+                                .text_size(crate::theme::scaled(12.)),
                         )
                     })
                     .when_some(
@@ -153,7 +153,7 @@ impl Workspace {
                         |body, result| {
                             body.child(
                                 muted(result.clone(), palette)
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .line_clamp(3),
                             )
                         },
@@ -183,27 +183,27 @@ impl Workspace {
                     column()
                         .pt(px(8.))
                         .gap(px(8.))
-                        .child(muted("Recent outcomes", palette).text_size(px(12.)))
+                        .child(muted("Recent outcomes", palette).text_size(crate::theme::scaled(12.)))
                         .children(job.history.iter().take(12).enumerate().map(
                             |(index, outcome)| {
                                 column()
                                     .gap(px(2.))
                                     .child(
                                         div()
-                                            .text_size(px(13.))
+                                            .text_size(crate::theme::scaled(13.))
                                             .line_clamp(1)
                                             .child(outcome.status.clone()),
                                     )
                                     .when_some(outcome.summary.as_ref(), |body, text| {
                                         body.child(
                                             muted(text.clone(), palette)
-                                                .text_size(px(12.))
+                                                .text_size(crate::theme::scaled(12.))
                                                 .line_clamp(3),
                                         )
                                     })
                                     .child(
                                         muted(display_time(&outcome.at), palette)
-                                            .text_size(px(12.)),
+                                            .text_size(crate::theme::scaled(12.)),
                                     )
                                     .when_some(outcome.session_id.clone(), |body, id| {
                                         body.child(self.session_link(
@@ -230,14 +230,14 @@ impl Workspace {
                 .rounded(px(6.))
                 .bg(palette.selected)
                 .text_color(palette.brand_ink)
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .child(label)
                 .into_any_element()
         };
         let mut body = column()
             .gap(px(8.))
             .min_w_0()
-            .child(muted("Home updates", palette).text_size(px(12.)))
+            .child(muted("Oracle updates", palette).text_size(crate::theme::scaled(12.)))
             .child(
                 row().flex_wrap().gap(px(4.)).children(
                     [
@@ -268,7 +268,7 @@ impl Workspace {
         }
         body = body
             .when(job.lifetime != Lifetime::Once, |body| {
-                body.child(muted("Review policy", palette).text_size(px(12.)))
+                body.child(muted("Review policy", palette).text_size(crate::theme::scaled(12.)))
                     .child(
                         row().flex_wrap().gap(px(4.)).children(
                             [
@@ -297,7 +297,7 @@ impl Workspace {
             })
             .when_some(job.review_at.as_deref(), |body, at| {
                 body.child(
-                    muted(format!("Review · {}", display_time(at)), palette).text_size(px(12.)),
+                    muted(format!("Review · {}", display_time(at)), palette).text_size(crate::theme::scaled(12.)),
                 )
             })
             .when(
@@ -354,7 +354,7 @@ impl Workspace {
                             ),
                             palette,
                         )
-                        .text_size(px(12.)),
+                        .text_size(crate::theme::scaled(12.)),
                     )
                     .child(self.routine_edit(
                         Input::Budget,
@@ -367,14 +367,14 @@ impl Workspace {
                     .when_some(care.status.as_ref(), |body, status| {
                         body.child(
                             muted(status.clone(), palette)
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .line_clamp(2),
                         )
                     })
                     .when_some(care.detail.as_ref(), |body, detail| {
                         body.child(
                             muted(detail.clone(), palette)
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .line_clamp(4),
                         )
                     })
@@ -478,7 +478,7 @@ impl Workspace {
                     },
                     palette,
                 )
-                .text_size(px(12.)),
+                .text_size(crate::theme::scaled(12.)),
             )
             .child(
                 div()

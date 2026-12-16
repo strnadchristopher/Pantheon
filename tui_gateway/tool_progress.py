@@ -276,10 +276,11 @@ def _emit_tool_lifecycle(event, sid, name, args, payload):
         if transport is None:
             transport = current_transport() or _stdio_transport
     frame = _event_frame(event, sid, payload)
-    _stamp_event(frame)
+    from tui_gateway.transport import write_stamped
+    line = _stamp_event(frame)
     from tui_gateway.hosted_room_member_activity import project_room_member_activity
     project_room_member_activity(frame, _sessions)
-    transport.write(frame)
+    write_stamped(transport, frame, line)
 
 
 def _on_tool_start(sid: str, tool_call_id: str, name: str, args: dict):
@@ -471,11 +472,53 @@ _SUBAGENT_FIELDS = (
     ("reasoning_tokens", _not_none, _int_or_skip), ("api_calls", _not_none, _int_or_skip),
     ("files_read", bool, _str_list), ("files_written", bool, _str_list), ("output_tail", bool, list),
     ("tool_name", bool, str), ("text", bool, str), ("status", bool, str), ("summary", bool, str),
-    ("duration_seconds", _not_none, float),
+    ("duration_seconds", _not_none, float), ("started_at", _not_none, float),
 )
 
 
-def _subagent_payload(event_type: str, name: str | None, preview, kw: dict, *, show_reasoning: bool) -> dict:
+# The only argument keys `subagent.tool` relays (as `tool_args`), so a client can phrase the call the way
+# it phrases its own tool rows ("Reading ui.rs") without ever receiving file contents, queries or output.
+_SUBAGENT_ARG_KEYS = ("path", "file_path", "url", "urls", "command", "cmd", "code", "action", "name", "target")
+_SUBAGENT_ARG_MAX = 400
+
+
+def _subagent_tool_args(args) -> dict | None:
+    """The child's tool arguments a viewer may phrase from: whitelisted keys only, strings only, each
+    redacted and bounded. ``url``/``urls`` keep only the origin (the first URL), ``code`` only its first
+    line (a step comment), and a nested ``tool_call`` keeps the inner tool's name and its own safe args."""
+    if not isinstance(args, dict):
+        return None
+    # Local imports: this body is rebound onto server.py's globals, which do not carry this module's imports.
+    from urllib.parse import urlsplit
+
+    from agent.redact import redact_sensitive_text
+    safe: dict = {}
+    for key in _SUBAGENT_ARG_KEYS:
+        value = args.get(key)
+        if key == "urls" and isinstance(value, list) and value:
+            key, value = "url", value[0]
+        if not isinstance(value, str) or not value.strip() or key in safe:
+            continue
+        if key == "url":
+            parts = urlsplit(value.strip())
+            host = (parts.hostname or "").strip()
+            if not parts.scheme or not host:
+                continue
+            value = f"{parts.scheme}://{host}"
+        elif key == "code":
+            value = value.strip().split("\n", 1)[0]
+        value = redact_sensitive_text(value, force=True)[:_SUBAGENT_ARG_MAX]
+        if value:
+            safe[key] = value
+    if isinstance(args.get("arguments"), dict) and isinstance(args.get("name"), str):
+        inner = _subagent_tool_args(args["arguments"])
+        if inner:
+            safe["arguments"] = inner
+    return safe or None
+
+
+def _subagent_payload(event_type: str, name: str | None, preview, kw: dict, *, show_reasoning: bool,
+                      args=None) -> dict:
     payload = {"goal": str(kw.get("goal") or ""), "task_count": int(kw.get("task_count") or 1), "task_index": int(kw.get("task_index") or 0)}
     source = {**kw, "tool_name": name, "text": preview}
     for key, present, coerce in _SUBAGENT_FIELDS:
@@ -490,11 +533,14 @@ def _subagent_payload(event_type: str, name: str | None, preview, kw: dict, *, s
     if preview and event_type == "subagent.tool":
         payload["tool_preview"] = str(preview)
         payload["text"] = str(preview)
+    if event_type == "subagent.tool" and (tool_args := _subagent_tool_args(args)):
+        payload["tool_args"] = tool_args
     return payload
 
 
-def _progress_subagent(sid: str, name: str, preview, kw, event_type):
-    payload = _subagent_payload(event_type, name, preview, kw, show_reasoning=bool(_session_show_reasoning(sid)))
+def _progress_subagent(sid: str, name: str, preview, kw, event_type, args=None):
+    payload = _subagent_payload(event_type, name, preview, kw, show_reasoning=bool(_session_show_reasoning(sid)),
+                                args=args)
     # subagent.text is the child's per-token reply, relayed solely to feed a watch window's live mirror
     # (keyed off the child sid); on the parent it's hundreds of ignored frames, so skip it.
     if event_type != "subagent.text":
@@ -529,7 +575,7 @@ def _on_tool_progress(
     # Subagent lifecycle is application state (Desktop status stack, TUI spawn tree), not
     # tool-progress chrome: it must survive display.tool_progress=off like todo.updated does.
     if event_type.startswith("subagent."):
-        return _progress_subagent(sid, name, preview, _kwargs, event_type)
+        return _progress_subagent(sid, name, preview, _kwargs, event_type, _args)
     # No blanket tool_progress gate here: reasoning.available and moa.* are reasoning
     # content that follow display.show_reasoning in their own handlers.
     handler, requires = _PROGRESS_HANDLERS.get(event_type, (None, None))

@@ -12,7 +12,8 @@ import logging
 import os
 from typing import Callable, Optional
 
-from gateway.local_desktop_ui import project_session
+from gateway import project_board_sessions
+from gateway.local_desktop_ui import project_session, project_turn
 from hermes_cli import project_board as board, projects_db as pdb
 from tools.registry import registry
 
@@ -197,7 +198,20 @@ def _repository_action(args, task_id):
         return json.dumps({'success': False, 'error': getattr(exc, 'detail', None) or str(exc)})
 
 
+def _complete_action(args, task_id):
+    """The board task this chat runs is finished: its card goes to Done instead of Needs You."""
+    turn = project_turn(task_id)
+    if turn is None:
+        return json.dumps({'success': False, 'error': 'Only a project board task can be completed'})
+    try:
+        project_board_sessions.complete_from_agent(*turn)
+    except (OSError, ValueError) as exc:
+        return json.dumps({'success': False, 'error': str(exc)})
+    return json.dumps({'success': True, 'note': 'The card moves to Done when this turn ends.'})
+
+
 _ACTIONS = {
+    "complete": _complete_action,
     "configure": _repository_action,
     "link_pr": _repository_action,
     "list": lambda args, tid: project_list(task_id=tid),
@@ -227,12 +241,14 @@ registry.register(
             "switch: move this chat into an existing project by name/slug/id (the chat's workspace "
             "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
             "list: all projects + which one this chat is in. configure: set repo/base_branch. "
-            "link_pr: bind an opened pull request number to this chat."
+            "link_pr: bind an opened pull request number to this chat. complete: this board task is "
+            "finished and verified with nothing left for the user to review."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["create", "switch", "list", "configure", "link_pr"]},
+                "action": {"type": "string",
+                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete"]},
                 "name": {"type": "string", "description": "create: human name. switch: name, slug, or id."},
                 "repo": {"type": "string", "description": "GitHub owner/repository"},
                 "base_branch": {"type": "string"},

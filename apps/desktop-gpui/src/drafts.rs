@@ -127,10 +127,20 @@ impl HomeThread {
 pub struct Home {
     pub enabled: bool,
     pub key: Option<u64>,
+    // Cache/migration candidate only: session.resume(home=true) owns Home identity.
     pub session: Option<String>,
+    // Retained for reading old workspace files; Home no longer creates chapters or threads.
     pub previous: Option<String>,
     pub threads: Vec<HomeThread>,
     pub seen: Vec<String>,
+}
+
+impl Home {
+    /// Home is the tab holding its key. `session` is only a cache of the
+    /// server's answer, so a tab still resolving Home is already Home.
+    pub fn owns(&self, key: u64) -> bool {
+        self.enabled && self.key == Some(key)
+    }
 }
 
 impl Default for Home {
@@ -300,6 +310,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn home_tab_is_identified_by_key_before_the_server_resolves_it() {
+        let home = Home {
+            key: Some(7),
+            session: Some("cached-home".into()),
+            ..Home::default()
+        };
+        // A freshly opened Home tab has no stored id until session.resume(home) answers.
+        assert!(home.owns(7));
+        assert!(!home.owns(8));
+        assert!(
+            !Home {
+                enabled: false,
+                ..home.clone()
+            }
+            .owns(7)
+        );
+        assert!(!Home::default().owns(7));
+    }
+
+    #[test]
     fn sidebar_open_round_trips_and_old_files_open_it() {
         let old = serde_json::json!({
             "active": 1, "tiles": [], "layout": "grid", "flipped": false, "sidebar_width": 300.0,
@@ -414,6 +444,7 @@ mod tests {
                     body: "unsent task".into(),
                     revision: Some(2),
                 }],
+                ..Default::default()
             },
         };
         store.save(state.clone()).unwrap();

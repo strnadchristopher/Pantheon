@@ -34,11 +34,11 @@ _WORKER_PARENT_SQL = ("((COALESCE(parent.created_source, '') = 'subagent' OR COA
 # A chat's continuation is never a row its subagent created; a worker's own segments continue each other
 # (compression copies ``created_source`` from the parent, so a subagent parent's continuation is one too).
 _SUBAGENT_CHILD_CLAUSE = f"AND NOT (NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
-_CHAIN_STEP_SQL = f"""
+_CHAIN_STEP_TEMPLATE = f"""
                     SELECT child.id
                     FROM sessions parent
                     JOIN sessions child ON child.parent_session_id = parent.id
-                    WHERE parent.id = ?
+                    WHERE parent.id = {{parent_id}}
                       AND parent.end_reason = 'compression'
                       AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL
                       AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL
@@ -58,7 +58,10 @@ _CHAIN_STEP_SQL = f"""
                     """
 # A reader never migrates, so a store from before ``created_source`` lacks the column; none of its rows can
 # then be subagent-created without the ``_delegate_from`` marker the step already excludes.
+_CHAIN_STEP_SQL = _CHAIN_STEP_TEMPLATE.format(parent_id="?")
 _CHAIN_STEP_SQL_WITHOUT_CREATED = _CHAIN_STEP_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")
+_CHAIN_STEP_FOR_SEGMENT_SQL = _CHAIN_STEP_TEMPLATE.format(parent_id="segment.parent_session_id")
+_CHAIN_STEP_FOR_SEGMENT_WITHOUT_CREATED_SQL = _CHAIN_STEP_FOR_SEGMENT_SQL.replace(_SUBAGENT_CHILD_CLAUSE, "")
 
 
 def _cooldown_row(exists: bool, cooldown_until, error) -> dict[str, Any]:
@@ -336,6 +339,11 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
     # Compression continuations and forks/branches carry the parent's explicit project membership;
     # /new resets start unassigned. Forks stay in their own lineage so later filing is independent.
     inherit_project = "_reset_from" not in (model_config or {})
+    project_id = parent["project_id"] if inherit_project else None
+    if not inherit_project:
+        from persistence.sqlite.conversation._store.local import is_home_target
+        if is_home_target(conn, parent_session_id):
+            project_id = ""
     conn.execute(
         """INSERT INTO sessions (
                    id, source, created_source, model, model_config, system_prompt,
@@ -358,7 +366,7 @@ def _publish_child_session_row(holder: StoreHolder, conn, parent, *, parent_sess
             # archived (a mixed lineage let the sweep re-stamp its fresh tip as auto-archived).
             (parent["archived"] or 0) if continuation else 0,
             (parent["auto_archived"] or 0) if continuation else 0,
-            parent["project_id"] if inherit_project else None),
+            project_id),
     )
 
 

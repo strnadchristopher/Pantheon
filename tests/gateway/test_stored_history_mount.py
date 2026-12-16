@@ -86,6 +86,41 @@ async def test_the_owner_deletes_a_completed_subagent_history(tmp_path, monkeypa
     assert session_row(conn.authority.persistence, 'sub-1') is None
 
 
+@pytest.mark.asyncio
+async def test_roster_names_the_stored_session_that_desktop_can_open(tmp_path, monkeypatch):
+    import asyncio
+
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _unregister_subagent
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+
+    conn, child_ref = await _connect(tmp_path, monkeypatch, 'sub-1')
+
+    async def call(method, **params):
+        async with asyncio.timeout(10):
+            reply = await conn.dispatch({'id': 1, 'method': method, 'params': params})
+        assert 'result' in reply, reply
+        return reply['result']
+
+    parent_ref = conn.authority.register(SessionSource(platform=Platform.TELEGRAM, chat_id='1', user_id='1'))
+    store = conn.authority.persistence
+    parent = SimpleNamespace(session_id=parent_ref.session_id)
+    child = SimpleNamespace(_subagent_id='worker', session_id=child_ref.session_id, _session_db=store)
+    store.sessions.set_title(child.session_id, 'Stored worker title')
+    _register_child(child, parent, 'Initial task prompt', owner_session_id=None,
+                    owner_transport=None, owner_session_record=None)
+    try:
+        roster = await call('subagent.list', session_id=parent_ref.session_id)
+        [row] = roster['subagents']
+        assert row['title'] == 'Stored worker title'
+        opened_child = await call('session.resume', session_id=row['child_session_id'])
+        assert opened_child['session_id'] == child.session_id
+        assert [message['content'] for message in opened_child['messages']] == ['q', 'a']
+    finally:
+        _unregister_subagent('worker', agent=child)
+
+
 async def _mutate(conn, ref, request_id, operation, payload):
     row = session_row(conn.authority.persistence, ref.session_id)
     return await conn.mutate(ref, {'session_id': ref.session_id, 'request_id': request_id, 'operation': operation,

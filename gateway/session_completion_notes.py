@@ -132,13 +132,19 @@ async def note_if_unviewed(authority, ref, row):
     metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
                      if key in descriptor})
     target = _physical_target(authority, ref.session_id)
-    # Keyed by its admission: a claim is never replayed, and this keeps a write retry exact.
+    # The admission key makes an append retry exact, including Home's replay after owner loss.
+    home_result = descriptor.get('home_result') is True and _producer(descriptor['identity']) == 'cron'
+    if home_result:
+        metadata.update({key: descriptor[key] for key in ('home_routine', 'home_task') if key in descriptor})
+    kind = 'text' if home_result else descriptor.get('display_kind', 'internal_notification')
     await tracked_write(authority, partial(
         authority_persistence(authority).messages.append_completion_note, target, row['admission_id'], row['payload']['text'],
-        descriptor.get('display_kind', 'internal_notification'), metadata))
+        kind, metadata, role='assistant' if home_result else 'user'))
     refresh = getattr(authority.runner, '_refresh_agent_cache_message_count', None)
     if refresh is not None:  # the owner's own row: a cached agent stays, as after a turn's writes
         await refresh(live.route, target)
+    if home_result:
+        live.event_stream.publish(ref.session_id, {'transcript_changed': True}, event_type='session.updated')
     if 'plugin_card' in descriptor:  # viewers attached now paint it; a later one hydrates the row
         card = {**descriptor['plugin_card'], 'text': descriptor['display_text']}
         live.event_stream.publish(ref.session_id, card, event_type='plugin.card')

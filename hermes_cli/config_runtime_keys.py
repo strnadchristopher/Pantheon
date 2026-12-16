@@ -32,6 +32,26 @@ CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
+    # Live voice engines: optional overrides documented in config_defaults_voice.py but left unseeded,
+    # because a seeded empty credential or auth would read as a choice.
+    "voice.gpt_live.auth": "speech/voice/live_auth.py auth_preference() (auto|subscription|api_key; nous where the engine offers it)",
+    "voice.gpt_live.api_key": "speech/voice/live.py _resolve_credentials(), live_webrtc.py",
+    "voice.gpt_live.base_url": "speech/voice/live.py _resolve_credentials(), live_webrtc.py",
+    "voice.grok_live.auth": "speech/voice/grok_live.py via live_auth.auth_preference()",
+    "voice.grok_live.api_key": "speech/voice/grok_live.py (else XAI_API_KEY / the xai-oauth sign-in)",
+    "voice.grok_live.model": "speech/voice/grok_live.py (unset = DEFAULT_GROK_LIVE_MODEL)",
+    "voice.grok_live.voice": "speech/voice/grok_live.py (unset = DEFAULT_GROK_LIVE_VOICE)",
+    "voice.grok_live.instructions": "speech/voice/live_policy.py engine persona extras",
+    "voice.gemini_live.api_key": "speech/voice/gemini_live.py (else the Gemini API key)",
+    "voice.gemini_live.model": "speech/voice/gemini_live.py (unset = DEFAULT_GEMINI_LIVE_MODEL)",
+    "voice.gemini_live.voice": "speech/voice/gemini_live.py (unset = DEFAULT_GEMINI_LIVE_VOICE)",
+    "voice.gemini_live.instructions": "speech/voice/gemini_live.py / live_policy.py persona extras",
+    "voice.gemini_live.google_search": "speech/voice/gemini_live.py (unset = off)",
+    "voice.gemini_live.turn_detection": "speech/voice/gemini_live.py _activity_detection() (unset = balanced)",
+    "voice.elevenlabs_live.api_key": "speech/voice/elevenlabs_live.py (else ELEVENLABS_API_KEY)",
+    "voice.elevenlabs_live.model": "speech/voice/elevenlabs_live.py (unset = DEFAULT_ELEVENLABS_LIVE_MODEL)",
+    "voice.elevenlabs_live.voice": "speech/voice/elevenlabs_live.py (unset = DEFAULT_ELEVENLABS_LIVE_VOICE)",
+    "voice.elevenlabs_live.instructions": "speech/voice/live_policy.py engine persona extras",
 }
 
 

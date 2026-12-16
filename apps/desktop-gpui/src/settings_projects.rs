@@ -30,7 +30,7 @@ impl Workspace {
                         .px(px(8.))
                         .gap(px(6.))
                         .rounded(px(6.))
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .text_color(palette.ink.opacity(0.85))
                         .children(probe::region(&self.probe, "project-new", None))
                         .child(crate::icons::icon("plus", palette.ink.opacity(0.8), 14.))
@@ -41,20 +41,42 @@ impl Workspace {
         ];
         let projects = &self.pantheon.projects;
         if projects.is_empty() {
-            rows.push(
-                muted(
-                    if self.pantheon.projects_error.is_some() {
-                        "Projects couldn't be loaded."
-                    } else {
-                        "No projects yet. Pantheon makes one when a chat starts working in a new folder, or add your own."
-                    },
+            rows.push(match &self.pantheon.projects_error {
+                Some(reason) => row()
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .gap(px(8.))
+                    .child(
+                        muted(
+                            format!(
+                                "Projects couldn't be loaded: {}",
+                                crate::workspace::pantheon_state::one_line_reason(reason, 80)
+                            ),
+                            palette,
+                        )
+                        .flex_1()
+                        .min_w(px(0.))
+                        .truncate()
+                        .text_size(crate::theme::scaled(12.)),
+                    )
+                    .child(
+                        button("projects-settings-retry", "Retry", palette)
+                            .relative()
+                            .h(px(26.))
+                            .px(px(8.))
+                            .text_size(crate::theme::scaled(12.))
+                            .on_click(cx.listener(|app, _, _, cx| app.load_projects(cx))),
+                    )
+                    .into_any_element(),
+                None => muted(
+                    "No projects yet. Pantheon makes one when a chat starts working in a new folder, or add your own.",
                     palette,
                 )
                 .px(px(10.))
                 .pb(px(6.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .into_any_element(),
-            );
+            });
         }
         for project in projects {
             let id = project.id.clone();
@@ -83,7 +105,7 @@ impl Workspace {
                         row.child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.5))
+                                .text_size(crate::theme::scaled(11.5))
                                 .text_color(palette.muted)
                                 .child("Auto"),
                         )
@@ -111,7 +133,7 @@ impl Workspace {
                 div()
                     .px(px(10.))
                     .py(px(4.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .child(note.clone())
                     .into_any_element(),
@@ -130,7 +152,7 @@ impl Workspace {
     ) -> AnyElement {
         let label = |text: &'static str| {
             div()
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.muted)
                 .child(text)
         };
@@ -142,7 +164,7 @@ impl Workspace {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(palette.line)
-                .text_size(px(13.5))
+                .text_size(crate::theme::scaled(13.5))
                 .child(child)
         };
         let swatches =
@@ -192,7 +214,7 @@ impl Workspace {
                 .border_color(palette.line)
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .text_color(palette.ink)
                         .child(format!(
                             "Delete {}? Its chats and files stay where they are; they just won't belong to a project.",
@@ -207,7 +229,7 @@ impl Workspace {
                                 .relative()
                                 .h(px(28.))
                                 .rounded(px(6.))
-                                .text_size(px(13.))
+                                .text_size(crate::theme::scaled(13.))
                                 .text_color(palette.error)
                                 .children(probe::region(&self.probe, "project-delete-confirm", None))
                                 .on_click(cx.listener(move |app, _, window, cx| {
@@ -221,7 +243,7 @@ impl Workspace {
                             button("project-delete-keep", "Keep", palette)
                                 .h(px(28.))
                                 .rounded(px(6.))
-                                .text_size(px(13.))
+                                .text_size(crate::theme::scaled(13.))
                                 .on_click(cx.listener(move |app, _, _, cx| {
                                     if let Some(edit) = &mut app.pantheon.editing
                                         && edit.id == keep_id
@@ -238,7 +260,7 @@ impl Workspace {
                 .relative()
                 .h(px(28.))
                 .rounded(px(6.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .text_color(palette.error)
                 .children(probe::region(&self.probe, "project-delete", None))
                 .on_click(cx.listener(move |app, _, _, cx| app.delete_project(id.clone(), cx)))
@@ -273,7 +295,7 @@ impl Workspace {
                             .children(probe::region(&self.probe, "project-instructions", None)),
                     )
                     .child(
-                        muted("Added to every chat in this project.", palette).text_size(px(12.)),
+                        muted("Added to every chat in this project.", palette).text_size(crate::theme::scaled(12.)),
                     ),
             )
             .children(self.board_project_fields(&project.id, palette, cx))
@@ -290,7 +312,7 @@ impl Workspace {
             )
             .px(px(10.))
             .pb(px(4.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .into_any_element(),
         ];
         let Some(helper) = &self.pantheon.helper else {
@@ -303,7 +325,7 @@ impl Workspace {
                     palette,
                 )
                 .px(px(10.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .into_any_element(),
             );
             return rows;
@@ -337,13 +359,13 @@ impl Workspace {
                     .child(div().w(px(14.)).flex_none().when(chosen, |mark| {
                         mark.child(crate::icons::icon("check", palette.ink, 14.))
                     }))
-                    .child(row_title(label).text_size(px(13.5)))
+                    .child(row_title(label).text_size(crate::theme::scaled(13.5)))
                     .children(detail.map(|detail| {
                         div()
                             .flex_none()
                             .max_w(relative(0.45))
                             .truncate()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .child(detail)
                     }))
@@ -357,7 +379,7 @@ impl Workspace {
             rows.push(
                 div()
                     .px(px(10.))
-                    .text_size(px(12.))
+                    .text_size(crate::theme::scaled(12.))
                     .text_color(palette.error)
                     .child(error.clone())
                     .into_any_element(),

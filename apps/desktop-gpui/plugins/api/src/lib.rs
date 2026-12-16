@@ -99,6 +99,9 @@ pub struct Node {
     /// Optional Pantheon icon name, resolved by the host without external assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// Optional plain-text hint the host shows on hover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tooltip: Option<String>,
     pub children: Vec<Node>,
     pub action: Option<Action>,
 }
@@ -261,6 +264,7 @@ impl Node {
             kind,
             text: text.into(),
             icon: None,
+            tooltip: None,
             children: vec![],
             action: None,
         }
@@ -271,6 +275,10 @@ impl Node {
     }
     pub fn icon(mut self, name: impl Into<String>) -> Self {
         self.icon = Some(name.into());
+        self
+    }
+    pub fn tooltip(mut self, text: impl Into<String>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
     pub fn action(mut self, name: impl Into<String>, value: Value) -> Self {

@@ -2,7 +2,7 @@ use super::{Boot, Operation, OutboxDelivery, OutboxPrompt, Workspace};
 use gpui::Context;
 use hermes_desktop_gpui::{
     gateway::Reply,
-    wire::{Submit, SubmitReply, WRITING_STYLE_CAPABILITY},
+    wire::{OUTBOX_REPLAY_CAPABILITY, OutboxSubmit, Submit, SubmitReply, WRITING_STYLE_CAPABILITY},
 };
 use uuid::Uuid;
 
@@ -42,7 +42,7 @@ impl Workspace {
         if self.boot != Boot::Ready {
             return;
         }
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(entry) = tile.outbox.first() else {
@@ -76,7 +76,7 @@ impl Workspace {
     }
 
     fn deliver_outbox(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(entry) = tile.outbox.first() else {
@@ -150,7 +150,17 @@ impl Workspace {
             enhance: self.enhance_flag(),
             voice: None,
         };
-        if self.call(Operation::DeliverOutbox(key, id), submit, cx)
+        let outbox_replay = self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|capability| capability == OUTBOX_REPLAY_CAPABILITY)
+        });
+        let request = OutboxSubmit {
+            submit,
+            outbox_replay,
+        };
+        if self.call(Operation::DeliverOutbox(key, id), request, cx)
             && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())
             && let Some(next) = entry.delivery.transition(OutboxDelivery::Sending)
         {
@@ -378,7 +388,7 @@ impl Workspace {
         cx.notify();
     }
 }
-fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wire::Attachment]) {
+pub(super) fn restore_images(tile: &mut super::Tile, attachments: &[hermes_desktop_gpui::wire::Attachment]) {
     for attachment in attachments {
         tile.next_image += 1;
         tile.images.push(super::PastedImage {

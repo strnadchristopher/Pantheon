@@ -1,8 +1,6 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
 import contextlib
-import hashlib
-import json
 import logging
 import re
 from dataclasses import asdict
@@ -148,10 +146,14 @@ def model_only(row):
     return isinstance(metadata, dict) and bool(metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY))
 
 
-def _wire_etag(payload) -> str:
-    """Short deterministic ETag for conditional RPC reads (``if_none_match``)."""
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode('utf-8', 'surrogatepass')
-    return hashlib.sha256(encoded).hexdigest()[:16]
+from gateway.session_wire_compact import (
+    apply_resume_compact_v2,
+    artifact_scan_row as _artifact_scan_row,
+    artifact_scan_text as _artifact_scan_text,
+    parse_resume_delta_params,
+    poll_activity as _poll_activity,
+    wire_etag as _wire_etag,
+)
 
 
 def _compact_list_row(row: dict) -> dict:
@@ -179,40 +181,12 @@ def _compact_list_row(row: dict) -> dict:
     return out
 
 
-def _artifact_scan_text(text: str) -> str:
-    """What the GPUI artifact scan (``right_sidebar::collect_artifacts``) reads from a tool result: whether
-    it is a JSON object with ``"ok": false`` (a failed deliverable) and its ``MEDIA:`` lines. Lines are
-    split on LF only and kept on a substring match, a superset of the client's trimmed-prefix test."""
-    try:
-        parsed = json.loads(text, parse_constant=_reject_json_constant)
-    except ValueError:
-        parsed = None
-    if isinstance(parsed, dict) and parsed.get('ok') is False:
-        return '{"ok":false}'
-    return '\n'.join(line for line in text.split('\n') if 'MEDIA:' in line)
-
-
-def _reject_json_constant(name):
-    raise ValueError(name)  # serde_json rejects NaN/Infinity: never call such a result a JSON object
-
-
-def _artifact_scan_row(row):
-    """*row* with its tool-result text reduced to :func:`_artifact_scan_text`; every other row unchanged."""
-    if not isinstance(row, dict) or row.get('role') != 'tool':
-        return row
-    slim = dict(row)
-    for key in ('content', 'text'):
-        if isinstance(row.get(key), str):
-            slim[key] = _artifact_scan_text(row[key])
-    return slim
-
-
 async def _resume_transcript(authority, ref, snapshot, history, omit, *, display_only=False):
     """A resume reply's transcript fields. *omit* (``omit_messages``): no rows and ``messages_omitted``, the
     stored count and the todo plan of the physical target the attach resolved, as the stdio resume answers
     it; the display-row lineage read is skipped (the todo lookup still walks the lineage's todo rows).
     *display_only* (with ``display_projection``): the caller renders ``display_messages``, so ``messages``
-    keeps every row but tool results carry only what an artifact scan reads (:func:`_artifact_scan_row`)."""
+    keeps only the minimal fields ``collect_artifacts`` reads (:func:`_artifact_scan_row`)."""
     # Its home module, not tui_gateway.server: importing the stdio sidecar points sys.stdout at stderr.
     from tui_gateway.tool_progress import _todo_state_from_history
     if display_only and not omit:
@@ -373,6 +347,9 @@ class AuthorityConnection:
     def handlers(self):
         """Method → handler for every verb ``dispatch`` serves outside the group controls; each
         name is declared in ``tui_gateway/contracts`` (``METHODS`` or ``CANONICAL_METHODS``)."""
+        cached = self.__dict__.get('_handlers_cache')
+        if cached is not None:
+            return cached
         handlers = {'session.create': self.create, 'ping': self.ping, 'runtime.describe': self.describe,
                     'commands.catalog': self.command_catalog, 'complete.slash': self.slash_completions,
                     'plugins.list': self.plugins_list, 'command.observe': self.command_observe,
@@ -421,10 +398,13 @@ class AuthorityConnection:
         from gateway.session_images import attach_bytes
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
+        handlers['media.attach_bytes'] = partial(attach_bytes, self, media=True)
         from gateway.session_complete_path import complete_path
         handlers['complete.path'] = partial(complete_path, self)
         from gateway.session_prune import prune
         handlers['session.prune'] = partial(prune, self)
+        from gateway.session_prompt_history import handlers as prompt_history_handlers
+        handlers.update(prompt_history_handlers(self))
         from gateway.session_usage import account_usage, stats
         handlers['session.stats'] = partial(stats, self)
         handlers['session.account_usage'] = partial(account_usage, self)
@@ -432,6 +412,7 @@ class AuthorityConnection:
         handlers['session.activity'] = partial(activity, self)
         from gateway.session_active_list import active_list
         handlers['session.active_list'] = partial(active_list, self)
+        handlers['session.poll_activity'] = partial(_poll_activity, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)
         from gateway.session_reactions import react
@@ -460,6 +441,11 @@ class AuthorityConnection:
         handlers.update(worktree_handlers(self))
         from gateway.project_board_rpc import handlers as board_handlers
         handlers.update(board_handlers(self))
+        from gateway.project_decisions_rpc import handlers as decision_handlers
+        handlers.update(decision_handlers(self))
+        from gateway.session_suggest import handlers as suggest_handlers
+        handlers.update(suggest_handlers(self))
+        self._handlers_cache = handlers
         return handlers
 
     async def dispatch(self, request):
@@ -518,7 +504,8 @@ class AuthorityConnection:
         original_params = dict(params)
         contract = contract or METHODS.get(method)
         authority = self.authority
-        if (isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
+        if (not (method == 'session.resume' and params.get('home') is True)
+                and isinstance(ref.session_id, str) and ref.session_id and not getattr(authority, 'retiring', False)
                 and ref.profile_id == getattr(authority, 'profile_id', None)
                 and ref.session_id not in getattr(authority, 'sessions', {ref.session_id: None})):
             # A first read of a session recovery never restored: its compression catch-up (#140060)
@@ -632,7 +619,9 @@ class AuthorityConnection:
         return await execute_command(self, ref, params)
 
     async def command_dispatch(self, ref, params):
-        from gateway.session_commands import execute_command
+        from gateway.session_commands import dispatch_restart, execute_command
+        if params.get('name') == 'restart':
+            return await dispatch_restart(self, ref, params)
         return await execute_command(self, ref, params, dispatch=True)
 
     async def command_observe(self, ref, params):
@@ -763,7 +752,10 @@ class AuthorityConnection:
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
-                                 'pantheon-r5-v1', 'project-board-v1', 'session-list-open-v1', 'compact-wire-v1', 'native-live-voice-v1'],
+                                 'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
+                                 'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
+                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
+                                 'outbox-replay-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -882,7 +874,10 @@ class AuthorityConnection:
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
         if live.source is None:
-            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+            # A history mount (a delegated child's window among them): only its stored lineage.
+            from gateway.session_local import subagent_lineage
+            lineage = await asyncio.to_thread(subagent_lineage, self.authority, ref.session_id)
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL, **lineage}
         if live.source.platform != Platform.LOCAL:
             from gateway.session_local import is_canonical_bot_chat
 
@@ -903,6 +898,9 @@ class AuthorityConnection:
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, include_inventory=include_inventory)
 
     async def resume(self, ref, params):
+        if 'home' in params:
+            from gateway.session_home import resolve_resume
+            ref = await resolve_resume(self.authority, self.actor, ref, params)
         requested = ref.session_id
         replay_from = self.replay_cursors.get(requested)
         reconnect = requested in self.reconnects
@@ -969,6 +967,12 @@ class AuthorityConnection:
         # ``omit_messages``: the client pages the transcript itself (Desktop over REST), so the attach reads no
         # compression lineage (a whole-lineage read here made every open of a long chat cost seconds).
         omit, display_only, include_inventory = _parse_resume_wire_options(params)
+        if_none_match, after_message_count, after_display_count, prefix_etag, compact_artifacts = (
+            parse_resume_delta_params(params)
+        )
+        if not include_inventory or display_only:
+            with contextlib.suppress(AttributeError, TypeError):
+                self.transport.compact_events = True
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
@@ -987,10 +991,15 @@ class AuthorityConnection:
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            # The transcript's annotation and display rows are storage reads and CPU only: a worker
-            # builds them while the launch-policy info is gathered.
+            # The transcript's annotation, display rows, todo state, and slim artifact view are
+            # storage reads and CPU only: reuse the fingerprint-bound projection cache when current.
+            want_etags = (
+                display_only or compact_artifacts or if_none_match is not None or prefix_etag is not None
+            )
             transcript = asyncio.ensure_future(asyncio.to_thread(
-                self._resume_rows, ref.session_id, list(snapshot.history), bool(params.get('display_projection'))))
+                self._resume_rows_cached, ref.session_id, snapshot.history,
+                bool(params.get('display_projection')), display_only, omit,
+                compact_artifacts=compact_artifacts, want_etags=want_etags))
             try:
                 info = await self._resume_local_info(
                     snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
@@ -1002,17 +1011,28 @@ class AuthorityConnection:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
-        from gateway.session_queue_hold import queue_held
+        from gateway.session_queue_hold import adopted, queue_held
         from gateway.session_server_requests import open_requests
-        history, shown = await transcript
-        display = {}
-        if shown is not None:
-            display['display_messages'] = shown
-            if snapshot.handle.execution_state == 'running':
-                display['stream_text'] = live.event_stream.stream_text_at(
-                    snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
+        history, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag = await transcript
+        display: dict = {}
+        if omit:
+            transcript_payload = await _resume_transcript(
+                self.authority, ref, snapshot, history, True, display_only=display_only)
+            if shown is not None:
+                display['display_messages'] = shown
+        else:
+            transcript_payload, display = apply_resume_compact_v2(
+                history=history, shown=shown, todo_state=todo_state, display_only=display_only,
+                if_none_match=if_none_match, after_message_count=after_message_count,
+                after_display_count=after_display_count, prefix_etag=prefix_etag,
+                compact_artifacts=compact_artifacts,
+                cached_slim=slim_msgs, cached_compact=compact_msgs,
+                cached_prefix_etag=cur_prefix, cached_transcript_etag=cur_etag)
+        if shown is not None and snapshot.handle.execution_state == 'running':
+            display['stream_text'] = live.event_stream.stream_text_at(
+                snapshot.replay_epoch, snapshot.last_sequence, snapshot.handle.execution_generation)
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id,
-                **await _resume_transcript(self.authority, ref, snapshot, history, omit, display_only=display_only),
+                **transcript_payload,
                 **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,
@@ -1020,12 +1040,24 @@ class AuthorityConnection:
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
-                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
+                'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,
                                                snapshot.handle.ref.session_id)}
+
+    def _resume_rows_cached(
+        self, session_id, history, display_projection_wanted, display_only, omit,
+        *, compact_artifacts: bool = False, want_etags: bool = False,
+    ):
+        if omit:
+            return [], ([] if display_projection_wanted else None), None, None, None, None, None
+        from gateway.session_resume_cache import project_resume_compact_cached
+        return project_resume_compact_cached(
+            self.authority, session_id, history,
+            display_projection_wanted=display_projection_wanted, display_only=display_only,
+            compact_artifacts=compact_artifacts, want_etags=want_etags)
 
     def _resume_rows(self, session_id, history, display_projection_wanted):
         """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
@@ -1133,7 +1165,9 @@ class AuthorityConnection:
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
-                                              resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True)
+                                              resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
+                                              resume_interrupted=not params.get('outbox_replay', False),
+                                              home_dispatch=True)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
         if explicit_attachments:
@@ -1205,11 +1239,15 @@ class AuthorityConnection:
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
-                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style'}
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
+                                   'display_kind', 'title_preview',
+                                   'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style',
+                                   'outbox_replay'}
         typed_style = params.get("typed_style", False)
         if forbidden or type(typed_style) is not bool:
             raise AuthorityRefusal('invalid_params')
+        if type(params.get('outbox_replay', False)) is not bool:
+            raise AuthorityRefusal('invalid_params', field='outbox_replay')
         generated_input = ("attachments", "voice_context", "voice_turn", "display_kind", "title_preview",
                            "turn_author", "api_text", "unattended", "finite")
         if typed_style and (params.get("surface") == "voice-live" or any(params.get(key) for key in generated_input)):
@@ -1324,6 +1362,11 @@ class AuthorityConnection:
         # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
         if params.get('hold_queue') is True:
             hold(self.authority, ref, params.get('execution_generation'))
+            # Durable before the stop settles: a process that dies first must not resume this turn.
+            from gateway.session_persistence import authority_persistence
+            from gateway.session_restart_resume import note_stop
+            await asyncio.to_thread(note_stop, authority_persistence(self.authority), ref.session_id,
+                                    params.get('execution_generation'))
         return asdict(handle)
 
     def _resolve_response(self, frame):

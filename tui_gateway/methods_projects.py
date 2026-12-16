@@ -9,8 +9,12 @@ import hashlib
 import json
 import os
 import threading
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # bind_module injects server._err at runtime.
+    def _err(rid, code: int, msg: str, data=None) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -38,6 +42,8 @@ def _projects_method(name: str):
         @method(name)
         @_registry.profile_scoped
         def handler(rid, params: dict) -> dict:
+            import sqlite3
+
             try:
                 from hermes_cli import projects_db as pdb
                 with pdb.connect_closing() as conn:
@@ -46,6 +52,11 @@ def _projects_method(name: str):
                 return _err(rid, _E_NO_PROJECT, "no such project")
             except ValueError as e:
                 return _err(rid, _E_PROJECT_ARG, str(e))
+            except sqlite3.OperationalError as e:
+                code = getattr(e, "sqlite_errorcode", 0)
+                if name == "projects.list" and (code & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    return _err(rid, _E_PROJECTS, str(e), {"reason": "projects_busy"})
+                return _err(rid, _E_PROJECTS, str(e))
             except Exception as e:
                 return _err(rid, _E_PROJECTS, str(e))
         return handler

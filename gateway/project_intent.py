@@ -74,3 +74,13 @@ def ensure_project(conn, name):
             return (None if project.archived else project.to_dict()), False
     pid = db.create_project(conn, name=name, color=db.pick_color(conn), auto_created=True)
     return db.get_project(conn, pid).to_dict(), True
+
+
+def match_existing(projects, value):
+    """Resolve a selected project by id, name, slug or the linked folder's name."""
+    exact = next((project for project in projects if project.id == value), None)
+    if exact is not None:
+        return exact
+    matches = [project for project in projects
+               if any(alias and alias.casefold() == value.casefold() for alias in _aliases(project.to_dict()))]
+    return matches[0] if len(matches) == 1 else None

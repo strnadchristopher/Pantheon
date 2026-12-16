@@ -7,10 +7,7 @@ use pulldown_cmark::{Event, Parser, Tag};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RightTab {
@@ -18,21 +15,24 @@ pub enum RightTab {
     Artifacts,
     Changes,
     Routines,
-    /// A chat's thinking and tool use, gathered out of the transcript.
-    Praxis,
     /// Subscription quota from `fork.subscriptions`; not tied to the active chat.
     Quota,
 }
 
 impl RightTab {
     /// Strip order, with each tab's label, icon and probe id.
-    pub const ALL: [(Self, &'static str, &'static str, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str, &'static str, &'static str); 4] = [
         (Self::Artifacts, "Artifacts", "file", "rightbar-artifacts"),
         (Self::Changes, "Changes", "branch", "rightbar-changes"),
         (Self::Routines, "Routines", "clock", "rightbar-routines"),
-        (Self::Praxis, "Praxis", "lightbulb", "rightbar-praxis"),
         (Self::Quota, "Quota", "chart", "rightbar-quota"),
     ];
+}
+
+/// A saved tab this build no longer has (an older build's "Praxis") opens
+/// the default tab instead of discarding the rest of the preferences.
+fn known_tab<'de, D: serde::Deserializer<'de>>(de: D) -> Result<RightTab, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(de)?).unwrap_or_default())
 }
 
 /// How the tab strip fits the panel: one rule for the whole header, from the
@@ -69,6 +69,7 @@ impl HeaderFit {
 pub struct Preferences {
     pub open: bool,
     pub width: f32,
+    #[serde(deserialize_with = "known_tab")]
     pub tab: RightTab,
 }
 impl Default for Preferences {
@@ -206,10 +207,8 @@ fn deliverable(args: &Value, items: &mut Vec<Artifact>) {
     let Some(id) = args["id"].as_str().filter(|v| !v.is_empty()) else {
         return;
     };
-    let current = items
-        .iter()
-        .position(|a| a.id == format!("deliverable:{id}"));
-    let prior = current.map(|i| &items[i]);
+    // `items` run oldest-first and may still hold superseded copies; the last is current.
+    let prior = items.iter().rfind(|a| a.id == format!("deliverable:{id}"));
     let title = args["label"]
         .as_str()
         .map(str::to_owned)
@@ -261,11 +260,21 @@ fn deliverable(args: &Value, items: &mut Vec<Artifact>) {
         meta: format!("{kind} · {status}"),
         output,
     };
-    if let Some(i) = current {
-        items[i] = item;
-    } else {
-        items.push(item);
-    }
+    items.push(item);
+}
+
+/// A snippet's id is its content, so the live row and the stored row it settles into (whose
+/// indices count different row lists) are the same artifact and a selection survives the swap.
+fn code_id(language: &str, text: &str) -> String {
+    let digest = Sha256::new()
+        .chain_update(language.as_bytes())
+        .chain_update([0u8])
+        .chain_update(text.as_bytes())
+        .finalize();
+    format!("code:{}", hex16(&digest))
+}
+fn hex16(bytes: &[u8]) -> String {
+    bytes.iter().take(8).map(|b| format!("{b:02x}")).collect()
 }
 fn deliverable_call(call: &Value, items: &mut Vec<Artifact>) {
     if call["isError"] == true || call["result"]["ok"] == false {
@@ -314,75 +323,139 @@ fn deliverable_call(call: &Value, items: &mut Vec<Artifact>) {
     }
 }
 
+/// The most artifacts a chat lists; the oldest are dropped first.
+pub const ARTIFACT_LIMIT: usize = 200;
+
 /// Only assistant outputs and explicitly declared tool outputs are promoted. User text,
 /// arbitrary terminal logs and generation-tool arguments are never treated as artifacts.
+///
+/// Newest first: an artifact's place is the last message that produced or updated it, and
+/// within one message later outputs are newer.
 pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
+    collect_artifacts_from(messages, 0)
+}
+
+/// Like [`collect_artifacts`], offsetting code-snippet indices by `index_offset` so an
+/// append-only delta resume produces the exact same `code:{index}:{block}` IDs as a full scan.
+pub fn collect_artifacts_from(messages: &[Message], index_offset: usize) -> Vec<Artifact> {
+    collect_artifacts_with_display(messages, &[], index_offset)
+}
+
+/// Like [`collect_artifacts_from`], resolving `display_ref` pointers against `display` so
+/// `compact_artifacts` resume replies do not duplicate assistant text across `messages` and
+/// `display_messages`.
+pub fn collect_artifacts_with_display(
+    messages: &[Message],
+    display: &[Message],
+    _index_offset: usize,
+) -> Vec<Artifact> {
     let mut items = Vec::new();
-    let mut files = BTreeMap::new();
     // The ids of tool results that report `"ok": false`, read once on the first declared output
     // (a scan of every result per call was quadratic in a long chat).
     let mut failed_ids: Option<std::collections::HashSet<&str>> = None;
-    for (index, message) in messages.iter().enumerate() {
-        if message.role == "assistant" {
-            for call in &message.tool_calls {
-                let function = call.get("function").unwrap_or(call);
-                if !matches!(function["name"].as_str(), Some("deliverable" | "tool_call")) {
-                    continue;
-                }
-                let failed_ids = failed_ids.get_or_insert_with(|| {
-                    messages
-                        .iter()
-                        .filter(|result| result.role == "tool")
-                        .filter_map(|result| {
-                            let id = result.tool_call_id.as_deref()?;
-                            serde_json::from_str::<Value>(&result.text())
-                                .ok()
-                                .is_some_and(|v| v["ok"] == false)
-                                .then_some(id)
-                        })
-                        .collect()
-                });
-                let failed = call["id"]
-                    .as_str()
-                    .is_some_and(|id| failed_ids.contains(id));
-                if !failed {
-                    deliverable_call(call, &mut items);
+    let mut failed = |id: &str| {
+        failed_ids
+            .get_or_insert_with(|| {
+                messages
+                    .iter()
+                    .filter(|result| result.role == "tool")
+                    .filter_map(|result| {
+                        let id = result.tool_call_id.as_deref()?;
+                        serde_json::from_str::<Value>(&result.text())
+                            .ok()
+                            .is_some_and(|v| v["ok"] == false)
+                            .then_some(id)
+                    })
+                    .collect()
+            })
+            .contains(id)
+    };
+    for message in messages {
+        collect_message(message, display, &mut items, &mut failed);
+    }
+    newest_first(items)
+}
+
+/// Folds one live message into a chat's newest-first artifacts, exactly as `collect_artifacts`
+/// would place it at the end of the stored history: a deliverable update keeps its earlier label
+/// and output and moves to the top, and existing ids are kept so a selection survives.
+pub fn merge_live_artifacts(artifacts: &mut Vec<Artifact>, message: &Message) {
+    let mut items: Vec<Artifact> = std::mem::take(artifacts).into_iter().rev().collect();
+    // A refusal arrives after its call; the settled history drops it.
+    collect_message(message, &[], &mut items, &mut |_| false);
+    *artifacts = newest_first(items);
+}
+
+/// Oldest-first outputs, repeats included, to the listed order: an artifact produced again (an
+/// updated deliverable, a file mentioned again, the same snippet repeated) is listed once, at its
+/// newest place and with its newest content, under the same id.
+fn newest_first(items: Vec<Artifact>) -> Vec<Artifact> {
+    let mut seen = std::collections::HashSet::new();
+    let mut listed: Vec<Artifact> = items
+        .into_iter()
+        .rev()
+        .filter(|a| seen.insert(a.id.clone()))
+        .collect();
+    listed.truncate(ARTIFACT_LIMIT);
+    listed
+}
+
+/// Appends `message`'s outputs to the oldest-first `items`.
+fn collect_message(
+    message: &Message,
+    display: &[Message],
+    items: &mut Vec<Artifact>,
+    failed: &mut dyn FnMut(&str) -> bool,
+) {
+    let text = message
+        .display_ref
+        .and_then(|idx| display.get(idx))
+        .map(Message::text_str)
+        .unwrap_or_else(|| message.text_str());
+    if message.role == "assistant" {
+        for call in &message.tool_calls {
+            let function = call.get("function").unwrap_or(call);
+            if !matches!(function["name"].as_str(), Some("deliverable" | "tool_call")) {
+                continue;
+            }
+            if !call["id"].as_str().is_some_and(|id| failed(id)) {
+                deliverable_call(call, items);
+            }
+        }
+        if let Some(parts) = message.content.as_ref().and_then(Value::as_array) {
+            for part in parts {
+                if part["type"] == "tool-call"
+                    && part["isError"] != true
+                    && part["result"]["ok"] != false
+                {
+                    deliverable_call(part, items);
                 }
             }
-            if let Some(parts) = message.content.as_ref().and_then(Value::as_array) {
-                for part in parts {
-                    if part["type"] == "tool-call"
-                        && part["isError"] != true
-                        && part["result"]["ok"] != false
-                    {
-                        deliverable_call(part, &mut items);
-                    }
-                }
-            }
-            let text = message.text();
-            for (block, content) in markdown::parse(&text).into_iter().enumerate() {
+        }
+        if text.contains("```") || text.contains("~~~") || text.contains("    ") || text.contains('\t') {
+            for content in markdown::parse(&text) {
                 if let MdBlock::Code { lang, text } = content {
                     if text.trim().is_empty() {
                         continue;
                     }
                     let language = if lang.is_empty() { "text".into() } else { lang };
                     items.push(Artifact {
-                        id: format!("code:{index}:{block}"),
+                        id: code_id(&language, &text),
                         title: format!("{} snippet", language),
                         meta: format!("{} · {} · in this chat", language, byte_size(text.len())),
                         output: Output::Code { language, text },
                     });
                 }
             }
+        }
+        if text.contains("](") || text.contains("]:") || text.contains('<') {
             // Parse Markdown image/file links structurally; code fences are excluded.
             let mut code = false;
             for event in Parser::new(&text) {
                 match event {
                     Event::Start(Tag::CodeBlock(_)) => code = true,
                     Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
-                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })
-                        if !code =>
-                    {
+                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) if !code => {
                         let path = dest_url.to_string();
                         let relative_file = !path.contains(':')
                             && !path.starts_with('#')
@@ -392,38 +465,53 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
                             || path.starts_with("https://")
                             || path.starts_with("data:image/")
                         {
-                            let output = file_output(path.clone());
-                            files.entry(path.clone()).or_insert(Artifact {
-                                id: path.clone(),
-                                title: short_name(&path),
-                                meta: "File · in this chat".into(),
-                                output,
-                            });
+                            items.push(file_artifact(path));
                         }
                     }
                     _ => {}
                 }
             }
         }
-        if message.role == "tool" || message.role == "assistant" {
-            for line in message.text().lines() {
-                if let Some(path) = line.trim().strip_prefix("MEDIA:") {
-                    let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
-                    if !path.is_empty() {
-                        files.entry(path.clone()).or_insert(Artifact {
-                            id: path.clone(),
-                            title: short_name(&path),
-                            meta: "File · in this chat".into(),
-                            output: file_output(path),
-                        });
-                    }
+    }
+    if (message.role == "tool" || message.role == "assistant") && text.contains("MEDIA:") {
+        for line in text.lines() {
+            if let Some(path) = line.trim().strip_prefix("MEDIA:") {
+                let path = path.trim().trim_matches(['"', '\'', '`']).to_owned();
+                if !path.is_empty() {
+                    items.push(file_artifact(path));
                 }
             }
         }
     }
-    items.extend(files.into_values());
-    items.truncate(200);
-    items
+}
+
+fn file_artifact(path: String) -> Artifact {
+    Artifact {
+        id: path.clone(),
+        title: short_name(&path),
+        meta: "File · in this chat".into(),
+        output: file_output(path),
+    }
+}
+
+/// Merge newest-first artifacts collected from an append-only transcript delta into `base`,
+/// preserving the exact newest-first ordering, deduplication, and `ARTIFACT_LIMIT` cap of
+/// [`collect_artifacts`].
+pub fn merge_artifacts(base: &mut Vec<Artifact>, delta: Vec<Artifact>) {
+    if delta.is_empty() {
+        return;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(base.len() + delta.len());
+    let mut merged = Vec::with_capacity((base.len() + delta.len()).min(ARTIFACT_LIMIT));
+    for item in delta.into_iter().chain(base.drain(..)) {
+        if seen.insert(item.id.clone()) {
+            merged.push(item);
+            if merged.len() >= ARTIFACT_LIMIT {
+                break;
+            }
+        }
+    }
+    *base = merged;
 }
 
 pub fn byte_size(bytes: usize) -> String {
@@ -447,6 +535,68 @@ get!(GitReview, "/api/git/review/list", Review, { pub path: String, pub scope: &
 get!(GitDiff, "/api/git/file-diff", Diff, { pub path: String, pub file: String });
 get!(ReadText, "/api/fs/read-text", TextPreview, { pub path: String, pub session_id: String });
 get!(ReadImage, "/api/fs/read-data-url", ImagePreview, { pub path: String, pub session_id: String });
+// Artifact media through the same authenticated read: a JPEG `thumb` of an image or a
+// video's poster, or one `second` of a `video` (frames, s16le mono 24 kHz audio, done).
+get!(ReadMedia, "/api/fs/read-data-url", MediaReply, {
+    pub path: String,
+    pub session_id: String,
+    pub preview: MediaPreview,
+    pub second: u32,
+});
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MediaPreview {
+    Thumb,
+    Video,
+}
+/// `thumb` answers `dataUrl`; `video` answers `frames`/`audio`/`done`. Either may be
+/// absent from an older gateway, which the player reports instead of failing to decode.
+#[derive(Deserialize, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MediaReply {
+    pub data_url: Option<String>,
+    pub frames: Vec<String>,
+    pub audio: String,
+    pub done: bool,
+}
+#[cfg(test)]
+mod media_wire_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn media_reads_share_the_authenticated_data_url_route() {
+        assert_eq!(ReadMedia::NAME, ReadImage::NAME);
+        assert!(ReadMedia::HTTP_GET);
+        let params = ReadMedia {
+            path: "/work/demo.mp4".into(),
+            session_id: "s1".into(),
+            preview: MediaPreview::Video,
+            second: 3,
+        };
+        assert_eq!(
+            serde_json::to_value(params).unwrap(),
+            json!({"path":"/work/demo.mp4","session_id":"s1","preview":"video","second":3})
+        );
+        assert_eq!(
+            serde_json::to_value(MediaPreview::Thumb).unwrap(),
+            json!("thumb")
+        );
+        let second: MediaReply = serde_json::from_value(json!({
+            "frames": ["data:image/jpeg;base64,AA"],
+            "audio": "",
+            "done": true
+        }))
+        .unwrap();
+        assert_eq!(
+            (second.frames.len(), second.done, second.data_url),
+            (1, true, None)
+        );
+        let thumb: MediaReply =
+            serde_json::from_value(json!({"dataUrl":"data:image/jpeg;base64,AA"})).unwrap();
+        assert!(thumb.frames.is_empty() && thumb.audio.is_empty() && !thumb.done);
+        assert!(thumb.data_url.is_some());
+    }
+}
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoStatus {
@@ -524,10 +674,124 @@ mod tests {
         ])).unwrap();
         let items = collect_artifacts(&rows);
         assert_eq!(items.len(), 3);
-        assert_eq!(items[0].title, "Latency");
-        assert_eq!(items[0].output, Output::Metric("20 ms".into()));
-        assert!(items[0].meta.ends_with("done"));
-        assert!(matches!(&items[1].output, Output::Code { text, .. } if text == "fn main() {}"));
+        // Newest first: the tool's file, then the updated deliverable, then the earlier snippet.
+        assert_eq!(items[0].id, "/workspace/report.pdf");
+        assert_eq!(items[1].title, "Latency");
+        assert_eq!(items[1].output, Output::Metric("20 ms".into()));
+        assert!(items[1].meta.ends_with("done"));
+        assert!(matches!(&items[2].output, Output::Code { text, .. } if text == "fn main() {}"));
+    }
+
+    fn rows(value: Value) -> Vec<Message> {
+        serde_json::from_value(value).unwrap()
+    }
+    fn ids(items: &[Artifact]) -> Vec<&str> {
+        items.iter().map(|a| a.id.as_str()).collect()
+    }
+    fn mixed_history() -> Vec<Message> {
+        rows(json!([
+            {"role":"assistant", "content":"See ![chart](./chart.png)\n\n```py\nprint(1)\n```"},
+            {"role":"tool", "content":"MEDIA:/tmp/a.pdf"},
+            {"role":"assistant", "tool_calls":[{"function":{"name":"deliverable","arguments":{"id":"cov","label":"Coverage","value":80,"unit":"%"}}}]},
+            {"role":"assistant", "content":"Wrote [notes](notes.md)."},
+            {"role":"assistant", "content":"```sh\nls\n```"}
+        ]))
+    }
+
+    #[test]
+    fn every_source_lists_newest_first() {
+        let items = collect_artifacts(&mixed_history());
+        let code = |lang: &str, text: &str| code_id(lang, text);
+        assert_eq!(
+            ids(&items),
+            [
+                code("sh", "ls").as_str(),
+                "notes.md",
+                "deliverable:cov",
+                "/tmp/a.pdf",
+                "./chart.png",
+                code("py", "print(1)").as_str(),
+            ],
+            "files no longer trail the list in path order"
+        );
+    }
+
+    #[test]
+    fn producing_an_artifact_again_moves_it_to_the_top() {
+        let mut history = mixed_history();
+        history.extend(rows(json!([
+            {"role":"assistant", "tool_calls":[{"function":{"name":"deliverable","arguments":{"id":"cov","value":91,"unit":"%","status":"done"}}}]},
+            {"role":"tool", "content":"MEDIA:/tmp/a.pdf"}
+        ])));
+        let items = collect_artifacts(&history);
+        assert_eq!(&ids(&items)[..2], ["/tmp/a.pdf", "deliverable:cov"]);
+        assert_eq!(items[1].title, "Coverage", "the update keeps its label");
+        assert_eq!(items[1].output, Output::Metric("91 %".into()));
+        assert_eq!(items.len(), 6, "a repeat is one artifact, not two");
+    }
+
+    #[test]
+    fn live_rows_merge_into_history_order_with_the_same_ids() {
+        let history = mixed_history();
+        let (earlier, live) = history.split_at(2);
+        let mut artifacts = collect_artifacts(earlier);
+        for message in live {
+            merge_live_artifacts(&mut artifacts, message);
+        }
+        // The settled snapshot replaces the live list; a selected id must still be there and
+        // the order must not jump.
+        assert_eq!(artifacts, collect_artifacts(&history));
+
+        // A live status-only update folds into the earlier deliverable and rises to the top.
+        let update = rows(json!([
+            {"role":"assistant", "tool_calls":[{"function":{"name":"deliverable","arguments":{"id":"cov","status":"done"}}}]}
+        ]));
+        merge_live_artifacts(&mut artifacts, &update[0]);
+        assert_eq!(artifacts[0].id, "deliverable:cov");
+        assert_eq!(artifacts[0].title, "Coverage");
+        assert_eq!(artifacts[0].output, Output::Metric("80 %".into()));
+        assert_eq!(artifacts.len(), 6);
+    }
+
+    #[test]
+    fn a_snippet_keeps_its_id_whatever_row_it_is_counted_from() {
+        let snippet = rows(json!([{"role":"assistant", "content":"```rust\nfn a() {}\n```"}]));
+        let mut padded = rows(json!([
+            {"role":"user", "content":"hi"},
+            {"role":"assistant", "content":"ok"}
+        ]));
+        padded.extend(snippet.clone());
+        assert_eq!(
+            ids(&collect_artifacts(&snippet)),
+            ids(&collect_artifacts(&padded))
+        );
+        let mut live = Vec::new();
+        merge_live_artifacts(&mut live, &snippet[0]);
+        assert_eq!(ids(&live), ids(&collect_artifacts(&padded)));
+        assert_ne!(code_id("rust", "fn a() {}"), code_id("text", "fn a() {}"));
+    }
+
+    #[test]
+    fn the_limit_keeps_the_newest_artifacts() {
+        let media = |name: String| {
+            rows(json!([{"role":"tool", "content":format!("MEDIA:/tmp/{name}.txt")}])).remove(0)
+        };
+        let history: Vec<Message> = (0..ARTIFACT_LIMIT + 5)
+            .map(|i| media(i.to_string()))
+            .collect();
+        let items = collect_artifacts(&history);
+        assert_eq!(items.len(), ARTIFACT_LIMIT);
+        assert_eq!(items[0].id, format!("/tmp/{}.txt", ARTIFACT_LIMIT + 4));
+        assert_eq!(items.last().unwrap().id, "/tmp/5.txt");
+
+        let mut live = items;
+        merge_live_artifacts(&mut live, &media("new".into()));
+        assert_eq!(live.len(), ARTIFACT_LIMIT);
+        assert_eq!(
+            live[0].id, "/tmp/new.txt",
+            "a full list still takes new output"
+        );
+        assert_eq!(live.last().unwrap().id, "/tmp/6.txt");
     }
     #[test]
     fn nullable_tool_calls_do_not_reject_a_chat_snapshot() {
@@ -565,7 +829,29 @@ mod tests {
         assert_eq!(HeaderFit::for_width(280.), HeaderFit::Icons);
         let tabs: Vec<_> = RightTab::ALL.iter().map(|(tab, ..)| *tab).collect();
         assert_eq!(tabs.last(), Some(&RightTab::Quota));
-        assert_eq!(tabs.len(), 5);
+        assert_eq!(tabs.len(), 4);
+        assert!(
+            RightTab::ALL
+                .iter()
+                .all(|(_, label, ..)| *label != "Praxis")
+        );
+    }
+
+    #[test]
+    fn prefs_naming_a_removed_tab_still_load() {
+        let dir =
+            std::env::temp_dir().join(format!("pantheon-rightbar-old-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("right-sidebar.json");
+        std::fs::write(&path, br#"{"open":true,"width":420,"tab":"Praxis"}"#).unwrap();
+        let prefs = Preferences::load(&path);
+        assert_eq!(prefs.tab, RightTab::default());
+        assert!(prefs.open, "the open state survives the removed tab");
+        assert_eq!(prefs.width, 420.);
+        std::fs::write(&path, br#"{"open":true,"tab":42}"#).unwrap();
+        let prefs = Preferences::load(&path);
+        assert_eq!((prefs.tab, prefs.open), (RightTab::Artifacts, true));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

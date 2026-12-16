@@ -112,8 +112,10 @@ def run_tool_round(
 
     # Mixed batch: the assistant message keeps EVERY emitted call (each tool_call needs a
     # matching result) while only valid ones dispatch.
+    from agent.transports.video_read import VIDEO_READ_TOOL
+    _valid_names = {*agent.valid_tool_names, VIDEO_READ_TOOL}  # same set turn_tool_validation accepted
     _invalid_batch_calls = [
-        tc for tc in assistant_message.tool_calls if tc.function.name not in agent.valid_tool_names
+        tc for tc in assistant_message.tool_calls if tc.function.name not in _valid_names
     ] if _tvv.mixed_invalid_batch else []
 
     assistant_msg, duplicate_previous_interim = stage_tool_call_message(
@@ -133,7 +135,7 @@ def run_tool_round(
                 ),
             })
         assistant_message.tool_calls = [
-            tc for tc in assistant_message.tool_calls if tc.function.name in agent.valid_tool_names
+            tc for tc in assistant_message.tool_calls if tc.function.name in _valid_names
         ]
 
     # Persist the tool-call turn before any tool side effects so resume sees the executed
@@ -159,6 +161,9 @@ def run_tool_round(
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
+        from agent.tool_prefetch import clear_tool_prefetch
+
+        clear_tool_prefetch(agent)
         return _verdict("break")
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
@@ -172,12 +177,17 @@ def run_tool_round(
         with suppress(Exception):
             agent.stream_delta_callback(None)
 
-    # Opt-in (compression.prepare_ahead): when this response put the session near the trigger,
+    # compression.prepare_ahead (default on): when this response put the session near the trigger,
     # write the next compaction summary while the tools run. No-op otherwise; never raises.
     from agent.prepared_compaction import maybe_prepare
     maybe_prepare(agent, messages, origin="tool-batch")
 
-    agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    from agent.tool_prefetch import clear_tool_prefetch
+
+    try:
+        agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    finally:
+        clear_tool_prefetch(agent)
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
@@ -188,6 +198,9 @@ def run_tool_round(
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
+        from agent.tool_prefetch import clear_tool_prefetch
+
+        clear_tool_prefetch(agent)
         return _verdict("break")
 
     if agent._tool_guardrail_halt_decision is not None:

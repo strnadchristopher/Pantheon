@@ -1,0 +1,132 @@
+"""PARITY_VOICEUX_ONLY=1: Settings → Voice speech-to-text rows, the composer's past-prompt
+suggestion, dictation's live words, a refused transcription's reason, Talk taking the mic from
+dictation, and the Live voice meter.
+
+Synthetic fixture only (`voiceux_fixture.py`, `voice_fixture.py`): the microphone is the fixture
+recorder's steady tone and the live words are the fixture's growing partials, so this proves the
+wiring and the visuals, never real speech recognition.
+"""
+import time
+
+from parity_driver import apply_rect, require
+
+READY = ["Gemini Transcribe 1", "Local Whisper"]
+NOT_READY = ["Groq Whisper", "Nous Subscription", "OpenAI Whisper", "Parity Scribe (plugin)"]
+SUGGESTED = "Summarize the open pull requests and flag anything blocking the release"
+
+
+def ghost(frame):
+    painted = (frame["anchors"].get("composer-ghost") or {}).get("text") or {}
+    return painted.get("text"), painted.get("takeable")
+
+
+def journey(window, out, log):
+    private = window.observe.parent
+    refuse = log.with_name("transcribe-refuse")
+
+    def shot(name):
+        window.ids.move(0, 0)
+        time.sleep(0.2)
+        window.png(out / name)
+
+    def composer_rect():
+        return apply_rect(window.read()["anchors"]["composer"])
+
+    def clear():
+        window.click("draft")
+        window.ids.key("a", "Control_L")
+        window.ids.key("BackSpace")
+        window.state(draft="")
+
+    # Settings → Voice: the backend's rows, each ready or not with its reason; a pick writes through.
+    frame = window.read()
+    settings = "rail-settings" if "rail-settings" in frame["anchors"] else "sidebar-settings"
+    window.click(settings)
+    window.state(overlay="appearance")
+    window.click("settings-tab-4")
+    window.state(settingsTab=4)
+    frame = window.wait(lambda f: "stt-provider/Parity Scribe (plugin)" in f["anchors"],
+                        "Settings → Voice did not list the backend's STT providers")
+    ready = sorted(key.split("/", 1)[1] for key in frame["anchors"] if key.startswith("stt-ready/"))
+    not_ready = sorted(key.split("/", 1)[1] for key in frame["anchors"] if key.startswith("stt-not-ready/"))
+    require((ready, not_ready) == (READY, NOT_READY), f"STT readiness observed as {ready} / {not_ready}")
+    require("stt-default-note" in frame["anchors"], "the free-by-default note is missing")
+    require("stt-provider-chosen" not in frame["anchors"], "an unset provider shows a row as chosen")
+    shot("voice-settings-stt.png")
+    window.click("stt-provider/Gemini Transcribe 1")
+    window.wait(lambda f: "stt-provider-chosen" in f["anchors"]
+                and f["anchors"]["stt-provider-chosen"]["rect"]
+                == f["anchors"]["stt-provider/Gemini Transcribe 1"]["rect"],
+                "picking Gemini Transcribe 1 did not mark it chosen")
+    shot("voice-settings-stt-picked.png")
+    window.ids.key("Escape")
+    window.ready()
+
+    # The past-prompt suggestion: dim text after the draft, taken with Right; nothing moves.
+    clear()
+    resting = composer_rect()
+    window.ids.type_ascii("Summ")
+    window.state(draft="Summ")
+    frame = window.wait(lambda f: ghost(f)[0] == SUGGESTED[4:], "no past-prompt suggestion for the draft")
+    require(ghost(frame)[1] is True, "the past-prompt suggestion is not takeable")
+    require(apply_rect(frame["anchors"]["composer"]) == resting, "the suggestion moved the composer")
+    shot("composer-suggestion.png")
+    window.ids.key("Right")
+    window.state(draft=SUGGESTED)
+    shot("composer-suggestion-taken.png")
+    clear()
+
+    # Dictate on: the words arrive as dim, untakeable text while the mic is live; off: they land.
+    (private / "composer-mic.fixture").touch()
+    window.click("composer-mic")
+    window.state(composerRecording=True)
+    frame = window.wait(lambda f: ghost(f) == ("Synthetic dictated text", False),
+                        "dictation's live words did not stream into the composer")
+    require(window.read()["state"]["draft"] == "", "live words joined the draft before dictation ended")
+    require(apply_rect(frame["anchors"]["composer"]) == resting, "live words moved the composer")
+    shot("dictation-live-words.png")
+    window.click("composer-mic")
+    window.state(draft="Synthetic dictated text", composerRecording=False, composerTranscribing=False)
+    window.wait(lambda f: ghost(f) == (None, None), "live words stayed after the transcript landed")
+    shot("dictation-landed.png")
+    clear()
+
+    # A refused transcription says why, where the composer reports dictation.
+    refuse.touch()
+    try:
+        window.click("composer-mic")
+        window.state(composerRecording=True)
+        time.sleep(0.6)
+        window.click("composer-mic")
+        window.wait(lambda f: "composer-notice" in f["anchors"] and not f["state"]["composerTranscribing"],
+                    "a refused transcription showed no notice")
+        require(window.read()["state"]["draft"] == "", "a refused transcription changed the draft")
+        shot("dictation-refused.png")
+    finally:
+        refuse.unlink(missing_ok=True)
+
+    # Talk while dictating: dictation ends, its words land, then the call's consent opens.
+    window.click("composer-mic")
+    window.state(composerRecording=True)
+    window.wait(lambda f: ghost(f)[0] is not None, "live words did not start before Talk")
+    window.click("voice-toggle")
+    frame = window.wait(lambda f: "voice-confirm" in f["anchors"], "Talk did not open the call after dictation")
+    require(frame["state"]["draft"] == "Synthetic dictated text" and not frame["state"]["composerRecording"],
+            "Talk did not land the dictated words before the call")
+    shot("dictation-talk-handoff.png")
+
+    # Live voice: the panel's meter follows the fixture microphone's real level.
+    mic = private / "voice-mic.fixture"
+    mic.write_text("speak", encoding="utf-8")
+    window.click("voice-confirm")
+    window.wait(lambda f: "voice-mic-level" in f["anchors"] and "voice-end" in f["anchors"],
+                "the Live voice panel has no microphone meter")
+    time.sleep(0.5)
+    shot("voice-call-meter.png")
+    mic.write_text("quiet", encoding="utf-8")
+    window.click("voice-end")
+    window.wait(lambda f: "voice-end" not in f["anchors"], "Live voice did not end")
+    require(window.read()["state"]["draft"] == "Synthetic dictated text", "the call cleared the dictated draft")
+    clear()
+    print("GPUI voice UX: STT rows, past-prompt suggestion, live words, refusal reason, Talk hand-off and "
+          "call meter verified", flush=True)

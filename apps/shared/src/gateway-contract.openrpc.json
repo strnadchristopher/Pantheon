@@ -1790,7 +1790,7 @@
     },
     {
       "name": "image.detach",
-      "summary": "Drop a queued image before the turn is sent.",
+      "summary": "Drop a queued image or audio/video clip before the turn is sent.",
       "params": [
         {
           "name": "params",
@@ -2181,6 +2181,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/McpServersTestResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach",
+      "summary": "Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
+        }
+      }
+    },
+    {
+      "name": "media.attach_bytes",
+      "summary": "Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaAttachBytesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttachedMediaResult"
         }
       }
     },
@@ -6193,6 +6229,133 @@
         "title": "AttachedImageResult",
         "type": "object"
       },
+      "AttachedMediaResult": {
+        "additionalProperties": false,
+        "description": "``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn\n(``agent/media_input.py`` decides native parts vs a path note at submit).",
+        "properties": {
+          "attached": {
+            "title": "Attached",
+            "type": "boolean"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "audio",
+                  "video"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Path"
+          },
+          "mime": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mime"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Name"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count"
+          },
+          "bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bytes"
+          },
+          "remainder": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remainder"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message"
+          }
+        },
+        "required": [
+          "attached"
+        ],
+        "title": "AttachedMediaResult",
+        "type": "object"
+      },
       "AutoContinue": {
         "additionalProperties": false,
         "description": "A crash-interrupted turn was scheduled to continue right after this resume.",
@@ -7786,7 +7949,9 @@
               "shelve",
               "retry",
               "reopen",
-              "merge"
+              "merge",
+              "dismiss",
+              "complete"
             ],
             "title": "Action",
             "type": "string"
@@ -7800,6 +7965,16 @@
             "default": "",
             "title": "Expected Base",
             "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "provider": {
+            "default": "",
+            "title": "Provider",
+            "type": "string"
           }
         },
         "required": [
@@ -7809,6 +7984,81 @@
           "action"
         ],
         "title": "BoardActParams",
+        "type": "object"
+      },
+      "BoardAttachParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "content_base64": {
+            "title": "Content Base64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "name",
+          "content_base64"
+        ],
+        "title": "BoardAttachParams",
+        "type": "object"
+      },
+      "BoardAttachment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "media",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "size": {
+            "title": "Size",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "size"
+        ],
+        "title": "BoardAttachment",
         "type": "object"
       },
       "BoardCardResult": {
@@ -7871,6 +8121,87 @@
           }
         },
         "title": "BoardConfigureParams",
+        "type": "object"
+      },
+      "BoardDeleteParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id"
+        ],
+        "title": "BoardDeleteParams",
+        "type": "object"
+      },
+      "BoardDeleteResult": {
+        "additionalProperties": false,
+        "properties": {
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "deleted"
+        ],
+        "title": "BoardDeleteResult",
+        "type": "object"
+      },
+      "BoardDetachParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "attachment_id": {
+            "title": "Attachment Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "attachment_id"
+        ],
+        "title": "BoardDetachParams",
         "type": "object"
       },
       "BoardListResult": {
@@ -9430,6 +9761,30 @@
             ],
             "default": null,
             "title": "Delivered"
+          },
+          "attachments_queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Queued"
+          },
+          "admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
           }
         },
         "required": [
@@ -9467,6 +9822,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -10581,6 +10947,139 @@
         "title": "CanonicalPendingPrompt",
         "type": "object"
       },
+      "CanonicalPollActivityParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Ids",
+            "type": "array"
+          },
+          "git_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Git Paths",
+            "type": "array"
+          },
+          "include_active_list": {
+            "default": true,
+            "title": "Include Active List",
+            "type": "boolean"
+          },
+          "current_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Current Session Id"
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "If None Match"
+          }
+        },
+        "title": "CanonicalPollActivityParams",
+        "type": "object"
+      },
+      "CanonicalPollActivityResult": {
+        "additionalProperties": false,
+        "properties": {
+          "etag": {
+            "title": "Etag",
+            "type": "string"
+          },
+          "not_modified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Not Modified"
+          },
+          "sessions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sessions"
+          },
+          "git": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Git"
+          },
+          "active_sessions": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active Sessions"
+          }
+        },
+        "required": [
+          "etag"
+        ],
+        "title": "CanonicalPollActivityResult",
+        "type": "object"
+      },
       "CanonicalProfileRow": {
         "additionalProperties": false,
         "properties": {
@@ -10928,6 +11427,11 @@
             "default": null,
             "title": "Profile"
           },
+          "home": {
+            "default": false,
+            "title": "Home",
+            "type": "boolean"
+          },
           "session_id": {
             "default": "",
             "title": "Session Id",
@@ -11045,6 +11549,59 @@
           "include_inventory": {
             "default": true,
             "title": "Include Inventory",
+            "type": "boolean"
+          },
+          "if_none_match": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "If None Match"
+          },
+          "after_message_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After Message Count"
+          },
+          "after_display_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "After Display Count"
+          },
+          "prefix_etag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prefix Etag"
+          },
+          "compact_artifacts": {
+            "default": false,
+            "title": "Compact Artifacts",
             "type": "boolean"
           }
         },
@@ -11463,6 +12020,30 @@
           "source": {
             "title": "Source",
             "type": "string"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Session Id"
+          },
+          "parent_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Title"
           },
           "model": {
             "anyOf": [
@@ -12079,6 +12660,18 @@
             "default": null,
             "title": "Display Messages"
           },
+          "stream_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Stream Text"
+          },
           "message_count": {
             "title": "Message Count",
             "type": "integer"
@@ -12176,6 +12769,78 @@
             ],
             "default": null,
             "title": "Open Requests"
+          },
+          "transcript_etag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transcript Etag"
+          },
+          "prefix_etag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prefix Etag"
+          },
+          "not_modified": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Not Modified"
+          },
+          "delta": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delta"
+          },
+          "base_message_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Message Count"
+          },
+          "base_display_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Display Count"
           }
         },
         "required": [
@@ -12441,6 +13106,30 @@
             ],
             "default": null,
             "title": "Source"
+          },
+          "parent_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Session Id"
+          },
+          "parent_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Parent Title"
           },
           "model": {
             "anyOf": [
@@ -12773,6 +13462,81 @@
         "title": "CanonicalSnapshotInfo",
         "type": "object"
       },
+      "CanonicalSteerParams": {
+        "additionalProperties": false,
+        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "attachments": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CanonicalAttachment"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation",
+          "text"
+        ],
+        "title": "CanonicalSteerParams",
+        "type": "object"
+      },
       "CanonicalSteerQueuedParams": {
         "additionalProperties": false,
         "properties": {
@@ -12802,6 +13566,82 @@
           "admission_id"
         ],
         "title": "CanonicalSteerQueuedParams",
+        "type": "object"
+      },
+      "CanonicalSteerQueuedResult": {
+        "additionalProperties": false,
+        "description": "``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.\nOnly its text was steered into the running turn; the admission itself (text and attachments) stays\n``queued`` in its place and runs as its own turn.",
+        "properties": {
+          "admission_id": {
+            "title": "Admission Id",
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/CanonicalSessionRef"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "started",
+              "unknown",
+              "terminal"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "authority_epoch": {
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Execution Generation"
+          },
+          "attachments_queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Attachments Queued"
+          }
+        },
+        "required": [
+          "admission_id",
+          "ref",
+          "sequence",
+          "status",
+          "outcome",
+          "authority_epoch",
+          "execution_generation"
+        ],
+        "title": "CanonicalSteerQueuedResult",
         "type": "object"
       },
       "CanonicalSubmitParams": {
@@ -12920,6 +13760,17 @@
             "title": "Voice Turn",
             "type": "boolean"
           },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "display_kind": {
             "anyOf": [
               {
@@ -12992,6 +13843,11 @@
           "enhance": {
             "default": false,
             "title": "Enhance",
+            "type": "boolean"
+          },
+          "outbox_replay": {
+            "default": false,
+            "title": "Outbox Replay",
             "type": "boolean"
           }
         },
@@ -18739,6 +19595,158 @@
         "title": "CurrentSubscription",
         "type": "object"
       },
+      "DecisionActParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "action": {
+            "enum": [
+              "dismiss",
+              "restore"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "revision",
+          "action"
+        ],
+        "title": "DecisionActParams",
+        "type": "object"
+      },
+      "DecisionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/ProjectDecision"
+          }
+        },
+        "required": [
+          "decision"
+        ],
+        "title": "DecisionResult",
+        "type": "object"
+      },
+      "DecisionSaveParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "rationale": {
+            "default": "",
+            "title": "Rationale",
+            "type": "string"
+          },
+          "revision": {
+            "default": 0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "decision"
+        ],
+        "title": "DecisionSaveParams",
+        "type": "object"
+      },
+      "DecisionsListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "include_dismissed": {
+            "default": false,
+            "title": "Include Dismissed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "DecisionsListParams",
+        "type": "object"
+      },
+      "DecisionsListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectDecision"
+            },
+            "title": "Decisions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "decisions"
+        ],
+        "title": "DecisionsListResult",
+        "type": "object"
+      },
       "DelegationPauseParams": {
         "additionalProperties": false,
         "properties": {
@@ -21674,7 +22682,7 @@
       },
       "GoalContractSnapshot": {
         "additionalProperties": false,
-        "description": "``hermes_cli/goals.py::GoalContract.to_dict``.",
+        "description": "``hermes_cli/goals/manager.py::GoalContract.to_dict``.",
         "properties": {
           "outcome": {
             "default": "",
@@ -27140,6 +28148,112 @@
         "title": "McpToolAnnotations",
         "type": "object"
       },
+      "MediaAttachBytesParams": {
+        "additionalProperties": false,
+        "description": "``content_base64`` (or the ``data`` alias) carries the bytes (\u2264 64 MiB decoded); ``filename`` /\n``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "content_base64": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Content Base64"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Filename"
+          },
+          "ext": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ext"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "MediaAttachBytesParams",
+        "type": "object"
+      },
+      "MediaAttachParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "path"
+        ],
+        "title": "MediaAttachParams",
+        "type": "object"
+      },
       "MessageCompletePayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``).",
@@ -27641,7 +28755,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. ``gateway/session_authority._stamp_claim`` adds an automation admission's\nasync-result card (``session_automation.admission_display``: a background-process completion)\nand its model text, so a viewer that did not submit the turn paints the same header the\nsubmitter would. A person's prompt instead carries ``user_message`` (``user-echo-v1``), so\nevery subscriber paints the user bubble before the reply; never both.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -27702,6 +28816,17 @@
             ],
             "default": null,
             "title": "Turn Id"
+          },
+          "user_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserEcho"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "title": "MessageStartPayload",
@@ -31626,7 +32751,7 @@
       },
       "PluginActivation": {
         "additionalProperties": false,
-        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).",
+        "description": "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) \u2014 live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn \u2014 the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) \u2014 only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving).\n``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving).",
         "properties": {
           "name": {
             "title": "Name",
@@ -31692,6 +32817,13 @@
             ],
             "default": null,
             "title": "Load Error"
+          },
+          "dashboard_api_failed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Api Failed",
+            "type": "array"
           }
         },
         "required": [
@@ -31954,6 +33086,13 @@
               "$ref": "#/components/schemas/PluginLiveSkill"
             },
             "title": "Skills",
+            "type": "array"
+          },
+          "dashboard_apis": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dashboard Apis",
             "type": "array"
           }
         },
@@ -32657,6 +33796,21 @@
             ],
             "default": null,
             "title": "Gateway Reloaded"
+          },
+          "platforms_restarted": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Platforms Restarted"
           },
           "activation": {
             "anyOf": [
@@ -33985,7 +35139,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -35520,6 +36673,18 @@
             "default": null,
             "title": "Model"
           },
+          "activity": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Activity"
+          },
           "pr": {
             "anyOf": [
               {
@@ -35530,6 +36695,50 @@
               }
             ],
             "default": null
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Created At"
+          },
+          "moved_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Moved At"
+          },
+          "dismissed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissed At"
+          },
+          "attachments": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/BoardAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
           }
         },
         "required": [
@@ -35542,6 +36751,62 @@
           "revision"
         ],
         "title": "ProjectCard",
+        "type": "object"
+      },
+      "ProjectDecision": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "decision": {
+            "title": "Decision",
+            "type": "string"
+          },
+          "rationale": {
+            "title": "Rationale",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "integer"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          },
+          "dismissed_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dismissed At"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "decision",
+          "rationale",
+          "revision",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ProjectDecision",
         "type": "object"
       },
       "ProjectFacts": {
@@ -37503,6 +38768,64 @@
         "title": "PromptCancelParams",
         "type": "object"
       },
+      "PromptHistoryAddParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "PromptHistoryAddParams",
+        "type": "object"
+      },
+      "PromptHistoryAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "title": "PromptHistoryAddResult",
+        "type": "object"
+      },
+      "PromptHistoryListResult": {
+        "additionalProperties": false,
+        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "properties": {
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "title": "PromptHistoryListResult",
+        "type": "object"
+      },
       "PromptReceiptParams": {
         "additionalProperties": false,
         "properties": {
@@ -37763,6 +39086,17 @@
             ],
             "default": null,
             "title": "Voice Turn"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "title_preview": {
             "anyOf": [
@@ -42425,6 +43759,17 @@
           "text": {
             "title": "Text",
             "type": "string"
+          },
+          "voice_aside": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VoiceAside"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -45305,6 +46650,68 @@
         "title": "SessionStatusResult",
         "type": "object"
       },
+      "SessionSuggestNextParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "after": {
+            "title": "After",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "after"
+        ],
+        "title": "SessionSuggestNextParams",
+        "type": "object"
+      },
+      "SessionSuggestNextResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "after": {
+            "title": "After",
+            "type": "string"
+          },
+          "suggestion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggestion"
+          }
+        },
+        "required": [
+          "session_id",
+          "after",
+          "suggestion"
+        ],
+        "title": "SessionSuggestNextResult",
+        "type": "object"
+      },
       "SessionTitleParams": {
         "additionalProperties": false,
         "properties": {
@@ -45461,6 +46868,26 @@
           "removed"
         ],
         "title": "SessionUndoResult",
+        "type": "object"
+      },
+      "SessionUpdatedPayload": {
+        "additionalProperties": true,
+        "description": "Session-authority change notice; mutations may also carry their operation-specific result.",
+        "properties": {
+          "transcript_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transcript Changed"
+          }
+        },
+        "title": "SessionUpdatedPayload",
         "type": "object"
       },
       "SessionUsageParams": {
@@ -49692,6 +51119,19 @@
             ],
             "default": null,
             "title": "Tool Preview"
+          },
+          "tool_args": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool Args"
           }
         },
         "required": [
@@ -50011,6 +51451,18 @@
             ],
             "default": null,
             "title": "Child Session Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
           }
         },
         "required": [
@@ -52549,6 +54001,53 @@
               }
             ],
             "title": "Pantheon Commit"
+          },
+          "base": {
+            "default": "",
+            "title": "Base",
+            "type": "string"
+          },
+          "conflict_files": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Conflict Files"
+          },
+          "review_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Review Branch"
+          },
+          "checks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Checks"
           }
         },
         "required": [
@@ -52601,6 +54100,18 @@
             },
             "title": "Groups",
             "type": "array"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Head"
           }
         },
         "required": [
@@ -53294,6 +54805,98 @@
           "mode"
         ],
         "title": "UserDeviceOff",
+        "type": "object"
+      },
+      "UserEcho": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``).\n``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as\n``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the\nadmission's request id (the ``submission_id``/``input_id`` the sender used; null on the\nstandalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user\nrow's uid when it is already written (null when the turn writes it later).",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
+          },
+          "message_uid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Uid"
+          },
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/UserEchoAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
+          "session_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Session Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "UserEcho",
+        "type": "object"
+      },
+      "UserEchoAttachment": {
+        "additionalProperties": false,
+        "description": "One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored\nuser image row with (``@image:<path>``, quoted like ``format_reference_value``).",
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "mime": {
+            "title": "Mime",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "image",
+              "file"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "mime",
+          "kind",
+          "path",
+          "ref"
+        ],
+        "title": "UserEchoAttachment",
         "type": "object"
       },
       "ValueResult": {
@@ -54327,6 +55930,37 @@
           "verification"
         ],
         "title": "VerificationStatusResult",
+        "type": "object"
+      },
+      "VoiceAside": {
+        "additionalProperties": false,
+        "description": "Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /\n``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live\nvoice (GPT-Live, ChatGPT, Grok, Gemini, ElevenLabs) already answered the user aloud, ``chained`` for\nSTT -> Hermes -> TTS voice, where Hermes still owes the spoken answer.",
+        "properties": {
+          "spoken": {
+            "title": "Spoken",
+            "type": "boolean"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "live",
+                  "chained"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mode"
+          }
+        },
+        "required": [
+          "spoken"
+        ],
+        "title": "VoiceAside",
         "type": "object"
       },
       "VoicePartialPayload": {
@@ -56217,6 +57851,24 @@
       }
     },
     {
+      "name": "projects.board.attach",
+      "summary": "Add a file to a To Do card. Starting the task gives it to the chat.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardAttachParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardCardResult"
+        }
+      }
+    },
+    {
       "name": "projects.board.configure",
       "summary": "",
       "params": [
@@ -56231,6 +57883,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BoardSettings"
+        }
+      }
+    },
+    {
+      "name": "projects.board.delete",
+      "summary": "Delete a To Do card. A chat it was linked to is kept.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardDeleteParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardDeleteResult"
+        }
+      }
+    },
+    {
+      "name": "projects.board.detach",
+      "summary": "Remove a file from a To Do card.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BoardDetachParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BoardCardResult"
         }
       }
     },
@@ -56289,6 +57977,60 @@
       }
     },
     {
+      "name": "projects.decisions.act",
+      "summary": "Dismiss a decision, or restore a dismissed one. Repeating the current state is a no-op.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DecisionActParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionResult"
+        }
+      }
+    },
+    {
+      "name": "projects.decisions.list",
+      "summary": "A project's recorded decisions, most recently changed first; dismissed ones on request.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DecisionsListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionsListResult"
+        }
+      }
+    },
+    {
+      "name": "projects.decisions.save",
+      "summary": "Record a decision with its rationale, or correct an active one at its revision.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/DecisionSaveParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionResult"
+        }
+      }
+    },
+    {
       "name": "prompt.cancel",
       "summary": "Retire a queued admission; a started one is interrupted in the same call.",
       "params": [
@@ -56303,6 +58045,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/AdmissionStatus"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.add",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PromptHistoryAddParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryAddResult"
+        }
+      }
+    },
+    {
+      "name": "prompt.history.list",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PromptHistoryListResult"
         }
       }
     },
@@ -56380,7 +58158,7 @@
     },
     {
       "name": "prompt.steer_queued",
-      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
+      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
         {
           "name": "params",
@@ -56392,7 +58170,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/AdmissionStatus"
+          "$ref": "#/components/schemas/CanonicalSteerQueuedResult"
         }
       }
     },
@@ -56649,6 +58427,24 @@
       }
     },
     {
+      "name": "session.poll_activity",
+      "summary": "Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalPollActivityParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CanonicalPollActivityResult"
+        }
+      }
+    },
+    {
       "name": "session.prune",
       "summary": "Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones.",
       "params": [
@@ -56763,7 +58559,7 @@
         {
           "name": "params",
           "schema": {
-            "$ref": "#/components/schemas/CanonicalCorrectionParams"
+            "$ref": "#/components/schemas/CanonicalSteerParams"
           }
         }
       ],
@@ -56771,6 +58567,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalCorrectionResult"
+        }
+      }
+    },
+    {
+      "name": "session.suggest_next",
+      "summary": "A short predicted next prompt from the last exchange only (one bounded helper call). Nothing is stored or sent to the agent.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionSuggestNextParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionSuggestNextResult"
         }
       }
     },
@@ -57598,7 +59412,7 @@
     },
     {
       "name": "message.start",
-      "summary": "A turn began streaming; an automation turn carries its async-result card.",
+      "summary": "A turn began streaming; an automation turn carries its async-result card, a person's prompt its user_message echo.",
       "params": [
         {
           "name": "payload",
@@ -57964,6 +59778,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/SessionTitlePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "session.updated",
+      "summary": "A session changed; refresh its transcript when requested.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/SessionUpdatedPayload"
           }
         }
       ]

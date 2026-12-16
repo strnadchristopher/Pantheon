@@ -1,6 +1,6 @@
 use super::auth::{Failure, SharedSession};
 use crate::{
-    gateway::{Incoming, decode},
+    gateway::{Incoming, Reply, ReplyHint, decode, decode_with_hints},
     wire::Identity,
 };
 use async_channel::{Receiver, Sender};
@@ -8,7 +8,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
@@ -31,20 +31,20 @@ const WIRE_COMPRESSION_ALGO: &str = "deflate-stream";
 const DEFLATE_SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Persistent raw-deflate (RFC 1951, wbits=-15) bidirectional WS frame codec.
-struct DeflateStreamCodec {
+pub(crate) struct DeflateStreamCodec {
     encoder: Compress,
     decoder: Decompress,
 }
 
 impl DeflateStreamCodec {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             encoder: Compress::new(Compression::default(), false),
             decoder: Decompress::new(false),
         }
     }
 
-    fn encode(&mut self, text: &str) -> Result<Vec<u8>, Failure> {
+    pub(crate) fn encode(&mut self, text: &str) -> Result<Vec<u8>, Failure> {
         let input = text.as_bytes();
         let mut out = Vec::with_capacity(input.len() / 2 + 16);
         out.push(0x01);
@@ -74,7 +74,7 @@ impl DeflateStreamCodec {
         Ok(out)
     }
 
-    fn decode(&mut self, frame: &[u8]) -> Result<String, Failure> {
+    pub(crate) fn decode(&mut self, frame: &[u8]) -> Result<String, Failure> {
         if frame.first() != Some(&0x01) {
             return Err(Failure::InvalidResponse);
         }
@@ -146,6 +146,47 @@ impl Stats {
             }
         }
     }
+    fn observe_incoming(&mut self, frame: &Incoming) {
+        self.messages += 1;
+        self.last_frame = Instant::now();
+        match frame {
+            Incoming::Event(event, _) => {
+                if let Some(sid) = event.session_id.as_deref() {
+                    if event.kind == "message.start" {
+                        self.running.insert(sid.to_owned());
+                    } else if event.kind == "message.complete" {
+                        self.running.remove(sid);
+                    }
+                }
+            }
+            Incoming::Reply {
+                reply: Reply::HydratedSnapshot(hydrated),
+                ..
+            } => {
+                let sid = &hydrated.snapshot.session_id;
+                if !sid.is_empty() {
+                    if hydrated.snapshot.running {
+                        self.running.insert(sid.clone());
+                    } else {
+                        self.running.remove(sid);
+                    }
+                }
+            }
+            Incoming::Reply {
+                reply: Reply::Result(payload),
+                ..
+            } => {
+                if let Some(sid) = payload["session_id"].as_str() {
+                    if payload["running"] == true {
+                        self.running.insert(sid.to_owned());
+                    } else if payload["running"] == false {
+                        self.running.remove(sid);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -158,6 +199,13 @@ pub struct Remote {
 /// Cancellation is owned by Gateway, not by any detached runtime thread.
 /// The Tokio runtime is private: no dependency on GPUI's platform executor.
 pub fn launch(remote: Remote) -> (Sender<String>, Receiver<Incoming>, Sender<()>) {
+    launch_with_hints(remote, Arc::new(Mutex::new(HashMap::new())))
+}
+
+pub(crate) fn launch_with_hints(
+    remote: Remote,
+    hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
+) -> (Sender<String>, Receiver<Incoming>, Sender<()>) {
     let (outgoing, outgoing_rx) = async_channel::bounded(64);
     let (incoming, incoming_rx) = async_channel::bounded(256);
     let (cancel, cancelled) = async_channel::bounded(1);
@@ -170,7 +218,7 @@ pub fn launch(remote: Remote) -> (Sender<String>, Receiver<Incoming>, Sender<()>
             Ok(runtime) => runtime.block_on(async {
                 tokio::select! {
                     _ = cancelled.recv() => Ok(()),
-                    result = run(&remote, outgoing_rx, incoming.clone(), stats.clone()) => result,
+                    result = run(&remote, outgoing_rx, incoming.clone(), stats.clone(), hints) => result,
                 }
             }),
             Err(_) => Err(Failure::Network),
@@ -257,6 +305,7 @@ async fn run(
     outgoing: Receiver<String>,
     incoming: Sender<Incoming>,
     stats: Arc<Mutex<Stats>>,
+    hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
 ) -> Result<(), Failure> {
     let ticket = remote.session.lock().await.ticket().await?;
     let config = WebSocketConfig::default()
@@ -360,6 +409,25 @@ async fn run(
                     if let Some(payload_text) = decoded_payload {
                         for line in payload_text.lines() {
                             if line.is_empty() { continue; }
+                            // Fast single-pass decode once attached: avoids parsing large
+                            // session.resume frames into a throwaway serde_json::Value before
+                            // hydrating into Snapshot on the reader thread.
+                            if identity && !line.contains("\"audio_in\"") {
+                                if !line.contains("\"jsonrpc\"") {
+                                    return Err(Failure::InvalidResponse);
+                                }
+                                let decoded = decode_with_hints(line.as_bytes(), false, Some(&hints))
+                                    .map_err(|_| Failure::InvalidResponse)?;
+                                if let Some(frame) = decoded {
+                                    stats.lock().unwrap().observe_incoming(&frame);
+                                    enqueue(frame, line.len())?;
+                                } else {
+                                    let value: Value = serde_json::from_str(line).map_err(|_| Failure::InvalidResponse)?;
+                                    if value["jsonrpc"] != "2.0" { return Err(Failure::InvalidResponse); }
+                                    stats.lock().unwrap().observe(&value);
+                                }
+                                continue;
+                            }
                             let value: Value = serde_json::from_str(line).map_err(|_| Failure::InvalidResponse)?;
                             if identity && value.get("audio_in").is_some() {
                                 if let Some(audio) = crate::voice::parse(&value) {
@@ -390,7 +458,7 @@ async fn run(
                                 profile_id = id.profile_id.clone();
                                 enqueue(Incoming::Connected(id), line.len())?;
                                 for (frame, size) in early.drain(..) { enqueue(frame, size)?; }
-                            } else if let Some(frame) = decode(line.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
+                            } else if let Some(frame) = decode_with_hints(line.as_bytes(), false, Some(&hints)).map_err(|_| Failure::InvalidResponse)? {
                                 if identity { enqueue(frame, line.len())?; }
                                 else {
                                     early_bytes += line.len();
@@ -445,7 +513,7 @@ async fn run(
                             Err(_) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("plugin_request_refused".into()) }, 64)?,
                         }
-                    } else if value.get("http_get").is_some() || value.get("http_post").is_some() {
+                    } else if ["http_get", "http_post", "http_put"].iter().any(|verb| value.get(*verb).is_some()) {
                         if reads.len() >= 4 {
                             enqueue(crate::gateway::Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway busy".into()) }, 64)?;
@@ -485,7 +553,7 @@ async fn run(
 
 /// REST requests use the same namespace boundary as Electron's pluginRest.
 /// No plugin-supplied origin, profile or arbitrary RPC/CLI method is accepted.
-fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
+pub(crate) fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
     let request = &frame["native_plugin"];
     let route = &request["route"];
     let timeout = request
@@ -519,7 +587,7 @@ fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option
     ))
 }
 
-fn plugin_route(
+pub(crate) fn plugin_route(
     frame: &Value,
     profile: &str,
 ) -> Result<(reqwest::Method, String, Option<Value>), Failure> {
@@ -601,21 +669,39 @@ async fn plugin_http(
     Ok((id, reply))
 }
 
-fn workflow_route(
+pub(crate) fn workflow_route(
     frame: &Value,
     profile: &str,
 ) -> Result<(reqwest::Method, String, Option<Value>), Failure> {
-    let post = frame.get("http_post").is_some();
-    let route = frame[if post { "http_post" } else { "http_get" }]
-        .as_str()
-        .ok_or(Failure::InvalidResponse)?;
     let mut params = frame["params"]
         .as_object()
         .cloned()
         .ok_or(Failure::InvalidResponse)?;
-    if frame.get("http_get").is_some() && post {
+    let verbs = ["http_get", "http_post", "http_put"].map(|verb| frame.get(verb).is_some());
+    if verbs.iter().filter(|present| **present).count() != 1 {
         return Err(Failure::InvalidResponse);
     }
+    if verbs[2] {
+        // Settings → Voice: the one scoped PUT, carrying only the picked row.
+        let provider = params.get("provider").and_then(Value::as_str);
+        if frame["http_put"] != crate::stt_settings::STT_PICK_ROUTE
+            || params.len() != 1
+            || provider.is_none()
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("profile", profile);
+        return Ok((
+            reqwest::Method::PUT,
+            format!("{}?{}", crate::stt_settings::STT_PICK_ROUTE, query.finish()),
+            Some(Value::Object(params)),
+        ));
+    }
+    let post = verbs[1];
+    let route = frame[if post { "http_post" } else { "http_get" }]
+        .as_str()
+        .ok_or(Failure::InvalidResponse)?;
     let route = match (post, route) {
         (false, crate::routines::SNAPSHOT_ROUTE) if params.is_empty() => route.to_owned(),
         (true, "/api/cron/jobs") if params.contains_key("routine_lifetime") => {
@@ -652,12 +738,15 @@ fn workflow_route(
             | "/api/git/review/list"
             | "/api/git/file-diff"
             | "/api/fs/read-text"
-            | "/api/fs/read-data-url",
+            | "/api/fs/read-data-url"
+            | crate::stt_settings::STT_CONFIG_ROUTE,
         )
         | (
             true,
             "/api/cron/jobs"
             | "/api/audio/transcribe"
+            | "/api/hermes/fork-runtime/update"
+            | "/api/hermes/fork-runtime/stage"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
             | "/api/git/review/commit",
@@ -705,6 +794,24 @@ async fn workflow(
             "error":{"code":-32602,"message":"unsupported_request"}}),
         ));
     };
+    if frame["http_post"] == "/api/audio/transcribe" {
+        // A refused recording keeps the backend's reason for the composer notice.
+        let result =
+            super::auth::Session::detailed_request(session, method, &path, body.as_ref()).await;
+        return match result {
+            Ok(value) => Ok((id, json!({"jsonrpc":"2.0","id":id,"result":value}))),
+            Err((Failure::SignInRequired, _)) => Err(Failure::SignInRequired),
+            Err((failure, detail)) => {
+                let error = match (failure, detail.as_deref().and_then(crate::dictation::refusal_reason)) {
+                    (Failure::Http(_), Some(detail)) => json!({"code":-32603,
+                        "message":"transcription_failed","data":{"detail":detail}}),
+                    (Failure::Http(_), None) => json!({"code":-32603,"message":"gateway_http_failed"}),
+                    _ => json!({"code":-32603,"message":"gateway_read_failed"}),
+                };
+                Ok((id, json!({"jsonrpc":"2.0","id":id,"error":error})))
+            }
+        };
+    }
     let result = session
         .lock()
         .await
@@ -717,6 +824,9 @@ async fn workflow(
             json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message": match error {
                 Failure::Http(404 | 405) if frame["http_get"] == crate::routines::SNAPSHOT_ROUTE => "routines_unsupported",
                 Failure::Http(400 | 409 | 422) if frame["http_post"] == crate::routines::ACTION_ROUTE => "routine_action_rejected",
+                // An older backend without the readiness picker, or a row it no longer lists.
+                Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
+                Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
                 Failure::ImageAccessDenied => "http_403",
                 Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
             }}})
@@ -835,7 +945,34 @@ mod tests {
     }
 
     #[test]
-    fn runtime_updates_read_either_channel_through_the_scoped_fork_route() {
+    fn voice_settings_read_and_pick_only_the_bound_profiles_stt_rows() {
+        let (method, path, body) = workflow_route(
+            &json!({"http_get":"/api/tools/toolsets/stt/config","params":{"profile":"foreign"}}),
+            "work",
+        )
+        .unwrap();
+        assert_eq!((method, path.as_str(), body), (reqwest::Method::GET, "/api/tools/toolsets/stt/config?profile=work", None));
+        let (method, path, body) = workflow_route(
+            &json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":"Gemini Transcribe 1"}}),
+            "work",
+        )
+        .unwrap();
+        assert_eq!(method, reqwest::Method::PUT);
+        assert_eq!(path, "/api/tools/toolsets/stt/provider?profile=work");
+        assert_eq!(body, Some(json!({"provider":"Gemini Transcribe 1"})));
+        for frame in [
+            json!({"http_put":"/api/tools/toolsets/web/provider","params":{"provider":"x"}}),
+            json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":"x","profile":"foreign"}}),
+            json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":1}}),
+            json!({"http_put":"/api/tools/toolsets/stt/provider","http_get":"/api/tools/toolsets/stt/config","params":{"provider":"x"}}),
+            json!({"http_get":"/api/tools/toolsets/web/config","params":{}}),
+        ] {
+            assert!(workflow_route(&frame, "work").is_err(), "{frame}");
+        }
+    }
+
+    #[test]
+    fn runtime_updates_use_scoped_check_and_cutover_routes() {
         for channel in ["stable", "beta"] {
             let (method, path, body) = workflow_route(
                 &json!({"http_get":"/api/hermes/fork-runtime/check","params":{"channel":channel,"profile":"foreign"}}),
@@ -849,6 +986,16 @@ mod tests {
             );
             assert!(body.is_none());
         }
+        let update = json!({"http_post":"/api/hermes/fork-runtime/update","params":{
+            "channel":"beta", "build":"a".repeat(40), "profile":"foreign"
+        }});
+        let (method, path, body) = workflow_route(&update, "owner").unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, "/api/hermes/fork-runtime/update?profile=owner");
+        assert_eq!(
+            body,
+            Some(json!({"channel":"beta", "build":"a".repeat(40)}))
+        );
         assert!(
             workflow_route(
                 &json!({"http_post":"/api/hermes/update","params":{}}),

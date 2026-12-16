@@ -184,6 +184,17 @@ def _home_thread_from_source(source) -> Optional[str]:
     return None if synthetic else str(thread_id)
 
 
+def _local_audio_status_lines(source) -> list[str]:
+    """``/voice status`` from a local TUI/Desktop session: this host's microphone/speaker and the
+    PortAudio device list (``voice.input_device`` / ``voice.output_device``). Chat platforms never
+    get it: their users are not at this machine."""
+    if getattr(source, "platform", None) != Platform.LOCAL:
+        return []
+    from speech.voice.mode import _describe_audio_devices
+    devices = _describe_audio_devices()
+    return ["", *devices] if devices else []
+
+
 class GatewaySlashCommandsMixin(
     GatewayLoginCommandsMixin,
     GatewayModelCommandsMixin,
@@ -591,7 +602,11 @@ class GatewaySlashCommandsMixin(
                         src.platform.value if src and src.platform else "?",
                         event.platform_update_id)
             return ""
-        if self._restart_requested or self._draining:
+        from gateway.restart_force import force_refusal, force_requested, handle_force_restart
+        force = force_requested(event.get_command_args())
+        if force and (refusal := force_refusal(self)) is not None:
+            return refusal
+        if not force and (self._restart_requested or self._draining):
             count = self._running_agent_count()
             return t("gateway.draining", count=count) if count else EphemeralReply(t("gateway.restart.in_progress"))
 
@@ -630,6 +645,8 @@ class GatewaySlashCommandsMixin(
         # .restart_notify.json (unlinked once the new gateway sends its notification) this persists
         # so a delayed Telegram redelivery is still detectable. Overwritten on every /restart.
         await _write_marker(".restart_last_processed.json", _dedup_payload, "dedup marker")
+        if force:
+            return handle_force_restart(self)
         active_agents = self._running_agent_count()
         # Idle: teardown is immediate and a RETURNED ack raced the adapter disconnect (lost on a real
         # Bot API round trip, #65057), so deliver it first. Draining: the drain waits, the reply lands.
@@ -639,9 +656,8 @@ class GatewaySlashCommandsMixin(
         # Under a service manager (systemd/launchd) or Docker/Podman, exit 75 so the supervisor /
         # restart policy restarts us — detached setsid+bash fails there (systemd KillMode=mixed kills
         # the cgroup; tini exits with the gateway). The explicit marker covers ``sudo env -i`` wrappers.
-        from gateway.restart import is_container_restart_context, is_gateway_supervisor_process
-        via_service = is_gateway_supervisor_process() or is_container_restart_context()
-        self.request_restart(detached=not via_service, via_service=via_service)
+        from gateway.restart import request_operator_restart
+        request_operator_restart(self)
         return None if sent else ack
 
     async def _handle_autoprune_command(self, event: MessageEvent) -> str:
@@ -813,6 +829,8 @@ class GatewaySlashCommandsMixin(
                 for m in info["members"]:
                     status = t("gateway.voice.speaking") if m.get("is_speaking") else ""
                     lines.append(t("gateway.voice.status_member", name=m['display_name'], status=status))
+            # Off-loop: the probe can install the audio extra (blocking pm sync).
+            lines += await asyncio.to_thread(_local_audio_status_lines, event.source)
             return "\n".join(lines)
 
         # Toggle: off → on, on/all → off

@@ -26,8 +26,21 @@ pub enum Status {
     Unknown,
 }
 
+/// The board's lanes. PR Open shares Done's lane: finished work, with an open pull
+/// request still marked on its card and its Merge kept behind the confirmation.
+pub const LANES: usize = 5;
+
 impl Status {
-    pub const COLUMNS: [Status; 6] = [
+    pub const COLUMNS: [Status; LANES] = [
+        Status::Todo,
+        Status::Triage,
+        Status::Running,
+        Status::NeedsYou,
+        Status::Done,
+    ];
+
+    /// Every status the gateway sends, in board order (observations and tests).
+    pub const ALL: [Status; 6] = [
         Status::Todo,
         Status::Triage,
         Status::Running,
@@ -35,6 +48,14 @@ impl Status {
         Status::PrOpen,
         Status::Done,
     ];
+
+    /// The lane a card of this status is drawn in.
+    pub fn lane(self) -> Status {
+        match self {
+            Self::PrOpen => Self::Done,
+            other => other,
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
@@ -61,7 +82,8 @@ impl Status {
     }
 
     pub fn column(self) -> Option<usize> {
-        Self::COLUMNS.iter().position(|status| *status == self)
+        let lane = self.lane();
+        Self::COLUMNS.iter().position(|status| *status == lane)
     }
 }
 
@@ -73,6 +95,11 @@ pub enum Action {
     Retry,
     Reopen,
     Merge,
+    /// Take Done work off the board. The chat itself is kept.
+    Dismiss,
+    /// Mark done: the person read the result and nothing is left to do. It
+    /// holds until they send the chat something new.
+    Complete,
 }
 
 impl Action {
@@ -82,7 +109,8 @@ impl Action {
         match self {
             Self::Triage | Self::Retry | Self::Reopen => Status::Triage,
             Self::Shelve => Status::Todo,
-            Self::Merge => from,
+            Self::Complete => Status::Done,
+            Self::Merge | Self::Dismiss => from,
         }
     }
 
@@ -93,7 +121,17 @@ impl Action {
             Self::Retry => "Retry",
             Self::Reopen => "Reopen",
             Self::Merge => "Merge…",
+            Self::Dismiss => "Dismiss",
+            Self::Complete => "Mark done",
         }
+    }
+
+    /// The `board-action:<name>` probe and test name.
+    pub fn name(self) -> String {
+        self.label()
+            .trim_end_matches('…')
+            .to_lowercase()
+            .replace(' ', "-")
     }
 
     pub fn pending(self) -> &'static str {
@@ -103,6 +141,8 @@ impl Action {
             Self::Retry => "Retrying…",
             Self::Reopen => "Reopening…",
             Self::Merge => "Merging…",
+            Self::Dismiss => "Dismissing…",
+            Self::Complete => "Marking done…",
         }
     }
 
@@ -113,6 +153,8 @@ impl Action {
             Self::Retry => "Not retried",
             Self::Reopen => "Not reopened",
             Self::Merge => "Not merged",
+            Self::Dismiss => "Not dismissed",
+            Self::Complete => "Not marked done",
         }
     }
 }
@@ -138,9 +180,9 @@ pub fn actions(status: Status) -> &'static [Action] {
     match status {
         Status::Todo => &[Action::Triage],
         Status::Triage | Status::Running => &[Action::Shelve],
-        Status::NeedsYou => &[Action::Retry, Action::Shelve],
+        Status::NeedsYou => &[Action::Retry, Action::Complete, Action::Shelve],
         Status::PrOpen => &[Action::Merge, Action::Shelve],
-        Status::Done => &[Action::Reopen],
+        Status::Done => &[Action::Reopen, Action::Dismiss],
         Status::Unknown => &[],
     }
 }
@@ -173,8 +215,34 @@ pub struct Card {
     pub detail: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// In Progress only: the chat's latest step, projected at read time (never stored).
+    #[serde(default)]
+    pub activity: Option<String>,
     #[serde(default)]
     pub pr: Option<PullRequest>,
+    /// Epoch seconds; `None` on cards made before the board kept time.
+    #[serde(default)]
+    pub created_at: Option<i64>,
+    /// When the card last changed column.
+    #[serde(default)]
+    pub moved_at: Option<i64>,
+    /// Set once Done work is dismissed: the card leaves the board.
+    #[serde(default)]
+    pub dismissed_at: Option<i64>,
+    /// To Do only: files the task gives its chat when it starts.
+    #[serde(default)]
+    pub attachments: Vec<CardAttachment>,
+}
+
+/// A file kept on a To Do card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardAttachment {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 impl Card {
@@ -198,6 +266,13 @@ pub struct CardPage {
 #[derive(Clone, Debug, Deserialize)]
 pub struct CardReply {
     pub card: Card,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeleteReply {
+    /// False when the card was already gone.
+    #[serde(default)]
+    pub deleted: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -261,6 +336,26 @@ board_method!(ActOnCard, "projects.board.act", CardReply, {
     pub expected_head_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_base: Option<String>,
+    /// Triage only: the person's model pick. Absent keeps automatic routing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+});
+board_method!(AttachToCard, "projects.board.attach", CardReply, {
+    pub project_id: String,
+    pub id: String,
+    pub name: String,
+    pub content_base64: String,
+});
+board_method!(DetachFromCard, "projects.board.detach", CardReply, {
+    pub project_id: String,
+    pub id: String,
+    pub attachment_id: String,
+});
+board_method!(DeleteCard, "projects.board.delete", DeleteReply, {
+    pub project_id: String,
+    pub id: String,
 });
 board_method!(ReadBoardSettings, "projects.board.settings", BoardSettings, {
     /// Absent: the profile's global `open_prs`.
@@ -280,6 +375,25 @@ board_method!(ConfigureBoard, "projects.board.configure", BoardSettings, {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_prs: Option<bool>,
 });
+
+/// A card's detail as shown: never a silence marker. Older gateways stored the autonomous
+/// lane's `[SILENT] …` replies as the detail; the marker is a control token, not news.
+pub fn shown_detail(detail: &str) -> Option<String> {
+    let mut text = detail.trim();
+    for marker in ["[SILENT]", "[NO_REPLY]"] {
+        if text.len() >= marker.len()
+            && text.is_char_boundary(marker.len())
+            && text[..marker.len()].eq_ignore_ascii_case(marker)
+        {
+            text = text[marker.len()..].trim_start_matches([':', '-', '–', '—', ' ']).trim();
+        }
+    }
+    let upper = text.to_ascii_uppercase();
+    if text.is_empty() || matches!(upper.trim_end_matches('.'), "SILENT" | "NO_REPLY" | "NO REPLY") {
+        return None;
+    }
+    Some(text.to_owned())
+}
 
 /// The task's first non-empty line, for a card the gateway has not titled yet.
 pub fn title_from_body(body: &str) -> String {
@@ -354,12 +468,30 @@ pub struct Memory {
     pub project: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub drafts: Vec<SavedDraft>,
+    /// The status each card had when this device last read its board, by project: a card
+    /// that finished while the app was closed is still news.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen: BTreeMap<String, BTreeMap<String, Status>>,
+    /// Cards that reached Needs You or Done from Triage or In Progress and were not opened yet.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Memory {
     pub fn is_empty(&self) -> bool {
-        !self.menu_open && self.project.is_none() && self.drafts.is_empty()
+        !self.menu_open
+            && self.project.is_none()
+            && self.drafts.is_empty()
+            && self.seen.is_empty()
+            && self.unread.is_empty()
     }
+}
+
+/// Whether a move from `before` to `now` is news the person has not seen: work the agent
+/// was on (Triage, In Progress) reached Needs You or Done (an open PR is Done's lane).
+pub fn arrives_unread(before: Option<Status>, now: Status) -> bool {
+    matches!(before, Some(Status::Triage | Status::Running))
+        && matches!(now, Status::NeedsYou | Status::Done | Status::PrOpen)
 }
 
 /// One To Do card's text and its save state.
@@ -424,6 +556,19 @@ pub enum Begin {
     Busy,
 }
 
+/// What deleting a To Do card needs from the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delete {
+    /// It never reached the gateway: it is gone already.
+    Gone,
+    /// Hidden now; send `projects.board.delete`.
+    Send,
+    /// Hidden now; its first save is out, and the delete follows that reply.
+    AfterSave,
+    /// Not a To Do card, or a move of it is on its way.
+    Busy,
+}
+
 /// A save to send now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Save {
@@ -444,11 +589,69 @@ pub struct Board {
     created: Vec<String>,
     pending: BTreeMap<String, Pending>,
     notes: BTreeMap<String, String>,
+    /// Cards the person deleted, hidden while the gateway decides. `None`: a
+    /// new item whose first save has not answered yet.
+    deleting: BTreeMap<String, Option<Card>>,
+    /// Each card's status as last read here (see `arrives_unread`).
+    seen: BTreeMap<String, Status>,
+    unread: BTreeSet<String>,
     pub loaded: bool,
     pub error: Option<String>,
 }
 
 impl Board {
+    /// A status this device read for `id`. `own`: it answers the person's own action, which
+    /// is never news to them.
+    fn observe(&mut self, id: &str, status: Status, own: bool) {
+        let before = self.seen.insert(id.to_owned(), status);
+        if matches!(status, Status::Todo | Status::Triage | Status::Running) {
+            self.unread.remove(id);
+        } else if !own && arrives_unread(before, status) {
+            self.unread.insert(id.to_owned());
+        }
+    }
+
+    pub fn is_unread(&self, id: &str) -> bool {
+        self.unread.contains(id)
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.unread.len()
+    }
+
+    /// The person opened the card. True when it was unread.
+    pub fn mark_read(&mut self, id: &str) -> bool {
+        self.unread.remove(id)
+    }
+
+    /// The person opened `session`'s chat (from the sidebar, say): every card it runs is read.
+    pub fn mark_session_read(&mut self, session: &str) -> bool {
+        let ids: Vec<String> = self
+            .cards
+            .iter()
+            .filter(|card| card.session_id.as_deref() == Some(session))
+            .map(|card| card.id.clone())
+            .collect();
+        ids.iter().fold(false, |any, id| self.unread.remove(id) || any)
+    }
+
+    /// Whether any card was last seen with the agent on it (worth a background read).
+    pub fn in_flight(&self) -> bool {
+        self.seen
+            .values()
+            .any(|status| matches!(status, Status::Triage | Status::Running))
+    }
+
+    pub fn seen_state(&self) -> (BTreeMap<String, Status>, BTreeSet<String>) {
+        (self.seen.clone(), self.unread.clone())
+    }
+
+    /// Statuses and unread cards kept from before a restart. The next read compares against them.
+    pub fn restore_seen(&mut self, seen: BTreeMap<String, Status>, unread: BTreeSet<String>) {
+        self.seen = seen;
+        self.unread = unread;
+    }
+
     pub fn card(&self, id: &str) -> Option<&Card> {
         self.cards.iter().find(|card| card.id == id)
     }
@@ -525,6 +728,9 @@ impl Board {
 
     /// The next save for `id`, if its text changed and none is in flight.
     pub fn take_save(&mut self, id: &str) -> Option<Save> {
+        if self.deleting.contains_key(id) {
+            return None;
+        }
         if !self.editable(id) && !matches!(self.pending.get(id), Some(Pending::Queued(_))) {
             return None;
         }
@@ -546,14 +752,99 @@ impl Board {
     pub fn dirty_ids(&self) -> Vec<String> {
         self.drafts
             .iter()
-            .filter(|(_, draft)| draft.dirty() && draft.in_flight.is_none())
+            .filter(|(id, draft)| {
+                draft.dirty() && draft.in_flight.is_none() && !self.deleting.contains_key(*id)
+            })
             .map(|(id, _)| id.clone())
             .collect()
+    }
+
+    /// The person deleted a To Do card. It leaves the board at once, its
+    /// unsent text with it; a refusal puts it back.
+    pub fn delete(&mut self, id: &str) -> Delete {
+        if self.deleting.contains_key(id)
+            || matches!(self.pending.get(id), Some(Pending::Sent { .. }))
+        {
+            return Delete::Busy;
+        }
+        let Some(card) = self.card(id).cloned() else {
+            let Some(draft) = self.drafts.get(id) else {
+                return Delete::Busy;
+            };
+            if draft.in_flight.is_some() {
+                // The create may land after a delete sent now: wait for it.
+                self.pending.remove(id);
+                self.deleting.insert(id.to_owned(), None);
+                return Delete::AfterSave;
+            }
+            self.forget(id);
+            return Delete::Gone;
+        };
+        if card.status != Status::Todo {
+            return Delete::Busy;
+        }
+        // An edit in flight doesn't hold the delete back: the delete isn't fenced
+        // on text, and the edit's reply finds the card hidden (`save_done`).
+        self.forget(id);
+        self.cards.retain(|known| known.id != id);
+        self.deleting.insert(id.to_owned(), Some(card));
+        Delete::Send
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.drafts.remove(id);
+        self.created.retain(|other| other != id);
+        self.pending.remove(id);
+        self.notes.remove(id);
+    }
+
+    /// A new item's first save answered while its delete waited: send it now.
+    pub fn delete_after_save(&mut self, id: &str) -> bool {
+        if !matches!(self.deleting.get(id), Some(None)) {
+            return false;
+        }
+        let Some(card) = self.card(id).cloned() else {
+            return false;
+        };
+        self.forget(id);
+        self.cards.retain(|known| known.id != id);
+        self.deleting.insert(id.to_owned(), Some(card));
+        true
+    }
+
+    pub fn delete_done(&mut self, id: &str) {
+        self.deleting.remove(id);
+        self.cards.retain(|known| known.id != id);
+    }
+
+    /// The gateway kept the card: it comes back, with why.
+    pub fn delete_refused(&mut self, id: &str, reason: &str) {
+        if let Some(Some(card)) = self.deleting.remove(id) {
+            self.upsert(card);
+            self.notes
+                .insert(id.to_owned(), format!("Not deleted · {}", short(reason)));
+        }
     }
 
     /// The gateway kept the text. Returns the action that waited on it.
     pub fn save_done(&mut self, card: Card) -> Option<Action> {
         let id = card.id.clone();
+        match self.deleting.get_mut(&id) {
+            // A new item's create answered: `delete_after_save` takes it from here.
+            Some(None) => {
+                self.created.retain(|other| *other != id);
+                self.upsert(card);
+                return None;
+            }
+            // An edit's reply for a card being deleted: keep the newest revision only.
+            Some(Some(known)) => {
+                if card.revision > known.revision {
+                    *known = card;
+                }
+                return None;
+            }
+            None => {}
+        }
         if let Some(draft) = self.drafts.get_mut(&id) {
             // What was sent is the baseline: a gateway that tidies the text
             // must not make it look unsaved forever.
@@ -562,6 +853,7 @@ impl Board {
             draft.failed = None;
         }
         self.created.retain(|other| *other != id);
+        self.observe(&id, card.status, true);
         self.upsert(card);
         match self.pending.get(&id) {
             Some(Pending::Queued(action))
@@ -575,6 +867,12 @@ impl Board {
 
     /// The gateway refused the text; it stays here, marked unsaved.
     pub fn save_refused(&mut self, id: &str, reason: String) {
+        if matches!(self.deleting.get(id), Some(None)) {
+            // The item it would have created was deleted: there is nothing to keep.
+            self.deleting.remove(id);
+            self.forget(id);
+            return;
+        }
         if let Some(draft) = self.drafts.get_mut(id) {
             draft.in_flight = None;
             draft.failed = Some(reason);
@@ -641,6 +939,8 @@ impl Board {
             // Out of To Do the text belongs to the card; nothing is left to save.
             self.drafts.remove(id);
         }
+        // The person's own Mark done, Merge or Stop is not news to them.
+        self.observe(id, card.status, true);
         self.upsert(card);
     }
 
@@ -660,6 +960,37 @@ impl Board {
             id.to_owned(),
             format!("{} · {}", action.refused(), short(reason)),
         );
+    }
+
+    /// A file reached a card, or left it. Its revision moved; unsent text stays unsent.
+    pub fn attached(&mut self, card: Card) {
+        if self.deleting.contains_key(&card.id) {
+            return;
+        }
+        if let Some(draft) = self.drafts.get_mut(&card.id)
+            && let Some((body, revision)) = &mut draft.saved
+            && *body == card.body
+            && *revision < card.revision
+        {
+            *revision = card.revision;
+        }
+        self.upsert(card);
+    }
+
+    /// Hold `action` until the card's files are on the gateway (see `send_queued`).
+    pub fn queue(&mut self, id: &str, action: Action) {
+        if !matches!(self.pending.get(id), Some(Pending::Sent { .. })) {
+            self.notes.remove(id);
+            self.pending.insert(id.to_owned(), Pending::Queued(action));
+        }
+    }
+
+    /// The action held for `id`, if any.
+    pub fn queued(&self, id: &str) -> Option<Action> {
+        match self.pending.get(id) {
+            Some(Pending::Queued(action)) => Some(*action),
+            _ => None,
+        }
     }
 
     pub fn note(&mut self, id: &str, text: impl Into<String>) {
@@ -689,12 +1020,36 @@ impl Board {
             if card.status == Status::Unknown {
                 continue;
             }
+            if let Some(slot) = self.deleting.get_mut(&card.id) {
+                // Hidden until the delete answers; a refusal shows the latest.
+                if let Some(known) = slot
+                    && known.revision < card.revision
+                {
+                    *known = card;
+                }
+                continue;
+            }
             match self.card(&card.id) {
                 Some(known) if known.revision > card.revision => next.push(known.clone()),
                 _ => next.push(card),
             }
         }
         self.cards = next;
+        let observed: Vec<(String, Status)> = self
+            .cards
+            .iter()
+            .map(|card| (card.id.clone(), card.status))
+            .collect();
+        for (id, status) in &observed {
+            self.observe(id, *status, false);
+        }
+        // Cards gone from the board (dismissed, deleted elsewhere) stop counting.
+        let present: BTreeSet<&String> = observed.iter().map(|(id, _)| id).collect();
+        let deleting = &self.deleting;
+        self.seen
+            .retain(|id, _| present.contains(id) || deleting.contains_key(id));
+        let seen = &self.seen;
+        self.unread.retain(|id| seen.contains_key(id));
         let cards = &self.cards;
         self.created
             .retain(|id| !cards.iter().any(|card| card.id == *id));
@@ -755,6 +1110,14 @@ impl Board {
         }
         self.pending
             .retain(|_, pending| matches!(pending, Pending::Queued(_)));
+        // No answer will come: shown again, and the next read settles whether
+        // the gateway removed them.
+        for (id, card) in std::mem::take(&mut self.deleting) {
+            match card {
+                Some(card) => self.upsert(card),
+                None => self.forget(&id),
+            }
+        }
     }
 
     fn upsert(&mut self, card: Card) {
@@ -781,11 +1144,17 @@ impl Board {
                 revision: 0,
                 detail: None,
                 model: None,
+                activity: None,
                 pr: None,
+                created_at: None,
+                moved_at: None,
+                dismissed_at: None,
+                attachments: Vec::new(),
             })
         });
         local
             .chain(self.cards.iter().cloned())
+            .filter(|card| !self.deleting.contains_key(&card.id))
             .filter_map(|card| self.view_of(card))
             .collect()
     }
@@ -798,6 +1167,11 @@ impl Board {
 
     fn view_of(&self, mut card: Card) -> Option<CardView> {
         card.status.column()?;
+        // Kept (not dropped) so a list read that crossed the dismissal can't
+        // bring an older revision back; the next read leaves it out.
+        if card.dismissed_at.is_some() {
+            return None;
+        }
         let draft = self.drafts.get(&card.id);
         let local = self.card(&card.id).is_none();
         if let Some(draft) = draft
@@ -825,6 +1199,16 @@ impl Board {
             note: self.notes.get(&card.id).cloned(),
             card,
         })
+    }
+
+    /// Done cards the person can still dismiss (none already on their way).
+    pub fn dismissable(&self) -> Vec<String> {
+        self.cards
+            .iter()
+            .filter(|card| card.status == Status::Done && card.dismissed_at.is_none())
+            .filter(|card| self.pending.get(&card.id).is_none())
+            .map(|card| card.id.clone())
+            .collect()
     }
 
     /// Chats parked in To Do: the sidebar never lists them.
@@ -881,6 +1265,67 @@ fn truncate(text: &str, limit: usize) -> String {
     text[..end].to_owned()
 }
 
+/// Seconds since the epoch, for the board's ages.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// A card's compact age: `now`, `5m`, `3h`, `2d`, `6w`, `4mo`, `1y`.
+pub fn age(seconds: i64) -> String {
+    let minutes = seconds.max(0) / 60;
+    let (count, unit) = match minutes {
+        0 => return "now".into(),
+        1..=59 => (minutes, "m"),
+        60..=1_439 => (minutes / 60, "h"),
+        1_440..=20_159 => (minutes / 1_440, "d"),
+        20_160..=86_399 => (minutes / 10_080, "w"),
+        86_400..=525_599 => (minutes / 43_200, "mo"),
+        _ => (minutes / 525_600, "y"),
+    };
+    format!("{count}{unit}")
+}
+
+fn long_age(seconds: i64) -> String {
+    let short = age(seconds);
+    if short == "now" {
+        return "just now".into();
+    }
+    let split = short
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(short.len());
+    let (count, unit) = short.split_at(split);
+    let unit = match unit {
+        "m" => "minute",
+        "h" => "hour",
+        "d" => "day",
+        "w" => "week",
+        "mo" => "month",
+        _ => "year",
+    };
+    let plural = if count == "1" { "" } else { "s" };
+    format!("{count} {unit}{plural} ago")
+}
+
+/// How long the card has sat in its column (else since it was made).
+pub fn card_age(card: &Card, now: i64) -> Option<String> {
+    card.moved_at.or(card.created_at).map(|at| age(now - at))
+}
+
+/// The panel's dates: when the work was made and when it reached its column.
+pub fn card_dates(card: &Card, status: Status, now: i64) -> Option<String> {
+    let created = card
+        .created_at
+        .map(|at| format!("Created {}", long_age(now - at)));
+    let moved = card
+        .moved_at
+        .filter(|at| Some(*at) != card.created_at)
+        .map(|at| format!("{} {}", status.label(), long_age(now - at)));
+    let parts: Vec<String> = [created, moved].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
 /// The first line of a refusal, short enough for a card.
 pub fn short(reason: &str) -> String {
     let line = reason.lines().next().unwrap_or(reason).trim();
@@ -911,8 +1356,199 @@ mod tests {
             revision,
             detail: None,
             model: None,
+            activity: None,
             pr: None,
+            created_at: None,
+            moved_at: None,
+            dismissed_at: None,
+            attachments: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_silence_marker_never_shows_under_a_title() {
+        assert_eq!(shown_detail("[SILENT]"), None);
+        assert_eq!(shown_detail("[Silent] nothing new this tick").as_deref(), Some("nothing new this tick"));
+        assert_eq!(shown_detail("[SILENT]: quiet").as_deref(), Some("quiet"));
+        assert_eq!(shown_detail("NO_REPLY"), None);
+        assert_eq!(shown_detail("  Opened PR #4 ").as_deref(), Some("Opened PR #4"));
+        assert_eq!(shown_detail("Ünïcode first").as_deref(), Some("Ünïcode first"));
+    }
+
+    #[test]
+    fn work_the_agent_finished_is_unread_until_opened() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Running, 1, "A"), card("b", Status::Todo, 1, "B")], 0);
+        assert_eq!(board.unread_count(), 0, "a first read is not news");
+        assert!(board.in_flight());
+        board.apply_list(vec![card("a", Status::NeedsYou, 2, "A"), card("b", Status::Todo, 1, "B")], 0);
+        assert!(board.is_unread("a"));
+        // Opening it reads it; a later read does not bring it back.
+        assert!(board.mark_read("a"));
+        board.apply_list(vec![card("a", Status::NeedsYou, 2, "A")], 0);
+        assert!(!board.is_unread("a"));
+        assert!(!board.in_flight());
+    }
+
+    #[test]
+    fn opening_a_cards_chat_reads_the_card() {
+        let mut board = Board::default();
+        let mut running = card("a", Status::Running, 1, "A");
+        running.session_id = Some("s-a".into());
+        let mut other = card("b", Status::Running, 1, "B");
+        other.session_id = Some("s-b".into());
+        board.apply_list(vec![running.clone(), other.clone()], 0);
+        running.status = Status::Done;
+        running.revision = 2;
+        other.status = Status::NeedsYou;
+        other.revision = 2;
+        board.apply_list(vec![running, other], 0);
+        assert_eq!(board.unread_count(), 2);
+        assert!(!board.mark_session_read("s-unknown"));
+        assert!(board.mark_session_read("s-a"), "the chat behind a card is the card");
+        assert!(!board.is_unread("a") && board.is_unread("b"));
+        assert!(!board.mark_session_read("s-a"), "already read");
+    }
+
+    #[test]
+    fn the_persons_own_move_is_not_news_and_restarts_keep_state() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Triage, 1, "A")], 0);
+        let token = 7;
+        assert_eq!(board.begin_act("a", Action::Shelve, token), Begin::Send(1));
+        board.act_done("a", token, card("a", Status::Todo, 2, "A"));
+        assert_eq!(board.unread_count(), 0);
+        // Running when the app closed, Done (an open PR) at the next launch.
+        let mut before = Board::default();
+        before.apply_list(vec![card("c", Status::Running, 1, "C")], 0);
+        let (seen, unread) = before.seen_state();
+        let mut after = Board::default();
+        after.restore_seen(seen, unread);
+        after.apply_list(vec![card("c", Status::PrOpen, 2, "C")], 0);
+        assert!(after.is_unread("c"));
+        // Taken back into play, then gone from the board: no longer counted.
+        after.apply_list(vec![card("c", Status::Triage, 3, "C")], 0);
+        assert!(!after.is_unread("c"));
+        after.apply_list(vec![], 0);
+        assert!(!after.in_flight());
+        assert!(arrives_unread(Some(Status::Running), Status::Done));
+        assert!(!arrives_unread(Some(Status::NeedsYou), Status::Done));
+        assert!(!arrives_unread(None, Status::NeedsYou));
+    }
+
+    #[test]
+    fn pr_open_shares_the_done_lane_and_keeps_its_merge() {
+        assert_eq!(Status::COLUMNS.len(), LANES);
+        assert!(!Status::COLUMNS.contains(&Status::PrOpen));
+        assert_eq!(Status::PrOpen.lane(), Status::Done);
+        assert_eq!(Status::PrOpen.column(), Status::Done.column());
+        assert!(actions(Status::PrOpen).contains(&Action::Merge));
+        // Dropping onto the shared lane never merges or completes anything.
+        assert_eq!(drop_action(Status::NeedsYou, Status::Done), None);
+        assert_eq!(drop_action(Status::PrOpen, Status::Done), None);
+    }
+
+    #[test]
+    fn dismissed_done_work_leaves_the_board_and_a_crossed_read_cant_bring_it_back() {
+        let mut board = Board::default();
+        board.apply_list(
+            vec![
+                card("d", Status::Done, 4, "Ship"),
+                card("t", Status::Todo, 1, "Later"),
+            ],
+            0,
+        );
+        assert_eq!(board.dismissable(), ["d"]);
+        assert_eq!(actions(Status::Done), [Action::Reopen, Action::Dismiss]);
+        let read = board.begin_list();
+        assert!(matches!(
+            board.begin_act("d", Action::Dismiss, 7),
+            Begin::Send(4)
+        ));
+        assert!(board.dismissable().is_empty(), "one request at a time");
+        // Still shown in Done while the gateway decides.
+        assert_eq!(board.view("p", "d").unwrap().status, Status::Done);
+        let mut gone = card("d", Status::Done, 5, "Ship");
+        gone.dismissed_at = Some(100);
+        board.act_done("d", 7, gone);
+        assert!(board.view("p", "d").is_none());
+        // A read sent before the dismissal still lists the old revision.
+        board.apply_list(
+            vec![
+                card("d", Status::Done, 4, "Ship"),
+                card("t", Status::Todo, 1, "Later"),
+            ],
+            read,
+        );
+        assert!(board.view("p", "d").is_none());
+        // Reopened elsewhere: the gateway lists it again, newer and undismissed.
+        board.apply_list(
+            vec![card("d", Status::Triage, 6, "Ship")],
+            board.begin_list(),
+        );
+        assert_eq!(board.view("p", "d").unwrap().status, Status::Triage);
+    }
+
+    #[test]
+    fn needs_you_work_can_be_marked_done_and_a_refusal_puts_it_back() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("n", Status::NeedsYou, 3, "Research")], 0);
+        assert_eq!(
+            actions(Status::NeedsYou),
+            [Action::Retry, Action::Complete, Action::Shelve]
+        );
+        assert_eq!(Action::Complete.name(), "mark-done");
+        assert_eq!(Action::Merge.name(), "merge");
+        assert_eq!(
+            serde_json::to_value(Action::Complete).unwrap(),
+            serde_json::json!("complete")
+        );
+        assert!(matches!(
+            board.begin_act("n", Action::Complete, 9),
+            Begin::Send(3)
+        ));
+        assert_eq!(board.view("p", "n").unwrap().status, Status::Done);
+        board.act_refused("n", 9, "session_busy");
+        let view = board.view("p", "n").unwrap();
+        assert_eq!(view.status, Status::NeedsYou);
+        assert!(view.note.unwrap().starts_with("Not marked done"));
+    }
+
+    #[test]
+    fn cards_show_compact_ages_and_the_panel_spells_out_dates() {
+        for (seconds, expected) in [
+            (-5, "now"),
+            (59, "now"),
+            (60, "1m"),
+            (3_599, "59m"),
+            (3_600, "1h"),
+            (86_399, "23h"),
+            (86_400, "1d"),
+            (13 * 86_400, "13d"),
+            (14 * 86_400, "2w"),
+            (59 * 86_400, "8w"),
+            (60 * 86_400, "2mo"),
+            (400 * 86_400, "1y"),
+        ] {
+            assert_eq!(age(seconds), expected, "{seconds}");
+        }
+        let mut made = card("a", Status::Done, 1, "Ship");
+        assert_eq!(card_age(&made, 1_000), None, "legacy cards show no age");
+        assert_eq!(card_dates(&made, Status::Done, 1_000), None);
+        made.created_at = Some(1_000);
+        made.moved_at = Some(1_000);
+        assert_eq!(card_age(&made, 1_000 + 7_200).as_deref(), Some("2h"));
+        assert_eq!(
+            card_dates(&made, Status::Todo, 1_030).as_deref(),
+            Some("Created just now")
+        );
+        made.moved_at = Some(1_000 + 3 * 86_400);
+        let now = 1_000 + 3 * 86_400 + 60;
+        assert_eq!(card_age(&made, now).as_deref(), Some("1m"));
+        assert_eq!(
+            card_dates(&made, Status::Done, now).as_deref(),
+            Some("Created 3 days ago · Done 1 minute ago")
+        );
     }
 
     fn params<M: Method>(method: M) -> serde_json::Value {
@@ -969,6 +1605,8 @@ mod tests {
                 action: Action::Merge,
                 expected_head_sha: Some("abc".into()),
                 expected_base: Some("main".into()),
+                model: None,
+                provider: None,
             }),
             json!({"project_id": "p", "id": "a", "revision": 2, "action": "merge",
                    "expected_head_sha": "abc", "expected_base": "main"})
@@ -981,8 +1619,24 @@ mod tests {
                 action: Action::Shelve,
                 expected_head_sha: None,
                 expected_base: None,
+                model: None,
+                provider: None,
             }),
             json!({"project_id": "p", "id": "a", "revision": 2, "action": "shelve"})
+        );
+        assert_eq!(
+            params(ActOnCard {
+                project_id: "p".into(),
+                id: "a".into(),
+                revision: 1,
+                action: Action::Triage,
+                expected_head_sha: None,
+                expected_base: None,
+                model: Some("claude-haiku-5-5".into()),
+                provider: Some("claude-1".into()),
+            }),
+            json!({"project_id": "p", "id": "a", "revision": 1, "action": "triage",
+                   "model": "claude-haiku-5-5", "provider": "claude-1"})
         );
         assert_eq!(params(ReadBoardSettings { project_id: None }), json!({}));
         assert_eq!(
@@ -1011,6 +1665,79 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.pr_mode, PrMode::Off);
+        assert_eq!(
+            params(DeleteCard {
+                project_id: "p".into(),
+                id: "a".into(),
+            }),
+            json!({"project_id": "p", "id": "a"})
+        );
+        assert_eq!(DeleteCard::NAME, "projects.board.delete");
+    }
+
+    fn shown(board: &Board) -> Vec<String> {
+        board.views("p").into_iter().map(|v| v.card.id).collect()
+    }
+
+    #[test]
+    fn deleting_hides_a_to_do_card_until_the_gateway_answers() {
+        let mut board = Board::default();
+        board.apply_list(
+            vec![card("a", Status::Todo, 1, "A"), card("b", Status::Running, 1, "B")],
+            0,
+        );
+        // Only To Do goes.
+        assert_eq!(board.delete("b"), Delete::Busy);
+        board.edit("a", "A, edited");
+        assert_eq!(board.delete("a"), Delete::Send);
+        assert_eq!(shown(&board), ["b"]);
+        assert_eq!(board.delete("a"), Delete::Busy);
+        // Unsent words went with it; a read that crossed the delete keeps it hidden.
+        assert!(board.dirty_ids().is_empty());
+        board.apply_list(vec![card("a", Status::Todo, 2, "A"), card("b", Status::Running, 1, "B")], 0);
+        assert_eq!(shown(&board), ["b"]);
+        board.delete_done("a");
+        board.apply_list(vec![card("b", Status::Running, 1, "B")], 0);
+        assert_eq!(shown(&board), ["b"]);
+    }
+
+    #[test]
+    fn a_refused_delete_puts_the_card_back_with_why() {
+        let mut board = Board::default();
+        board.apply_list(vec![card("a", Status::Todo, 1, "A")], 0);
+        assert_eq!(board.delete("a"), Delete::Send);
+        // A newer read while the delete was out: the refusal shows that one.
+        board.apply_list(vec![card("a", Status::Todo, 3, "A2")], 0);
+        board.delete_refused("a", "Only To Do items can be deleted");
+        let view = board.view("p", "a").unwrap();
+        assert_eq!(view.card.revision, 3);
+        assert!(view.note.unwrap().starts_with("Not deleted"));
+        // A dropped connection shows it again; the next read settles it.
+        assert_eq!(board.delete("a"), Delete::Send);
+        board.interrupted();
+        assert_eq!(shown(&board), ["a"]);
+    }
+
+    #[test]
+    fn a_new_item_is_deleted_here_or_right_after_its_first_save() {
+        let mut board = Board::default();
+        board.create("n".into());
+        board.edit("n", "Never sent");
+        assert_eq!(board.delete("n"), Delete::Gone);
+        assert!(shown(&board).is_empty());
+        assert!(board.dirty_ids().is_empty());
+
+        board.create("m".into());
+        board.edit("m", "Sending");
+        assert!(board.take_save("m").is_some());
+        assert_eq!(board.delete("m"), Delete::AfterSave);
+        assert!(shown(&board).is_empty());
+        assert_eq!(board.save_done(card("m", Status::Todo, 1, "Sending")), None);
+        assert!(shown(&board).is_empty());
+        assert!(board.delete_after_save("m"));
+        assert!(!board.delete_after_save("m"));
+        board.delete_done("m");
+        assert!(shown(&board).is_empty());
     }
 
     #[test]
@@ -1235,6 +1962,7 @@ mod tests {
             menu_open: true,
             project: Some("p".into()),
             drafts: saved.clone(),
+            ..Memory::default()
         };
         let again: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
         assert_eq!(again, memory);

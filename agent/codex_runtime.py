@@ -16,16 +16,19 @@ from types import SimpleNamespace
 from typing import Any, Callable, Dict, List
 
 from agent.activity_ledger import ActivityKind, observe_call, observe_tool_call
+from agent.compaction_config import compact_trigger
 from agent.continuation_liveness import NUDGE, check_false_continuation
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
 from agent.redact import redact_sensitive_text
 from agent.redact_phone_policy import redact_assistant_reply
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.tool_prefetch import begin_stream_prefetch, clear_tool_prefetch
 from agent.transports.hermes_tools_mcp_server import HERMES_TOOLS_MCP_SERVER_NAME
 from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import buffer_connect_exhausted_notice
 from agent.usage_anchor import set_usage_anchor
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -107,10 +110,13 @@ def _prune_zero_event_retry_payload(api_kwargs: dict, attempt: int, attempts: in
     before = len(json.dumps(items, default=str).encode("utf-8"))
     if before <= DEFAULT_BUDGET.turn_budget:
         return api_kwargs
+    # A skill_view output loads whole (tools/results.py PINNED_THRESHOLDS), on a retry too.
+    skill_calls = {item.get("call_id") for item in items
+                   if isinstance(item, dict) and item.get("type") == "function_call" and item.get("name") == "skill_view"}
     pruned_items, pruned = [], 0
     for item in items:
         output = item.get("output") if isinstance(item, dict) and item.get("type") == "function_call_output" else None
-        if isinstance(output, str):
+        if isinstance(output, str) and item.get("call_id") not in skill_calls:
             replaced = maybe_persist_tool_result(content=output, tool_name="codex_zero_event_retry",
                                                  tool_use_id=str(item.get("call_id") or "call"),
                                                  config=DEFAULT_BUDGET, threshold=DEFAULT_BUDGET.default_result_size)
@@ -658,16 +664,26 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     turn's transcript (current user row last); a thread started from scratch is seeded with the prior turns."""
     developer_instructions = _codex_developer_instructions(agent)
     model_provider = _codex_model_provider(agent)
+    compact_limit = None
+    if (getattr(agent, "compression_enabled", True)
+            and getattr(agent, "compression_max_prompt_tokens", 0)
+            and getattr(agent, "codex_app_server_auto_compaction", "native") != "off"):
+        compact_limit = compact_trigger(agent, agent.context_compressor)
+    resume_for_limit_change = None
     if getattr(agent, "_codex_session", None) is not None:
         # Only a session whose recorded composition differs is stale; one attached without a record is kept.
         # The provider is fixed per thread (turn/start can switch the model, not the provider), so an
         # in-place switch to or from a named custom provider retires the thread too.
         recorded = getattr(agent, "_codex_session_prompt", None)
-        if recorded is None or (recorded == developer_instructions
-                                and getattr(agent, "_codex_session_model_provider", None) == model_provider):
+        same_prompt = (recorded == developer_instructions
+                       and getattr(agent, "_codex_session_model_provider", None) == model_provider)
+        if recorded is None or (same_prompt and getattr(agent, "_codex_session_compact_limit", None) == compact_limit):
             return
+        if same_prompt:
+            resume_for_limit_change = _stored_codex_thread_id(agent)
         _close_codex_session(agent)
-    resume_thread_id = None if getattr(agent, "_codex_session_prompt", None) is not None else _stored_codex_thread_id(agent)
+    resume_thread_id = (resume_for_limit_change if getattr(agent, "_codex_session_prompt", None) is not None
+                        else _stored_codex_thread_id(agent))
     from agent.runtime_cwd import resolve_agent_cwd
     from agent.transports.codex_app_server_session import CodexAppServerSession, _ServerRequestRouting
     from hermes_cli.codex_runtime_switch import get_configured_codex_binary
@@ -701,8 +717,10 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # The recorded composition stays the bare prompt: the seed must not make the next turn retire the thread.
     agent._codex_session_prompt = developer_instructions
     agent._codex_session_model_provider = model_provider
+    agent._codex_session_compact_limit = compact_limit
     from agent.codex_runtime_history_seed import render_history_seed
     history_seed = render_history_seed(messages) or None
+    home_history = any(row.get("display_kind") == HOME_HISTORY_DIGEST for row in messages or ())
     # The model always rides along: codex's home is shared, while the Hermes model is per profile/session,
     # so omitting it ran codex's own default instead of the selection.
     agent._codex_session = CodexAppServerSession(
@@ -712,7 +730,8 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         on_event=make_codex_app_server_event_bridge(agent),
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
-        resume_thread_id=resume_thread_id, history_seed=history_seed,
+        resume_thread_id=resume_thread_id, history_seed=history_seed, auto_compact_token_limit=compact_limit,
+        history_seed_in_turn=home_history,
     )
 
 
@@ -993,9 +1012,11 @@ class _CodexResponseAssembler:
     # are real answer text even when its done event never arrives. Bare output_text deltas carry no such proof.
     saw_answer_item_added = False
 
-    def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta):
+    def __init__(self, *, model, on_text_delta, on_reasoning_delta, on_commentary_message, on_first_delta,
+                 on_tool_call_done=None):
         self.model, self.on_text_delta, self.on_reasoning_delta = model, on_text_delta, on_reasoning_delta
         self.on_commentary_message, self.on_first_delta = on_commentary_message, on_first_delta
+        self.on_tool_call_done = on_tool_call_done
         self.output_items: list[Any] = []
         # output_index / first-observed sequence per output item, in lockstep, so settled pending calls merge
         # back in stream order.
@@ -1147,6 +1168,14 @@ class _CodexResponseAssembler:
         # The done payload is authoritative for every pending alias of this call.
         for pending_key in pending_keys:
             self.pending_function_calls.pop(pending_key, None)
+        if self.on_tool_call_done is not None and "function_call" in str(_event_field(done_item, "type", "")):
+            self._safe(
+                self.on_tool_call_done,
+                "on_tool_call_done",
+                _event_field(done_item, "name", ""),
+                _event_field(done_item, "arguments", ""),
+                str(_event_field(done_item, "call_id", "") or ""),
+            )
         if _message_phase(done_item) == "commentary" and self.on_commentary_message is not None:
             commentary_text = "".join(self.commentary_text_deltas).strip() or _output_text_of(done_item)
             if commentary_text:
@@ -1240,7 +1269,7 @@ class _CodexResponseAssembler:
 
 def _consume_codex_event_stream(
     event_iter: Any, *, model: str, on_text_delta=None, on_reasoning_delta=None, on_commentary_message=None,
-    on_first_delta=None, on_event=None, interrupt_check=None,
+    on_first_delta=None, on_event=None, interrupt_check=None, on_tool_call_done=None,
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
@@ -1253,7 +1282,8 @@ def _consume_codex_event_stream(
     True breaks the loop and may raise ``TimeoutError`` / ``InterruptedError`` for request retirement that
     must not become a partial final response."""
     assembler = _CodexResponseAssembler(model=model, on_text_delta=on_text_delta, on_reasoning_delta=on_reasoning_delta,
-                                        on_commentary_message=on_commentary_message, on_first_delta=on_first_delta)
+                                        on_commentary_message=on_commentary_message, on_first_delta=on_first_delta,
+                                        on_tool_call_done=on_tool_call_done)
     for event in event_iter:
         if on_event is not None:
             try:
@@ -1521,13 +1551,16 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                               "api_request_id": getattr(agent, "_current_api_request_id", None)},
                     defer_logical_completion=True,
                 )
+                prefetch = begin_stream_prefetch(agent)
                 final = _consume_codex_event_stream(
                     event_stream, model=model, on_text_delta=_fenced(_on_text_delta),
                     on_reasoning_delta=_live(agent._fire_reasoning_delta), on_commentary_message=on_commentary_message,
                     on_first_delta=_live(on_first_delta) if on_first_delta is not None else None,
                     on_event=_fenced(_on_event), interrupt_check=_interrupt_or_superseded,
+                    on_tool_call_done=(_fenced(prefetch.on_tool_call_ready) if prefetch is not None else None),
                 )
             except transport_errors as exc:
+                clear_tool_prefetch(agent)
                 if attempt >= max_stream_retries:
                     _log_failure(exc)
                     raise

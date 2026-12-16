@@ -26,6 +26,359 @@ pub fn is_machine_notice(message: &Message) -> bool {
     )
 }
 
+pub fn quiet_home(messages: &mut Vec<Message>) {
+    messages.retain_mut(|message| {
+        if matches!(message.role.as_str(), "thinking" | "reasoning")
+            || (message.role == "tool" && message.name.as_deref() != Some("clarify"))
+            || matches!(
+                message.display_kind.as_deref(),
+                Some("hidden" | "auto_continue")
+            )
+            || (message.display_kind.as_deref() == Some("internal_notification")
+                && message.display_metadata["notification_category"].as_str() == Some("diagnostic"))
+        {
+            return false;
+        }
+        if message.role == "assistant" {
+            message.reasoning = None;
+            message.reasoning_content = None;
+            message.reasoning_details = None;
+            message.thinking_duration_s = None;
+            message.tool_calls.clear();
+            if let Some(serde_json::Value::Array(parts)) = &mut message.content {
+                parts.retain(|part| {
+                    !matches!(
+                        part["type"].as_str(),
+                        Some("thinking" | "reasoning" | "redacted_thinking")
+                    )
+                });
+            }
+            return !message.text_str().trim().is_empty();
+        }
+        true
+    });
+}
+
+pub fn home_activity_noise(kind: &str) -> bool {
+    kind.starts_with("tool.")
+        || kind.starts_with("reasoning.")
+        || kind.starts_with("subagent.")
+        || matches!(
+            kind,
+            "todo.updated" | "agent.terminal.output" | "terminal.close"
+        )
+}
+
+#[derive(Clone, Copy)]
+pub struct HomeTask<'a> {
+    pub session: &'a str,
+    pub title: &'a str,
+    pub phase: &'a str,
+}
+
+impl<'a> HomeTask<'a> {
+    pub fn from_notice(message: &'a Message) -> Option<Self> {
+        let reference = &message.display_metadata["home_task"];
+        Some(Self {
+            session: reference["session"].as_str().filter(|id| !id.is_empty())?,
+            title: reference["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())?,
+            phase: reference["phase"].as_str()?,
+        })
+    }
+}
+
+/// Where a dispatched task stands, as its notice reports it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskState {
+    Started,
+    Blocked,
+    Completed,
+    Attention,
+    /// The run ended before its outcome could be confirmed.
+    Unconfirmed,
+    NotStarted,
+    /// An older notice that finished without a recognizable outcome.
+    Finished,
+}
+
+impl TaskState {
+    pub fn status(self) -> &'static str {
+        match self {
+            Self::Started => "Task started",
+            Self::Blocked => "Needs your input",
+            Self::Completed => "Task completed",
+            Self::Attention => "Needs attention",
+            Self::Unconfirmed => "Outcome unconfirmed",
+            Self::NotStarted => "Couldn't start",
+            Self::Finished => "Task finished",
+        }
+    }
+
+    /// What the card says when there is no recap to show.
+    pub fn fallback(self) -> Option<&'static str> {
+        match self {
+            Self::Blocked => Some("Waiting for your answer in its session."),
+            Self::Unconfirmed => {
+                Some("It stopped before its outcome could be confirmed. Review it before retrying.")
+            }
+            Self::NotStarted => Some("The task could not be started."),
+            Self::Attention => Some("It ended without completing. The report is in its session."),
+            Self::Started | Self::Completed | Self::Finished => None,
+        }
+    }
+
+    pub fn succeeded(self) -> bool {
+        self == Self::Completed
+    }
+}
+
+/// A pull request the task opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    pub url: String,
+    pub number: u64,
+    /// The task's own call created it (the gateway's record), not just a link in its reply.
+    pub opened: bool,
+}
+
+impl PullRequest {
+    pub fn parse(url: &str) -> Option<Self> {
+        let rest = url.strip_prefix("https://github.com/")?;
+        let mut parts = rest.split('/');
+        let (owner, repo, pull) = (parts.next()?, parts.next()?, parts.next()?);
+        let digits: String = parts.next()?.chars().take_while(char::is_ascii_digit).collect();
+        if owner.is_empty() || repo.is_empty() || pull != "pull" || digits.is_empty() {
+            return None;
+        }
+        let number = digits.parse().ok()?;
+        Some(Self {
+            url: format!("https://github.com/{owner}/{repo}/pull/{number}"),
+            number,
+            opened: false,
+        })
+    }
+}
+
+/// Everything a task notice card shows, from the notice's structured outcome. Older notices
+/// carried only text: their outcome is read from the gateway's fixed headings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskNotice {
+    pub session: String,
+    pub title: String,
+    pub state: TaskState,
+    pub recap: Option<String>,
+    pub pr: Option<PullRequest>,
+}
+
+const RECAP_MAX: usize = 96;
+const NOT_CONFIRMED: &str = "stopped before its outcome could be confirmed";
+
+impl TaskNotice {
+    pub fn from_message(message: &Message) -> Option<Self> {
+        let task = HomeTask::from_notice(message)?;
+        let meta = &message.display_metadata["home_task"];
+        let text = message.text();
+        let body = text
+            .strip_prefix(task.title)
+            .and_then(|rest| rest.trim_start().strip_prefix('—'))
+            .unwrap_or(&text)
+            .trim();
+        let (legacy, summary) = legacy_outcome(task.phase, body);
+        let state = match meta["outcome"].as_str() {
+            Some("completed") => TaskState::Completed,
+            Some("attention") => TaskState::Attention,
+            Some("unconfirmed") => TaskState::Unconfirmed,
+            Some("not_started") => TaskState::NotStarted,
+            _ => legacy,
+        };
+        let structured = meta["outcome"].is_string();
+        let recap = match meta["recap"].as_str() {
+            // An oversized recap is dropped rather than cut mid-sentence.
+            Some(line) => plain(line).filter(|line| !line.is_empty() && line.chars().count() <= RECAP_MAX),
+            // A structured notice without a recap has none; an old one may lead with one.
+            None if !structured && matches!(state, TaskState::Completed | TaskState::Attention) => {
+                recap(summary)
+            }
+            None => None,
+        };
+        let pr = match meta["pr"].as_str() {
+            // The gateway records only a pull request the task's own call created.
+            Some(url) => PullRequest::parse(url).map(|pr| PullRequest { opened: true, ..pr }),
+            None if !structured => summary
+                .match_indices("https://github.com/")
+                .find_map(|(at, _)| PullRequest::parse(&summary[at..])),
+            None => None,
+        };
+        // The card links the PR itself, so the recap does not say it twice.
+        let recap = match &pr {
+            Some(_) => recap.and_then(|line| without_pr_mentions(&line)),
+            None => recap,
+        };
+        Some(Self {
+            session: task.session.to_owned(),
+            title: task.title.to_owned(),
+            state,
+            recap,
+            pr,
+        })
+    }
+}
+
+/// A recap without the clauses that only report a pull request ("Sidebar reordered, PR #86
+/// opened" → "Sidebar reordered"). `None` when nothing else is left.
+fn without_pr_mentions(line: &str) -> Option<String> {
+    const SEPARATORS: [&str; 6] = [" · ", ", ", "; ", " — ", " – ", " and "];
+    let mentions_pr = |clause: &str| {
+        let lower = clause.to_lowercase();
+        lower.contains("pull request")
+            || lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| matches!(word, "pr" | "prs"))
+    };
+    let mut kept = String::new();
+    let mut rest = line;
+    let mut separator = "";
+    loop {
+        let next = SEPARATORS
+            .iter()
+            .filter_map(|sep| rest.find(sep).map(|at| (at, *sep)))
+            .min_by_key(|(at, _)| *at);
+        let (clause, following) = match next {
+            Some((at, sep)) => (&rest[..at], Some((sep, &rest[at + sep.len()..]))),
+            None => (rest, None),
+        };
+        if !clause.trim().is_empty() && !mentions_pr(clause) {
+            if !kept.is_empty() {
+                kept.push_str(separator);
+            }
+            kept.push_str(clause.trim());
+        }
+        let Some((sep, after)) = following else { break };
+        separator = sep;
+        rest = after;
+    }
+    let kept = kept.trim_end_matches(['.', ',', ';']).trim().to_owned();
+    (!kept.is_empty()).then_some(kept)
+}
+
+fn legacy_outcome<'a>(phase: &str, body: &'a str) -> (TaskState, &'a str) {
+    match phase {
+        "started" => return (TaskState::Started, ""),
+        "blocked" => return (TaskState::Blocked, ""),
+        _ => {}
+    }
+    if let Some(rest) = body.strip_prefix("Task completed.") {
+        (TaskState::Completed, rest.trim())
+    } else if let Some(rest) = body.strip_prefix("Task needs attention.") {
+        (TaskState::Attention, rest.trim())
+    } else if body.contains(NOT_CONFIRMED) {
+        (TaskState::Unconfirmed, "")
+    } else if body.contains("could not be started") {
+        (TaskState::NotStarted, "")
+    } else {
+        (TaskState::Finished, "")
+    }
+}
+
+/// Text without Markdown emphasis, code ticks, headings, link targets or bare URLs. A GenUI
+/// directive or media line has no text to show.
+fn plain(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    if text.starts_with("::") || text.starts_with("MEDIA:") {
+        return None;
+    }
+    let text = text.trim_start_matches('#').trim_start();
+    let text = ["- ", "* ", "+ ", "> "]
+        .iter()
+        .find_map(|marker| text.strip_prefix(marker))
+        .unwrap_or(text);
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(ch) = rest.chars().next() {
+        if rest.starts_with("http://") || rest.starts_with("https://") {
+            rest = &rest[rest.find(char::is_whitespace).unwrap_or(rest.len())..];
+            continue;
+        }
+        if let Some(label_end) = rest.strip_prefix('[').and_then(|r| r.find("](")) {
+            let after = &rest[label_end + 3..];
+            if let Some(close) = after.find(')') {
+                out.push_str(&rest[1..label_end + 1]);
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        if !matches!(ch, '*' | '`') {
+            out.push(ch);
+        }
+        rest = &rest[ch.len_utf8()..];
+    }
+    let joined = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    Some(
+        joined
+            .trim_matches(|c: char| matches!(c, ' ' | ':' | ';' | ',' | '-' | '—' | '–'))
+            .to_owned(),
+    )
+}
+
+/// The first whole, short sentence of an older notice's squashed reply, or nothing.
+/// One-word openers ("Done.") are skipped, and a long or truncated sentence is never cut.
+fn recap(summary: &str) -> Option<String> {
+    let truncated = summary.ends_with('…');
+    let text = plain(summary)?;
+    let mut sentences = Vec::new();
+    let mut start = 0;
+    for (at, ch) in text.char_indices() {
+        let next = &text[at + ch.len_utf8()..];
+        if matches!(ch, '.' | '!' | '?')
+            && next.starts_with(' ')
+            && next[1..].starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
+        {
+            sentences.push((&text[start..at], false));
+            start = at + 2;
+        }
+    }
+    sentences.push((text[start..].trim_end_matches('.'), truncated));
+    let (sentence, cut) = sentences
+        .into_iter()
+        .map(|(s, cut)| {
+            let s = s
+                .split_once(": ")
+                .filter(|(label, _)| {
+                    matches!(
+                        label.to_ascii_lowercase().as_str(),
+                        "recap" | "result" | "summary" | "outcome" | "status" | "done"
+                    )
+                })
+                .map_or(s, |(_, rest)| rest);
+            (s.trim(), cut)
+        })
+        .find(|(s, _)| s.split_whitespace().count() >= 2)?;
+    (!cut && sentence.chars().count() <= RECAP_MAX).then(|| sentence.to_owned())
+}
+
+/// The second line of an active Oracle dispatch's card: what the Thrall is
+/// doing, in words. Only `started` and `blocked` cards are shown.
+pub fn thrall_status(phase: &str) -> &'static str {
+    match phase {
+        "blocked" => "Thrall · Needs you",
+        _ => "Thrall · Working",
+    }
+}
+
+pub fn active_home_tasks(messages: &[Message]) -> Vec<HomeTask<'_>> {
+    let mut seen = std::collections::HashSet::new();
+    let mut active: Vec<_> = messages
+        .iter()
+        .rev()
+        .filter_map(HomeTask::from_notice)
+        .filter(|task| seen.insert(task.session) && matches!(task.phase, "started" | "blocked"))
+        .collect();
+    active.reverse();
+    active
+}
+
 const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -445,6 +798,156 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn notice(text: &str, task: serde_json::Value) -> Message {
+        serde_json::from_value(serde_json::json!({
+            "role": "assistant", "text": text, "display_metadata": {"home_task": task}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn task_notice_reads_the_structured_outcome() {
+        let row = notice(
+            "Move Search above Home — Task completed. **Done.** Long report https://github.com/o/r/pull/3",
+            serde_json::json!({"session": "s1", "title": "Move Search above Home", "phase": "finished",
+                "outcome": "completed", "recap": "Sidebar reordered, PR #86 opened",
+                "pr": "https://github.com/strnadchristopher/Pantheon/pull/86"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(card.session, "s1");
+        assert_eq!(card.state, TaskState::Completed);
+        assert_eq!(card.state.status(), "Task completed");
+        // The card links the PR, so the recap drops its own mention of it.
+        assert_eq!(card.recap.as_deref(), Some("Sidebar reordered"));
+        let pr = card.pr.unwrap();
+        assert_eq!((pr.number, pr.url.as_str()), (86, "https://github.com/strnadchristopher/Pantheon/pull/86"));
+        assert!(pr.opened);
+    }
+
+    #[test]
+    fn fixture_recap_survives_beside_its_pr_link() {
+        let row = notice(
+            "Investigate packaging check — Task completed. **Done.**",
+            serde_json::json!({"session": "s1", "title": "Investigate packaging check", "phase": "finished",
+                "outcome": "completed", "recap": "Packaging check fixed, PR opened",
+                "pr": "https://github.com/example/pantheon/pull/86"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(card.recap.as_deref(), Some("Packaging check fixed"));
+        assert!(card.pr.unwrap().opened);
+    }
+
+    #[test]
+    fn recap_keeps_everything_but_the_pull_request_clauses() {
+        assert_eq!(without_pr_mentions("Sidebar reordered · PR #86 opened").as_deref(), Some("Sidebar reordered"));
+        assert_eq!(without_pr_mentions("Pull request filed").as_deref(), None);
+        assert_eq!(
+            without_pr_mentions("Fixed the updater; tests pass, and PR opened.").as_deref(),
+            Some("Fixed the updater; tests pass")
+        );
+        // "pr" inside a word is not a pull request.
+        assert_eq!(without_pr_mentions("Improved prompt caching").as_deref(), Some("Improved prompt caching"));
+    }
+
+    #[test]
+    fn a_link_in_an_older_notice_is_not_claimed_as_opened() {
+        let row = notice(
+            "Fix it — Task completed. Updated the docs. See https://github.com/o/r/pull/3 for context.",
+            serde_json::json!({"session": "s1", "title": "Fix it", "phase": "finished"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(card.recap.as_deref(), Some("Updated the docs"));
+        assert!(!card.pr.unwrap().opened);
+    }
+
+    #[test]
+    fn structured_notice_without_recap_or_pr_never_borrows_the_prose() {
+        let row = notice(
+            "Fix build — Task completed. Fixed it. See https://github.com/o/r/pull/3",
+            serde_json::json!({"session": "s", "title": "Fix build", "phase": "finished", "outcome": "completed"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!((card.recap, card.pr), (None, None));
+    }
+
+    #[test]
+    fn stopped_task_reads_as_not_completed() {
+        let text = "Ship it — The task stopped before its outcome could be confirmed. Open it to review before retrying.";
+        for task in [
+            serde_json::json!({"session": "s", "title": "Ship it", "phase": "finished"}),
+            serde_json::json!({"session": "s", "title": "Ship it", "phase": "finished", "outcome": "unconfirmed"}),
+        ] {
+            let card = TaskNotice::from_message(&notice(text, task)).unwrap();
+            assert_eq!(card.state, TaskState::Unconfirmed);
+            assert!(!card.state.succeeded());
+            assert_eq!(card.state.status(), "Outcome unconfirmed");
+            assert!(card.state.fallback().unwrap().contains("Review it before retrying"));
+            assert_eq!(card.recap, None);
+        }
+    }
+
+    #[test]
+    fn older_notices_keep_a_clean_whole_sentence_and_their_pr() {
+        let legacy = |body: &str| {
+            TaskNotice::from_message(&notice(
+                &format!("Move Search — {body}"),
+                serde_json::json!({"session": "s", "title": "Move Search", "phase": "finished"}),
+            ))
+            .unwrap()
+        };
+        let card = legacy(
+            "Task completed. **Done.** Search now sits above `Home` in the sidebar. PR: https://github.com/a/b/pull/86 — verified on Archie.",
+        );
+        assert_eq!(card.state, TaskState::Completed);
+        assert_eq!(card.recap.as_deref(), Some("Search now sits above Home in the sidebar"));
+        assert_eq!(card.pr.map(|pr| pr.number), Some(86));
+        // A reply cut at the notice's length limit, or one long sentence, has no recap.
+        let long = legacy(&format!("Task completed. {}…", "word ".repeat(40)));
+        assert_eq!(long.recap, None);
+        let failed = legacy("Task needs attention. The sample is missing.");
+        assert_eq!(failed.state, TaskState::Attention);
+        assert_eq!(failed.recap.as_deref(), Some("The sample is missing"));
+        assert_eq!(legacy("Task started.").state, TaskState::Finished);
+        assert_eq!(legacy("The task could not be started.").state, TaskState::NotStarted);
+    }
+
+    #[test]
+    fn home_replay_keeps_words_controls_and_task_links() {
+        let mut rows: Vec<Message> = serde_json::from_value(serde_json::json!([
+            {"role": "user", "content": "Please verify the build."},
+            {"role": "assistant", "reasoning": "Private thinking"},
+            {"role": "tool", "name": "session_search", "text": "Recall results"},
+            {"role": "tool", "name": "clarify", "text": "Which build?"},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "Private multipart thinking"},
+                {"type": "text", "text": "I started the verification."}
+            ]},
+            {"role": "assistant", "text": "The connection failed.", "display_kind": "failed_turn"},
+            {"role": "assistant", "text": "Task started.", "display_metadata": {
+                "home_task": {"session": "task", "title": "Verify build", "phase": "started"}
+            }}
+        ]))
+        .unwrap();
+        quiet_home(&mut rows);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].role, "user");
+        assert_eq!(rows[1].name.as_deref(), Some("clarify"));
+        assert_eq!(rows[2].text(), "I started the verification.");
+        assert!(rows[2].reasoning_text().is_empty());
+        assert!(is_machine_notice(&rows[3]));
+        assert_eq!(active_home_tasks(&rows)[0].session, "task");
+        assert!(!crate::activity_state::visible_indices(&rows, false).contains(&4));
+        let mut outcome = rows[4].clone();
+        outcome.display_metadata["home_task"]["phase"] = "finished".into();
+        rows.push(outcome);
+        assert!(active_home_tasks(&rows).is_empty());
+        assert_eq!(thrall_status("started"), "Thrall · Working");
+        assert_eq!(thrall_status("blocked"), "Thrall · Needs you");
+        assert!(home_activity_noise("reasoning.delta"));
+        assert!(!home_activity_noise("approval.request"));
+        assert!(!home_activity_noise("message.complete"));
+    }
 
     #[test]
     fn measured_thinking_survives_final_row_hydration_without_inventing_history_times() {

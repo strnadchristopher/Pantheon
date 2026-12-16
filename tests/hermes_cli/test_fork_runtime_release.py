@@ -28,6 +28,28 @@ def test_beta_plugin_selection_covers_messaging_and_memory():
         assert f"{req.name}=={packages[req.name]}" in selected
 
 
+def test_old_candidate_does_not_request_unknown_voice_extra(tmp_path):
+    (tmp_path / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
+    assert release._rtc_extras(tmp_path) == []
+
+
+def test_native_voice_runtime_locks_webrtc_and_safe_audio_decoder():
+    import tomllib
+    from pathlib import Path
+
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    extras = tomllib.loads((root / "pyproject.toml").read_text())["project"]["optional-dependencies"]
+    packages = tomllib.loads((root / "uv.lock").read_text())["package"]
+    selected = {req.name: req for req in map(Requirement, extras["pantheon-rtc"])}
+    assert {"aiortc", "av"} <= selected.keys()
+    for name, requirement in selected.items():
+        versions = {p["version"] for p in packages if p["name"] == name}
+        assert versions and all(version in requirement.specifier for version in versions)
+    assert "18.1.0" not in selected["av"].specifier  # yanked: custom-layout audio double free
+
+
 def test_release_rejects_commit_mismatch():
     with pytest.raises(ValueError, match="identity"):
         release.Release.parse("20261206.1200-aaaaaaaaaaaa", "b" * 40)
@@ -81,6 +103,8 @@ def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_
         if argv[1] == "fetch":
             assert argv[-2:] == ["https://github.com/strnadchristopher/Pantheon.git",
                                  f"refs/tags/fork-{candidate.build}"]
+        if argv[1:2] == ["checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
         if argv[1:2] == ["rev-parse"]:
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:
@@ -127,6 +151,8 @@ def test_stage_installs_enabled_plugin_dependencies_before_publication(tmp_path,
         assert env["HERMES_HOME"] != str(home)
         assert env["HERMES_RUNTIME_DIR"] == str(directory / "tools")
         assert not (directory / "verified.json").exists()
+        if argv[1:2] == ["checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
         if argv[1:2] == ["rev-parse"]:
             return candidate.commit + "\n"
         if argv[1:3] == ["-m", "pm.build_env"]:
@@ -256,7 +282,7 @@ def fake_units(tmp_path, monkeypatch):
         "hermes-dashboard.service": ["/elsewhere/bin/python", "-m", "hermes_cli.main", "--profile=work",
                                      "dashboard", "--host", "127.0.0.1", "--port", "9119", "--no-open"],
     }
-    state = {"active": None, "mismatch": False}
+    state = {"active": set(), "mismatch": False}
     effective = originals.copy()
 
     def command(program, *args):
@@ -267,7 +293,7 @@ def fake_units(tmp_path, monkeypatch):
             argv = effective[args[3]]
             return json.dumps({"data": [[argv[0], argv, [], 0, 0, 0, 0, 0, 0, 0]]})
         if args[0] == "show":
-            active = args[2] == state["active"]
+            active = args[2] in state["active"]
             return ("LoadState=loaded\nNeedDaemonReload=no\nJob=0\nControlPID=0\n" +
                     ("ActiveState=active\nMainPID=42\n" if active else "ActiveState=inactive\nMainPID=0\n"))
         assert args == ("daemon-reload",)
@@ -333,16 +359,166 @@ def test_services_keep_generated_gateway_home_across_releases(tmp_path, fake_uni
 def test_services_refuse_active_dashboard_and_restore_on_reload_mismatch(tmp_path, fake_units):
     originals, effective, state = fake_units
     build = "20261206.1200-aaaaaaaaaaaa"
-    state["active"] = "hermes-dashboard.service"
+    state["active"] = {"hermes-dashboard.service"}
     with pytest.raises(ValueError, match="hermes-dashboard.service is active"):
         services.services(tmp_path, "apply", build)
     assert effective == originals
-    state.update(active=None, mismatch=True)
+    state.update(active=set(), mismatch=True)
     with pytest.raises(ValueError, match="differ after systemd reload"):
         services.services(tmp_path, "apply", build)
     assert effective == originals
     services.services(tmp_path, "rollback")
     assert effective == originals
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("outcome", [
+    "verified", "verify-failed", "start-failed", "reload-failed", "stop-failed", "stop-timeout",
+])
+def test_detached_cutover_preserves_service_launchers_on_failure(tmp_path, fake_units, monkeypatch, outcome):
+    from hermes_cli import fork_runtime_update as update
+
+    originals, effective, state = fake_units
+    root = tmp_path / "runtime"
+    root.mkdir()
+    build = "20261206.1200-aaaaaaaaaaaa"
+    release._atomic_json(root / "selection.json", {"current": build, "previous": None})
+    state["active"] = set(services.UNITS)
+    events = []
+
+    def systemctl(action, *units):
+        assert units == tuple(services.UNITS)
+        events.append(action)
+        if action == "start":
+            if outcome == "start-failed" and events == ["stop", "start"]:
+                raise subprocess.CalledProcessError(1, ["systemctl", "start"])
+            state["active"] = set(units)
+        elif outcome in ("stop-failed", "stop-timeout"):
+            state["active"].remove(units[0])
+            if outcome == "stop-timeout":
+                raise subprocess.TimeoutExpired(["systemctl", "stop"], 180)
+            raise subprocess.CalledProcessError(1, ["systemctl", "stop"])
+        else:
+            state["active"].clear()
+
+    def verify(change, target):
+        rows = change("verify")
+        return rows["build"] == target and all(row["verified"] for row in rows["services"].values())
+
+    monkeypatch.setattr(update, "_systemctl", systemctl)
+    monkeypatch.setattr(update, "_verifies", verify)
+    monkeypatch.setattr(update.time, "sleep", lambda _: None)
+    monkeypatch.setattr(update, "_active_work", list)
+    monkeypatch.setattr(services, "_confirm", lambda *_: pytest.fail("cutover prompted for confirmation"))
+    state["mismatch"] = outcome == "reload-failed"
+    if outcome == "verified":
+        next_unit = iter(services.UNITS)
+        monkeypatch.setattr(services, "_running_argv", lambda _: effective[next(next_unit)])
+        update._cutover(root, build)
+        assert events == ["stop", "start"]
+        assert effective != originals
+    else:
+        with pytest.raises((ValueError, subprocess.SubprocessError)):
+            update._cutover(root, build)
+        assert events == (["stop", "start"] if outcome in ("reload-failed", "stop-failed", "stop-timeout")
+                          else ["stop", "start"] * 2)
+        assert effective == originals
+        assert not (services._systemd_dir() / ".hermes-fork-runtime/services.json").exists()
+    assert state["active"] == set(services.UNITS)
+    assert release._read_selection(root)["current"] == build
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("contents", ["null", "[]"])
+def test_automatic_apply_rejects_non_object_service_journal(tmp_path, monkeypatch, contents):
+    from hermes_cli import fork_runtime_services as services
+
+    journal = tmp_path / "recovery.json"
+    journal.write_text(contents)
+    monkeypatch.setattr(services, "UNITS", ())
+    with pytest.raises(services.ServiceRestoreError, match="interrupted service change"):
+        services._read_service_state("apply", journal, [], False)
+    assert journal.read_text() == contents
+
+
+@pytest.mark.platforms("linux")
+def test_cutover_leaves_units_stopped_until_interrupted_restore_is_recovered(tmp_path, fake_units, monkeypatch):
+    from hermes_cli import fork_runtime_update as update
+
+    _, effective, state = fake_units
+    previous = "20261207.0131-aaaaaaaaaaaa"
+    build = "b" * 40
+    services.services(tmp_path, "apply", previous)
+    previous_argv = effective.copy()
+    release._atomic_json(tmp_path / "selection.json", {"current": build, "previous": previous})
+    state["active"] = set(services.UNITS)
+    events = []
+
+    def systemctl(action, *units):
+        assert units == tuple(services.UNITS)
+        events.append(action)
+        state["active"] = set(units) if action == "start" else set()
+
+    command, write = services._user_command, services._write_dropin
+    dashboard = services._systemd_dir() / "hermes-dashboard.service.d" / services.DROPIN
+    original_dashboard = dashboard.read_text()
+    lose_reload_reply = fail_restore_write = True
+
+    def user_command(program, *args):
+        nonlocal lose_reload_reply
+        result = command(program, *args)
+        if args == ("daemon-reload",) and lose_reload_reply:
+            lose_reload_reply = False
+            raise subprocess.TimeoutExpired(["systemctl", "daemon-reload"], 15)
+        return result
+
+    def write_dropin(path, contents):
+        nonlocal fail_restore_write
+        if path == dashboard and contents == original_dashboard and fail_restore_write:
+            fail_restore_write = False
+            raise OSError("injected interrupted restore")
+        write(path, contents)
+
+    monkeypatch.setattr(services, "_user_command", user_command)
+    monkeypatch.setattr(services, "_write_dropin", write_dropin)
+    monkeypatch.setattr(update, "_systemctl", systemctl)
+    monkeypatch.setattr(update.time, "sleep", lambda _: None)
+    monkeypatch.setattr(update, "_active_work", list)
+
+    with pytest.raises((ValueError, OSError)) as failure:
+        update._cutover(tmp_path, build)
+    assert events == ["stop"] and not state["active"]
+    assert "rollback" in str(failure.value)
+    assert dashboard.read_text() != original_dashboard
+    with pytest.raises(ValueError, match="interrupted service change"):
+        update._cutover(tmp_path, build)
+    # Refused by the pre-stop check: a cutover that is going to refuse must not stop the services.
+    assert events == ["stop"] and not state["active"]
+
+    services.services(tmp_path, "rollback")
+    assert effective == previous_argv
+    assert dashboard.read_text() == original_dashboard
+    assert release._read_selection(tmp_path)["current"] == build
+
+
+@pytest.mark.platforms("linux")
+def test_cutover_worker_uses_an_independent_systemd_user_unit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from hermes_cli import fork_runtime_update as update
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
+    monkeypatch.setattr(update, "locate_command", lambda name: SimpleNamespace(command=[name]))
+    started = []
+    monkeypatch.setattr(update.subprocess, "run", lambda argv, **kwargs: started.append(argv))
+    build = "a" * 40
+    update._spawn(tmp_path, "cutover", "beta", build, "1234")
+    command, = started
+    assert command[:4] == ["systemd-run", "--user", "--collect", "--quiet"]
+    assert "--unit=hermes-fork-cutover-1234" in command
+    assert f"--setenv=HERMES_HOME={tmp_path / 'profile'}" in command
+    assert command[command.index("--") + 2:] == [
+        "-m", "hermes_cli.fork_runtime_update", str(tmp_path), "cutover", "beta", build, "1234",
+    ]
 
 
 @pytest.mark.parametrize("outcome", ["success", "moved", "compiler-failed", "stale-check"])
@@ -370,6 +546,8 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
         if argv[:2] == ["git", "fetch"]:
             assert argv[-2:] == [release.FORK + ".git", "refs/heads/beta"]
             fetched.append(cwd)
+        if argv[:2] == ["git", "checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\npantheon-rtc=[]\n")
         if argv[:2] == ["git", "rev-parse"]:
             if cwd.parent == old_dir:
                 return old.commit
@@ -380,7 +558,7 @@ def test_beta_cli_applies_only_the_checked_branch_and_preserves_rollback(tmp_pat
             if outcome == "compiler-failed":
                 raise subprocess.CalledProcessError(1, argv)
             assert "--resolve" not in argv
-            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == ["web", "pantheon-plugins"]
+            assert [argv[i + 1] for i, arg in enumerate(argv) if arg == "--extra"] == ["web", "pantheon-rtc", "pantheon-plugins"]
             executable = release._entry(cwd.parent, "hermes")
             executable.parent.mkdir(parents=True)
             executable.touch()

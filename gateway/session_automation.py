@@ -107,8 +107,22 @@ def _replaced_tick_claimed(runner, prepared):
 
 async def admit_process_notice(runner, authority, adapter, event, evt):
     """Admit a process notice. A completion and the withdrawal of its process's waiting ticks hold
-    the heartbeat lock together; a tick already holds it (``deliver_heartbeat``)."""
+    the heartbeat lock together; a tick already holds it (``deliver_heartbeat``). While the session's
+    model quota is known to be exhausted the notice is held and delivered coalesced after the reset
+    (``gateway.quota_hold``)."""
     identity = producer_identity(runner, evt)
+    try:
+        session_id = _owner(runner, event, authority).session_id
+    except AuthorityRefusal:
+        session_id = None  # the admission below refuses it with its own reason
+    if session_id is not None:
+        from gateway.quota_hold import hold_if_exhausted
+        if await hold_if_exhausted(runner, authority, adapter, event, evt, identity, session_id, _admit_process_notice):
+            return None
+    return await _admit_process_notice(runner, authority, adapter, event, evt, identity)
+
+
+async def _admit_process_notice(runner, authority, adapter, event, evt, identity):
     if evt.get('type') == 'heartbeat':
         # The tick's raw output rides its stored admission: a later tick folds from the ledger.
         event.metadata['heartbeat_tick'] = {'output': str(evt.get('output') or ''),
@@ -415,7 +429,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'home_result',
+    'home_routine', 'home_task'})
 
 
 def admission_display(payload):
@@ -649,6 +664,16 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
     ref, _live = _local_automation_owner(authority, adapter, event, entry)
     descriptor = {'identity': identity, 'owner': ref.session_id,
                   'route': entry.session_key, 'target': entry.session_id}
+    if event.metadata.get('home_result') is True:
+        descriptor['home_result'] = True
+        if isinstance(task := event.metadata.get('home_task'), dict):
+            descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase', 'outcome',
+                                                                  'recap', 'pr')
+                                       if isinstance(task.get(key), str)}
+        reference = event.metadata.get('home_routine')
+        if isinstance(reference, dict):
+            descriptor['home_routine'] = {key: reference[key] for key in ('job', 'session')
+                                          if isinstance(reference.get(key), str)}
     descriptor.update(automation_notification_metadata(event.metadata))
     descriptor.update(automation_display_metadata(event.metadata))
     descriptor.update(_tick_metadata(event.metadata))

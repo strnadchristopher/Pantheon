@@ -51,6 +51,7 @@ actions!(
         SaveWorkspace,
         CycleLayout,
         CloseChat,
+        ReopenClosed,
         Sidebar,
         RightSidebar,
         PaletteOpen,
@@ -77,6 +78,8 @@ actions!(
         MoveTileRight,
         MoveTileUp,
         MoveTileDown,
+        ScreenToggle,
+        SearchChats,
         Quit
     ]
 );
@@ -105,6 +108,11 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-shift-down", MoveTileDown, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
+        KeyBinding::new(
+            &format!("{primary}-shift-t"),
+            ReopenClosed,
+            Some("Workspace"),
+        ),
         // Ctrl+D / Ctrl+Shift+D: the left and right sidebars. Ctrl+B stays Bold
         // in the editor, so a sidebar key never fights a formatting key.
         KeyBinding::new(&format!("{primary}-d"), Sidebar, Some("Workspace")),
@@ -127,6 +135,9 @@ pub fn bind(cx: &mut App, primary: &str) {
             Some("Workspace"),
         ),
         KeyBinding::new(&format!("{primary}-l"), Compose, Some("Workspace")),
+        // The agent's screen (computer use) and the sidebar's chat search.
+        KeyBinding::new(&format!("{primary}-shift-s"), ScreenToggle, Some("Workspace")),
+        KeyBinding::new(&format!("{primary}-shift-k"), SearchChats, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-shift-e"), Expand, Some("Workspace")),
         KeyBinding::new("alt-left", Back, Some("Workspace")),
         KeyBinding::new("alt-right", Forward, Some("Workspace")),
@@ -151,7 +162,7 @@ fn heading(label: impl Into<SharedString>, size: f32) -> Div {
     div()
         .font_family("Oswald")
         .font_weight(FontWeight::LIGHT)
-        .text_size(px(size))
+        .text_size(crate::theme::scaled(size))
         .child(label.into())
 }
 
@@ -181,7 +192,7 @@ pub(crate) fn button(
         .h(px(30.))
         .px(px(9.))
         .rounded(px(3.))
-        .text_size(px(14.))
+        .text_size(crate::theme::scaled(14.))
         .cursor_pointer()
         // GPUI accepts one hover refinement per element. Callers can set its base style.
         .hover(move |style| style.bg(palette.hover))
@@ -198,13 +209,15 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
-/// Settings takes about three quarters of the window on each axis.
+/// Settings takes most of the window on each axis.
 fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
-    (f32::from(window) * 0.75).clamp(min, max)
+    (f32::from(window) * 0.84).clamp(min, max)
 }
 
-/// Settings' Errors tab: after the five fixed tabs, shown while the tray holds any.
-pub(crate) const ERRORS_TAB: usize = 5;
+/// Settings → Updates: the app and backend updaters beside their patch notes.
+pub(crate) const UPDATES_TAB: usize = 5;
+/// Settings' Errors tab follows the seven fixed tabs and stays visible while selected.
+pub(crate) const ERRORS_TAB: usize = 7;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
@@ -240,7 +253,7 @@ pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_color(palette.muted)
-        .text_size(px(13.))
+        .text_size(crate::theme::scaled(13.))
         .child(text.into())
 }
 
@@ -265,7 +278,7 @@ pub(crate) fn list_row(id: impl Into<ElementId>, selected: bool, p: Palette) -> 
         .px(px(12.))
         .gap(px(8.))
         .rounded(px(7.))
-        .text_size(px(14.))
+        .text_size(crate::theme::scaled(14.))
         .text_color(p.ink)
         .cursor_pointer()
         .when(selected, |r| {
@@ -327,8 +340,15 @@ impl Workspace {
             self.sidebar = !self.sidebar;
             // Focus inside the closing sidebar (say, the Settings gear after
             // Settings closed) would vanish with it and strand the shortcuts.
+            // The board keeps its own keys.
+            let on_board = self
+                .boards
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx));
             if !self.sidebar
                 && self.current_overlay().is_none()
+                && !on_board
                 && !self.tile().pane_focus.contains_focused(window, cx)
             {
                 self.focus_draft(window, cx);
@@ -414,7 +434,9 @@ impl Workspace {
                     .when(docked, |frame| frame.child(self.sidebar_slot(palette, cx)))
                     // Under a settled board the sessions are not drawn (nothing
                     // about them changes); while it slides they fade beneath it.
-                    .child(if self.board_covers() {
+                    // The screen view draws the active chat itself: the sessions under it are
+                    // not drawn (one copy of each composer, nothing showing through glass).
+                    .child(if self.board_covers() || self.screen.open {
                         div().flex_1().min_w_0().into_any_element()
                     } else if self.boards.open || self.boards.moving {
                         self.stage(palette, size, cx)
@@ -431,6 +453,8 @@ impl Workspace {
                         right_available,
                         cx,
                     ))
+                    // Computer use covers the sessions area (the board's place), never the sidebar.
+                    .children(self.screen_layer(palette, self.pushed_sidebar_width(), cx))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -660,7 +684,7 @@ impl Workspace {
                     "rail-updates",
                     "download",
                     "",
-                    self.current_overlay() == Some(Overlay::Updates),
+                    self.updates_page_shown(),
                     false,
                 )
                 .children(probe::region(&self.probe, "rail-updates", None))
@@ -679,12 +703,14 @@ impl Workspace {
                             .justify_center()
                             .bg(palette.brand)
                             .text_color(palette.on_brand)
-                            .text_size(px(9.))
+                            .text_size(crate::theme::scaled(9.))
                             .children(probe::region(&self.probe, "updateBadge", None))
                             .child(self.update_count().to_string()),
                     )
                 })
-                .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Updates, window, cx))),
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.show_settings_tab(UPDATES_TAB, window, cx)
+                })),
             )
             .child(div().flex_1())
             .child(
@@ -776,43 +802,60 @@ impl Workspace {
         } else {
             (&self.rows, self.listing, &self.cursor)
         };
+        // Set once the Drafts heading is drawn, so the first chat group below
+        // it gets the roomier gap between groups.
+        let mut headed = false;
         if !history {
-            rows.extend(
-                self.parked_drafts
-                    .iter()
-                    .rev()
-                    // A board chat's words wait for that chat, not in the list.
-                    .filter(|draft| !draft.board)
-                    .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
-                    .filter(|draft| {
-                        draft
-                            .stored
-                            .as_ref()
-                            .is_none_or(|id| !sessions.iter().any(|row| &row.session_id == id))
-                    })
-                    .map(|draft| {
-                        let id = draft.key;
-                        let title = draft
-                            .text
-                            .lines()
-                            .next()
-                            .filter(|text| !text.trim().is_empty())
-                            .unwrap_or(draft.title.as_str())
-                            .to_owned();
-                        button(("open-draft", id), "", palette)
-                            .relative()
-                            .w_full()
-                            .flex_none()
-                            .child(row_title(title))
-                            .children(probe::region(
-                                &self.probe,
-                                format!("parked-draft-{id}"),
-                                None,
-                            ))
-                            .on_click(cx.listener(move |app, _, w, cx| app.open_parked(id, w, cx)))
-                            .into_any_element()
-                    }),
-            );
+            let drafts: Vec<_> = self
+                .parked_drafts
+                .iter()
+                .rev()
+                // A board chat's words wait for that chat, not in the list.
+                .filter(|draft| !draft.board)
+                .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
+                .filter(|draft| {
+                    draft
+                        .stored
+                        .as_ref()
+                        .is_none_or(|id| !sessions.iter().any(|row| &row.session_id == id))
+                })
+                .collect();
+            if !drafts.is_empty() {
+                headed = true;
+                rows.push(
+                    muted("Drafts", palette)
+                        .relative()
+                        .children(probe::region(&self.probe, "group-Drafts", None))
+                        .flex_none()
+                        .h(px(26.))
+                        .px(px(10.))
+                        .pt(px(4.))
+                        .text_size(crate::theme::scaled(12.))
+                        .into_any_element(),
+                );
+            }
+            rows.extend(drafts.into_iter().map(|draft| {
+                let id = draft.key;
+                let title = draft
+                    .text
+                    .lines()
+                    .next()
+                    .filter(|text| !text.trim().is_empty())
+                    .unwrap_or(draft.title.as_str())
+                    .to_owned();
+                button(("open-draft", id), "", palette)
+                    .relative()
+                    .w_full()
+                    .flex_none()
+                    .child(row_title(title))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("parked-draft-{id}"),
+                        None,
+                    ))
+                    .on_click(cx.listener(move |app, _, w, cx| app.open_parked(id, w, cx)))
+                    .into_any_element()
+            }));
         }
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -866,6 +909,9 @@ impl Workspace {
                 });
             }
             rows.extend(self.undo_row(palette, cx));
+        } else {
+            // Search results: pinned matches first, then the gateway's order.
+            ordered.sort_by_key(|(_, view)| !view.pinned);
         }
         let mut group = String::new();
         for (session, view) in ordered {
@@ -893,7 +939,7 @@ impl Workspace {
                     (label.to_owned(), label.to_owned())
                 };
                 if key != group {
-                    let first = group.is_empty();
+                    let first = group.is_empty() && !headed;
                     group = key;
                     // Groups breathe: more air above a heading than below it.
                     rows.push(
@@ -904,7 +950,7 @@ impl Workspace {
                             .h(px(if first { 26. } else { 38. }))
                             .px(px(10.))
                             .pt(px(if first { 4. } else { 16. }))
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .into_any_element(),
                     );
                 }
@@ -1089,21 +1135,24 @@ impl Workspace {
             .when_some(header, |body, (index, _, _)| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
-            .children(
-                self.home_rail(tile, palette, cx)
-                    .map(|rail| column().items_center().w_full().flex_none().child(rail)),
-            )
-            .child(if has_thread {
-                self.conversation(tile, palette, cx)
+            .child(if let Some(child) = &tile.child_session {
+                self.child_session_body(tile, child, palette, cx).into_any_element()
+            } else if has_thread {
+                self.conversation(tile, palette, cx).into_any_element()
             } else {
-                self.landing(tile, header.map(|(index, _, _)| index), palette, cx)
+                self.landing(tile, header.map(|(index, _, _)| index), palette, cx).into_any_element()
+            })
+            .when_some(self.activity_open.filter(|panel| panel.tile == key), |body, panel| {
+                body.child(self.activity_popover(tile, panel, palette, cx))
             });
         column()
             .id(("chat-surface", key))
-            .on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
-                app.attach_paths(key, paths.paths().to_vec(), cx);
-                cx.stop_propagation();
-            }))
+            .when(tile.child_session.is_none(), |view| {
+                view.on_drop(cx.listener(move |app, paths: &ExternalPaths, _, cx| {
+                    app.attach_paths(key, paths.paths().to_vec(), cx);
+                    cx.stop_propagation();
+                }))
+            })
             .track_focus(&tile.pane_focus)
             .relative()
             .flex_1()
@@ -1123,15 +1172,16 @@ impl Workspace {
             .when(!header_only, |view| view.child(body))
     }
 
-    fn band(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn band(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let tile = self.stage_tile();
         if self.classic {
-            return self.classic_band(tile, palette, cx);
+            return self.classic_band(tile, palette, cx).into_any_element();
         }
         // One header for a lone chat and for every tile: transparent, the
         // chat's name and a close button (no back/forward, no tab strip).
         self.shell.leading_tile.set(Some(tile.key));
         self.chat_header(tile, landing::CHAT_BAR_HEIGHT, true, palette, cx)
+            .into_any_element()
     }
 
     fn startup(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -1219,6 +1269,23 @@ impl Workspace {
         } else {
             (landing::LANDING_GUTTER, landing::dock_width(f32::MAX))
         };
+        // A chat that is still opening fills the thread area with a centred
+        // status line; the composer docks under it so it does not jump later.
+        // A blank chat uses the same spot for one quiet line on how to start.
+        let opening = tile.refreshing;
+        let hint = docked
+            && !opening
+            && !(self.newcomer && !tiled)
+            && !self.is_home(tile)
+            && !self.is_board_tile(tile.key);
+        let status = if opening {
+            Some(("opening", "Opening chat…"))
+        } else if hint {
+            Some(("blankHint", landing::BLANK_CHAT_HINT))
+        } else {
+            None
+        };
+        let docked = docked || opening;
         column()
             .flex_1()
             .min_h_0()
@@ -1228,6 +1295,33 @@ impl Workspace {
             .when(!docked, |view| {
                 view.justify_center()
                     .pb(px(2. * landing::LANDING_CENTER_RISE))
+            })
+            .when_some(status, |view, (anchor, text)| {
+                view.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .children(probe::region(
+                            &self.probe,
+                            format!("{anchor}Area{}", tile.key),
+                            None,
+                        ))
+                        .child(
+                            div()
+                                .relative()
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("{anchor}{}", tile.key),
+                                    None,
+                                ))
+                                .child(muted(text, palette)),
+                        ),
+                )
             })
             .child(
                 column()
@@ -1244,7 +1338,7 @@ impl Workspace {
                             None,
                         ))
                     })
-                    .when(self.newcomer && !tiled, |dock| {
+                    .when(self.newcomer && !tiled && !opening, |dock| {
                         dock.child(
                             column()
                                 .px(px(landing::DOCK_GRAB_MARGIN))
@@ -1267,7 +1361,7 @@ impl Workspace {
                                         }))
                                         .child(
                                             div()
-                                                .line_height(px(if first {
+                                                .line_height(crate::theme::scaled(if first {
                                                     14. * 1.43
                                                 } else {
                                                     21.
@@ -1286,9 +1380,6 @@ impl Workspace {
                                         ),
                                 ),
                         )
-                    })
-                    .when(tile.refreshing, |dock| {
-                        dock.child(muted("Opening chat…", palette))
                     })
                     .child(
                         div()
@@ -1449,7 +1540,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.palette_for(window.appearance());
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return div().into_any_element();
         };
         let probe = (tile.key == self.active)
@@ -1459,27 +1550,77 @@ impl Workspace {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
-                // Praxis: each step of thinking or tool use reads as one quiet
-                // line ("Read the Home directory"); the live run's widget docks
-                // atop the composer and the full rows live in the Praxis view.
+                if item.role == hermes_desktop_gpui::voice::ROLE {
+                    // Display-only: what a live call said that is not the agent's answer.
+                    let line = self.spoken_row(msg_ix, item, palette, probe);
+                    let last = tile
+                        .messages
+                        .get(msg_ix + 1)
+                        .is_none_or(|next| next.role != hermes_desktop_gpui::voice::ROLE);
+                    return if last {
+                        self.thread_row(line)
+                    } else {
+                        self.thread_row_tight(line)
+                    };
+                }
+                if self.is_home(tile)
+                    && let Some(task) = transcript::TaskNotice::from_message(item)
+                {
+                    let card = self.task_notice_card(msg_ix, task, palette, cx);
+                    return self.thread_row(card);
+                }
+                // Thinking reads as its own row (open per the Expand thinking
+                // setting); each tool call as one quiet explanation line
+                // ("Read the Home directory") that unfolds its details.
                 let step =
                     hermes_desktop_gpui::praxis::step_at(&tile.messages, msg_ix, tile.running);
                 let step_only =
                     item.role == "tool" || (item.text_str().trim().is_empty() && step.is_some());
                 if step_only {
-                    return match step {
-                        Some(step) => {
-                            let line = self.praxis_line(key, &step, palette, cx);
-                            // The run's last line keeps the turn gap before the reply.
-                            let last =
-                                !hermes_desktop_gpui::praxis::is_step(&tile.messages, msg_ix + 1);
-                            if last {
-                                self.thread_row(line)
-                            } else {
-                                self.thread_row_tight(line)
-                            }
+                    let Some(step) = step else {
+                        return div().into_any_element();
+                    };
+                    let (body, end) = match step.kind {
+                        hermes_desktop_gpui::praxis::Kind::Thinking => {
+                            (self.thinking_row(key, msg_ix, item, palette, cx), msg_ix)
                         }
-                        None => div().into_any_element(),
+                        hermes_desktop_gpui::praxis::Kind::Tool => {
+                            // A settled group's later calls have no rows of
+                            // their own: this row carries every call's line.
+                            let group = if hermes_desktop_gpui::activity_state::group_tools(
+                                &tile.messages,
+                                msg_ix,
+                                tile.running,
+                            ) {
+                                hermes_desktop_gpui::activity_state::tool_group_indices(
+                                    &tile.messages,
+                                    msg_ix,
+                                )
+                            } else {
+                                vec![msg_ix]
+                            };
+                            let end = group.last().copied().unwrap_or(msg_ix).max(msg_ix);
+                            let lines: Vec<AnyElement> = group
+                                .into_iter()
+                                .filter_map(|index| {
+                                    hermes_desktop_gpui::praxis::step_at(
+                                        &tile.messages,
+                                        index,
+                                        tile.running,
+                                    )
+                                })
+                                .map(|step| {
+                                    self.tool_line(key, &step, &tile.messages, palette, cx)
+                                })
+                                .collect();
+                            (column().w_full().children(lines).into_any_element(), end)
+                        }
+                    };
+                    // The last step before the reply keeps the turn gap.
+                    return if hermes_desktop_gpui::praxis::next_is_step(&tile.messages, end) {
+                        self.thread_row_tight(body)
+                    } else {
+                        self.thread_row(body)
                     };
                 }
                 let animate = msg_ix >= tile.animated_from
@@ -1643,14 +1784,14 @@ impl Workspace {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(crate::theme::scaled(11.5))
                                     .text_color(palette.muted)
                                     .child("Sent to the model"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(13.))
-                                    .line_height(px(19.))
+                                    .text_size(crate::theme::scaled(13.))
+                                    .line_height(crate::theme::scaled(19.))
                                     .text_color(palette.ink.opacity(0.72))
                                     .child(sent),
                             ),
@@ -1674,7 +1815,7 @@ impl Workspace {
                                     .px(px(6.))
                                     .rounded(px(5.))
                                     .cursor_pointer()
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.muted)
                                     .hover(move |s| s.bg(palette.hover))
                                     .children(probe.map(|p| {
@@ -1703,11 +1844,9 @@ impl Workspace {
                     ),
                     (false, actions) => actions.map(IntoElement::into_any_element),
                 };
-                let reasoning = step.map(|step| {
-                    div()
-                        .pb(px(6.))
-                        .child(self.praxis_line(key, &step, palette, cx))
-                });
+                let reasoning = step
+                    .filter(|step| step.kind == hermes_desktop_gpui::praxis::Kind::Thinking)
+                    .map(|_| self.thinking_row(key, msg_ix, item, palette, cx));
                 let rendered = div().w_full().child(
                     div()
                         .id(("message", msg_ix))
@@ -1779,13 +1918,13 @@ impl Workspace {
                         row()
                             .gap(px(6.))
                             .px(px(12.))
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .when(!failed, |cue| {
                                 cue.absolute().right(px(12.)).bottom(px(-14.))
                             })
                             .child(
                                 muted(if failed { "Send failed" } else { "Sending…" }, palette)
-                                    .text_size(px(11.)),
+                                    .text_size(crate::theme::scaled(11.)),
                             )
                             .when_some(
                                 tile.optimistic
@@ -1794,7 +1933,7 @@ impl Workspace {
                                 |cue, send| {
                                     cue.child(
                                         muted(send.attachment_names.join(" · "), palette)
-                                            .text_size(px(11.))
+                                            .text_size(crate::theme::scaled(11.))
                                             .max_w(px(180.))
                                             .truncate(),
                                     )
@@ -1831,7 +1970,7 @@ impl Workspace {
                     .when(failed, |bubble| {
                         bubble.children(tile.notice.clone().map(|notice| {
                             muted(notice, palette)
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .max_w(px(420.))
                                 .px(px(12.))
                         }))
@@ -1841,13 +1980,45 @@ impl Workspace {
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
                 let fade = tile.running || !tile.reveal.done(&tile.stream);
+                // A reference still arriving would paint its raw id, then jump to a title.
+                let visible = if fade {
+                    hermes_desktop_gpui::session_ref::settled_prefix(&visible)
+                } else {
+                    &visible
+                };
+                let blocks = crate::markdown::parse_live(visible, !fade);
+                // A board pasted mid-stream mounts as soon as its tag line ends.
+                let native = blocks
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(ix, block)| {
+                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
+                            block
+                        else {
+                            return None;
+                        };
+                        self.native_directive(
+                            name,
+                            resource,
+                            tile.stored.clone(),
+                            palette,
+                            probe,
+                            cx,
+                        )
+                        .map(|board| {
+                            let region = probe.map(|p| p.region("stream-plugin-block", None));
+                            (ix, board.children(region))
+                        })
+                    })
+                    .collect();
                 render_stream_message(
-                    &visible,
+                    &blocks,
                     fade,
                     palette,
                     probe,
                     self.highlighting.as_ref().map(|model| (model, &**cx)),
                     Some((&tile.selection, tile.messages.len(), &**cx)),
+                    native,
                 )
             }
             crate::workspace::ThreadItem::Outbox(index) => {
@@ -1910,7 +2081,7 @@ impl Workspace {
                     )
             }
             crate::workspace::ThreadItem::Working => {
-                // Once the turn has thinking or tool use, its widget says it.
+                // Once the turn has thinking or tool use, its rows say it.
                 if !tile.interrupting && hermes_desktop_gpui::praxis::has_current(&tile.messages) {
                     return div().into_any_element();
                 }
@@ -2062,7 +2233,7 @@ impl Workspace {
                                         .px(px(24.))
                                         .pb(px(8.))
                                         .justify_between()
-                                        .text_size(px(12.))
+                                        .text_size(crate::theme::scaled(12.))
                                         .text_color(palette.muted)
                                         .child("Editing message · sending replaces later replies")
                                         .child(
@@ -2177,17 +2348,13 @@ impl Workspace {
         }, "overlay": self.current_overlay().map(|overlay| match overlay {
             Overlay::NativePlugin => "native-plugin",
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
-            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Updates => "updates", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
+            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::TilingMenu => "tiling-menu",
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
             Overlay::Reasoning => "reasoning",
         }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
-            "composerRecording": tile.recorder.is_some() && !tile.transcribing,
-            "composerTranscribing": tile.transcribing,
-            "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
-            "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
+
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
             "management": self.management_observation(cx),
@@ -2208,6 +2375,7 @@ impl Workspace {
             "approvalMode": self.chrome.approval, "effort": self.shown_effort(tile),
             "running": tile.running, "interrupting": tile.interrupting,
             "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
+            "transcriptItems": tile.list.item_count(),
             "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,
@@ -2216,6 +2384,16 @@ impl Workspace {
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
+        let composer = json!({
+            "composerRecording": tile.recorder.is_some() && !tile.transcribing,
+            "composerTranscribing": tile.transcribing,
+            "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
+        });
+        if let (Some(state), serde_json::Value::Object(fields)) = (state.as_object_mut(), composer) {
+            state.extend(fields);
+        }
         state["errors"] = self.errors.len().into();
         state["errorsUnread"] = self.errors.has_unread().into();
         state["errorLatest"] = self
@@ -2231,12 +2409,16 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["slashSkills"] = tile.slash.names().into();
+        state["slash"] = tile.slash.probe();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
         state["activeTile"] = self
             .tabs
             .iter()
             .position(|other| other.key == self.active)
             .into();
+        // Anchors such as `project-header/{key}` name tiles by key, not position.
+        state["activeKey"] = self.active.into();
         state["draftFocused"] = editor.focus.is_focused(window).into();
         state["imageViewer"] = self.image_viewer_state(window);
         state["home"] = self.is_home(tile).into();
@@ -2274,10 +2456,56 @@ impl Workspace {
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
+        state["textSize"] = self.ui_settings.text_size.label().into();
+        state["navigationTabs"] = json!(
+            self.tabs
+                .iter()
+                .map(|tab| json!({
+                    "key": tab.key, "session": tab.stored, "draft": tab.draft.read(cx).text,
+                    "messages": tab.messages.len(), "running": tab.running,
+                    "childDraftFocused": tab.child_session.as_ref()
+                        .is_some_and(|child| child.draft.read(cx).focus.is_focused(window)),
+                    "refreshing": tab.refreshing, "attachments": tab.images.len(),
+                    "outbox": tab.outbox.len(), "submission": format!("{:?}", tab.submission),
+                }))
+                .collect::<Vec<_>>()
+        );
         state["shell"] = self.shell_observation();
+        state["evidence"] = self.evidence_observation(cx);
+        state["checkpoint"] = self.checkpoint_observation(cx);
+        state["contextUse"] = self.context_observation();
+        state["nextPrompt"] = self.next_prompt_observation();
+        state["sidebarSearch"] = self.sidebar_search_observation(window, cx);
+        state["screen"] = self.screen_observation();
+        state["upstream"] = self.upstream_observation();
+        state["childSession"] = tile.child_session.as_ref().map_or(serde_json::Value::Null, |child| {
+            json!({
+                "id": child.id, "session": child.session, "running": child.running,
+                "canSteer": self.boot == Boot::Ready && child.can_steer(tile),
+                "messages": child.rows.iter().map(Message::text).collect::<Vec<_>>(),
+                "feedback": child.feedback, "draft": child.draft.read(cx).text,
+                "draftFocused": child.draft.read(cx).focus.is_focused(window),
+            })
+        });
         state["activityStack"] = json!({
-            "subagents": tile.live_activity.subagents.values().filter(|child| !child.terminal()).count(),
+            "subagents": tile.live_activity.active_subagents().count(),
+            "thralls": self.thrall_count(tile),
+            "thrallTree": tile.live_activity.thrall_tree().into_iter()
+                .map(|(child, level)| json!([child.subagent_id, level])).collect::<Vec<_>>(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
+            "cards": tile.live_activity.active_subagents().map(|child| json!({
+                "id": child.subagent_id,
+                "title": self.session_card_title(child),
+                "session": child.child_session_id,
+                "action": hermes_desktop_gpui::activity_state::card_action(child),
+            })).collect::<Vec<_>>(),
+            "expandThinking": self.ui_settings.expand_thinking,
+            "subagentParent": tile.session.as_ref().and_then(|session| {
+                hermes_desktop_gpui::activity_state::subagent_parent(
+                    session.info.source.as_deref(),
+                    session.info.parent_session_id.as_deref(),
+                )
+            }),
             "todos": tile.live_activity.todos.len(),
             "processes": tile.live_activity.processes.len(),
             "runningProcesses": tile.live_activity.processes.iter().filter(|process| process.running()).count(),
@@ -2285,6 +2513,18 @@ impl Workspace {
             "git": tile.live_activity.git.is_some(),
             "changedFiles": tile.live_activity.git.as_ref().map(|git| git.changed),
             "reviewFiles": tile.live_activity.files.as_ref().map(Vec::len),
+            "goal": tile.live_activity.goal.state(tile.running).map(|goal| {
+                let now = crate::status_stack_ui::epoch_seconds();
+                let (continue_turns, dismiss) = crate::status_stack_ui::goal_actions(tile, now);
+                json!({
+                    "state": goal.key(),
+                    "label": tile.live_activity.goal.label(goal),
+                    "turns": tile.live_activity.goal.turns(),
+                    "meta": tile.live_activity.goal.meta(goal, tile.running, now),
+                    "continueTurns": continue_turns,
+                    "dismiss": dismiss,
+                })
+            }),
         });
         state["transcriptScrollOffset"] =
             json!(f32::from(tile.list.logical_scroll_top().offset_in_item));
@@ -2365,7 +2605,6 @@ impl Workspace {
             Overlay::History => "History",
             Overlay::Appearance => "Settings",
             Overlay::Cleanup => "Disk cleanup",
-            Overlay::Updates => "Updates",
             Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
             Overlay::Approval
@@ -2395,7 +2634,7 @@ impl Workspace {
             .min_h_0()
             .w(px(match mode {
                 Overlay::NativePlugin => 920.,
-                Overlay::Appearance => settings_extent(size.width, 640., 1240.),
+                Overlay::Appearance => settings_extent(size.width, 680., 1360.),
                 Overlay::Palette => 544.,
                 Overlay::Tray => 344.,
                 _ => 520.,
@@ -2407,7 +2646,8 @@ impl Workspace {
             })
             .bg(palette.elevated)
             .when(mode == Overlay::Appearance, |card| {
-                card.h(px(settings_extent(size.height, 480., 940.))).bg(
+                // settings_extent already leaves a margin; the shared 86% cap would clip it.
+                card.max_h(relative(1.)).h(px(settings_extent(size.height, 520., 1040.))).bg(
                     if self.ui_settings.look().transparent && palette.glass {
                         palette.elevated.opacity(0.965)
                     } else {
@@ -2446,7 +2686,7 @@ impl Workspace {
                             .border_color(palette.hairline)
                             .child(
                                 div()
-                                    .text_size(px(16.))
+                                    .text_size(crate::theme::scaled(16.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(label),
                             )
@@ -2522,7 +2762,6 @@ impl Workspace {
                             Overlay::Palette => self.palette_rows(palette, cx),
                             Overlay::History => self.session_rows(true, palette, cx),
                             Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                            Overlay::Updates => self.update_rows(palette, cx),
                             Overlay::Tray => self.tray_rows(palette, cx),
                             Overlay::Workspaces => self.workspace_rows(palette, cx),
                             Overlay::Approval
@@ -2540,7 +2779,7 @@ impl Workspace {
             .when(
                 matches!(
                     mode,
-                    Overlay::Cleanup | Overlay::Updates | Overlay::History | Overlay::Workspaces
+                    Overlay::Cleanup | Overlay::History | Overlay::Workspaces
                 ),
                 |card| {
                     card.child(
@@ -2673,6 +2912,9 @@ fn render_transcript_block_with_fade(
         .w_full()
         .when(code, |element| {
             element
+                .min_w_0()
+                .flex_shrink_0()
+                .overflow_hidden()
                 .font_family("JetBrains Mono")
                 .border_1()
                 .border_color(gpui::transparent_black())
@@ -2696,7 +2938,7 @@ fn render_transcript_block_with_fade(
                     .h(px(24.))
                     .mb(px(8.))
                     .pr(px(30.))
-                    .text_size(px(11.))
+                    .text_size(crate::theme::scaled(11.))
                     .text_color(palette.muted)
                     .child({
                         let label = language
@@ -2707,7 +2949,7 @@ fn render_transcript_block_with_fade(
                             button(("code-artifacts", binding.key.1), label, palette)
                                 .h(px(24.))
                                 .px(px(4.))
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .tooltip(crate::shell_widgets::tooltip(
                                     "View in Artifacts",
                                     palette,
@@ -2775,7 +3017,7 @@ fn message_action_button(
         .items_center()
         .justify_center()
         .rounded(px(4.))
-        .text_size(px(14.))
+        .text_size(crate::theme::scaled(14.))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
@@ -2800,7 +3042,7 @@ fn code_copy_button(
         .justify_center()
         .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(15.))
+        .text_size(crate::theme::scaled(15.))
         .text_color(palette.muted)
         .hover(|s| s.bg(palette.hover).text_color(palette.ink))
         .tooltip(crate::shell_widgets::tooltip("Copy", palette))
@@ -2979,8 +3221,8 @@ pub(crate) fn render_md_block(
                     div()
                         .w(px(18.))
                         .flex_none()
-                        .text_size(px(landing::CHAT_TEXT))
-                        .line_height(px(landing::CHAT_LINE))
+                        .text_size(crate::theme::scaled(landing::CHAT_TEXT))
+                        .line_height(crate::theme::scaled(landing::CHAT_LINE))
                         .text_color(palette.muted)
                         // Task-list markers draw as icons, not ☑/☐ font glyphs.
                         .map(|lead| match marker.as_str() {
@@ -3125,7 +3367,7 @@ pub(crate) fn render_md_block(
                         }),
                 ))
                 .when(!alt.is_empty(), |v| {
-                    v.child(muted(alt.clone(), palette).text_size(px(12.)))
+                    v.child(muted(alt.clone(), palette).text_size(crate::theme::scaled(12.)))
                 })
         }
         crate::markdown::MdBlock::Media { path, settled } => {
@@ -3166,7 +3408,7 @@ pub(crate) fn render_md_block(
                 .bg(palette.elevated)
                 .border_1()
                 .border_color(palette.line)
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.ink)
                 .cursor_pointer()
                 .children(probe.map(|p| p.region("selection-copy", None)))
@@ -3188,17 +3430,14 @@ pub(crate) fn render_md_block(
 }
 
 fn render_stream_message(
-    visible: &str,
+    blocks: &[crate::markdown::MdBlock],
     fade: bool,
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
+    mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
-    if visible.is_empty() {
-        return div();
-    }
-    let blocks = crate::markdown::parse_live(visible, !fade);
     if blocks.is_empty() {
         return div();
     }
@@ -3213,18 +3452,20 @@ fn render_stream_message(
         .w_full()
         .gap(px(10.))
         .children(blocks.iter().enumerate().map(|(ix, block)| {
-            render_md_block(
-                block,
-                palette,
-                probe,
-                highlighting,
-                last_text == Some(ix),
-                text_binding(selection, ix, palette),
-            )
+            native.remove(&ix).unwrap_or_else(|| {
+                render_md_block(
+                    block,
+                    palette,
+                    probe,
+                    highlighting,
+                    last_text == Some(ix),
+                    text_binding(selection, ix, palette),
+                )
+            })
         }))
 }
 
-fn render_message(
+pub(crate) fn render_message(
     message: &Message,
     cached_blocks: Option<&[crate::markdown::MdBlock]>,
     palette: Palette,
@@ -3283,8 +3524,8 @@ fn render_message(
                             6.,
                         ))
                         .rounded(px(6.))
-                        .text_size(px(landing::CHAT_TEXT))
-                        .line_height(px(landing::CHAT_LINE))
+                        .text_size(crate::theme::scaled(landing::CHAT_TEXT))
+                        .line_height(crate::theme::scaled(landing::CHAT_LINE))
                         .when_some(
                             message.display_kind.as_deref().and_then(|kind| match kind {
                                 "composer_steered" => Some("Steered"),
@@ -3293,7 +3534,7 @@ fn render_message(
                                 _ => None,
                             }),
                             |bubble, status| {
-                                bubble.child(muted(status, palette).text_size(px(12.)))
+                                bubble.child(muted(status, palette).text_size(crate::theme::scaled(12.)))
                             },
                         )
                         .children(blocks.iter().enumerate().map(|(ix, block)| {
@@ -3346,8 +3587,8 @@ fn render_message(
                             // The footer centers the timer next to 14 px action icons with 6 px block padding.
                             .h(px(26.))
                             .px(px(2.))
-                            .text_size(px(12.))
-                            .line_height(px(20.))
+                            .text_size(crate::theme::scaled(12.))
+                            .line_height(crate::theme::scaled(20.))
                             .text_color(palette.muted)
                             .gap(px(5.))
                             .child(crate::icons::icon("clock", palette.muted, 12.))
@@ -3365,7 +3606,7 @@ fn render_message(
                 div()
                     .max_h(px(130.))
                     .overflow_hidden()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .text_color(palette.muted)
                     .child(text),
             ),
@@ -3401,10 +3642,14 @@ impl Render for Workspace {
         let _frame = crate::frame_stats::Frame::begin();
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_right_sidebar(cx);
+        self.sync_decisions(cx);
+        self.sync_context_use(cx);
+        self.probe_screen(cx);
         // A status line set directly (`banner = Some(..)`) still reaches the tray.
         self.errors
             .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
+        self.sync_text_size(window);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
@@ -3516,8 +3761,11 @@ impl Render for Workspace {
             if let Some(probe) = &self.probe {
                 self.palette_input.update(cx, |editor, cx| {
                     if editor.observation.is_none() {
-                        editor.observation =
-                            Some((probe.clone(), "paletteInput".into(), "Search commands"));
+                        editor.observation = Some((
+                            probe.clone(),
+                            "paletteInput".into(),
+                            crate::workspace::PALETTE_SEARCH_LABEL,
+                        ));
                         cx.notify();
                     }
                 });
@@ -3539,7 +3787,7 @@ impl Render for Workspace {
             .flex_col()
             .bg(backdrop)
             .font_family("Geist")
-            .text_size(px(14.))
+            .text_size(crate::theme::scaled(14.))
             .text_color(palette.ink)
             .track_focus(&self.focus)
             .key_context("Workspace")
@@ -3547,8 +3795,10 @@ impl Render for Workspace {
             .on_action(cx.listener(|a, _: &NewChat, w, cx| a.new_chat(w, cx)))
             .on_action(cx.listener(|a, _: &NewTile, w, cx| a.new_tile(w, cx)))
             .on_action(cx.listener(|a, _: &CloseChat, w, cx| {
-                if a.current_overlay().is_some() {
+                if a.current_overlay().is_some() || a.activity_open.is_some() {
                     a.dismiss(w, cx);
+                } else if a.tile().child_session.is_some() {
+                    a.close_child_session(a.active, w, cx);
                 } else if a.board_open() {
                     // Never a workspace tile from under the board: its panel, then the board.
                     a.board_escape(w, cx);
@@ -3556,10 +3806,20 @@ impl Render for Workspace {
                     a.close_tile(a.active, w, cx);
                 }
             }))
+            .on_action(cx.listener(|a, _: &ReopenClosed, w, cx| a.reopen_closed(w, cx)))
             .on_action(cx.listener(|a, _: &Sidebar, w, cx| a.toggle_sidebar(w, cx)))
             .on_action(cx.listener(|a, _: &RightSidebar, _, cx| a.toggle_right_sidebar(cx)))
             .on_action(cx.listener(|a, _: &PaletteOpen, w, cx| a.show(Overlay::Palette, w, cx)))
             .on_action(cx.listener(|a, _: &HistoryOpen, w, cx| a.show(Overlay::History, w, cx)))
+            .on_action(cx.listener(|a, _: &ScreenToggle, w, cx| a.toggle_screen(w, cx)))
+            .on_action(cx.listener(|a, _: &SearchChats, w, cx| {
+                // The sidebar's field: shown first if the sidebar was hidden.
+                if !a.sidebar && !a.sidebar_sheet_open() {
+                    a.toggle_sidebar(w, cx);
+                }
+                a.sidebar_search.read(cx).focus.focus(w);
+                cx.notify();
+            }))
             .on_action(
                 cx.listener(|a, _: &AppearanceOpen, w, cx| a.show(Overlay::Appearance, w, cx)),
             )
@@ -3570,6 +3830,16 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
+                // Escape in the sidebar's search field clears it first.
+                if a.sidebar_searching() && a.sidebar_search.read(cx).focus.is_focused(w) {
+                    a.clear_sidebar_search(w, cx);
+                    return;
+                }
+                // Escape closes the screen view (a held lease stays held).
+                if a.screen.open && a.current_overlay().is_none() {
+                    a.close_screen(w, cx);
+                    return;
+                }
                 if a.close_image_viewer(w, cx)
                     || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
@@ -3579,6 +3849,8 @@ impl Render for Workspace {
                 if a.current_overlay().is_none()
                     && a.pantheon.menu.is_none()
                     && a.pantheon.renaming.is_none()
+                    && a.activity_open.is_none()
+                    && a.tile().child_session.is_none()
                     && a.board_escape(w, cx)
                 {
                     return;
@@ -3608,9 +3880,12 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Send, w, cx| {
-                // To Do text is never sent from its editor (Start is explicit), and
-                // Enter in a project field saves that field.
-                if a.board_body_newline(w, cx) || a.board_fields_enter(w, cx) {
+                // Enter in the board composer adds a task to Triage, Enter in the
+                // To Do editor starts it, and Enter in a project field saves that field.
+                if a.board_composer_send(w, cx)
+                    || a.board_body_enter(w, cx)
+                    || a.board_fields_enter(w, cx)
+                {
                     cx.notify();
                 } else if a.pantheon.renaming.is_some() {
                     a.commit_rename(w, cx);
@@ -3849,8 +4124,10 @@ impl Render for Workspace {
                                         self.native_status(palette, cx)
                                     },
                                 )
-                            }),
+                            })
+                            .children(self.context_chip(palette, cx)),
                     )
+                    .children(self.context_popover(palette, cx))
                 })
                 .children(self.row_menu(palette, cx))
                 .when_some(self.status_menu, |view, pos| {
@@ -3869,7 +4146,7 @@ impl Render for Workspace {
                                     .bg(palette.elevated)
                                     .border_1()
                                     .border_color(palette.line)
-                                    .text_size(px(12.))
+                                    .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.ink)
                                     .children(probe::region(&self.probe, "status-menu", None))
                                     .on_mouse_down_out(cx.listener(|app, _, _, cx| {
@@ -3906,7 +4183,34 @@ impl Render for Workspace {
                                                 app.save_ui_settings(cx);
                                                 cx.notify();
                                             }))
-                                    })),
+                                    }))
+                                    // Optional and off by default: this chat's context window.
+                                    .child(
+                                        row()
+                                            .id("status-context-use")
+                                            .relative()
+                                            .h(px(28.))
+                                            .px(px(10.))
+                                            .gap(px(8.))
+                                            .cursor_pointer()
+                                            .hover(move |r| r.bg(palette.hover))
+                                            .children(probe::region(&self.probe, "Context use", None))
+                                            .child(div().w(px(14.)).when(
+                                                self.ui_settings.context_meter,
+                                                |mark| {
+                                                    mark.child(crate::icons::icon("check", palette.ink, 14.))
+                                                },
+                                            ))
+                                            .child("Context use")
+                                            .on_click(cx.listener(|app, _, _, cx| {
+                                                app.ui_settings.context_meter = !app.ui_settings.context_meter;
+                                                if !app.ui_settings.context_meter {
+                                                    app.context_use.open = false;
+                                                }
+                                                app.save_ui_settings(cx);
+                                                cx.notify();
+                                            })),
+                                    ),
                             ),
                     )
                 })
@@ -3923,6 +4227,7 @@ impl Render for Workspace {
                 },
             )
             .children(self.board_ghost(palette))
+            .children(self.board_card_menu(palette, cx))
             .when(hermes_desktop_gpui::kpi::enabled(), |view| {
                 view.child(
                     canvas(
@@ -3964,13 +4269,18 @@ impl Render for Workspace {
             .child(view)
             .children(viewer)
             .when_some(observation, |root, (probe, state)| {
+                // Deferred at the highest priority: it paints after every popover drawn above
+                // the rest (also deferred), so their regions are in the same observation.
                 root.child(
-                    gpui::canvas(
-                        |_, _, _| (),
-                        move |_, (), window, _| probe.publish(state, window),
+                    gpui::deferred(
+                        gpui::canvas(
+                            |_, _, _| (),
+                            move |_, (), window, _| probe.publish(state, window),
+                        )
+                        .absolute()
+                        .inset_0(),
                     )
-                    .absolute()
-                    .inset_0(),
+                    .priority(usize::MAX),
                 )
             })
             .into_any_element()
@@ -4058,7 +4368,7 @@ impl Render for ThreadView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(18.))
+                            .text_size(crate::theme::scaled(18.))
                             .text_color(palette.ink)
                             .cursor_pointer()
                             .hover(|s| s.bg(palette.hover))

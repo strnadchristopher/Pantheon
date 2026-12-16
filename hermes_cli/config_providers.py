@@ -328,9 +328,9 @@ def get_compatible_custom_providers(
 
     Never materialised back into config.yaml (it would duplicate entries in UIs).
     """
-    from hermes_cli.config import load_config
+    from hermes_cli.config import load_config_readonly
     if config is None:
-        config = load_config()
+        config = load_config_readonly()
 
     custom_providers = config.get("custom_providers")
     if custom_providers is not None and not isinstance(custom_providers, list):

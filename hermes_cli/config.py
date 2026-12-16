@@ -44,14 +44,16 @@ from hermes_constants import (
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
 from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
-from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
+from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _legacy_boolean_word, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
-from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
+from hermes_cli.config_env_refs import (
+    _env_ref_lookup, _env_ref_var_name, _is_non_env_secret_ref, one_override_scope_per_read, warn_missing_env_ref,
+)
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
     ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
-    get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
+    copy_config_tree, get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, FailedConfigRead, _backups_dir_display,
@@ -1388,25 +1390,8 @@ def _env_expand_match(m: re.Match) -> str:
     if val is not None:
         return val
     if inner.startswith("env:"):
-        logger.warning(
-            "Config ref %r: %s is not set (check ~/.hermes/.env); "
-            "keeping the literal placeholder", raw, name)
+        warn_missing_env_ref(get_hermes_home(), raw, name)
     return raw
-
-
-def _is_non_env_secret_ref(ref: str) -> bool:
-    """True for a SecretRef body with a non-``env`` source (``bitwarden:FOO``, ``vault:...``)."""
-    return ":" in ref and re.match(r"^[a-z][a-z0-9_-]*:", ref) is not None
-
-
-def _env_ref_var_name(ref: str) -> Optional[str]:
-    """Env-var name a ``${...}`` body reads, or None for a non-env source / empty ``env:``."""
-    ref = ref.strip()
-    if ref.startswith("env:"):
-        return ref[len("env:"):].strip() or None
-    if _is_non_env_secret_ref(ref):
-        return None
-    return ref
 
 
 def _expand_env_vars(obj):
@@ -1977,8 +1962,8 @@ def apply_terminal_config_to_env(
 def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
     """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
     The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
-    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
+    the merged result. Absent user/managed files still yield a zero-signature tuple so defaults
+    are cached and invalidated the moment either file appears."""
     try:
         user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
@@ -1990,8 +1975,6 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
         managed_sig = (0, 0, 0, 0, "")
     if ignore_user:
         return None, (0, 0, 0, 0, "", *managed_sig)
-    if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
-        return None, None
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
 
 
@@ -2082,7 +2065,7 @@ def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, 
 def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:
-        return _deep_merge(copy.deepcopy(DEFAULT_CONFIG), snapshot)
+        return _deep_merge(copy_config_tree(DEFAULT_CONFIG), snapshot)
     ignored = user_config_ignored()
 
     # Lock-free fast path for cache hits — same publication contract as `_read_raw_config_impl`
@@ -2096,7 +2079,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
             _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
-                return copy.deepcopy(hit) if want_deepcopy else hit
+                return copy_config_tree(hit) if want_deepcopy else hit
     except Exception:
         # Any surprise here falls through to the locked path, which is the
         # original fully-defensive implementation.
@@ -2111,9 +2094,9 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         hit = _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
 
-        config = copy.deepcopy(DEFAULT_CONFIG)
+        config = copy_config_tree(DEFAULT_CONFIG)
 
         if user_sig is not None:
             try:
@@ -2149,13 +2132,13 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
-        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded)
+        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy_config_tree(expanded)
         _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None:
-            # The cache stores its own deepcopy so load_config() callers can mutate freely while
+            # The cache stores its own copy so load_config() callers can mutate freely while
             # load_config_readonly() callers all see the same stable object. The env snapshot
             # records the values this expansion was made against so later loads detect drift.
-            cached_copy = copy.deepcopy(expanded)
+            cached_copy = copy_config_tree(expanded)
             env_snapshot = _env_ref_snapshot(normalized)
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
@@ -2917,7 +2900,7 @@ def _coerce_config_set_value(key: str, value: str) -> Any:
     Bare ``model`` is the exception: its string default is the model-id shorthand, so a structured
     literal there is parsed for the section guard to gate instead of riding into model.default
     as a bogus id (#131435)."""
-    if isinstance(_default_value_for_key(key), str) and not (
+    if isinstance(_default_value_for_key(key), str) and _legacy_boolean_word(key, value) is None and not (
             key == "model" and _looks_structured_value(value)):
         return value
     stripped = value.strip()

@@ -185,7 +185,23 @@ def _authorize_write(connection, ref, params):
 # Profile settings main's sidecar wrote for Desktop's toggles (``tui_gateway/server.py::_DISPLAY_TOGGLE_KEYS``)
 # and its voice-engine pick: config.yaml leaves with main's validation.
 _DISPLAY_TOGGLE_KEYS = frozenset({'display.message_reactions', 'display.in_app_tips', 'display.in_app_tours'})
-_VOICE_CHAT_MODES = frozenset({'chained', 'gpt-live'})
+# Settings → Voice: which credential each subscription-capable live engine bills (speech/voice/live_auth.py).
+_LIVE_VOICE_AUTH_KEYS = frozenset({'voice.gpt_live.auth', 'voice.grok_live.auth'})
+
+
+def _set_live_voice_auth(cfg, key, value):
+    from speech.voice.live_auth import AUTH_MODES, AUTH_MODES_WITH_NOUS
+    word = _word(value).replace('-', '_')
+    # GPT-Live alone has a Nous tool gateway route (voice.gpt_live.auth: nous).
+    if word not in (AUTH_MODES_WITH_NOUS if key == 'voice.gpt_live.auth' else AUTH_MODES):
+        raise AuthorityRefusal('invalid_params')
+    _, engine, leaf = key.split('.')
+    if not isinstance(cfg.get('voice'), dict):
+        cfg['voice'] = {}
+    voice = cfg['voice']
+    section = voice[engine] if isinstance(voice.get(engine), dict) else {}
+    voice[engine] = {**section, leaf: word}
+    return {'value': word}, (key,)
 
 
 async def config_set(connection, ref, params):
@@ -218,6 +234,12 @@ async def config_set(connection, ref, params):
     if key in ('sessions.auto_archive', 'sessions.auto_archive_days'):
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_sessions_auto_archive_leaf(cfg, key, value))}
+    if key == 'compression.max_prompt_tokens':
+        return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
+                                                      lambda cfg: _set_profile_leaf(cfg, key, value))}
+    if key in _LIVE_VOICE_AUTH_KEYS:
+        return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
+                                                      lambda cfg: _set_live_voice_auth(cfg, key, value))}
     result = await asyncio.to_thread(_write_profile_config, connection,
                                      lambda cfg: _set_display(cfg, key, value))
     if key == 'focus' and ref.session_id and 'tool_progress' in result:
@@ -352,9 +374,14 @@ def _set_sessions_auto_archive_leaf(cfg, key, value):
 
 def _set_profile_leaf(cfg, key, value):
     section, leaf = key.split('.', 1)
-    if key == 'voice.voice_chat_mode':
-        new = _word(value)
-        if new not in _VOICE_CHAT_MODES:
+    if key == 'compression.max_prompt_tokens':
+        if type(value) is not int or value < 0:
+            raise AuthorityRefusal('invalid_params')
+        new = value
+    elif key == 'voice.voice_chat_mode':
+        from speech.voice.live_engines import normalize_voice_chat_mode
+        new = normalize_voice_chat_mode(value)
+        if new is None:
             raise AuthorityRefusal('invalid_params')
     else:
         new = {**_BOOL_WORDS, '1': True, '0': False}.get(_word(value))

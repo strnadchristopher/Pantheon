@@ -14,7 +14,7 @@ use serde_json::Value;
 fn ink(text: impl Into<String>, size: f32, color: Hsla) -> Div {
     div()
         .text_color(color)
-        .line_height(px(19.))
+        .line_height(crate::theme::scaled(19.))
         .child(crate::transcript_text::TranscriptText {
             value: text.into(),
             selection: None,
@@ -53,7 +53,7 @@ fn copy_control(
         .relative()
         .px(px(8.))
         .py(px(4.))
-        .text_size(px(11.))
+        .text_size(crate::theme::scaled(11.))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(move |v| v.bg(palette.hover))
@@ -100,7 +100,7 @@ fn control(
         .px(px(8.))
         .py(px(4.))
         .rounded(px(4.))
-        .text_size(px(11.))
+        .text_size(crate::theme::scaled(11.))
         .text_color(palette.muted)
         .cursor_pointer()
         .hover(move |s| s.bg(palette.hover).text_color(palette.ink))
@@ -159,7 +159,7 @@ fn node(
                     ),
                     palette,
                 )
-                .text_size(px(11.)),
+                .text_size(crate::theme::scaled(11.)),
             )
             .on_click(cx.listener(move |app, _, _, cx| {
                 app.toggle_transcript_row(click_id.clone(), cx);
@@ -254,8 +254,8 @@ fn node(
             div()
                 .w(px(88.))
                 .flex_none()
-                .text_size(px(11.))
-                .line_height(px(19.))
+                .text_size(crate::theme::scaled(11.))
+                .line_height(crate::theme::scaled(19.))
                 .text_color(palette.muted)
                 .child(ink(key, 11., palette.muted)),
         )
@@ -267,7 +267,7 @@ fn node(
                 .when(clipped, |v| {
                     v.child(
                         muted("Preview shortened · Show all or Copy for more", palette)
-                            .text_size(px(11.)),
+                            .text_size(crate::theme::scaled(11.)),
                     )
                 }),
         )
@@ -400,7 +400,7 @@ fn inspect(
                 .border_color(palette.line)
                 .child(
                     muted(if running { "Live output" } else { title }, palette)
-                        .text_size(px(11.))
+                        .text_size(crate::theme::scaled(11.))
                         .flex_1(),
                 )
                 .child(
@@ -444,14 +444,20 @@ fn fixed(child: impl IntoElement) -> Div {
     div().flex_none().w_full().min_w_0().child(child)
 }
 
+/// A message's thinking: one line ("Thinking · 4s" live, "Thought for 12s"
+/// after) and, when open, the full reasoning inline in the muted ink. Open is
+/// the "Expand thinking" setting (`expand`), flipped by a click on the row.
+/// Without reasoning text the line stands alone and is not clickable.
 pub(super) fn thinking(
     message: &Message,
     id: &str,
+    expand: bool,
     palette: Palette,
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let text = message.reasoning_text();
+    let has_text = !text.trim().is_empty();
     let live = message.thinking_started_at.is_some();
     let seconds = message
         .thinking_started_at
@@ -462,56 +468,73 @@ pub(super) fn thinking(
             "Thinking · {}",
             hermes_desktop_gpui::transcript::elapsed_label(s)
         ),
+        (true, None) => "Thinking".into(),
         (false, Some(s)) => format!(
             "Thought for {}",
             hermes_desktop_gpui::transcript::elapsed_label(s)
         ),
-        _ => "Thought process".into(),
+        (false, None) => "Thought process".into(),
     };
-    let open = expanded(id, cx);
+    let open = has_text && hermes_desktop_gpui::praxis::thinking_open(expand, expanded(id, cx));
     let click = id.to_owned();
     let probe = presentation.probe.clone();
+    let line = row()
+        .id(SharedString::from(id.to_owned()))
+        .relative()
+        .w_full()
+        .min_h(px(28.))
+        .gap(px(8.))
+        .children(probe.as_ref().map(|p| {
+            p.region(
+                if live {
+                    "transcript-thinking-live"
+                } else {
+                    "transcript-thinking"
+                },
+                None,
+            )
+        }))
+        .child(crate::icons::icon("sparkle", palette.muted, 13.))
+        .child(muted(label, palette).text_size(crate::theme::scaled(12.)).flex_1());
+    let line = if has_text {
+        line.cursor_pointer()
+            .child(disclosure(open, palette))
+            .tooltip(crate::shell_widgets::tooltip(
+                if open {
+                    "Fold the thinking"
+                } else {
+                    "Show the thinking"
+                },
+                palette,
+            ))
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.toggle_transcript_row(click.clone(), cx)
+            }))
+    } else {
+        line
+    };
     column()
         .w_full()
         .min_w_0()
-        .mb(px(8.))
-        .child(
-            row()
-                .id(SharedString::from(id.to_owned()))
-                .relative()
-                .w_full()
-                .min_h(px(32.))
-                .gap(px(8.))
-                .cursor_pointer()
-                .children(probe.as_ref().map(|p| {
-                    p.region(
-                        if live {
-                            "transcript-thinking-live"
-                        } else {
-                            "transcript-thinking"
-                        },
-                        None,
-                    )
-                }))
-                .child(crate::icons::icon("sparkle", palette.muted, 13.))
-                .child(muted(label, palette).text_size(px(12.)).flex_1())
-                .child(disclosure(open, palette))
-                .on_click(
-                    cx.listener(move |app, _, _, cx| app.toggle_transcript_row(click.clone(), cx)),
-                ),
-        )
+        .mb(px(if open { 8. } else { 2. }))
+        .child(line)
         .when(open, |v| {
             v.child(
                 column()
-                    .id(SharedString::from(format!("{id}-text")))
+                    .relative()
                     .w_full()
-                    .max_h(px(320.))
-                    .overflow_y_scroll()
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                    .min_w_0()
                     .pl(px(12.))
+                    .ml(px(6.))
                     .border_l_1()
                     .border_color(palette.line)
                     .gap(px(8.))
+                    // Transcript text inherits its ink: the thinking reads muted.
+                    .text_color(palette.muted)
+                    .children(probe.as_ref().map(|p| {
+                        p.region(format!("transcript-thinking-text/{id}"), None)
+                    }))
                     .children(
                         hermes_desktop_gpui::markdown::parse(&text)
                             .iter()

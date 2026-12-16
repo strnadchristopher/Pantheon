@@ -101,7 +101,7 @@ impl Workspace {
                 .overflow_y_scroll()
                 .p(px(24.))
                 .gap(px(18.))
-                .child(div().text_size(px(24.)).child("Machines"))
+                .child(div().text_size(crate::theme::scaled(24.)).child("Machines"))
                 .child(muted(
                     "Connect to a remote Hermes gateway. Sign in with your system browser.",
                     palette,
@@ -263,11 +263,14 @@ impl Workspace {
         }
         self.connection += 1;
         self.gateway = None;
+        self.backend_update = Default::default();
         self.state_store = None;
         self.boards = super::board::Boards::new();
         self.pantheon.reset_profile();
         self.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
+        self.screen = Default::default();
+        self.system = Default::default();
         self.home = Default::default();
         self.agent_name = None;
         self.save_task = None;
@@ -279,6 +282,7 @@ impl Workspace {
         self.active = 1;
         self.next_tile = 1;
         self.parked_drafts.clear();
+        self.closed_chats.clear();
         self.workspaces.clear();
         self.workspace_names.clear();
         self.rows.clear();
@@ -313,6 +317,7 @@ impl Workspace {
         self.machines.busy = true;
         self.machines.error = None;
         // Cancel the old socket before deleting credentials or changing login.
+        self.screen = Default::default();
         self.disconnected(
             if sign_in {
                 "Signing in…"

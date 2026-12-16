@@ -1,6 +1,6 @@
 use crate::{
     markdown::{self, MdBlock},
-    right_sidebar::{Artifact, collect_artifacts},
+    right_sidebar::{Artifact, collect_artifacts_with_display},
     wire::{Event, Identity, Message, Method, Snapshot},
 };
 use async_channel::{Receiver, Sender};
@@ -25,11 +25,23 @@ const BRIDGE: &str = concat!(
     include_str!("../scripts/gateway_bridge.py")
 );
 const FIXTURE: &str = concat!(
+    include_str!("../scripts/activity_fixture.py"),
+    "\n",
     include_str!("../scripts/transcript_fixture.py"),
     "\n",
     include_str!("../scripts/voice_fixture.py"),
     "\n",
     include_str!("../scripts/project_board_fixture.py"),
+    "\n",
+    include_str!("../scripts/goal_fixture.py"),
+    "\n",
+    include_str!("../scripts/five_fixture.py"),
+    "\n",
+    include_str!("../scripts/genui_rounds_fixture.py"),
+    "\n",
+    include_str!("../scripts/revive_fixture.py"),
+    "\n",
+    include_str!("../scripts/voiceux_fixture.py"),
     "\n",
     include_str!("../scripts/plugin_routes.py"),
     "\n",
@@ -73,7 +85,7 @@ const PREPARSE_TAIL_COUNT: usize = 24;
 
 /// A reply decoded straight into its typed form on the reader thread (``Gateway::request_hydrated``).
 #[derive(Clone, Copy, Debug)]
-enum ReplyHint {
+pub(crate) enum ReplyHint {
     /// A `Snapshot` reply of the named method (`session.resume`, `session.create`).
     Snapshot(&'static str),
 }
@@ -88,9 +100,44 @@ pub struct HydratedSnapshot {
 
 impl HydratedSnapshot {
     pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
+        if snapshot.not_modified == Some(true) {
+            snapshot.messages = Vec::new();
+            snapshot.display_messages = None;
+            return Self {
+                snapshot,
+                messages: Vec::new(),
+                parsed_tail: Vec::new(),
+                artifacts: Vec::new(),
+            };
+        }
+        // Older owners can send active and archived Home digests in either projection.
+        let is_digest = |row: &Message| row.display_kind.as_deref() == Some("home_thread_boundary");
+        let stored_count = snapshot.messages.len();
+        snapshot.messages.retain(|row| !is_digest(row));
+        if let Some(rows) = &mut snapshot.display_messages {
+            rows.retain(|row| !is_digest(row));
+        }
+        let digests_removed = stored_count - snapshot.messages.len();
         // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
-        let artifacts = collect_artifacts(&snapshot.messages);
+        let index_offset = if snapshot.delta == Some(true) {
+            snapshot.base_message_count.unwrap_or(0)
+        } else {
+            0
+        };
+        let display_slice = snapshot.display_messages.as_deref().unwrap_or(&[]);
+        let artifacts =
+            collect_artifacts_with_display(&snapshot.messages, display_slice, index_offset);
+        // Preserve evidence of stored history before dropping its rows. An empty
+        // display projection must not make a meaningful session replaceable.
+        snapshot.message_count = Some(
+            snapshot
+                .message_count
+                .unwrap_or(0)
+                .saturating_sub(digests_removed)
+                .max(snapshot.messages.len())
+                .max(snapshot.display_messages.as_ref().map_or(0, Vec::len)),
+        );
         let messages = snapshot
             .display_messages
             .take()
@@ -166,6 +213,7 @@ impl Reply {
 pub struct Gateway {
     child: Option<Child>,
     cancel: Option<Sender<()>>,
+    local_native: bool,
     outgoing: Sender<String>,
     hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
     next_id: u64,
@@ -175,11 +223,29 @@ impl Gateway {
     pub fn launch(launch: &Launch) -> Result<(Self, Receiver<Incoming>), String> {
         let hints = Arc::new(Mutex::new(HashMap::new()));
         if let Some(remote) = &launch.remote {
-            let (outgoing, incoming, cancel) = crate::remote::launch(remote.clone());
+            let (outgoing, incoming, cancel) =
+                crate::remote::launch_with_hints(remote.clone(), hints.clone());
             return Ok((
                 Self {
                     child: None,
                     cancel: Some(cancel),
+                    local_native: false,
+                    outgoing,
+                    hints,
+                    next_id: 0,
+                },
+                incoming,
+            ));
+        }
+        if matches!(launch.mode, Mode::Attach { .. })
+            && let Some((outgoing, incoming, cancel)) =
+                crate::local_attach::try_launch(hints.clone())
+        {
+            return Ok((
+                Self {
+                    child: None,
+                    cancel: Some(cancel),
+                    local_native: true,
                     outgoing,
                     hints,
                     next_id: 0,
@@ -255,6 +321,7 @@ impl Gateway {
             Self {
                 child: Some(child),
                 cancel: None,
+                local_native: false,
                 outgoing,
                 hints,
                 next_id: 0,
@@ -293,6 +360,8 @@ impl Gateway {
             json!({ "http_get": M::NAME, "id": id, "params": params })
         } else if M::HTTP_POST {
             json!({ "http_post": M::NAME, "id": id, "params": params })
+        } else if M::HTTP_PUT {
+            json!({ "http_put": M::NAME, "id": id, "params": params })
         } else {
             json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
         };
@@ -311,6 +380,19 @@ impl Gateway {
     /// transport, not the UI, owns the gateway's audio sockets.
     pub fn audio(&self, frame: Value) -> Result<(), String> {
         if frame.get("voice_live").and_then(Value::as_str).is_none() {
+            return Err("Not an audio frame".into());
+        }
+        self.send(frame)
+    }
+
+    /// A frame on the local bridge's audio-socket channel (`AudioStreams`):
+    /// dictation's live words. Only the local pipe speaks it; a remote
+    /// transport would carry it to the gateway socket, so it is refused there.
+    pub fn live_words(&self, frame: Value) -> Result<(), String> {
+        if self.child.is_none() && !self.local_native {
+            return Err("Live words need a local gateway".into());
+        }
+        if frame.get("audio").and_then(Value::as_str).is_none() || frame.get("jsonrpc").is_some() {
             return Err("Not an audio frame".into());
         }
         self.send(frame)
@@ -443,9 +525,56 @@ fn missing_session_is_distinct_from_a_transient_resume_failure() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
+    let refused = serde_json::json!({"code": -32603, "message": "transcription_failed",
+        "data": {"detail": "Groq rejected the API key.\nSet GROQ_API_KEY"}});
+    assert!(matches!(refused_from_error(&refused), Reply::Refused(reason)
+        if reason == "transcription_failed: Groq rejected the API key. Set GROQ_API_KEY"));
+    let other = serde_json::json!({"code": -32603, "message": "http_400",
+        "data": {"detail": "free text never crosses"}});
+    assert!(matches!(refused_from_error(&other), Reply::Refused(reason) if reason == "http 400"));
+    let empty = serde_json::json!({"code": -32603, "message": "transcription_failed", "data": {"detail": " "}});
+    assert!(matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed"));
+}
+
+#[cfg(test)]
+#[test]
+fn old_gateway_home_refusal_explains_how_to_open_home() {
+    let frame = br#"{"jsonrpc":"2.0","id":1,"error":{"code":4001,"message":"invalid_params","data":{"reason":"invalid_params","fields":["home","display_only","include_inventory"]}}}"#;
+    let hint = Mutex::new(HashMap::from([(1, ReplyHint::Snapshot("session.resume"))]));
+    let expected = "This gateway does not support Oracle. Update the gateway to open it.";
+    for hints in [None, Some(&hint)] {
+        assert!(matches!(decode_with_hints(frame, false, hints).unwrap(),
+            Some(Incoming::Reply { reply: Reply::Refused(reason), .. }) if reason == expected));
+    }
+    assert!(matches!(refused_from_error(&serde_json::json!({
+        "code": 4001, "message": "invalid_params", "data": {"fields": ["session_id"]}
+    })), Reply::Refused(reason) if reason == "invalid params"));
+}
+
 fn refused_from_error(error: &Value) -> Reply {
     if error["code"] == 4007 && error["message"] == "session not found" {
         return Reply::Refused("session not found".into());
+    }
+    if error["code"] == 4001
+        && error["message"] == "invalid_params"
+        && error["data"]["fields"]
+            .as_array()
+            .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("home")))
+    {
+        return Reply::Refused(
+            "This gateway does not support Oracle. Update the gateway to open it.".into(),
+        );
+    }
+    // The one free-text reason that crosses: a refused transcription, as one short line.
+    if error["message"] == "transcription_failed"
+        && let Some(detail) = error["data"]["detail"]
+            .as_str()
+            .and_then(crate::dictation::refusal_reason)
+    {
+        return Reply::Refused(format!("{}{detail}", crate::dictation::TRANSCRIPTION_FAILED));
     }
     Reply::Refused(
         reason_code(&error["message"])
@@ -459,7 +588,7 @@ pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<In
     decode_with_hints(line, fixture, None)
 }
 
-fn decode_with_hints(
+pub(crate) fn decode_with_hints(
     line: &[u8],
     fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
@@ -566,6 +695,66 @@ fn decode_with_hints(
 mod tests {
     use super::*;
     use crate::wire::*;
+
+    #[test]
+    fn hydration_preserves_history_count_when_display_projection_is_empty() {
+        for (stored, reported, expected) in
+            [(0, None, 0), (1, None, 1), (1, Some(0), 1), (0, Some(7), 7)]
+        {
+            let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+                "session_id": "history", "stored_session_id": "history",
+                "subscription_id": "sub", "authority_epoch": 1,
+                "replay_epoch": "epoch", "last_sequence": 0, "execution_generation": 0,
+                "running": false, "info": {}, "message_count": reported,
+                "messages": (0..stored).map(|_| serde_json::json!({"role": "user", "content": "Keep this"})).collect::<Vec<_>>(),
+                "display_messages": [],
+            })).unwrap();
+            let hydrated = HydratedSnapshot::from_snapshot(snapshot);
+            assert!(hydrated.messages.is_empty());
+            assert!(hydrated.snapshot.messages.is_empty());
+            assert_eq!(hydrated.snapshot.message_count, Some(expected));
+        }
+    }
+
+    #[test]
+    fn hydration_drops_home_digest_before_counting_and_parsing() {
+        let history = json!([
+            {"role": "user", "content": "First question", "archived": true},
+            {"role": "assistant", "content": "New thread started", "archived": true,
+             "display_kind": "home_thread_boundary", "api_content": "Private digest"},
+            {"role": "assistant", "content": "Next reply"},
+            {"role": "assistant", "content": "", "display_kind": "home_thread_boundary",
+             "api_content": "Another private digest"}
+        ]);
+        for display in [Value::Null, history.clone()] {
+            let snapshot: Snapshot = serde_json::from_value(json!({
+                "session_id": "home", "stored_session_id": "home",
+                "subscription_id": "sub", "authority_epoch": 1,
+                "replay_epoch": "epoch", "last_sequence": 0, "execution_generation": 0,
+                "running": false, "info": {}, "message_count": 4,
+                "messages": history, "display_messages": display,
+            }))
+            .unwrap();
+            let hydrated = HydratedSnapshot::from_snapshot(snapshot);
+            assert_eq!(hydrated.snapshot.message_count, Some(2));
+            assert_eq!(
+                hydrated
+                    .messages
+                    .iter()
+                    .map(Message::text)
+                    .collect::<Vec<_>>(),
+                ["First question", "Next reply"]
+            );
+            assert_eq!(
+                hydrated
+                    .parsed_tail
+                    .iter()
+                    .map(|(index, _)| *index)
+                    .collect::<Vec<_>>(),
+                [0, 1]
+            );
+        }
+    }
 
     fn launch(first_run: bool) -> (Gateway, Receiver<Incoming>) {
         let python = if cfg!(windows) { "python" } else { "python3" };
@@ -694,6 +883,11 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
+                if_none_match: None,
+                after_message_count: None,
+                after_display_count: None,
+                prefix_etag: None,
+                compact_artifacts: false,
             },
         )
         .0
@@ -759,6 +953,11 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
+                if_none_match: None,
+                after_message_count: None,
+                after_display_count: None,
+                prefix_etag: None,
+                compact_artifacts: false,
             },
         )
         .0
@@ -981,6 +1180,11 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
+                if_none_match: None,
+                after_message_count: None,
+                after_display_count: None,
+                prefix_etag: None,
+                compact_artifacts: false,
             },
         )
         .0

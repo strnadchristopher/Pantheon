@@ -126,6 +126,9 @@ impl Render for Editor {
                 );
             }))
             .on_action(cx.listener(|this, _: &Right, _, cx| {
+                if this.accept_ghost(cx) {
+                    return;
+                }
                 let selected = this.selection();
                 this.move_to(
                     if selected.is_empty() {
@@ -175,6 +178,9 @@ impl Render for Editor {
                 this.move_to(start, false, cx);
             }))
             .on_action(cx.listener(|this, _: &End, _, cx| {
+                if this.accept_ghost(cx) {
+                    return;
+                }
                 let end = this.text[this.caret..]
                     .find('\n')
                     .map_or(this.text.len(), |i| this.caret + i);
@@ -287,6 +293,10 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Indent, _, cx| {
+                // Tab in an empty draft takes the predicted next prompt, as other chat apps do.
+                if this.text.is_empty() && this.accept_ghost(cx) {
+                    return;
+                }
                 if !this.single_line
                     && let Some(edit) = smart::indent(&this.text, this.selection(), false)
                 {

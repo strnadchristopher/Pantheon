@@ -28,6 +28,7 @@ impl Workspace {
             && !tile.routing
             && !tile.running
             && !tile.refreshing
+            && tile.model_confirm.is_none()
             && tile.model_rollback.is_none()
             && tile.submission.pending().is_none()
             && !tile
@@ -68,7 +69,7 @@ impl Workspace {
     }
 
     fn save_effort(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         if tile.editing_effort {
@@ -334,7 +335,7 @@ impl Workspace {
                         .flex_none()
                         .w(px(66.))
                         .whitespace_nowrap()
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .text_color(palette.ink)
                         .child(label),
                 )

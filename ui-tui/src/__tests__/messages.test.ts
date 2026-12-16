@@ -32,6 +32,7 @@ describe('toTranscriptMessages', () => {
     const rows = [
       { role: 'user', text: 'visible prompt' },
       { role: 'user', text: '[CONTEXT COMPACTION — REFERENCE ONLY]', display_kind: 'hidden' },
+      { role: 'assistant', text: 'New thread started', display_kind: 'home_thread_boundary' },
       { role: 'assistant', text: 'visible reply' }
     ]
 

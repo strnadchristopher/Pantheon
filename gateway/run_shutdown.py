@@ -1967,19 +1967,19 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         logger.info("Shutdown phase: executor quiesced at +%.2fs", ctx.elapsed())
         # Cron jobs (scheduler pool), API-server runs (their own unbounded executor, never joined at disconnect)
         # and deferred hygiene workers (the loop's default executor) never touch self._executor, so the join above
-        # cannot see them. A writer that outlived the drain is mid-write for the same #101093 reasons; the drain
-        # spent its budget, so no second wait — leave the handles open (#102198). The API count is the snapshot
+        # cannot see them. A writer that outlived the drain is mid-write for the same #101093 reasons; only ledger
+        # ops get a short wait from what is left — leave the handles open (#102198). The API count is the snapshot
         # taken before the adapters were released; a run whose handler task was cancelled at disconnect
         # has already left it, so that term under-counts — the live worker-scoped count below covers
         # the cancelled-handler case (#116535).
         _cron_live = self._active_cron_job_count()
         _api_live = ctx.api_live
         _api_worker_live = self._active_api_worker_count()
-        _deferred_live = ctx.deferred_count() + managed_turn_count(self)  # + authority turns/mutations
+        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + GatewayRunner._delegation_ledger_ops_live(resolve_shutdown_watchdog_delay(timeout) - ctx.elapsed() - 1.0)  # + authority turns/mutations, ledger writes
         if _cron_live or _api_live or _api_worker_live or _deferred_live:
             logger.warning(
                 "Shutdown phase: %d cron job(s) / %d API-server run(s) / %d API-server worker(s) / "
-                "%d deferred/authority worker(s) still running after the executor quiesce — skipping the SessionDB "
+                "%d deferred/authority/ledger worker(s) still running after the executor quiesce — skipping the SessionDB "
                 "close/checkpoint, leaving state.db open for the live writer (#102198, #116535)",
                 _cron_live, _api_live, _api_worker_live, _deferred_live,
             )
@@ -2110,9 +2110,9 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
             timeout = effective_stop_drain_timeout(self)
             if timeout < self._restart_drain_timeout:
                 logger.warning(
-                    "Shutdown drain capped to %.0fs (configured %.0fs) to fit the live launchd exit "
-                    "timeout of %.0fs — launchd SIGKILLs past it",
-                    timeout, self._restart_drain_timeout, self._launchd_exit_timeout_s,
+                    "Shutdown drain capped to %.0fs (configured %.0fs) to fit the live %s stop budget of %.0fs",
+                    timeout, self._restart_drain_timeout, getattr(self, "_stop_budget_supervisor", None) or "launchd",
+                    self._launchd_exit_timeout_s,
                 )
             await GatewayRunner._stop_drain_active_work(self, timeout, ctx)
             if ctx.timed_out:

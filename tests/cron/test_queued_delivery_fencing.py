@@ -48,7 +48,7 @@ def test_dead_drain_owner_settles_the_run_it_fenced_unknown(tmp_path, monkeypatc
 
 def test_origin_with_no_resolvable_target_is_not_configured_never_delivered(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    monkeypatch.setattr(scheduler, "run_job", lambda job, **kw: (True, "raw", "the result", None))
+    monkeypatch.setattr(scheduler, "run_job", lambda job, **kw: (True, "raw", "No changes detected.", None))
     job = jobs.create_job(prompt="p", schedule="every 1h", deliver="origin")
     scheduler.run_one_job(job)
     execution = executions.latest_execution(job["id"])

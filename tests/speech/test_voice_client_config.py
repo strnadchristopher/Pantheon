@@ -200,6 +200,28 @@ def test_xai_config_model_reaches_client(voice_home, monkeypatch):
     assert _resolve()["stt"]["model"] == "grok-voice-transcribe-1.0"
 
 
+def test_voice_chat_streams_stt_without_the_dictation_opt_in(voice_home, monkeypatch):
+    """voice.streaming_stt (default auto) gives Voice Chat live STT when the provider has a wire,
+    while dictation keeps following stt.streaming; off and a wire-less provider never stream."""
+    monkeypatch.setenv("XAI_API_KEY", "xai_key1")
+    voice_home({"stt": {"provider": "xai"}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (False, True)
+
+    voice_home({"stt": {"provider": "xai"}, "voice": {"streaming_stt": "on"}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (True, True)
+
+    # A bare YAML `off` arrives as False.
+    voice_home({"stt": {"provider": "xai", "streaming": True}, "voice": {"streaming_stt": False}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (True, False)
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    voice_home({"stt": {"provider": "groq"}})
+    assert _resolve()["stt"]["streaming_conversation"] is False
+
+
 def test_direct_stt_carries_the_gateway_transcription_timeout(voice_home, monkeypatch):
     """The Desktop's direct request must honour ``stt.openai.timeout`` (default 60 s) like the gateway."""
     voice_home({"stt": {"provider": "xai"}})
@@ -216,3 +238,31 @@ def test_resolution_never_raises(voice_home, monkeypatch):
     result = _resolve()
     assert result["stt"]["mode"] in {"direct", "relay"}
     assert result["tts"]["mode"] in {"direct", "relay"}
+
+
+def test_direct_stt_carries_the_label_relay_errors_use(voice_home, monkeypatch):
+    """One provider name on both paths: the desktop's direct-path errors read the label the relay's use."""
+    from speech.transcription.settings import stt_provider_label
+
+    voice_home({"stt": {"provider": "groq"}})
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+    assert stt["label"] == stt_provider_label("groq") == "Groq"
+
+
+def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatch):
+    # The setup wizard, the config defaults and the relay path all key this
+    # ``model_id``; client-direct must read the same key or a pinned model is
+    # silently replaced by the default.
+    voice_home({
+        "stt": {
+            "provider": "elevenlabs",
+            "elevenlabs": {"model_id": "scribe_v1"},
+        },
+    })
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el_key")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+    assert stt["wire"] == "elevenlabs-stt"
+    assert stt["model"] == "scribe_v1"

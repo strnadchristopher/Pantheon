@@ -1,8 +1,26 @@
 //! Transport hooks for the activity stack, always fenced to its owning tile/session.
 use super::{Operation, Tile, Workspace};
 use gpui::Context;
-use hermes_desktop_gpui::{activity_state::*, gateway::Reply, wire::Message};
+use hermes_desktop_gpui::{
+    activity_state::*,
+    gateway::Reply,
+    wire::{Message, Method},
+};
+use serde::Serialize;
 use serde_json::Value;
+
+/// `/goal <arg>` through `command.dispatch`, the path a typed slash command takes.
+#[derive(Serialize)]
+struct DispatchGoal {
+    name: &'static str,
+    arg: &'static str,
+    session_id: String,
+}
+
+impl Method for DispatchGoal {
+    const NAME: &'static str = "command.dispatch";
+    type Reply = Value;
+}
 
 pub(super) enum Request {
     Read {
@@ -10,7 +28,6 @@ pub(super) enum Request {
         session: String,
         revision: u64,
         kind: ReadKind,
-        child: String,
         path: Option<String>,
     },
     Stop {
@@ -19,44 +36,37 @@ pub(super) enum Request {
         id: String,
         process: bool,
     },
+    Goal {
+        tile: u64,
+        session: String,
+        command: &'static str,
+    },
 }
 
 impl Workspace {
     pub(crate) fn refresh_status_stack(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(snapshot) = tile.session.as_ref().filter(|_| !tile.refreshing) else {
             return;
         };
         let session = snapshot.session_id.clone();
-        let revision = tile.live_activity.revision;
+        let activity_revision = tile.live_activity.revision;
+        let goal_updates = tile.live_activity.goal.updates;
         let cwd = tile.cwd.clone();
         let unsupported = tile.live_activity.unsupported.clone();
-        let children: Vec<_> = tile
-            .live_activity
-            .subagents
-            .values()
-            .filter(|child| {
-                !child.terminal()
-                    && tile
-                        .live_activity
-                        .expanded
-                        .contains(&format!("child:{}", child.subagent_id))
-            })
-            .map(|child| child.subagent_id.clone())
-            .collect();
         let review_open = tile.live_activity.expanded.contains("review");
-        for (kind, child) in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git]
+        for kind in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git, ReadKind::Control]
             .into_iter()
-            .map(|kind| (kind, String::new()))
-            .chain(children.into_iter().map(|child| (ReadKind::Tail, child)))
-            .chain(review_open.then(|| (ReadKind::Review, String::new())))
+            .chain(review_open.then_some(ReadKind::Review))
         {
+            // A control read is fenced by live `session.control.update`s, not activity events.
+            let revision = if kind == ReadKind::Control { goal_updates } else { activity_revision };
             if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
                 continue;
             }
-            if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, child: pending_child, .. }) if *tile == key && *pending == kind && *pending_child == child)) { continue; }
+            if self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { tile, kind: pending, .. }) if *tile == key && *pending == kind)) { continue; }
             // One git read per working directory: a sibling tile's read in flight answers this tile too.
             if kind == ReadKind::Git && self.requests.values().any(|operation| matches!(operation, Operation::StatusStack(Request::Read { kind: ReadKind::Git, path: pending, .. }) if *pending == cwd)) { continue; }
             let operation = Operation::StatusStack(Request::Read {
@@ -64,7 +74,6 @@ impl Workspace {
                 session: session.clone(),
                 revision,
                 kind,
-                child: child.clone(),
                 path: cwd.clone(),
             });
             match kind {
@@ -95,22 +104,21 @@ impl Workspace {
                         cx,
                     );
                 }
-                ReadKind::Tail => {
-                    self.call(
-                        operation,
-                        ReadTail {
-                            session_id: session.clone(),
-                            subagent_id: child,
-                        },
-                        cx,
-                    );
-                }
                 ReadKind::Review => {
                     self.call(
                         operation,
                         ReadReview {
                             path: cwd.clone().unwrap_or_default(),
                             scope: "uncommitted",
+                        },
+                        cx,
+                    );
+                }
+                ReadKind::Control => {
+                    self.call(
+                        operation,
+                        ReadControl {
+                            session_id: session.clone(),
                         },
                         cx,
                     );
@@ -140,7 +148,6 @@ impl Workspace {
                     session,
                     revision,
                     kind: ReadKind::Review,
-                    child: String::new(),
                     path: Some(path.clone()),
                 }),
                 ReadReview {
@@ -149,8 +156,6 @@ impl Workspace {
                 },
                 cx,
             );
-        } else if id.starts_with("child:") {
-            self.refresh_status_stack(key, cx);
         }
         cx.notify();
     }
@@ -223,6 +228,81 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The goal row's Continue (`/goal continue`) and Dismiss (`/goal clear`): the same command a
+    /// typed `/goal` runs. A continue's kickoff is then sent like an expanded skill, the bubble
+    /// keeping `/goal continue`; the gateway's `session.control.update` repaints the row.
+    pub(crate) fn goal_command(&mut self, key: u64, command: &'static str, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(snapshot) = tile.session.as_ref() else {
+            return;
+        };
+        if tile.live_activity.goal.command.is_some() {
+            return;
+        }
+        let session = snapshot.session_id.clone();
+        tile.live_activity.goal.command = Some(command);
+        tile.notice = None;
+        let sent = self.call(
+            Operation::StatusStack(Request::Goal {
+                tile: key,
+                session: session.clone(),
+                command,
+            }),
+            DispatchGoal {
+                name: "goal",
+                arg: command,
+                session_id: session,
+            },
+            cx,
+        );
+        if !sent && let Some(tile) = self.tile_mut(key) {
+            tile.live_activity.goal.command = None;
+        }
+        cx.notify();
+    }
+
+    fn goal_commanded(
+        &mut self,
+        key: u64,
+        session: String,
+        command: &'static str,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key).filter(|tile| {
+            tile.session
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.session_id == session)
+        }) else {
+            return;
+        };
+        tile.live_activity.goal.command = None;
+        let failed = if command == "clear" {
+            "Couldn't dismiss the goal · try again"
+        } else {
+            "Couldn't continue the goal · try again"
+        };
+        match reply.decode::<DispatchGoal>() {
+            Ok(value) if value["type"] == "send" => {
+                let message = value["message"].as_str().map(str::trim).unwrap_or_default();
+                let shown = value["display"]
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map_or_else(|| format!("/goal {command}"), str::to_owned);
+                if message.is_empty() || !self.submit_prompt(key, shown, Some(message.to_owned()), false, cx) {
+                    if let Some(tile) = self.tile_mut(key) {
+                        tile.notice = Some(failed.into());
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(_) => tile.notice = Some(failed.into()),
+        }
+        self.refresh_status_stack(key, cx);
+    }
+
     pub(super) fn finish_status_stack(
         &mut self,
         request: Request,
@@ -235,7 +315,6 @@ impl Workspace {
                 session,
                 revision,
                 kind,
-                child,
                 path,
             } => {
                 let Some(tile) = self.tile_mut(key).filter(|tile| {
@@ -251,21 +330,9 @@ impl Workspace {
                 match kind {
                     ReadKind::Subagents => match reply.decode::<ReadSubagents>() {
                         Ok(snapshot) if tile.live_activity.revision == revision => {
-                            let ids: Vec<_> = snapshot
-                                .subagents
-                                .iter()
-                                .filter_map(|item| item["subagent_id"].as_str())
-                                .map(str::to_owned)
-                                .collect();
-                            // A missing worker is no longer live. Keep terminal tombstones against late starts.
-                            for (id, item) in &mut tile.live_activity.subagents {
-                                if !ids.contains(id) && !item.terminal() {
-                                    item.status = "completed".into();
-                                    item.leaving_at = Some(std::time::Instant::now());
-                                }
-                            }
-                            for item in snapshot.subagents {
-                                tile.live_activity.subagent_event("snapshot", &item);
+                            tile.live_activity.reconcile_subagents(&snapshot);
+                            if tile.child_session.as_ref().is_some_and(|view| !view.running) {
+                                self.poll_child_session(key, cx);
                             }
                         }
                         Ok(_) => {}
@@ -313,26 +380,16 @@ impl Workspace {
                         }
                         Err(_) => tile.live_activity.review_error = true,
                     },
-                    ReadKind::Tail => {
-                        if let Some(item) = tile.live_activity.subagents.get_mut(&child) {
-                            item.tail = Some(
-                                reply
-                                    .decode::<ReadTail>()
-                                    .ok()
-                                    .filter(|tail| tail.available)
-                                    .map(|tail| {
-                                        let start = tail
-                                            .text
-                                            .char_indices()
-                                            .rev()
-                                            .nth(16_383)
-                                            .map_or(0, |(index, _)| index);
-                                        tail.text[start..].to_owned()
-                                    })
-                                    .unwrap_or_default(),
-                            );
+                    ReadKind::Control => match reply.decode::<ReadControl>() {
+                        Ok(snapshot) if tile.live_activity.goal.updates == revision => {
+                            tile.live_activity.goal.apply(&snapshot.control["goal"]);
                         }
-                    }
+                        Ok(_) => {}
+                        Err(_) => {
+                            tile.live_activity.goal.read_failed = true;
+                            tile.live_activity.unsupported.insert(kind);
+                        }
+                    },
                 }
             }
             Request::Stop {
@@ -359,6 +416,11 @@ impl Workspace {
                 }
                 self.refresh_status_stack(key, cx);
             }
+            Request::Goal {
+                tile,
+                session,
+                command,
+            } => self.goal_commanded(tile, session, command, reply, cx),
         }
         cx.notify();
     }
@@ -445,6 +507,9 @@ impl Tile {
         if kind == "todo.updated" || kind == "tool.complete" && payload["todos"].is_array() {
             self.live_activity.todos_event(payload);
         }
+        if kind == "session.control.update" {
+            self.live_activity.goal.update(&payload["control"]["goal"]);
+        }
         if matches!(kind, "agent.terminal.output" | "terminal.close") {
             if let Some(id) = payload["process_id"].as_str() {
                 if let Some(process) = self
@@ -476,6 +541,7 @@ impl Tile {
             }
         }
         if kind == "message.complete" {
+            self.live_activity.goal.turn_settled();
             let mut changed = false;
             for row in &mut self.messages {
                 if row.tool_status.as_deref() == Some("running") {

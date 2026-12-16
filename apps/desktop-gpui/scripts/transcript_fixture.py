@@ -20,16 +20,21 @@ def seed_transcript_details(fixture):
                 {"role": "assistant", "row_id": 210002, "content": "The result stays close to the work. Expand a field to inspect its structure."},
             ], "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0,
         }
-    # A long run: enough steps that the Praxis pills wrap onto more lines.
-    names = ["read_file", "terminal", "search", "web_search", "patch"]
+    # A long run: one quiet explanation line per call, stacked under its thinking.
+    calls = [("read_file", lambda i: {"path": f"src/module_{i:02d}.rs"}),
+             ("terminal", lambda i: {"command": "cargo test -p synthetic-desktop"}),
+             ("search_files", lambda i: {"pattern": "release_ready", "path": "src/"}),
+             ("web_search", lambda i: {"query": "synthetic release checklist"}),
+             ("patch", lambda i: {"path": f"src/module_{i:02d}.rs"})]
     steps = [{"role": "assistant", "row_id": 230001, "content": "",
               "reasoning": "Survey the repository before changing anything.", "thinking_duration_s": 4}]
     for i in range(47):
-        steps.append({"role": "tool", "name": names[i % len(names)], "tool_call_id": f"many-{i}",
-                      "args": {"step": i}, "content": json.dumps({"ok": True, "step": i}),
+        name, args = calls[i % len(calls)]
+        steps.append({"role": "tool", "name": name, "tool_call_id": f"many-{i}",
+                      "args": args(i), "content": json.dumps({"ok": True, "step": i}),
                       "tool_status": "failed" if i == 31 else "done", "duration_s": 0.6})
-    fixture.sessions["praxis-many"] = {
-        "title": "Praxis · long run", "messages": [
+    fixture.sessions["steps-many"] = {
+        "title": "Transcript · long run", "messages": [
             {"role": "user", "content": "Audit every synthetic module.", "row_id": 230000},
             *steps,
             {"role": "assistant", "row_id": 230099, "content": "Audited all modules; one check failed and is noted."},
@@ -69,3 +74,94 @@ def release_transcript_thinking(fixture):
     fixture.event(sid, "message.delta", {"text": text, "offset": 0})
     fixture.finish_reply(sid, text, "complete", row_id)
     return True
+
+
+HOME = "fixture-shared-home"
+FORMER_HOME = "fixture-former-home"
+HOME_QUESTION = "Can you check the packaging build?"
+HOME_ATTENTION = "The release review routine found a failing packaging check. Please review the build artifacts."
+HOME_TASK = "home-packaging-task"
+HOME_TASK_TITLE = "Investigate packaging check"
+HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
+HOME_TASK_RESULT = ("Investigate packaging check — Task completed. **Done.** The synthetic packaging check passes. "
+                    "PR: https://github.com/example/pantheon/pull/86 — verified with the fixture build.")
+HOME_TASK_RECAP = "Packaging check fixed, PR opened"  # the card drops the PR clause and links PR #86
+HOME_TASK_PR = "https://github.com/example/pantheon/pull/86"
+HOME_STOPPED = "home-stopped-task"
+HOME_STOPPED_TITLE = ("Reconcile the release feed signatures across every desktop channel "
+                      "and rebuild the update manifest for the beta testers")
+HOME_STOPPED_RESULT = (f"{HOME_STOPPED_TITLE} — The task stopped before its outcome could be confirmed. "
+                       "Open it to review before retrying.")
+
+
+def seed_home(fixture, sid, title, text=None):
+    messages = [{"role": "assistant", "content": text}] if text else []
+    if text and sid == HOME and fixture.home_migration:
+        messages[:0] = [
+            {"role": "user", "content": HOME_QUESTION, "archived": True},
+            {"role": "assistant", "content": "New thread started", "archived": True,
+             "display_kind": "home_thread_boundary", "api_content": "Private Home fixture digest"},
+        ]
+    fixture.sessions[sid] = {"title": title, "messages": messages, "running": False,
+                          "seq": 0, "generation": 0, "prompts": []}
+
+
+def home_request(fixture, method, p):
+    if fixture.home_dispatch_pending and fixture.quota_log_path:
+        release = fixture.quota_log_path.with_name("home-dispatch.release")
+        if release.exists():
+            release.unlink()
+            fixture.finish_home_dispatch()
+    if fixture.home_dispatch_fixture and fixture.quota_log_path and HOME_TASK in fixture.sessions:
+        release = fixture.quota_log_path.with_name("home-task.release")
+        if fixture.sessions[HOME_TASK]["running"] and release.exists():
+            release.unlink()
+            fixture.complete(HOME_TASK, "The synthetic packaging check passes.")
+            # An older-format notice (text only) for a task that never confirmed an outcome.
+            home_task_notice(fixture, "finished", HOME_STOPPED_RESULT, sid=HOME_STOPPED, title=HOME_STOPPED_TITLE)
+            home_task_notice(fixture, "finished", HOME_TASK_RESULT, outcome="completed",
+                             recap=HOME_TASK_RECAP, pr=HOME_TASK_PR)
+    if method != "session.resume":
+        return None
+    if p.get("home") is True:
+        if fixture.home_migration:
+            return fixture.snapshot(FORMER_HOME)
+        if HOME not in fixture.sessions:
+            fixture.seed_home(HOME, "Home")
+        return fixture.snapshot(HOME)
+    if p.get("session_id") == HOME:
+        fixture.home_migration = False
+    return None
+
+
+def submit_home_task(fixture, sid, text):
+    if not (fixture.home_dispatch_fixture and sid == HOME and text == HOME_TASK_PROMPT):
+        return False
+    fixture.home_dispatch_pending = True
+    fixture.event(HOME, "reasoning.delta", {"text": "Synthetic private thinking"})
+    fixture.event(HOME, "tool.start", {"name": "session_search", "call_id": "home-recall"})
+    fixture.event(HOME, "tool.complete", {"name": "session_search", "call_id": "home-recall"})
+    fixture.sessions[HOME]["messages"].extend([
+        {"role": "assistant", "reasoning_content": "Synthetic private thinking"},
+        {"role": "tool", "name": "session_search", "content": "Synthetic recall result"},
+    ])
+    return True
+
+
+def home_task_notice(fixture, phase, text, sid=HOME_TASK, title=HOME_TASK_TITLE, **outcome):
+    fixture.append_message(HOME, "assistant", text)
+    fixture.sessions[HOME]["messages"][-1]["display_metadata"] = {
+        "home_task": {"session": sid, "title": title, "phase": phase, **outcome},
+    }
+    fixture.event(HOME, "session.updated", {"transcript_changed": True})
+
+
+def finish_home_dispatch(fixture):
+    fixture.home_dispatch_pending = False
+    fixture.sessions[HOME_TASK] = {
+        "title": HOME_TASK_TITLE, "running": True, "seq": 0, "generation": 1, "prompts": [],
+        "project_id": fixture.sessions[HOME]["project_id"],
+        "messages": [{"role": "user", "content": HOME_TASK_PROMPT}],
+    }
+    fixture.complete(HOME, "I started a packaging investigation.")
+    home_task_notice(fixture, "started", "Investigate packaging check — Task started.")

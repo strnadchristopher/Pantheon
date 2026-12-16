@@ -180,6 +180,17 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             desktop_local: false,
         },
     );
+    let projects = rpc(
+        &mut gateway,
+        &inbox,
+        ListProjects {
+            if_none_match: Some(String::new()),
+        },
+    );
+    assert_eq!(projects.projects.len(), 1);
+    assert_eq!(projects.projects[0].name, "Legacy folder");
+    assert!(projects.projects[0].color.is_empty());
+    let projects_etag = projects.etag.expect("projects.list etag");
     let snapshot = rpc(
         &mut gateway,
         &inbox,
@@ -197,6 +208,7 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
         input_id: "remote-once".into(),
         text: "Stream a long synthetic reply".into(),
         typed_style: None,
+        voice: None,
         queued: None,
         attachments: Vec::new(),
         enhance: None,
@@ -237,8 +249,22 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             omit_messages: false,
             display_only: false,
             include_inventory: None,
+            if_none_match: None,
+            after_message_count: None,
+            after_display_count: None,
+            prefix_etag: None,
+            compact_artifacts: false,
         },
     );
+    let unchanged = rpc(
+        &mut gateway,
+        &inbox,
+        ListProjects {
+            if_none_match: Some(projects_etag.clone()),
+        },
+    );
+    assert_eq!(unchanged.not_modified, Some(true));
+    assert_eq!(unchanged.etag.as_deref(), Some(projects_etag.as_str()));
     assert!(recovered.running || recovered.messages.iter().any(|m| m.role == "assistant"));
     // Retry the durable input ID as a recovering outbox does after ambiguous delivery.
     rpc(&mut gateway, &inbox, submit());
@@ -258,6 +284,11 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             omit_messages: false,
             display_only: false,
             include_inventory: None,
+            if_none_match: None,
+            after_message_count: None,
+            after_display_count: None,
+            prefix_etag: None,
+            compact_artifacts: false,
         },
     );
     assert_eq!(

@@ -2,11 +2,17 @@
 
 
 from __future__ import annotations
+import hashlib
 import json
 from typing import Any, Mapping, MutableMapping, Optional
 from session_rules.turns import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, TOOL_CALL_UIDS, uid_list, coalesce_tool_call_id
 from persistence.sqlite._state.common import _json_or
 from persistence.sqlite.conversation._store.rules import TOOL_CALL_UID
+
+
+def _display_identity(key: tuple[Any, ...]) -> bytes:
+    """Fixed-width durable identity for indexed display-generation lookup."""
+    return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).digest()
 
 
 def _live_or_column(msg: Mapping[str, Any], live_key: str, column: str) -> Any:

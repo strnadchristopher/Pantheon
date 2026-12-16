@@ -23,7 +23,7 @@ import tempfile
 import urllib.parse
 from datetime import datetime
 from pathlib import Path, PurePath, PurePosixPath
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -43,7 +43,7 @@ from hermes_cli.staged_uploads import (
 )
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_remote_media import remote_media_response
-from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES
+from hermes_cli.web_upload_limit import CHAT_IMAGE_MAX_BYTES, CHAT_MEDIA_MAX_BYTES
 from hermes_cli.web_server_surface import route_on
 from hermes_cli.web_server_files import (
     SANDBOX_NOT_FOUND, _agent_fs_path, _agent_path_scope, _file_url_path, _fs_path, _hosted_fs_read_guard,
@@ -783,6 +783,66 @@ async def upload_chat_image(payload: ChatImageUpload, profile: Optional[str] = N
     return await asyncio.to_thread(_run)
 
 
+# MIME a staged clip is admitted under (a server-owned queue's ``attachments``); others fall back to
+# ``audio/<ext>`` / ``video/<ext>``.
+_CHAT_MEDIA_MIMES = {
+    ".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".ogg": "audio/ogg",
+    ".oga": "audio/ogg", ".opus": "audio/ogg", ".flac": "audio/flac", ".weba": "audio/webm",
+    ".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime", ".webm": "video/webm",
+    ".mkv": "video/x-matroska", ".avi": "video/x-msvideo", ".mpeg": "video/mpeg", ".mpg": "video/mpeg",
+}
+
+
+@router.post("/api/chat/media-upload")
+async def upload_chat_media(payload: ChatImageUpload, profile: Optional[str] = None):
+    """Persist a browser-picked audio file or video where the gateway can read it.
+
+    The Webapp's twin of ``image-upload`` for clips: the renderer then queues the returned
+    gateway-visible path with ``media.attach``, which decides per model whether it goes in
+    natively. Stored beside pasted images under ``HERMES_HOME/images/``.
+    """
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS, media_kind
+
+    def _run():
+        data, _mime = _decode_data_url(payload.data_url)
+        if len(data) > CHAT_MEDIA_MAX_BYTES:
+            mb = CHAT_MEDIA_MAX_BYTES // (1024 * 1024)
+            raise HTTPException(status_code=413, detail=f"Clip is too large; cap is {mb} MB")
+        name = _sanitize_chat_image_filename(payload.filename)
+        ext = Path(name).suffix.lower()
+        if ext not in AUDIO_EXTENSIONS | VIDEO_EXTENSIONS:
+            raise HTTPException(status_code=400, detail="Unsupported audio or video type")
+        home = resolve_upload_home(profile)
+        from hermes_constants import apply_secure_dir_policy, assert_named_profile_home_live
+
+        media_dir = ensure_profile_subdir(
+            home,
+            str(_chat_image_dir(home).relative_to(home)),
+            denied="Image directory is not writable",
+            failed="Could not create image directory",
+        )
+        apply_secure_dir_policy(media_dir, home=home)
+        stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(name).stem).strip("._-") or "clip"
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        target = media_dir / f"dashboard_{ts}_{secrets.token_hex(4)}_{stem}{ext}"
+
+        with removed_on_failure(target):
+            with _io_errors("Image directory is not writable", "Could not write clip"):
+                target.write_bytes(data)
+            try:
+                assert_named_profile_home_live(home)
+            except FileNotFoundError as exc:
+                raise HTTPException(status_code=404, detail="Profile was deleted during upload") from exc
+
+        # The streams decide (an audio-only .mp4/.webm/.mkv is audio), as the gateway's own staging does.
+        kind = media_kind(target) or ("audio" if ext in AUDIO_EXTENSIONS else "video")
+        subtype = _CHAT_MEDIA_MIMES.get(ext, f"/{ext.lstrip('.')}").split("/", 1)[1]
+        mime_type = f"{kind}/{subtype}"
+        return {"ok": True, "path": str(target), "name": target.name, "bytes": len(data), "mime_type": mime_type}
+
+    return await asyncio.to_thread(_run)
+
+
 @router.get("/api/files")
 def list_managed_files(request: Request, path: Optional[str] = None):
     policy, target, display_path = _resolve_managed_path(path, request)
@@ -1474,8 +1534,20 @@ def _fs_profile_home(profile: Optional[str]) -> Optional[Path]:
 @router.get("/api/fs/read-data-url")
 async def fs_read_data_url(
     path: str, request: Request, profile: Optional[str] = None, session_id: Optional[str] = None,
+    preview: Optional[Literal['thumb', 'video']] = None, second: int = 0,
 ):
     from hermes_cli.web_server import _FS_DATA_URL_MAX_BYTES
+    from .artifact_media import render
+
+    async def media(data: bytes) -> JSONResponse:
+        assert preview is not None
+        if len(data) > _FS_DATA_URL_MAX_BYTES:
+            raise HTTPException(413, 'File too large')
+        payload = await asyncio.to_thread(render, data, path, preview, second)
+        return JSONResponse(payload, headers={'Cache-Control': 'private, no-store'})
+
+    if preview and not 0 <= second < 86400:
+        raise HTTPException(422, 'Invalid media offset')
     session = await _fs_owned_session(session_id, profile)
     backend = await asyncio.to_thread(_remote_fs_backend, path, profile)
     if backend is not None:
@@ -1485,6 +1557,8 @@ async def fs_read_data_url(
             )
         except Exception as exc:
             _raise_fs_backend_error(exc)
+        if preview:
+            return await media(data)
         encoded = base64.b64encode(data).decode("ascii")
         return {"dataUrl": f"data:{_fs_mime_type(_fs_preview_type_path(path, target))};base64,{encoded}"}
     target = await _fs_download_path(path, profile, session_id, session=session)
@@ -1495,6 +1569,8 @@ async def fs_read_data_url(
     target, st, stamp = await asyncio.to_thread(_fs_regular_file_with_stamp, target, _fs_profile_home(profile))
     if st.st_size > _FS_DATA_URL_MAX_BYTES:
         raise HTTPException(status_code=413, detail="File too large")
+    if preview:
+        return await media(await asyncio.to_thread(_fs_read_bytes, target, _FS_DATA_URL_MAX_BYTES + 1))
     # A transcript image is read again on every remount. The browser keeps the body in its own
     # HTTP cache and revalidates each time, so an unchanged file costs a 304 instead of its bytes
     # over a slow link, and a rewritten one is fetched fresh.

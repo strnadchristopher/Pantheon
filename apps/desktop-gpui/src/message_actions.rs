@@ -68,7 +68,7 @@ impl Workspace {
         cx.notify();
     }
     pub(crate) fn retry_message(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
-        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return;
         };
         let Some(user) = tile.messages[..index.min(tile.messages.len())]
@@ -108,7 +108,7 @@ impl Workspace {
         )
     }
     pub(crate) fn fork_message(&mut self, key: u64, index: usize, cx: &mut Context<Self>) {
-        if self.layout_count() >= 8 {
+        if self.layout_full(cx) {
             return;
         }
         let Some(row) = self
@@ -137,7 +137,7 @@ impl Workspace {
         pending: Pending,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tile) = self.tabs.iter().find(|t| t.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         if tile.running
@@ -227,6 +227,11 @@ impl Workspace {
                             omit_messages: false,
                             display_only: compact,
                             include_inventory: compact.then_some(false),
+                            if_none_match: None,
+                            after_message_count: None,
+                            after_display_count: None,
+                            prefix_etag: None,
+                            compact_artifacts: false,
                         },
                         cx,
                     );

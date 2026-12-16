@@ -6,12 +6,15 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent import title_generator
+from gateway import project_board_sessions
 from gateway.session_controls import AuthorityConnection
 from hermes_cli import fork_subscriptions as subscriptions, project_board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from tests.gateway.test_fork_subscriptions import quota_snapshot
 from tests.gateway import test_session_assist as assists
 from tests.gateway.test_session_assist import CATALOG, create, rpc, run, submit
+from tests.gateway.test_session_create_tier_cwd import _runner
 from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
@@ -25,6 +28,7 @@ def env(assist_environment, monkeypatch):
     monkeypatch.setattr(subscriptions, 'summary', lambda config, **kwargs: subscriptions.QuotaSummary(
         quota_snapshot(20, 40, max_used=10), subscriptions.bindings(config)))
     monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(verified_models=CATALOG))
+    monkeypatch.setattr(title_generator, 'generate_title', lambda *args, **kwargs: None)
     return assist_environment
 
 
@@ -44,6 +48,136 @@ def test_drafts_are_inert_and_compare_and_swap(env):
             params={**params, 'body': 'Overwrite', 'revision': card['revision'] - 1}))
         assert stale['error']['data']['reason'] == 'revision_conflict'
     run(go(), env)
+
+
+def test_untitled_to_do_gets_a_generated_title_without_fencing_out_edits(env, monkeypatch):
+    asked, release = [], threading.Event()
+
+    def generate(body, project=None, **kwargs):
+        asked.append((body, project))
+        release.wait(10)
+        return 'Launch party plan'
+    monkeypatch.setattr(title_generator, 'generate_title', generate)
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        # A heading or a short line already names the task; saved first, so a call for them would come first.
+        await rpc(env, 'projects.board.save', project_id=pid, id='short', body='Fix login')
+        await rpc(env, 'projects.board.save', project_id=pid, id='heading', body='# Party\nbook the room\nand cake')
+        body = 'we should probably plan the launch party for next friday\nbook the room'
+        card = (await rpc(env, 'projects.board.save', project_id=pid, id='todo', body=body))['card']
+        assert card['title'] == 'we should probably plan the launch party for next friday'
+        await async_wait_until(lambda: asked)
+        assert asked == [(body, 'Synthetic project')]
+        release.set()
+
+        async def titles():
+            return {c['id']: c for c in (await rpc(env, 'projects.board.list', project_id=pid))['cards']}
+
+        async def titled():
+            return (await titles())['todo']['title'] == 'Launch party plan'
+        await async_wait_until(titled, what='generated card title')
+        cards = await titles()
+        listed = cards['todo']
+        assert (cards['short']['title'], cards['heading']['title']) == ('Fix login', 'Party')
+        assert len(asked) == 1
+        # The title is derived: an edit fenced on the revision the person saw still lands.
+        assert listed['revision'] == card['revision']
+        edited = await rpc(env, 'projects.board.save', project_id=pid, id='todo', body='# Party\nbook it',
+                           revision=card['revision'])
+        assert edited['card']['title'] == 'Party'
+    run(go(), env)
+
+
+def test_to_do_cards_can_be_deleted_and_started_work_cannot(env):
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        for cid in ('plain', 'started'):
+            await rpc(env, 'projects.board.save', project_id=pid, id=cid, body=f'Task {cid}')
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'started'), status='needs_you')
+        assert await rpc(env, 'projects.board.delete', project_id=pid, id='plain') == {'deleted': True}
+        # A retried delete (a reply lost to a dropped connection) is not an error.
+        assert await rpc(env, 'projects.board.delete', project_id=pid, id='plain') == {'deleted': False}
+        refused = await env['owner'].dispatch(dict(id=3, method='projects.board.delete',
+                                                   params=dict(project_id=pid, id='started')))
+        assert refused['error']['data']['reason'] == 'invalid_params'
+        listed = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert [card['id'] for card in listed] == ['started']
+    run(go(), env)
+
+
+def test_deleting_a_shelved_task_keeps_its_chat(env):
+    from gateway.session_persistence import authority_persistence
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='item')
+        card = (await rpc(env, 'projects.board.save', **params, body='Summarize the synthetic sample'))['card']
+        await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage')
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='board admitted work')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        sid = card['session_id']
+        store = authority_persistence(env['authority'])
+        await async_wait_until(lambda: not store.admissions.list(session_id=sid), what='failed turn settled')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        todo = (await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='shelve'))['card']
+        assert (todo['session_id'], todo['status']) == (sid, 'todo')
+        assert sid in project_board_sessions.shelved_sessions(env['home'])
+        assert await rpc(env, 'projects.board.delete', **params) == {'deleted': True}
+        assert (await rpc(env, 'projects.board.list', project_id=pid))['cards'] == []
+        # The chat leaves the board, not the profile: no longer hidden, and resumable.
+        assert sid not in project_board_sessions.shelved_sessions(env['home'])
+        assert (await rpc(env, 'session.resume', session_id=sid))['session_id'] == sid
+    run(go(), env)
+
+
+def test_cards_keep_time_and_dismissed_done_work_leaves_the_board(env):
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='finished')
+        card = (await rpc(env, 'projects.board.save', **params, body='Ship the sample'))['card']
+        assert card['created_at'] and card['moved_at'] == card['created_at']
+        assert card['dismissed_at'] is None
+        refused = await env['owner'].dispatch(dict(id=3, method='projects.board.act',
+            params={**params, 'revision': card['revision'], 'action': 'dismiss'}))
+        assert refused['error']['data']['reason'] == 'revision_conflict', 'only Done work is dismissed'
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            db.execute('UPDATE project_cards SET moved_at=1 WHERE id=?', ('finished',))
+            row = project_board.update(db, project_board.get(db, pid, 'finished'), status='done')
+            assert row['moved_at'] > 1, 'a column change records when'
+        done, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert done['created_at'] == card['created_at']
+        dismissed = (await rpc(env, 'projects.board.act', **params, revision=done['revision'],
+                               action='dismiss'))['card']
+        assert dismissed['dismissed_at'] and dismissed['status'] == 'done'
+        assert (await rpc(env, 'projects.board.list', project_id=pid))['cards'] == []
+        again = await env['owner'].dispatch(dict(id=4, method='projects.board.act',
+            params={**params, 'revision': dismissed['revision'], 'action': 'dismiss'}))
+        assert again['error']['data']['reason'] == 'revision_conflict'
+        # Work that moves again (continued elsewhere) returns to the board.
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'finished'), status='running')
+        back, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert back['dismissed_at'] is None
+    run(go(), env)
+
+
+def test_legacy_card_table_gains_time_columns(tmp_path):
+    import sqlite3
+    path = tmp_path / 'projects.db'
+    legacy = sqlite3.connect(path)
+    legacy.executescript(projects_db.SCHEMA_SQL.replace(
+        'created_at INTEGER,\n    moved_at INTEGER,\n    dismissed_at INTEGER,\n', ''))
+    legacy.close()
+    assert 'dismissed_at' not in {r[1] for r in sqlite3.connect(path).execute('PRAGMA table_info(project_cards)')}
+    with projects_db.connect_closing(path) as db:
+        columns = {r['name'] for r in db.execute('PRAGMA table_info(project_cards)')}
+    assert {'created_at', 'moved_at', 'dismissed_at'} <= columns
 
 
 @pytest.mark.parametrize('status', ['todo', 'triage', 'running', 'needs_you', 'pr_open', 'done'])
@@ -132,6 +266,26 @@ def test_triage_routes_real_chat_and_failure_can_be_shelved_and_retried(env):
     run(go(), env)
 
 
+def test_triage_with_a_picked_model_runs_that_model_without_routing(env):
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='picked')
+        card = (await rpc(env, 'projects.board.save', **params, body='Summarize the synthetic sample'))['card']
+        half = await env['owner'].dispatch(dict(id=3, method='projects.board.act', params=dict(
+            **params, revision=card['revision'], action='triage', model='claude-haiku-5-5')))
+        assert half['error']['data']['reason'] == 'invalid_params'
+        await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage',
+                  model='claude-haiku-5-5', provider='claude-1')
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='board admitted work')
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['session_id'] and card['model'] == 'claude-haiku-5-5', card
+        assert env['fake'].calls['route'] == 0
+        snapshot = await rpc(env, 'session.resume', session_id=card['session_id'])
+        assert snapshot['info']['model'] == 'claude-haiku-5-5'
+    run(go(), env)
+
+
 def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env):
     from gateway.project_board_sessions import project_guidance
     from gateway.session_local import create_local_session
@@ -154,6 +308,9 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
         assert (card['session_id'], card['body']) == (sid, 'Use the synthetic data')
         assert 'open a pull request' in project_guidance(authority, sid)
+        assert project_board.BOARD_GUIDANCE in project_guidance(authority, sid)
+        # A project chat with no card is told the repo policy only.
+        assert project_board.BOARD_GUIDANCE not in project_guidance(authority, old.session_id)
         await rpc(env, 'projects.board.configure', open_prs=False)
         assert 'edit directly' in project_guidance(authority, sid)
         await rpc(env, 'projects.board.configure', project_id=pid, pr_mode='on')
@@ -163,11 +320,12 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
         assert 'edit directly' in project_guidance(authority, sid)
         reset = await rpc(env, 'projects.board.configure', project_id=pid, repo='', base_branch='', pr_mode='inherit')
         assert reset == dict(open_prs=False, repo='', base_branch='', pr_mode='inherit')
-        assert project_guidance(authority, sid) == ''
+        # No repository, no pull request policy; a board task still learns how its card settles.
+        assert project_guidance(authority, sid) == project_board.BOARD_GUIDANCE
         await rpc(env, 'session.set_project', session_id=sid, project_id=other)
         assert (await rpc(env, 'projects.board.list', project_id=pid))['cards'] == []
         moved, = (await rpc(env, 'projects.board.list', project_id=other))['cards']
-        assert moved['id'] == card['id'] and project_guidance(authority, sid) == ''
+        assert moved['id'] == card['id'] and project_guidance(authority, sid) == project_board.BOARD_GUIDANCE
         await rpc(env, 'session.set_project', session_id=sid, project_id=None)
         assert (await rpc(env, 'projects.board.list', project_id=other))['cards'] == []
     run(go(), env)
@@ -337,6 +495,75 @@ def test_retriage_after_interrupted_stop_replaces_only_the_queued_board_input(en
         history = ledger.list(session_id=sid, pending_only=False)
         assert [(a.request_id, a.outcome) for a in history[:2]] == [(old.request_id, 'cancelled'), (user.request_id, 'failed')]
         assert len(history) == 3 and history[2].payload['text'].endswith('Edited draft')
+    run(go(), env)
+
+
+def test_board_chat_accepts_new_input_after_owner_restart(env, monkeypatch):
+    from gateway import session_unattended_unknown
+    from gateway.session_authority import initialize_session_authority
+    from tests.fixtures.storage_seed import seed_messages
+
+    async def go():
+        previous = env['authority']
+        ledger = previous.persistence.admissions
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Restart fixture')
+        sid = await create(env, project_id=pid)
+        # Creating a project chat already links its session to a board card.
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, sid), status='running')
+        # Admit via the client RPC so a replay has the same canonical payload as the first send.
+        with monkeypatch.context() as parked:
+            parked.setattr(previous, '_schedule', lambda ref: None)
+            first = await rpc(env, 'prompt.submit', session_id=sid, text='lost', input_id='lost')
+            await rpc(env, 'prompt.submit', session_id=sid, text='follower', input_id='follower')
+        # Leave a durable claim and its user row as a hard kill would.
+        lost = ledger.claim(epoch=previous.epoch, session_id=sid)
+        assert lost.admission_id == first['admission_id']
+        seed_messages(previous.persistence, sid, {'role': 'user', 'content': 'lost'})
+        await env['owner'].close()
+        # A cold owner reopens the same durable data with a fresh adapter registry.
+        restarted = _runner(env['store'])
+        authority = await initialize_session_authority(restarted, profile_id=previous.profile_id,
+                                                       instance_id='board-restarted', persistence=previous.persistence)
+        env['authority'] = authority
+        env['owner'] = AuthorityConnection(authority, object(), {'user_id': 'human'})
+        executed = []
+
+        async def execute(_authority, _ref, row):
+            executed.append(row['request_id'])
+            return 'Synthetic reply'
+
+        monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['session_id'] == sid
+        snapshot = await rpc(env, 'session.resume', session_id=card['session_id'], include_inventory=False)
+        assert [row['status'] for row in snapshot['pending']] == ['unknown', 'queued']
+        refused, release = asyncio.Event(), asyncio.Event()
+        settle_unattended = session_unattended_unknown.settle_unattended_unknown
+
+        async def park_after_refusal(owner, ref):
+            settled = await settle_unattended(owner, ref)
+            refused.set()
+            await release.wait()
+            return settled
+
+        monkeypatch.setattr(session_unattended_unknown, 'settle_unattended_unknown', park_after_refusal)
+        try:
+            replay = await rpc(env, 'prompt.submit', session_id=sid, text='lost', input_id='lost')
+            assert (replay['admission_id'], replay['status']) == (lost.admission_id, 'unknown')
+            await asyncio.wait_for(refused.wait(), timeout=15)
+            # The fresh send schedules work while the drain still owns its stale refusal.
+            await rpc(env, 'prompt.submit', session_id=sid, text='New board message', input_id='fresh')
+            settled = ledger.get(admission_id=lost.admission_id)
+            assert (settled.status, settled.outcome) == ('terminal', 'interrupted')
+        finally:
+            release.set()
+        await async_wait_until(lambda: not ledger.list(session_id=sid), what='board chat FIFO settled')
+        assert executed == ['follower', 'fresh']
+        snapshot = await rpc(env, 'session.resume', session_id=sid, display_projection=True)
+        assert any('This turn was interrupted when Hermes restarted.' in row['text']
+                   for row in snapshot['display_messages'])
     run(go(), env)
 
 
@@ -560,4 +787,75 @@ def test_follow_up_can_link_after_external_close_between_polls(env, monkeypatch)
             state = 'CLOSED'
             assert project_board.link_pull_request(db, pid, sid, 8) == new
             assert project_board.card(project_board.get(db, pid, sid))['pr'] == new
+    run(go(), env)
+
+
+def test_a_to_do_cards_files_reach_its_chat_when_it_starts(env, monkeypatch):
+    import base64
+    from gateway import project_board_files
+
+    png = base64.b64encode(b'\x89PNG\r\n\x1a\n' + bytes(64)).decode()
+    notes = base64.b64encode(b'synthetic notes\n').decode()
+    submitted = []
+    real_submit = env['authority'].submit
+
+    async def record(actor, submission, **kwargs):
+        submitted.append(submission.payload)
+        return await real_submit(actor, submission, **kwargs)
+
+    monkeypatch.setattr(env['authority'], 'submit', record)
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='item')
+        await rpc(env, 'projects.board.save', **params, body='Describe the synthetic image')
+        await rpc(env, 'projects.board.attach', **params, name='shot.png', content_base64=png)
+        await rpc(env, 'projects.board.attach', **params, name='extra.png', content_base64=png)
+        card = (await rpc(env, 'projects.board.attach', **params, name='notes.txt', content_base64=notes))['card']
+        assert [(a['name'], a['kind']) for a in card['attachments']] == [
+            ('shot.png', 'image'), ('extra.png', 'image'), ('notes.txt', 'file')]
+        extra = card['attachments'][1]['id']
+        card = (await rpc(env, 'projects.board.detach', **params, attachment_id=extra))['card']
+        assert [a['name'] for a in card['attachments']] == ['shot.png', 'notes.txt']
+        root = project_board_files.directory(env['authority'])
+        assert len(list(root.iterdir())) == 2
+        await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage')
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='board admitted work')
+        payload, = submitted
+        assert 'Describe the synthetic image' in payload['text']
+        assert '@file:' in payload['text'] and 'notes.txt' in payload['text']
+        image, = payload['attachments']
+        assert image['mime'] == 'image/png'
+        # The chat holds its own copies; the card's are gone.
+        assert list(root.iterdir()) == []
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['attachments'] == []
+    run(go(), env)
+
+
+def test_deleting_a_to_do_card_removes_its_files_and_started_cards_refuse_files(env):
+    import base64
+    from gateway import project_board_files
+
+    notes = base64.b64encode(b'synthetic').decode()
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        for cid in ('plain', 'started'):
+            await rpc(env, 'projects.board.save', project_id=pid, id=cid, body=f'Task {cid}')
+        await rpc(env, 'projects.board.attach', project_id=pid, id='plain', name='a.txt', content_base64=notes)
+        root = project_board_files.directory(env['authority'])
+        assert len(list(root.iterdir())) == 1
+        assert await rpc(env, 'projects.board.delete', project_id=pid, id='plain') == {'deleted': True}
+        assert list(root.iterdir()) == []
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'started'), status='needs_you')
+        refused = await env['owner'].dispatch(dict(id=9, method='projects.board.attach', params=dict(
+            project_id=pid, id='started', name='a.txt', content_base64=notes)))
+        assert refused['error']['data']['reason'] == 'invalid_params'
+        empty = await env['owner'].dispatch(dict(id=10, method='projects.board.attach', params=dict(
+            project_id=pid, id='plain', name='a.txt', content_base64='')))
+        assert 'error' in empty
     run(go(), env)

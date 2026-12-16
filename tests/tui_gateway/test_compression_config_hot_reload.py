@@ -124,8 +124,8 @@ def _default_cap():
 
 
 def _with_default_cap(trigger: int) -> int:
-    cap = _default_cap()
-    return min(trigger, cap) if cap else trigger
+    from agent.compaction_config import max_prompt_tokens_from_config
+    return min(trigger, max_prompt_tokens_from_config({}), _default_cap() or trigger)
 
 
 def test_clearing_threshold_tokens_restores_default_cap(monkeypatch):
@@ -156,6 +156,7 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
         threshold_percent=0.85,
         config_context_length=1_000_000,
         threshold_tokens_cap=_default_cap(),
+        max_prompt_tokens=150_000,
         quiet_mode=True,
     )
     agent = SimpleNamespace(
@@ -180,6 +181,16 @@ def test_absent_threshold_tokens_keeps_default_cap_on_1m_window(monkeypatch):
     assert compressor.threshold_tokens_cap == _default_cap()
     # threshold is absent too, so the derived 0.50 ratio applies under the default cap.
     assert compressor.threshold_tokens == _with_default_cap(500_000)
+
+
+def test_max_prompt_tokens_changes_apply_and_zero_restores_ratio(monkeypatch):
+    session, compressor = _session_with_compressor()
+    _sync_with_cfg(monkeypatch, session, {"compression": {"max_prompt_tokens": 125_000}})
+    assert compressor.threshold_tokens == 125_000
+    assert not compressor.should_defer_preflight_to_real_usage(125_000)
+
+    _sync_with_cfg(monkeypatch, session, {"compression": {"max_prompt_tokens": 0}})
+    assert compressor.threshold_tokens > 150_000
 
 
 
@@ -358,18 +369,37 @@ def test_removing_enabled_restores_true(monkeypatch):
     assert session["agent"].compression_enabled is True
 
 
-def test_removing_codex_native_compaction_restores_false(monkeypatch):
+def test_removing_codex_native_compaction_restores_route_default(monkeypatch):
+    from agent.native_compaction import native_compaction_context_management
+
     session, _ = _neutral_session()
-    session["agent"].codex_responses_native_compaction = True
+    agent = session["agent"]
+    agent.provider = "openai-codex"
+    agent.api_mode = "codex_responses"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    _sync_with_cfg(monkeypatch, session, {"compression": {"codex_responses_native": False}})
+    assert native_compaction_context_management(agent, is_codex_backend=True) is None
     _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].codex_responses_native_compaction is False
+    assert native_compaction_context_management(agent, is_codex_backend=True)
+    agent.provider, agent.model, agent.base_url = "openai", "gpt-5.6", "https://api.openai.com/v1"
+    assert native_compaction_context_management(agent, is_codex_backend=False) is None
 
 
-def test_removing_codex_native_threshold_restores_default(monkeypatch):
+@pytest.mark.parametrize("compression", [{}, {"codex_responses_compact_threshold": None}])
+def test_removing_codex_native_threshold_follows_local_trigger(monkeypatch, caplog, compression):
+    from agent.native_compaction import native_compaction_context_management
+
     session, _ = _neutral_session()
-    session["agent"].codex_responses_compact_threshold = 120_000
-    _sync_with_cfg(monkeypatch, session, {"compression": {}})
-    assert session["agent"].codex_responses_compact_threshold == 200_000
+    agent = session["agent"]
+    agent.provider = "openai-codex"
+    agent.api_mode = "codex_responses"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    agent.codex_responses_compact_threshold = 120_000
+    _sync_with_cfg(monkeypatch, session, {"compression": {"codex_responses_native": True, **compression}})
+    assert agent.codex_responses_compact_threshold is None
+    assert "codex_responses_compact_threshold" not in caplog.text
+    payload = native_compaction_context_management(agent, is_codex_backend=True)
+    assert payload == [{"type": "compaction", "compact_threshold": agent.context_compressor.threshold_tokens - 8192}]
 
 
 def test_apply_live_compression_config_is_self_contained():
@@ -390,4 +420,5 @@ def test_apply_live_compression_config_is_self_contained():
     )
     _apply_live_compression_config(agent, {"compression": {"enabled": True}})
     assert agent.compression_enabled is True
-    assert agent.codex_responses_native_compaction is False
+    from agent.native_compaction import native_compaction_context_management
+    assert native_compaction_context_management(agent, is_codex_backend=False) is None

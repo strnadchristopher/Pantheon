@@ -10,7 +10,7 @@ from persistence.core.errors import AuthorityRefusal
 
 # Fields ``SessionAuthority.submit`` commits for a local session's input; producers commit their own envelope.
 LOCAL_INPUT_FIELDS = frozenset({'text', 'attachments_v1', 'finite', 'unattended', 'hermes_launched', 'surface_v1', 'display_v1',
-                                'cli_turn_v1', 'kanban_card_v1'})
+                                'cli_turn_v1', 'kanban_card_v1', 'home_dispatch_v1'})
 
 
 def is_viewer_input(row):
@@ -24,6 +24,9 @@ def is_viewer_input(row):
 def check_local_input(authority, ref, row, *, source=None):
     payload = row['payload']
     allowed = set(LOCAL_INPUT_FIELDS)
+    from gateway.session_restart_resume import PAYLOAD_KEY, REQUEST_PREFIX
+    if str(row.get('request_id') or '').startswith(REQUEST_PREFIX):
+        allowed.add(PAYLOAD_KEY)  # the boot's hidden continuation of this person's interrupted turn
     if 'local_operator_v1' in payload:
         allowed.add('local_operator_v1')
         if payload['local_operator_v1'] != {

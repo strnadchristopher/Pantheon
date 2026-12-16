@@ -25,6 +25,7 @@ from persistence.conversation.messages import (
     TranscriptRow,
 )
 from persistence.core.identity import JsonValue, MessageId, SessionId
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 from .._real_text import real_as_text
 from ..backend import InMemoryBackend
@@ -379,7 +380,8 @@ def _fold_summary_carrier(row: _StoredRow, key: tuple[Any, ...], first_by_uid: d
 
 
 def _model_only(row: _StoredRow) -> bool:
-    return bool((row.message.display_metadata or {}).get(policy.MODEL_ONLY_KEY))
+    return (row.message.display_kind == HOME_HISTORY_DIGEST
+            or bool((row.message.display_metadata or {}).get(policy.MODEL_ONLY_KEY)))
 
 
 def _rank(row: _StoredRow) -> tuple[bool, int]:

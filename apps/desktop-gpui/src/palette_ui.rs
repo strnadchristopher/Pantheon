@@ -7,6 +7,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::native_plugins::{Area, Contribution};
 use hermes_desktop_gpui::tiling::{Direction, Layout};
+use hermes_desktop_gpui::ui_settings::TextSize;
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -14,6 +15,7 @@ enum Command {
     Open(Overlay),
     Tile,
     Close,
+    Reopen,
     Cycle,
     Flip,
     Fullscreen,
@@ -28,6 +30,15 @@ enum Command {
     ResetLayout,
     ArchiveCurrent,
     ShowArchived,
+    /// Computer use: the agent's screen beside its chat (the header's monitor button).
+    ScreenView,
+    /// The sidebar's chat search field.
+    SearchChats,
+    /// Settings → System: health, logs, Reconnect and Restart Hermes.
+    SystemSettings,
+    /// Settings → Updates: channels, both updaters and patch notes.
+    UpdateSettings,
+    SetTextSize(TextSize),
 }
 
 use Command::*;
@@ -76,7 +87,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Design system", None),
             ("New bot…", page(Page::Agents)),
             ("Toggle terminal", None),
-            ("Toggle logs", None),
+            ("Toggle logs", Some(SystemSettings)),
             ("Toggle Chats tab", Some(Open(Overlay::History))),
             ("Toggle yolo", None),
             ("Tiles: Focus left", Some(Navigate(Direction::Left, false))),
@@ -101,6 +112,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ),
             ("Tiles: New chat in a new tile", Some(Tile)),
             ("Tiles: Close focused tile", Some(Close)),
+            ("Tiles: Reopen closed chat", Some(Reopen)),
             ("Tiles: Next layout", Some(Cycle)),
             ("Tiles: Flip orientation", Some(Flip)),
             ("Tiles: Toggle fullscreen tile", Some(Fullscreen)),
@@ -114,7 +126,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Tiles: Layout: master", Some(PickLayout(Layout::Master))),
             ("Tiles: Layout: dwindle", Some(PickLayout(Layout::Dwindle))),
             ("Tiles: Layout: columns", Some(PickLayout(Layout::Columns))),
-            ("Open Screen", None),
+            ("Open Screen", Some(ScreenView)),
         ],
     ),
     (
@@ -122,10 +134,10 @@ const GROUPS: &[(&str, &[Row])] = &[
         &[
             ("Chats", Some(Open(Overlay::History))),
             ("Import chat", None),
-            ("System", None),
+            ("System", Some(SystemSettings)),
             ("Usage", None),
-            ("Restart Hermes", None),
-            ("Update Hermes", Some(Open(Overlay::Updates))),
+            ("Restart Hermes", Some(SystemSettings)),
+            ("Update Hermes", Some(UpdateSettings)),
             ("Reload window", None),
             ("Toggle browser", None),
         ],
@@ -135,6 +147,10 @@ const GROUPS: &[(&str, &[Row])] = &[
         &[
             ("Change theme", Some(APPEARANCE)),
             ("Change color mode…", Some(APPEARANCE)),
+            ("Text size: Small", Some(SetTextSize(TextSize::Small))),
+            ("Text size: Default", Some(SetTextSize(TextSize::Default))),
+            ("Text size: Large", Some(SetTextSize(TextSize::Large))),
+            ("Text size: Larger", Some(SetTextSize(TextSize::Larger))),
             ("Pets", None),
             ("Generate a pet", None),
         ],
@@ -159,7 +175,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Settings", None),
             ("Chats & History", Some(Open(Overlay::History))),
             ("Plugins", page(Page::Capabilities)),
-            ("About & Updates", Some(Open(Overlay::Updates))),
+            ("About & Updates", Some(UpdateSettings)),
             ("Back up this agent", None),
             ("Transfer to Hermes Cloud", None),
         ],
@@ -174,9 +190,12 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Settings", Some(APPEARANCE)),
             ("Routines", Some(Open(Overlay::Page(Page::Routines)))),
             ("Inbox", Some(Open(Overlay::Tray))),
-            ("Check for updates", Some(Open(Overlay::Updates))),
+            ("Check for updates", Some(UpdateSettings)),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
+            ("Search chats", Some(SearchChats)),
+            ("Agent's screen", Some(ScreenView)),
+            ("System, logs and restart", Some(SystemSettings)),
         ],
     ),
     (
@@ -189,6 +208,7 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Flip layout", Some(Flip)),
             ("New chat in a new tile", Some(Tile)),
             ("Close focused tile", Some(Close)),
+            ("Reopen closed chat", Some(Reopen)),
             ("Toggle fullscreen tile", Some(Fullscreen)),
             ("Re-tile", Some(Retile)),
             ("Save workspace", Some(Save)),
@@ -201,6 +221,10 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Toggle sidebar", Some(ToggleSidebar)),
             ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Toggle status bar", Some(ToggleStatus)),
+            ("Text size: Small", Some(SetTextSize(TextSize::Small))),
+            ("Text size: Default", Some(SetTextSize(TextSize::Default))),
+            ("Text size: Large", Some(SetTextSize(TextSize::Large))),
+            ("Text size: Larger", Some(SetTextSize(TextSize::Larger))),
         ],
     ),
 ];
@@ -227,12 +251,15 @@ fn shortcut_hint(label: &str) -> Option<String> {
         "Toggle sidebar" => format!("{primary} D"),
         "Toggle right sidebar" => format!("{primary} Shift D"),
         "Close focused tile" | "Tiles: Close focused tile" => format!("{primary} W"),
+        "Reopen closed chat" | "Tiles: Reopen closed chat" => format!("{primary} Shift T"),
         "New chat in a new tile" | "Tiles: New chat in a new tile" => "Ctrl Alt Enter".into(),
         "Flip layout" | "Tiles: Flip orientation" => "Ctrl Alt /".into(),
         "Toggle fullscreen tile" | "Tiles: Toggle fullscreen tile" => "Ctrl Alt F".into(),
         "Save workspace" | "Tiles: Save open tiles as a workspace" => "Ctrl Alt S".into(),
         "Workspaces and tiling settings…" | "Tiles: Restore workspace" => "Ctrl Alt O".into(),
         "Tiles: Next layout" => "Ctrl Alt Space".into(),
+        "Open Screen" | "Agent's screen" => format!("{primary} Shift S"),
+        "Search chats" => format!("{primary} Shift K"),
         _ => return None,
     };
     Some(keys)
@@ -348,6 +375,7 @@ impl Workspace {
         let row_pad = px(if crate::mvp::MVP { 12. } else { 35. });
         let targets = self.palette_targets(&query);
         let selected = self.palette_index(&query, targets.len());
+        let nothing_to_run = targets.is_empty();
         // Flat children, so `scroll_to_item` indices match: headers count as items.
         let mut rows: Vec<AnyElement> = Vec::new();
         let mut target = 0usize;
@@ -357,7 +385,7 @@ impl Workspace {
                 .px(px(10.))
                 .pt(px(10.))
                 .pb(px(4.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(palette.muted)
                 .child(label)
@@ -394,7 +422,7 @@ impl Workspace {
                     .children(shortcut_hint(label).map(|keys| {
                         div()
                             .flex_none()
-                            .text_size(px(12.))
+                            .text_size(crate::theme::scaled(12.))
                             .text_color(palette.muted)
                             .font_family("Geist Mono")
                             .child(keys)
@@ -493,6 +521,29 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // Titles only match here; History searches what was said in every chat.
+        // Shown whenever Enter has nothing else to run, and highlighted because Enter runs it.
+        if nothing_to_run && !query.is_empty() {
+            rows.push(
+                list_row("palette-search-history", true, palette)
+                    .pl(row_pad)
+                    .pr(px(10.))
+                    .justify_between()
+                    .gap(px(12.))
+                    .children(crate::probe::region(&self.probe, "palette-search-history", None))
+                    .children(crate::probe::region(&self.probe, "palette-selected", None))
+                    .child(div().min_w_0().truncate().child("Search all chats"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .text_color(palette.muted)
+                            .child("Enter"),
+                    )
+                    .on_click(cx.listener(|app, _, w, cx| app.palette_search_history(w, cx)))
+                    .into_any_element(),
+            );
+        }
 
         rows
     }
@@ -515,7 +566,18 @@ impl Workspace {
                     self.open_stored(sid, title, window, cx);
                 }
             }
+        } else if !query.is_empty() {
+            self.palette_search_history(window, cx);
         }
+    }
+
+    /// Nothing matched a title: carry the typed words into full History search.
+    fn palette_search_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.palette_input.read(cx).text.trim().to_owned();
+        self.search
+            .update(cx, |editor, cx| editor.set_text(text, cx));
+        // Opening History runs its search with the text just placed there.
+        self.show(Overlay::History, window, cx);
     }
 
     fn run_palette(&mut self, command: Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -528,6 +590,7 @@ impl Workspace {
             New => self.new_chat(window, cx),
             Tile => self.new_tile(window, cx),
             Close => self.close_tile(self.active, window, cx),
+            Reopen => self.reopen_closed(window, cx),
             Cycle => self.cycle_layout(cx),
             Flip => self.flip_tiles(cx),
             Fullscreen => self.fullscreen_tile(cx),
@@ -551,6 +614,7 @@ impl Workspace {
                 self.set_tile_layout(self.tiling_preferences.layouts[0], cx);
             }
             PickLayout(layout) => self.set_tile_layout(layout, cx),
+            SetTextSize(size) => self.set_text_size(size, window, cx),
             ArchiveCurrent => {
                 if let Some(sid) = self.tile().stored.clone() {
                     self.archive_session(sid, true, cx);
@@ -561,6 +625,19 @@ impl Workspace {
                     self.toggle_sidebar(window, cx);
                 }
                 self.open_archived(true, cx);
+            }
+            ScreenView => self.toggle_screen(window, cx),
+            SystemSettings => {
+                self.show(Overlay::Appearance, window, cx);
+                self.settings_tab = 3;
+                cx.notify();
+            }
+            UpdateSettings => self.show_settings_tab(crate::ui::UPDATES_TAB, window, cx),
+            SearchChats => {
+                if !self.sidebar_docked(window.viewport_size().width) {
+                    self.toggle_sidebar(window, cx);
+                }
+                self.sidebar_search.read(cx).focus.focus(window);
             }
             Open(_) => unreachable!(),
         }

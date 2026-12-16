@@ -88,12 +88,17 @@ pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
     parse_live(src, true)
 }
 
-/// A streaming reply's last line may still be a partial path. Native boards
-/// mount after settlement, when the plugin host can open their saved resource.
+/// A streaming reply's last line may still be a partial path or tag. A native
+/// board mounts once its directive line ends, so a pasted board shows while the
+/// reply still streams; a half-typed tag line is held back rather than shown raw.
 pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
-    if !src.contains("MEDIA:") && !(complete && src.contains("::")) {
+    if !src.contains("MEDIA:") && !src.contains("::") {
         return parse_markdown(src);
     }
+    let held = (!complete && !src.ends_with('\n'))
+        .then(|| src.rfind('\n').map_or(0, |end| end + 1))
+        .filter(|&tail| src[tail..].trim_start_matches(' ').starts_with("::"));
+    let src = held.map_or(src, |tail| &src[..tail]);
     // Protect Markdown code (including multiline spans and nested fences)
     // and containers whose contents should keep their authored structure.
     let mut protected = Parser::new_ext(src, markdown_options())
@@ -128,7 +133,7 @@ pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
                 path,
                 settled: complete || line.ends_with('\n'),
             }
-        } else if complete
+        } else if (complete || line.ends_with('\n'))
             && line.len() - line.trim_start_matches(' ').len() <= 3
             && !line.trim_start_matches(' ').starts_with('\t')
             && let Some((name, resource)) = crate::native_plugins::directive(line)
@@ -180,14 +185,14 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
         if inline.text.is_empty() {
             return;
         }
-        let body = std::mem::replace(
+        let body = with_session_links(std::mem::replace(
             inline,
             Inline {
                 text: String::new(),
                 spans: Vec::new(),
                 links: Vec::new(),
             },
-        );
+        ));
         out.push(if let Some(level) = heading {
             MdBlock::Heading(level, body)
         } else if let Some(marker) = item_marker.take() {
@@ -363,14 +368,14 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
             }
             Event::Start(Tag::TableHead) => table_header = true,
             Event::End(TagEnd::TableCell) => {
-                table_cells.push(std::mem::replace(
+                table_cells.push(with_session_links(std::mem::replace(
                     &mut inline,
                     Inline {
                         text: String::new(),
                         spans: Vec::new(),
                         links: Vec::new(),
                     },
-                ));
+                )));
             }
             Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
                 out.push(MdBlock::TableRow {
@@ -427,6 +432,29 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
         &mut item_marker,
     );
     out
+}
+
+/// `@session:` references in prose become links to that token; code and
+/// authored links keep them literal. The transcript shows each by its title.
+fn with_session_links(mut inline: Inline) -> Inline {
+    if !inline.text.contains(crate::session_ref::PREFIX) {
+        return inline;
+    }
+    let overlaps =
+        |a: &std::ops::Range<usize>, b: &std::ops::Range<usize>| a.start < b.end && b.start < a.end;
+    for range in crate::session_ref::find(&inline.text) {
+        let literal = inline
+            .spans
+            .iter()
+            .any(|(span, style)| style.code && overlaps(span, &range))
+            || inline.links.iter().any(|(link, _)| overlaps(link, &range));
+        if !literal {
+            let token = inline.text[range.clone()].to_owned();
+            inline.links.push((range, token));
+        }
+    }
+    inline.links.sort_by_key(|(range, _)| range.start);
+    inline
 }
 
 fn push(inline: &mut Inline, text: &str, style: Style) {
@@ -515,6 +543,26 @@ mod tests {
             media("/tmp/a.png")
         );
         assert_eq!(parse_assistant("MEDIA:/tmp/a.png")[0], media("/tmp/a.png"));
+    }
+
+    #[test]
+    fn a_streaming_board_mounts_once_its_tag_line_ends_and_a_partial_tag_stays_hidden() {
+        let board = |blocks: &[MdBlock]| {
+            blocks.iter().any(
+                |b| matches!(b, MdBlock::NativeDirective { resource, .. } if resource == "3830a5e7"),
+            )
+        };
+        let text = |blocks: &[MdBlock]| {
+            blocks.iter().any(|b| matches!(b, MdBlock::Paragraph(p) if p.text.contains("::")))
+        };
+        let done = parse_live("Updated.\n\n::blocks{id=\"3830a5e7\"}\n", false);
+        assert!(board(&done) && !text(&done));
+        let typing = parse_live("Updated.\n\n::blocks{id=\"3830a", false);
+        assert!(!board(&typing) && !text(&typing));
+        assert!(matches!(&typing[0], MdBlock::Paragraph(p) if p.text == "Updated."));
+        // Prose that merely contains `::` still streams as written.
+        let prose = parse_live("Call std::mem::take", false);
+        assert!(matches!(&prose[0], MdBlock::Paragraph(p) if p.text == "Call std::mem::take"));
     }
 
     #[test]
@@ -618,6 +666,44 @@ mod tests {
         assert!(
             matches!(&b[0], MdBlock::Code { lang, text } if lang == "rust" && text.starts_with("fn main"))
         );
+    }
+
+    #[test]
+    fn session_references_link_in_prose_only() {
+        let src = "See @session:default/local-a_b_c, and **@session:s2**.\nAgain @session:default/local-a_b_c.\n\n`@session:code/x` and [@session:d/y](https://e.x)\n\n```\n@session:fenced/z\n```\n\n| A |\n| - |\n| @session:t/c1 |\n";
+        let blocks = parse(src);
+        let MdBlock::Paragraph(p) = &blocks[0] else {
+            panic!()
+        };
+        let refs: Vec<_> = p
+            .links
+            .iter()
+            .map(|(r, url)| (&p.text[r.clone()], url.as_str()))
+            .collect();
+        assert_eq!(
+            refs,
+            [
+                (
+                    "@session:default/local-a_b_c",
+                    "@session:default/local-a_b_c"
+                ),
+                ("@session:s2", "@session:s2"),
+                (
+                    "@session:default/local-a_b_c",
+                    "@session:default/local-a_b_c"
+                ),
+            ]
+        );
+        assert!(!p.spans.iter().any(|(_, s)| s.italic));
+        let MdBlock::Paragraph(p) = &blocks[1] else {
+            panic!()
+        };
+        assert_eq!(p.links, vec![(20..32, "https://e.x".into())]);
+        assert!(matches!(&blocks[2], MdBlock::Code { text, .. } if text == "@session:fenced/z"));
+        let MdBlock::TableRow { cells, .. } = &blocks[4] else {
+            panic!()
+        };
+        assert_eq!(cells[0].links, vec![(0..13, "@session:t/c1".into())]);
     }
 
     #[test]

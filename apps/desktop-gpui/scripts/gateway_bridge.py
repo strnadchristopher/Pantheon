@@ -119,6 +119,26 @@ class ConnectionStats:
         # every transcript row) are never parsed here.
         if '"running"' not in message and '"message.start"' not in message and '"message.complete"' not in message:
             return
+        # Large replies (e.g. session.resume with 2,000 messages + 20KB info block) carry
+        # `session_id` near the start and `running` before `info`; avoid a 12ms full json.loads
+        # just for disconnect stats.
+        if len(message) > 16384 and '"method":"event"' not in message[:256]:
+            head = message[:512]
+            m_sid = re.search(r'"session_id"\s*:\s*"([^"]+)"', head)
+            run_idx = message.rfind('"running"')
+            m_run = (
+                re.match(r'"running"\s*:\s*(true|false)', message[run_idx : run_idx + 24])
+                if run_idx != -1
+                else None
+            )
+            if m_sid is None and run_idx != -1:
+                m_sid = re.search(r'"session_id"\s*:\s*"([^"]+)"', message[max(0, run_idx - 2048) : run_idx + 2048])
+            if m_sid and m_run:
+                if m_run.group(1) == "true":
+                    self.running.add(m_sid.group(1))
+                else:
+                    self.running.discard(m_sid.group(1))
+                return
         frame = json.loads(message)
         payload = frame.get("params") if frame.get("method") == "event" else frame.get("result")
         if not isinstance(payload, dict):
@@ -149,7 +169,11 @@ def connection_log(home):
     return logger
 
 
-AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream"}
+AUDIO_PATHS = {"transcribe": "/api/audio/transcribe-stream", "speak": "/api/audio/speak-stream",
+               # Dictation's live words: display-only partials re-transcribed by a provider with no
+               # live wire; the composer still uploads its clip for the text it inserts.
+               "transcribe_preview": "/api/audio/transcribe-stream"}
+AUDIO_QUERY = {"transcribe_preview": {"mode": "preview"}}
 AUDIO_STREAMS = 4
 AUDIO_FRAME_LIMIT = 4 * 1024 * 1024
 
@@ -223,7 +247,8 @@ class AudioStreams:
         url, protocols = gateway_ws_target(self.endpoint, ticket)
         if not local_target(url):
             raise PermissionError("local_endpoint_required")
-        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode({"profile": profile})
+        url = url[: -len("/api/ws")] + AUDIO_PATHS[socket] + "?" + urlencode(
+            {"profile": profile, **AUDIO_QUERY.get(socket, {})})
         ws = await LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5, close_timeout=1,
                              max_size=AUDIO_FRAME_LIMIT, compression=None)
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
@@ -293,6 +318,11 @@ def read():
     return line
 
 
+async def send_gateway_frame(ws, line, codec):
+    text = line.rstrip(b"\n").decode("utf-8")
+    await ws.send(codec.encode(text) if codec is not None else text)
+
+
 async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
     # A daemon reader permits orderly exit even when the gateway closes first.
     loop = asyncio.get_running_loop()
@@ -324,8 +354,13 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
             if audio is not None and (voice := audio_frame(line)) is not None:
                 await audio.handle(voice)
                 continue
-            if b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line:
-                # A plain JSON-RPC request (all but the bridge's own routes) goes through unparsed.
+            if b'"voice_live"' in line and b'"jsonrpc"' not in line:
+                # The native Live lane shares the authenticated, optionally compressed socket.
+                await send_gateway_frame(ws, line, codec)
+                continue
+            if (b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line
+                    and b'"http_put"' not in line):
+                # Ordinary requests pass through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
                 continue
             frame = json.loads(line)
@@ -339,7 +374,7 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                     payload = json.dumps(native, ensure_ascii=False, separators=(",", ":"))
                     await ws.send(codec.encode(payload) if codec is not None else payload)
                     continue
-            if "http_get" in frame or "http_post" in frame or "native_plugin" in frame:
+            if {"http_get", "http_post", "http_put", "native_plugin"} & frame.keys():
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:
@@ -348,8 +383,7 @@ async def receive_input(ws, reads, output, endpoint, codec=None, audio=None):
                         "error": {"code": -32603, "message": "gateway_busy"},
                     })
             else:
-                text = line.rstrip(b"\n").decode("utf-8")
-                await ws.send(codec.encode(text) if codec is not None else text)
+                await send_gateway_frame(ws, line, codec)
 
 
 def endpoint_profile(endpoint):
@@ -368,6 +402,19 @@ def endpoint_profile(endpoint):
     if not profile_matches_home(profile, home):
         raise ValueError("profile_scope_mismatch")
     return profile
+
+
+def transcription_refusal(body):
+    """A refused upload's ``detail`` as one short printable line, or None."""
+    if len(body) > 16 * 1024:
+        return None
+    try:
+        detail = json.loads(body).get("detail")
+    except (ValueError, AttributeError):
+        return None
+    if not isinstance(detail, str):
+        return None
+    return "".join(ch for ch in " ".join(detail.split()) if ch.isprintable())[:200] or None
 
 
 def read_workflow(frame, endpoint):
@@ -398,6 +445,12 @@ def read_workflow(frame, endpoint):
                 if (response.status == 404 and frame.get("native_plugin", {}).get("plugin") == "hermes-genui"
                         and frame["native_plugin"]["route"].get("path", "").startswith("/blocks/")):
                     error = "board_unavailable"
+                if frame.get("http_post") == "/api/audio/transcribe" and response.status in (400, 413, 422):
+                    # A refused recording keeps the backend's reason for the composer notice.
+                    detail = transcription_refusal(response.read(16 * 1024 + 1))
+                    if detail:
+                        return {"jsonrpc": "2.0", "id": frame["id"], "error": {
+                            "code": response.status, "message": "transcription_failed", "data": {"detail": detail}}}
                 return workflow_reply(frame["id"], error=error or f"http_{response.status}", code=response.status)
             body = response.read(FRAME_LIMIT + 1)
             encoding = (response.getheader("Content-Encoding") or "").lower()
@@ -514,9 +567,10 @@ async def connect(start, output):
     if not local_target(url):
         output.send({"bridge": "error", "reason": "local_endpoint_required"})
         return
+    # Local-only bridge (enforced by local_target above): skip deflate-stream on loopback
+    # where raw TCP memcpy beats zlib level-6 CPU by ~30 ms on large transcript resumes.
     async with LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5,
-                         close_timeout=1, max_size=FRAME_LIMIT, compression=None,
-                         additional_headers={_WIRE_COMPRESSION_HEADER: _WIRE_COMPRESSION_ALGO}) as ws:
+                         close_timeout=1, max_size=FRAME_LIMIT, compression=None) as ws:
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
             output.send({"bridge": "error", "reason": "protocol_mismatch"})
             return

@@ -16,6 +16,8 @@ impl Workspace {
                 cx.notify();
             }
             app.adopt_pasted_images(&draft, cx);
+            app.slash_changed(&draft, cx);
+            app.suggestion_changed(&draft, cx);
             // Only the editor repaints per keystroke: notifying the workspace would
             // re-lay out the whole transcript on every character typed.
             app.schedule_save(cx);
@@ -37,6 +39,7 @@ impl Workspace {
         };
         let directory = directory.clone();
         self.restore_right_sidebar_prefs(&directory, &scope);
+        self.restore_recovery(&directory, &scope);
         // A different machine/profile starts with only its own persisted catalog.
         // Reconnects keep the existing store and return above.
         self.models.catalog = None;
@@ -177,6 +180,22 @@ impl Workspace {
         self.persist_workspace(cx)
     }
 
+    pub(crate) fn save_workspace_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
+        self.capture_board_body(cx);
+        if self.state_store.is_none()
+            && (!self.parked_drafts.is_empty()
+                || !self.boards.memory().drafts.is_empty()
+                || self
+                    .tabs
+                    .iter()
+                    .chain(&self.closing)
+                    .any(|tile| Self::needs_parking(tile, cx)))
+        {
+            return false;
+        }
+        self.persist_workspace(cx)
+    }
+
     pub(super) fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
         if self.state_store.is_none() {
             return true;
@@ -185,6 +204,8 @@ impl Workspace {
         // for that chat, and the workspace keeps the active chat the board set aside.
         let mut parked = self.parked_drafts.clone();
         parked.extend(self.board_parked_drafts(cx));
+        // A tile closed mid-send is saved as a draft until its reply lands.
+        parked.extend(self.closing.iter().map(|tile| Self::draft_values(tile, cx)));
         let state = State {
             active: self.persisted_active(),
             home: self.home.saved.clone(),

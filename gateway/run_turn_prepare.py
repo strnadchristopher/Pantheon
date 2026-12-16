@@ -868,6 +868,9 @@ class GatewayTurnPrepareMixin:
         # from []. Restore task-local context here (before the broad cleanup finally).
         try:
             history = await self.async_session_store.load_transcript(session_entry.session_id)
+            if source.platform == Platform.LOCAL:
+                from gateway.session_home_threads import prepare_home_history
+                history = await prepare_home_history(self, session_entry, history)
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,
             )

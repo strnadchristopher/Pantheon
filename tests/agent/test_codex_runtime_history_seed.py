@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 from agent import codex_runtime
 from agent.transports import codex_app_server_session as sess_mod
+from session_rules.turns import HOME_HISTORY_DIGEST
 
 
 class _FakeClient:
@@ -20,6 +21,9 @@ class _FakeClient:
 
     def initialize(self, **_kw):
         return {}
+
+    def stderr_tail(self, _lines):
+        return []
 
     def request(self, method, params=None, timeout=None):
         self.requests.append((method, params))
@@ -83,3 +87,40 @@ def test_resumed_thread_gets_no_seed_but_a_failed_resume_fallback_does(monkeypat
     assert codex_runtime._start_codex_thread(agent) == "fresh"
     (_, start_params), = [(m, p) for (m, p) in failing.requests if m == "thread/start"]
     assert "my dog is called Shadow" in start_params["developerInstructions"]
+
+
+def test_home_digest_is_first_turn_context_and_survives_a_rejected_submit(monkeypatch):
+    class RejectFirstTurn(_FakeClient):
+        def request(self, method, params=None, timeout=None):
+            if method == "turn/start" and not any(m == method for m, _ in self.requests):
+                self.requests.append((method, params))
+                raise sess_mod.CodexAppServerError(code=-32602, message="test rejection")
+            return super().request(method, params, timeout)
+
+    client = RejectFirstTurn()
+    monkeypatch.setattr(sess_mod, "CodexAppServerClient", lambda **kw: client)
+    monkeypatch.setattr(sess_mod.CodexAppServerSession, "_run_started_turn", lambda *_: None)
+    agent = _agent()
+    digest = 'Home history excerpts.\n- decision: "We chose the shadow table."'
+    history = [{"role": "assistant", "content": "", "api_content": digest, "display_kind": HOME_HISTORY_DIGEST},
+               {"role": "user", "content": "What did we choose?"}]
+    codex_runtime._ensure_codex_session(agent, history)
+    session = agent._codex_session
+    assert session.run_turn("What did we choose?").error
+    replayed = session.run_turn("What did we choose?")
+    following = session.run_turn("Is it ready?")
+    (_, start_params), = [(m, p) for (m, p) in client.requests if m == "thread/start"]
+    assert start_params["developerInstructions"] == "SOUL: you are Hermes"
+    rejected, retried, next_input = [p["input"][0]["text"] for m, p in client.requests if m == "turn/start"]
+    assert digest in retried
+    assert rejected == retried == replayed.submitted_user_text
+    assert next_input == following.submitted_user_text == "Is it ready?"
+
+    replayed.projected_messages.extend([
+        {"role": "user", "content": replayed.submitted_user_text},
+        {"role": "assistant", "content": "We chose the shadow table."},
+    ])
+    agent._session_db = object()
+    agent._flush_messages_to_session_db = lambda _: True
+    assert codex_runtime._persist_projected_messages(agent, replayed, history)
+    assert [row["content"] for row in history] == ["", "What did we choose?", "We chose the shadow table."]

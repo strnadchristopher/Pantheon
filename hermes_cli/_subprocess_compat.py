@@ -929,11 +929,12 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
-    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False,
-) -> subprocess.CompletedProcess[str] | None:
+    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False, text: bool = True,
+) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
     ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+    ``text=False`` returns stdout/stderr as bytes (no decoding, no newline translation).
 
     ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it
     finishes, so a probe still running when this process exits (one started from a daemon thread,
@@ -968,7 +969,7 @@ def bounded_probe_run(
         proc, job = spawn_server(
             list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
-            text=True, encoding="utf-8", errors=errors,
+            text=text, encoding="utf-8" if text else None, errors=errors if text else None,
             env=dict(env) if env is not None else None, cwd=cwd, **_popen_kwargs)
     except Exception:
         if raise_on_spawn_failure:

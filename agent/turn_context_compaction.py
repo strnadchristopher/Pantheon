@@ -14,6 +14,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.compaction_config import compact_trigger, prompt_cap_reached, should_compact
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
@@ -298,7 +299,7 @@ def _preflight_compression(
         _lift(len(out.messages))
     if _tc._review_fork_first_request_pending(agent) or not _tc._should_run_preflight_estimate(
         out.messages, _compressor.protect_first_n, _compressor.protect_last_n,
-        _compressor.threshold_tokens,
+        compact_trigger(agent, _compressor),
     ):
         return
 
@@ -315,9 +316,11 @@ def _preflight_compression(
         if isinstance(_snapshot_val, int) and not isinstance(_snapshot_val, bool):
             agent._turn_preflight_display_snapshot = _snapshot_val
     # An anchored figure is real usage + delta: never deferred.
-    _preflight_deferred = not getattr(agent, "_request_pressure_anchored", False) and getattr(
-        _compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False
-    )(_preflight_tokens)
+    _preflight_deferred = (
+        not prompt_cap_reached(agent, _preflight_tokens)
+        and not getattr(agent, "_request_pressure_anchored", False)
+        and getattr(_compressor, "should_defer_preflight_to_real_usage", lambda _tokens: False)(_preflight_tokens)
+    )
     _codex_native_auto = _codex_native_auto_compaction(agent)
 
     if not _preflight_deferred:
@@ -358,7 +361,7 @@ def _preflight_compression(
             getattr(agent, "codex_app_server_auto_compaction", "native"),
         )
     else:
-        _should_compress_now = _compressor.should_compress(_preflight_tokens)
+        _should_compress_now = should_compact(agent, _compressor, _preflight_tokens)
         if not _should_compress_now:
             _compress_block_reason = _blocked_compress_reason(_compressor, _preflight_tokens)
     if _should_compress_now:
@@ -372,7 +375,7 @@ def _preflight_compression(
             _grown = None
         if _grown:
             _apply_grown_window(agent, _compressor, _grown)
-            _should_compress_now = _compressor.should_compress(_preflight_tokens)
+            _should_compress_now = should_compact(agent, _compressor, _preflight_tokens)
     if _should_compress_now:
         _run_preflight_passes(
             agent, out, _compressor, _preflight_tokens, system_message, effective_task_id
@@ -467,10 +470,10 @@ def _run_preflight_passes(
             agent, out.messages, out.conversation_history
         )
         _reset_retry_state_after_compaction(agent)
-        if not _compressor.should_compress(_preflight_tokens):
+        if not should_compact(agent, _compressor, _preflight_tokens):
             break
         if not _tc._compression_warrants_another_preflight_pass(
-            _orig_tokens, _preflight_tokens, _compressor.threshold_tokens
+            _orig_tokens, _preflight_tokens, compact_trigger(agent, _compressor)
         ):
             out.blocked = True
             logger.warning(

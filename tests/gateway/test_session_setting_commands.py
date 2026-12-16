@@ -171,6 +171,11 @@ def test_config_set_serves_the_settings_desktop_and_ink_write_through_the_same_h
         _set('zap off', 'yolo', '0', scope='global'),
         _set('tips', 'display.in_app_tips', 'false'), _set('engine', 'voice.voice_chat_mode', 'gpt-live'),
         _set('bad engine', 'voice.voice_chat_mode', 'loud'),
+        _set('grok engine', 'voice.voice_chat_mode', 'grok-live'),
+        _get('access auto', 'voice.live_access'),
+        _set('gpt key', 'voice.gpt_live.auth', 'api_key'), _set('grok plan', 'voice.grok_live.auth', 'Subscription'),
+        _set('bad auth', 'voice.grok_live.auth', 'plan'),
+        _get('access pinned', 'voice.live_access'),
     ]
     out, home, _ = _run(tmp_path, steps)
     saved = _yaml(home)
@@ -182,5 +187,18 @@ def test_config_set_serves_the_settings_desktop_and_ink_write_through_the_same_h
     assert isinstance(out['zap on'], dict) and out['zap on']['value'] == '1', out['zap on']
     assert out['get approvals zap']['value'] == 'off', out['get approvals zap']
     assert out['zap off']['value'] == '0' and saved['approvals']['mode'] == 'manual', out
-    assert saved['display']['in_app_tips'] is False and saved['voice']['voice_chat_mode'] == 'gpt-live'
+    assert saved['display']['in_app_tips'] is False and saved['voice']['voice_chat_mode'] == 'grok-live'
     assert out['bad engine'] == 'ERR:invalid_params', out['bad engine']
+    # Settings → Voice: each live engine's sign-in choice, written where the engines read it.
+    engines = out['access auto']['engines']
+    assert {engines[name]['auth'] for name in ('gpt-live', 'grok-live')} == {'auto'}, engines
+    # No sign-in exists: auto starts the next call on the key when one resolves, else nothing.
+    gpt = engines['gpt-live']
+    assert not gpt['credentials']['subscription'], gpt
+    assert gpt['next'] == ('api_key' if gpt['credentials']['api_key'] else None), gpt
+    assert out['gpt key']['value'] == 'api_key' and out['grok plan']['value'] == 'subscription', out
+    assert out['bad auth'] == 'ERR:invalid_params', out['bad auth']
+    assert saved['voice']['gpt_live']['auth'] == 'api_key' and saved['voice']['grok_live']['auth'] == 'subscription'
+    pinned = out['access pinned']['engines']
+    assert pinned['grok-live']['auth'] == 'subscription' and pinned['grok-live']['next'] is None, pinned
+    assert 'loopback-only' not in json.dumps(out['access pinned'])

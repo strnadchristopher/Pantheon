@@ -1,6 +1,7 @@
 """Profile-local board metadata. Conversation history and execution belong to the session authority."""
 import json
 import re
+import time
 
 from hermes_cli import project_pull_request
 from hermes_cli.github_pr_preview import PrPreviewError, validate_pr_ref
@@ -44,27 +45,68 @@ def configure(db, pid, changes):
         return settings(db, pid)
 
 
-def guidance(config):
-    if not config['repo']:
-        return ''
-    repo, branch = config['repo'], config['base_branch'] or "the repository's default branch"
-    enabled = config['pr_mode'] == 'on' or (config['pr_mode'] == 'inherit' and config['open_prs'])
-    default = ('open a pull request and link its number to this chat with desktop_project link_pr'
-               if enabled else 'edit directly in the workspace')
-    return (f'For code changes in {repo} (base: {branch}), the project default is to {default}. '
-            'Explicit user instructions take precedence. Direct edits do not authorize a push or deployment.')
+BOARD_GUIDANCE = ('This chat is a project board task. When your turn ends its card waits in Needs You for the user: '
+                  'results, research reports, review findings, proposals and questions stay there. Call '
+                  'desktop_project complete only when the task is fully finished and verified and leaves nothing '
+                  'for the user to read, decide or approve. A pull request you open moves the card to PR Open, '
+                  'and to Done once merged. One opened other than by gh pr create, the GitHub pulls API or a GitHub '
+                  'tool needs desktop_project link_pr with its number.')
+
+
+def guidance(config, on_board=False):
+    """Repo policy for any project chat, plus how a board task's card is settled."""
+    parts = []
+    if config['repo']:
+        repo, branch = config['repo'], config['base_branch'] or "the repository's default branch"
+        enabled = config['pr_mode'] == 'on' or (config['pr_mode'] == 'inherit' and config['open_prs'])
+        default = ('open a pull request (one you open in this repository is linked to this chat automatically)'
+                   if enabled else 'edit directly in the workspace')
+        parts.append(f'For code changes in {repo} (base: {branch}), the project default is to {default}. '
+                     'Explicit user instructions take precedence. Direct edits do not authorize a push or deployment.')
+    if on_board:
+        parts.append(BOARD_GUIDANCE)
+    return ' '.join(parts)
 
 
 def title(body):
-    return (body.strip().splitlines() or ['Untitled'])[0][:120]
+    return (body.strip().splitlines() or ['Untitled'])[0].lstrip('#').strip()[:120] or 'Untitled'
+
+
+def needs_title(body):
+    """A To Do written as a request rather than a name: a heading or a short single line already names it."""
+    lines = [line.strip() for line in body.strip().splitlines() if line.strip()]
+    if not lines or lines[0].startswith('#'):
+        return False
+    return len(lines) > 1 or len(lines[0].split()) > 7 or len(lines[0]) > 60
+
+
+def project_name(db, pid):
+    row = db.execute('SELECT name FROM projects WHERE id=?', (pid,)).fetchone()
+    return row['name'] if row is not None else None
+
+
+def name_todo(db, pid, cid, body, name):
+    """Give a still-unchanged To Do its generated title. A title is derived, so the revision clients
+    fence their edits on stays put and an edit typed meanwhile is not refused."""
+    with write_txn(db):
+        return db.execute("UPDATE project_cards SET title=? WHERE project_id=? AND id=? AND status='todo' AND body=?",
+                          (name[:120], pid, cid, body)).rowcount == 1
 
 
 def card(row):
     values = dict(row)
-    for key in ('owner', 'attempt', 'prior_seq', 'create_key'):
-        values.pop(key)
+    for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark'):
+        values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
+    # The stored file name stays on the gateway.
+    values['attachments'] = [{key: item[key] for key in ('id', 'name', 'kind', 'size')} for item in attachments(row)]
     return values
+
+
+def attachments(row):
+    """The files a task carries to its chat when it starts: ``[{id, name, kind, size, file}]``."""
+    raw = row['attachments'] if 'attachments' in row.keys() else None
+    return json.loads(raw) if raw else []
 
 
 def get(db, pid, cid):
@@ -74,9 +116,17 @@ def get(db, pid, cid):
     return row
 
 
+def now():
+    return int(time.time())
+
+
 def update(db, row, **changes):
     """Compare and swap a card, including an observer's update against an intervening user action."""
     changes = {k: v for k, v in changes.items() if row[k] != v}
+    if 'status' in changes:
+        changes['moved_at'] = now()
+        # Work that leaves Done (reopened, continued) comes back to the board.
+        changes['dismissed_at'] = None
     if changes:
         assignments = ', '.join(f'{key}=?' for key in changes)
         updated = db.execute(f'UPDATE project_cards SET {assignments}, revision=revision+1 '
@@ -100,8 +150,9 @@ def save(db, actor, pid, cid, revision, body):
         settings(db, pid)
         if revision is None:
             inserted = db.execute(
-                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status) VALUES(?,?,?,?,?,'todo')",
-                (pid, cid, actor.subject, title(body), body))
+                "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status,created_at,moved_at) "
+                "VALUES(?,?,?,?,?,'todo',?,?)",
+                (pid, cid, actor.subject, title(body), body, now(), now()))
             if not inserted.rowcount:
                 raise AuthorityRefusal('revision_conflict')
         row = get(db, pid, cid)
@@ -111,16 +162,37 @@ def save(db, actor, pid, cid, revision, body):
             require_revision(row, revision)
             if row['status'] != 'todo':
                 raise AuthorityRefusal('invalid_params', detail='Only To Do items can be edited')
-            row = update(db, row, body=body, title=title(body))
+            if row['body'] != body:
+                row = update(db, row, body=body, title=title(body))
         return card(row)
 
 
-def link_pull_request(db, pid, sid, number):
+def delete(db, actor, pid, cid):
+    """Remove a To Do card. Its linked chat, if any, stays a regular project chat.
+    Returns the deleted row (its files are the caller's to remove), or ``None`` when it was gone."""
+    from gateway.owner_identity import same_owner
+    with write_txn(db):
+        settings(db, pid)
+        row = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?', (pid, cid)).fetchone()
+        if row is None:
+            return None
+        if not same_owner(row['owner'], actor.subject) and 'session:operator' not in actor.capabilities:
+            raise AuthorityRefusal('permission_denied')
+        if row['status'] != 'todo':
+            raise AuthorityRefusal('invalid_params', detail='Only To Do items can be deleted')
+        db.execute('DELETE FROM project_cards WHERE project_id=? AND id=?', (pid, cid))
+        return row
+
+
+def link_pull_request(db, pid, sid, number, *, accept_merged=False):
+    """Link pull request *number* to the session's card. ``accept_merged`` is for a pull request
+    the chat itself opened: one merged before the board next looked still settles the card."""
     config = settings(db, pid)
     if not config['repo']:
         raise ValueError('Configure the project repository first')
     link, state = project_pull_request.inspect(config['repo'], number, config['base_branch'])
-    if state != 'OPEN' or (config['base_branch'] and link['base'] != config['base_branch']):
+    allowed = {'OPEN', 'MERGED'} if accept_merged else {'OPEN'}
+    if state not in allowed or (config['base_branch'] and link['base'] != config['base_branch']):
         raise ValueError('The pull request must be open against the project base branch')
 
     def current_link():

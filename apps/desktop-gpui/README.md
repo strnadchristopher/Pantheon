@@ -32,6 +32,15 @@ The scripts export the fork's Pixelarticons, unwrap JetBrains Mono through FreeT
 
 `scripts/shell_acceptance.py BINARY OUTPUT --python PYTHON` launches a normal build exactly as installed (no `--portal-assets`) on a private Xvfb with 96 synthetic stored chats and the synthetic quota plugin, at 1280×860 and 1024×720. It checks 40 px non-overlapping session rows, scrolling and Load more, rail icon paint, the absence of any usage-stats offer (sidebar, tray, Settings), quota status chips that open the pane, and that only the explicit Refresh runs `quota refresh`.
 
+`PARITY_EMPTY_TAB_ONLY=1 scripts/shell_acceptance.py BINARY OUTPUT --python PYTHON`
+runs the focused sidebar/Home journey. On Archie, use
+`apps/desktop-gpui/scripts/archie.sh accept PARITY_EMPTY_TAB_ONLY=1` after building.
+It verifies replacement of a sole empty local or hydrated stored tab; preservation
+of text (including whitespace), history, multiple tabs, attachments, running turns,
+loading history and pending creation; selection of an existing tab; and live GPUI
+Home/Projects/New chat icon-to-label gaps. PNG/JSON evidence stays in the runner's
+private output directory.
+
 Both fixtures use ordinary Python 3 on PATH, or `--python PATH`. They own one child and keep synthetic gateway state in memory over private pipes. To exercise native draft persistence, pass the same new, private `--state-dir` to two fixture launches. To exercise the optional Linux X11 tray, also pass the absolute path to `scripts/linux_tray.py`. It needs a session bus with a registered StatusNotifierHost, Gio, X11, XTest, `xwininfo`, and `xprop`. The watcher used by the parity script runs only on the harness's private bus.
 
 To attach to an already running canonical gateway for a separately prepared **synthetic** Hermes profile:

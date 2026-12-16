@@ -1,6 +1,6 @@
-//! Settings → General: appearance, chats, status bar, connection, about.
+//! Settings tabs for appearance, chats, status bar, system, voice, updates, about, and errors.
 //! Every boolean is a `Switch`; the color scheme is one segmented choice.
-use super::{ERRORS_TAB, button, column, muted, row};
+use super::{ERRORS_TAB, UPDATES_TAB, button, column, muted, row};
 use crate::{
     probe,
     shell_widgets::{section, segmented, switch},
@@ -10,16 +10,67 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     native_update::Channel,
-    ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, WindowLook},
+    ui_settings::{Appearance, Backdrop, SessionGrouping, StatusItem, TextSize, WindowLook},
 };
 
 /// The widest a settings tab's column grows. Grids (background thumbnails,
 /// the error list) use all of it; a label and its control stay within
 /// `SETTINGS_ROW` so they never drift far apart.
 const SETTINGS_COLUMN: f32 = 880.;
+/// Updates sets its controls beside the patch notes, so it takes the pane's width.
+const UPDATES_COLUMN: f32 = 1200.;
 const SETTINGS_ROW: f32 = 600.;
 
 impl Workspace {
+    /// Settings → Text size and the palette's "Text size: …" rows both land here.
+    pub(crate) fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+        self.ui_settings.text_size = size;
+        self.sync_text_size(window);
+        self.save_ui_settings(cx);
+        cx.notify();
+    }
+
+    /// Applies the saved text size (also when the gateway's settings arrive):
+    /// every transcript is remeasured and cached views are redrawn.
+    pub(crate) fn sync_text_size(&mut self, window: &mut Window) {
+        let scale = self.ui_settings.text_size.scale();
+        if hermes_desktop_gpui::ui_settings::set_text_scale(scale) {
+            for tile in self.tabs.iter().chain(self.closing.iter()) {
+                tile.remeasure();
+            }
+            // Cached views skip a plain redraw; this one rebuilds them all.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+
+    fn text_size_row(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.entity().downgrade();
+        row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.))
+            .px(px(10.))
+            .pb(px(6.))
+            .child(div().text_size(crate::theme::scaled(13.)).child("Text size"))
+            .child(div().w(px(320.)).child(segmented(
+                "text-size",
+                &TextSize::ALL.map(|choice| (choice, choice.label())),
+                self.ui_settings.text_size,
+                palette,
+                |label| {
+                    probe::region(
+                        &self.probe,
+                        format!("text-size-{}", label.to_lowercase()),
+                        None,
+                    )
+                },
+                move |size, window, cx| {
+                    let _ = this.update(cx, |app, cx| app.set_text_size(size, window, cx));
+                },
+            )))
+            .into_any_element()
+    }
+
     /// Wraps a workspace mutation for widgets that only get `Window`/`App`.
     pub(crate) fn act(
         &self,
@@ -56,7 +107,11 @@ impl Workspace {
                             .child(
                                 column()
                                     .w_full()
-                                    .max_w(px(SETTINGS_COLUMN))
+                                    .max_w(px(if self.settings_tab == UPDATES_TAB {
+                                        UPDATES_COLUMN
+                                    } else {
+                                        SETTINGS_COLUMN
+                                    }))
                                     .px(px(28.))
                                     .pt(px(14.))
                                     .pb(px(28.))
@@ -70,7 +125,15 @@ impl Workspace {
     }
 
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "About"];
+        let mut labels = vec![
+            "Appearance",
+            "Chats",
+            "Status bar",
+            "System",
+            "Voice",
+            "Updates",
+            "About",
+        ];
         if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
             labels.push("Errors");
         }
@@ -91,7 +154,7 @@ impl Workspace {
                     .h(px(34.))
                     .px(px(12.))
                     .rounded(px(7.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .justify_between()
                     .when(errors, |tab| tab.mt(px(10.)))
                     .track_focus(&self.settings_focus[index])
@@ -102,7 +165,7 @@ impl Workspace {
                     .when(errors, |tab| {
                         tab.child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(crate::theme::scaled(12.))
                                 .text_color(p.muted)
                                 .child(self.errors.len().to_string()),
                         )
@@ -120,6 +183,7 @@ impl Workspace {
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.settings_tab = index;
                         app.settings_focus[index].focus(w);
+                        app.settings_tab_shown(cx);
                         cx.notify();
                     }))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
@@ -132,6 +196,7 @@ impl Workspace {
                         };
                         app.settings_tab = next;
                         app.settings_focus[next].focus(w);
+                        app.settings_tab_shown(cx);
                         cx.stop_propagation();
                         cx.notify();
                     }))
@@ -150,6 +215,10 @@ impl Workspace {
             ERRORS_TAB => {
                 wide.push(rows.len());
                 rows.push(self.error_rows(palette, cx));
+            }
+            UPDATES_TAB => {
+                wide.push(rows.len());
+                rows.push(self.updates_page(palette, cx));
             }
             0 => {
                 let look = self.ui_settings.look();
@@ -194,10 +263,11 @@ impl Workspace {
                         )
                         .px(px(10.))
                         .pb(px(4.))
-                        .text_size(px(12.))
+                        .text_size(crate::theme::scaled(12.))
                         .into_any_element(),
                     );
                 }
+                rows.push(self.text_size_row(palette, cx));
                 // The heading, then the thumbnail grid.
                 wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));
@@ -260,6 +330,7 @@ impl Workspace {
                 }
             }
             1 => {
+                rows.push(self.prompt_cap_row(palette, cx));
                 rows.push(
                     switch(
                         "noah-setting",
@@ -286,6 +357,59 @@ impl Workspace {
                     }))
                     .into_any_element(),
                 );
+                rows.push(
+                    switch(
+                        "setting-expand-thinking",
+                        "Expand thinking",
+                        self.ui_settings.expand_thinking,
+                        palette,
+                    )
+                    .description("Show the model's thinking in full in sessions.")
+                    .probe(probe::region(&self.probe, "setting-expand-thinking", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        let on = !app.ui_settings.expand_thinking;
+                        app.set_expand_thinking(on, cx);
+                    }))
+                    .into_any_element(),
+                );
+                rows.push(
+                    switch(
+                        "setting-suggest-next",
+                        "Suggest my next message",
+                        self.ui_settings.suggest_next,
+                        palette,
+                    )
+                    .description(
+                        "After a reply, an empty message box shows a likely follow-up. Tab or → \
+                         takes it. Each guess is one small helper-model call on the last exchange.",
+                    )
+                    .probe(probe::region(&self.probe, "setting-suggest-next", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.suggest_next = !app.ui_settings.suggest_next;
+                        if !app.ui_settings.suggest_next {
+                            app.clear_next_prompt_ghosts(cx);
+                        }
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                rows.push(
+                    switch(
+                        "setting-composer-context",
+                        "Context meter in the message box",
+                        self.ui_settings.composer_context_meter,
+                        palette,
+                    )
+                    .description("A small ring beside Live voice showing how full this chat's context window is.")
+                    .probe(probe::region(&self.probe, "setting-composer-context", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.composer_context_meter = !app.ui_settings.composer_context_meter;
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
                 let this = cx.entity().downgrade();
                 rows.push(
                     row()
@@ -293,7 +417,7 @@ impl Workspace {
                         .justify_between()
                         .gap(px(12.))
                         .px(px(10.))
-                        .child(div().text_size(px(13.)).child("Group chats by"))
+                        .child(div().text_size(crate::theme::scaled(13.)).child("Group chats by"))
                         .child(div().w(px(180.)).child(segmented(
                             "session-grouping",
                             &SessionGrouping::ALL.map(|choice| (choice, choice.label())),
@@ -335,6 +459,34 @@ impl Workspace {
                     }))
                     .into_any_element()
                 }));
+                rows.push(
+                    switch(
+                        "status-item-context-use",
+                        "Context use",
+                        self.ui_settings.context_meter,
+                        palette,
+                    )
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.context_meter = !app.ui_settings.context_meter;
+                        if !app.ui_settings.context_meter {
+                            app.context_use.open = false;
+                        }
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                rows.push(
+                    muted(
+                        "Shows how full this chat's context window is, and what compacting keeps. \
+                         It is not your plan's usage quota.",
+                        palette,
+                    )
+                    .px(px(10.))
+                    .pb(px(6.))
+                    .text_size(px(12.))
+                    .into_any_element(),
+                );
             }
             3 => {
                 rows.extend(self.native_nav(
@@ -343,33 +495,7 @@ impl Workspace {
                     cx,
                 ));
 
-                rows.push(section("Release channel", palette).into_any_element());
-                rows.push(
-                    muted(
-                        "Stable follows tested releases. Beta builds the latest commit locally.",
-                        palette,
-                    )
-                    .px(px(10.))
-                    .pb(px(6.))
-                    .text_size(px(12.))
-                    .into_any_element(),
-                );
-                rows.push(self.channel_row(
-                    "Desktop app",
-                    "update-channel",
-                    self.update_channel(),
-                    palette,
-                    cx,
-                    |app, channel, cx| app.set_update_channel(channel, cx),
-                ));
-                rows.push(self.channel_row(
-                    "Backend",
-                    "backend-update-channel",
-                    self.backend_update_channel(),
-                    palette,
-                    cx,
-                    |app, channel, cx| app.set_backend_update_channel(channel, cx),
-                ));
+                rows.extend(self.system_rows(palette, cx));
 
                 rows.push(section("More", palette).into_any_element());
                 rows.push(
@@ -398,6 +524,10 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
+            crate::workspace::voice_settings::VOICE_TAB => {
+                rows.extend(self.stt_settings_rows(palette, cx));
+                rows.extend(self.live_voice_account_rows(palette, cx));
+            }
             _ => {
                 rows.push(
                     row()
@@ -418,7 +548,7 @@ impl Workspace {
                                         format!("Version {}", env!("CARGO_PKG_VERSION")),
                                         palette,
                                     )
-                                    .text_size(px(12.)),
+                                    .text_size(crate::theme::scaled(12.)),
                                 ),
                         )
                         .into_any_element(),
@@ -444,8 +574,31 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// A tab that reads gateway settings loads them when it is shown.
+    /// Open Settings on `tab` (or switch to it while Settings is open).
+    pub(crate) fn show_settings_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_overlay() != Some(Overlay::Appearance) {
+            self.show(Overlay::Appearance, window, cx);
+        }
+        self.settings_tab = tab;
+        self.settings_focus[tab].focus(window);
+        self.settings_tab_shown(cx);
+        cx.notify();
+    }
+
+    pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings_tab == UPDATES_TAB {
+            self.refresh_updates(cx);
+            self.load_patch_notes(cx);
+        }
+        if self.settings_tab == crate::workspace::voice_settings::VOICE_TAB {
+            self.read_stt_providers(cx);
+            self.request_voice_access(crate::workspace::voice_settings::Action::Read, cx);
+        }
+    }
+
     /// One "who follows which channel" row: a label and a Stable/Beta choice.
-    fn channel_row(
+    pub(crate) fn channel_row(
         &self,
         label: &'static str,
         id: &'static str,
@@ -461,7 +614,7 @@ impl Workspace {
             .gap(px(12.))
             .px(px(10.))
             .pb(px(6.))
-            .child(div().text_size(px(13.)).child(label))
+            .child(div().text_size(crate::theme::scaled(13.)).child(label))
             .child(div().w(px(180.)).child(segmented(
                 id,
                 &Channel::ALL.map(|choice| (choice, choice.label())),
@@ -589,7 +742,7 @@ impl Workspace {
                 .px(px(10.))
                 .pt(px(10.))
                 .pb(px(8.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .text_color(palette.ink)
                 .child("Background")
                 .into_any_element(),
@@ -742,11 +895,11 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(px(14.)).child(label))
+                    .child(div().text_size(crate::theme::scaled(14.)).child(label))
                     .when(!glass, |column| {
                         column.child(
                             muted("Dims the painting so text stays easy to read.", palette)
-                                .text_size(px(12.)),
+                                .text_size(crate::theme::scaled(12.)),
                         )
                     }),
             )

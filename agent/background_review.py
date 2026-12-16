@@ -406,19 +406,22 @@ def _msg_text(m: dict) -> str:
 
 
 def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]:
-    """Compact replay for the routed (different-model) path only: keep the recent ``tail``
-    messages verbatim (extended so the kept run never starts on a tool result) and collapse older
-    turns into one synthetic user-role digest, preserving role alternation."""
+    """Keep a bounded intact tail and a small text digest for cold reviewer requests."""
+    from agent.model_metadata import estimate_messages_tokens_rough
+
     msgs = list(messages_snapshot or [])
-    while len(msgs) > tail:
-        keep = msgs[-tail:]
-        if not (isinstance(keep[0], dict) and keep[0].get("role") == "tool"):
-            break
-        tail += 1
-    else:
+    cut = max(0, len(msgs) - tail)
+    while cut > 0 and msgs[cut].get("role") == "tool":
+        cut -= 1
+    # Remove entire tool groups when an oversized recent result would defeat the count cap.
+    while cut < len(msgs) and estimate_messages_tokens_rough(msgs[cut:]) > 12_000:
+        cut += 1
+        while cut < len(msgs) and msgs[cut].get("role") == "tool":
+            cut += 1
+    if cut == 0:
         return msgs
     lines: list[str] = []
-    for m in msgs[:-len(keep)]:
+    for m in msgs[max(0, cut - 24):cut]:
         if not isinstance(m, dict):
             continue
         role, text = m.get("role"), _msg_text(m).replace("\n", " ")
@@ -427,15 +430,27 @@ def _digest_history(messages_snapshot: list[dict], tail: int = 24) -> list[dict]
         elif role == "assistant":
             if m.get("tool_calls"):
                 names = [(tc.get("function") or {}).get("name", "?") for tc in m["tool_calls"] if isinstance(tc, dict)]
-                lines.append(f"ASSISTANT[tools: {', '.join(names)}]")
+                lines.append(f"ASSISTANT[tools: {', '.join(names)[:200]}]")
             if text:
                 lines.append(f"ASSISTANT: {text[:200]}")
+        elif role == "tool" and text:
+            lines.append(f"TOOL: {text[:200]}")
     digest = (
-        "[Earlier conversation digest — older turns summarised to bound the "
-        "review's cold-write cost on the routed aux model. Recent turns "
-        "follow verbatim below.]\n" + "\n".join(lines)
+        "[Earlier conversation excerpts for review. Recent turns follow when available.]\n"
+        + "\n".join(lines)
     )
-    return [{"role": "user", "content": digest}] + keep
+    return [{"role": "user", "content": digest}] + msgs[cut:]
+
+
+def _review_history(agent, messages, routed):
+    from agent.model_metadata import estimate_messages_tokens_rough
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    cap = getattr(agent, "compression_max_prompt_tokens", 0)
+    if (routed or prompt_cache_is_cold(agent)
+            or (type(cap) is int and cap > 0 and estimate_messages_tokens_rough(messages) >= cap)):
+        return _digest_history(messages)
+    return messages
 
 
 # Review prompts. AIAgent exposes them as class attributes (``_MEMORY_REVIEW_PROMPT`` etc.) so
@@ -1328,7 +1343,7 @@ def _run_review_fork(
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
                 ),
-                conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
+                conversation_history=_review_history(agent, messages_snapshot, _routed),
             )
     finally:
         clear_thread_tool_whitelist()

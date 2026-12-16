@@ -12,6 +12,8 @@ pub struct Style {
     pub link: bool,
     pub highlight: bool,
     pub marker: bool,
+    /// An `@session:` reference, painted as a chip.
+    pub reference: bool,
     pub color: Option<u32>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +77,25 @@ fn inline(text: &str, base: usize, spans: &mut Vec<Span>, depth: usize) {
         if ch == '\\' {
             cursor += 1;
             cursor += text[cursor..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        if ch == '@'
+            && text[..cursor]
+                .chars()
+                .next_back()
+                .is_none_or(char::is_whitespace)
+            && let Some(len) = hermes_desktop_gpui::session_ref::span_len(tail)
+        {
+            let owner = base + cursor..base + cursor + len;
+            spans.push(span(
+                owner.clone(),
+                owner,
+                Style {
+                    reference: true,
+                    ..Style::default()
+                },
+            ));
+            cursor += len;
             continue;
         }
         if ch == '['
@@ -272,6 +293,7 @@ impl Projection {
                 style.code |= span.style.code;
                 style.link |= span.style.link;
                 style.highlight |= span.style.highlight;
+                style.reference |= span.style.reference;
                 style.color = span.style.color.or(style.color);
             }
         }
@@ -369,6 +391,19 @@ mod tests {
         for (display, raw) in preview.raw.iter().enumerate() {
             assert_eq!(preview.display_index(*raw), display);
         }
+    }
+    #[test]
+    fn session_references_are_one_span_and_hide_nothing() {
+        let text = "See @session:default/2026_a_b_c, then x@session:no";
+        let line = parse_line(text, &mut None);
+        let refs: Vec<_> = line.spans.iter().filter(|s| s.style.reference).collect();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(&text[refs[0].range.clone()], "@session:default/2026_a_b_c");
+        // Underscores in the id never open emphasis, and no syntax is hidden.
+        assert!(!line.spans.iter().any(|s| s.style.italic || s.style.marker));
+        let preview = Projection::new(text, &line, None, 0..0);
+        assert_eq!(preview.text, text);
+        assert!(preview.styles[4].reference && !preview.styles[3].reference);
     }
     #[test]
     fn blocks_fences_and_unicode_have_byte_safe_offsets() {

@@ -234,9 +234,9 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) 
 def _image_generate_parallel_limit() -> int:
     """Configured image-generation parallelism cap (conservative: backend bursts hit rate limits)."""
     try:
-        from hermes_cli.config import load_config
+        from hermes_cli.config import load_config_readonly
 
-        cfg = load_config() or {}
+        cfg = load_config_readonly() or {}
         image_gen = cfg.get("image_gen") if isinstance(cfg, dict) else None
         value = image_gen.get("max_parallel_requests") if isinstance(image_gen, dict) else None
     except Exception:
@@ -1633,8 +1633,8 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
 
     # Resolved before the batch is built so the start-order gate can clamp under the deadline.
     from agent.tool_executor_deadline import batch_deadline
-
-    timeout_s = batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls)
+    timeout_s = (None if any(pc.name in _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS for pc in parsed_calls)
+                 else batch_deadline(_resolve_concurrent_tool_timeout(), parsed_calls))
     batch = _ConcurrentBatch(agent, messages, effective_task_id, parsed_calls, timeout_s)
     agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
@@ -1747,26 +1747,16 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
 
     # Registry tools: post hook is owned by this executor (inner observer suppressed).
     def _execute(next_args: dict) -> Any:
-        from tools import calls as call_path
-
-        with call_path.suppress_post_tool_call_hook():
-            return call_path.handle_function_call(
-                function_name,
-                next_args,
-                effective_task_id,
-                tool_call_id=tool_call_id,
-                session_id=agent.session_id or "",
-                conversation_id=conversation_id(agent),
-                turn_id=getattr(agent, "_current_turn_id", "") or "",
-                api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-                enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
-                skip_pre_tool_call_hook=True,
-                skip_tool_request_middleware=True,
-                skip_tool_execution_middleware=True,
-                tool_request_middleware_trace=list(middleware_trace),
-                enabled_toolsets=getattr(agent, "enabled_toolsets", None),
-                disabled_toolsets=getattr(agent, "disabled_toolsets", None),
-            )
+        from agent.tool_prefetch import dispatch_registry_tool
+        return dispatch_registry_tool(
+            agent, function_name, next_args, effective_task_id, suppress_post_hook=True,
+            tool_call_id=tool_call_id, session_id=agent.session_id or "", conversation_id=conversation_id(agent),
+            turn_id=getattr(agent, "_current_turn_id", "") or "", api_request_id=getattr(agent, "_current_api_request_id", "") or "",
+            enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+            skip_pre_tool_call_hook=True, skip_tool_request_middleware=True, skip_tool_execution_middleware=True,
+            tool_request_middleware_trace=list(middleware_trace),
+            enabled_toolsets=getattr(agent, "enabled_toolsets", None), disabled_toolsets=getattr(agent, "disabled_toolsets", None),
+        )
 
     return _SequentialDispatch(
         execute=_execute,

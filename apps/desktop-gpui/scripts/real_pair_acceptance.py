@@ -994,7 +994,215 @@ def open_elsewhere(j, check):
         probe.close()
 
 
+@step
+def slash_skills(j, check):
+    """`/` lists skills above the composer; Tab completes one and sending runs it."""
+    w, b = j.window, j.backend
+    new_chat(w)
+    type_into_draft(w, "/")
+    frame = soft_wait(w, lambda f: "real-pair-demo" in f["state"]["slashSkills"], 15) or w.read()
+    check("a bare / lists the user's skills", "real-pair-demo" in frame["state"]["slashSkills"],
+          frame["state"]["slashSkills"][:8])
+    check("the list is drawn above the composer", "composer-slash-popover" in frame["anchors"])
+    shot(w, j.out, "slash-open")
+    w.ids.type_ascii("real-pair")
+    frame = soft_wait(w, lambda f: f["state"]["slashSkills"][:1] == ["real-pair-demo"], 10) or w.read()
+    check("typing narrows the list", frame["state"]["slashSkills"][:1] == ["real-pair-demo"],
+          frame["state"]["slashSkills"][:8])
+    w.ids.key("Escape")
+    frame = soft_wait(w, lambda f: not f["state"]["slashSkills"], 5) or w.read()
+    check("Escape closes the list and keeps the draft", not frame["state"]["slashSkills"]
+          and frame["state"]["draft"] == "/real-pair", frame["state"]["draft"])
+    w.ids.type_ascii("-d")
+    wait(w, lambda f: f["state"]["slashSkills"][:1] == ["real-pair-demo"], "the list did not reopen", 10)
+    w.ids.key("Tab")
+    frame = soft_wait(w, lambda f: f["state"]["draft"] == "/real-pair-demo ", 5) or w.read()
+    check("Tab completes the skill and closes the list", frame["state"]["draft"] == "/real-pair-demo "
+          and not frame["state"]["slashSkills"], frame["state"]["draft"])
+    w.ids.type_ascii("check the fixture")
+    text = "/real-pair-demo check the fixture"
+    w.state(draft=text)
+    before = len(w.read()["state"]["messages"])
+    press_send(w, text)
+    frame = soft_wait(w, lambda f: ["user", text] in f["state"]["messages"][max(0, before - 1):], 30) or w.read()
+    check("the bubble shows the typed invocation", ["user", text] in frame["state"]["messages"],
+          frame["state"]["messages"][-2:])
+    wait(w, lambda f: not f["state"]["running"] and f["state"]["messages"][-1][0] == "assistant",
+         "the skill turn did not finish", 40)
+    chat = b.chat_to("REAL_PAIR_SKILL_BODY")
+    check("the model received the skill's body", chat is not None and "check the fixture" in chat["last_user"],
+          chat and chat["last_user"][:300])
+    shot(w, j.out, "slash-sent")
+
+
 # ── runner ──────────────────────────────────────────────────────────────────────────────────
+
+
+SEED_SESSIONS = """
+import json, sys
+from hermes_state import SessionDB
+spec = json.loads(sys.argv[1])
+db = SessionDB()
+for s in spec["sessions"]:
+    db.create_session(s["id"], "cli")
+    for role, text in s["messages"]:
+        db.append_message(s["id"], role, text)
+    if s.get("title"):
+        db.set_session_title(s["id"], s["title"])
+for sid in spec["delete"]:
+    db.delete_session(sid)
+"""
+
+
+def seed_sessions(sessions, delete=()):
+    """Stored chats written straight to the profile's state.db, as an earlier run would have left them."""
+    env = {**os.environ, "PYTHONPATH": os.environ["REAL_PAIR_TREE"]}
+    subprocess.run([os.environ["REAL_PAIR_PYTHON"], "-B", "-c", SEED_SESSIONS,
+                    json.dumps({"sessions": sessions, "delete": list(delete)})],
+                   cwd=os.environ["REAL_PAIR_TREE"], env=env, check=True, timeout=120)
+
+
+def wire_queries(j, since=0.0):
+    """``session.list`` queries the client sent after *since* (the stored lookups behind session links)."""
+    found = []
+    for log in (j.runner.private / "client-a").glob("wire-*.jsonl"):
+        for line in log.read_text().splitlines():
+            entry = json.loads(line)
+            if entry["method"] == "session.list" and '"query"' in entry["params"] and entry["at"] >= since:
+                found.append((entry["at"], json.loads(entry["params"]).get("query")))
+    return [query for _, query in sorted(found)]
+
+
+def painted_text(frame):
+    return "\n".join((a.get("text") or {}).get("value", "") for n, a in frame["anchors"].items()
+                     if n.startswith("transcript-text/"))
+
+
+def click_link(w, sid):
+    from parity_driver import apply_rect
+    frame = w.wait(lambda f: f"session-link/{sid}" in f["anchors"], f"no session link to {sid}")
+    left, top, right, bottom = apply_rect(frame["anchors"][f"session-link/{sid}"])
+    w.ids.move_in_client(w.window, round((left + right) / 2), round((top + bottom) / 2))
+    time.sleep(.3)
+    w.ids.button(True)
+    time.sleep(.05)
+    w.ids.button(False)
+
+
+@step
+def session_links(j, check):
+    """`@session:` references show their chat's title from the real gateway and open it on click."""
+    import secrets
+    w, b = j.window, j.backend
+    sid = lambda: f"local-{secrets.token_hex(32)}"  # the shape real ids take
+    old, long_, md, untitled, deleted, recent, hub = (sid() for _ in range(7))
+    missing = sid()
+    titles = {
+        old: "Quarterly rollback drill for the gateway",
+        long_: ("A very long session title at the store's hundred character limit, wrapping "
+                "across the line ok so far")[:100],  # MAX_TITLE_LENGTH
+        md: "**Fix** `cfg` [x](https://e.x) <b> & _y_ #1",
+        recent: "Recent planning chat",
+    }
+    chat = lambda i, title=None, first=None: {"id": i, "title": title, "messages": [
+        ["user", first or f"Opening message for {title or i}"], ["assistant", "Done."]]}
+    seeded = [chat(old, titles[old]), chat(long_, titles[long_]), chat(md, titles[md]),
+              chat(untitled, first="Untitled chat preview line"), chat(deleted, "Doomed chat")]
+    # Ninety newer chats push the five above past the client's first sidebar page (80 rows),
+    # so their titles must come from the gateway lookup rather than the loaded list.
+    seeded += [chat(f"filler-{i:03d}", f"Filler chat {i:03d}") for i in range(90)]
+    seeded.append(chat(recent, titles[recent]))
+    user = f"Compare @session:default/{old} with @session:{recent}, please."
+    reply = (f"Refs:\n\n"
+             f"- First: @session:default/{old}.\n"
+             f"- Bare: @session:{old}, again @session:default/{old}!\n"
+             f"- Long: @session:default/{long_}\n"
+             f"- Markdown: (@session:{md})\n"
+             f"- Untitled: \"@session:default/{untitled}\"\n"
+             f"- Recent: @session:default/{recent}\n"
+             f"- Missing: @session:default/{missing}; deleted: @session:{deleted}\n"
+             f"- Other profile: @session:work/{old}\n\n"
+             f"Inline `@session:default/{old}` stays code; mail x@session:{old} too. "
+             f"A [docs link](https://example.com/docs), https://example.org and @alice.\n\n"
+             f"```text\n@session:default/{old}\n```\n")
+    seeded.append({"id": hub, "title": "Session links hub", "messages": [["user", user], ["assistant", reply]]})
+    seed_sessions(seeded, delete=[deleted])
+    w = j.restart()
+    before = time.time()
+    open_chat(w, hub)
+    want = [titles[old], titles[recent], "Untitled:", "Session unavailable", "Session in work"]
+    frame = soft_wait(w, lambda f: all(t in painted_text(f) for t in want)
+                      and f"session-link/{old}" in f["anchors"] and f"session-link/{long_}" in f["anchors"], 25)
+    frame = frame or w.read()
+    body = painted_text(frame)
+    (j.out / "session-links-body.txt").write_text(body)
+    shot(w, j.out, "session-links")
+    t_old = titles[old]
+    check("profile-qualified token past the first page shows its title", f"First: {t_old}." in body, body[:900])
+    check("bare and qualified forms both resolve, punctuation kept", f"Bare: {t_old}, again {t_old}!" in body, body[:900])
+    check("very long title shows whole", " ".join(titles[long_].split()) in body, body[:900])
+    check("markdown/special title shows literally", f"({' '.join(titles[md].split())})" in body, body[:900])
+    # A directly seeded row has no stored preview, so it reads as the sidebar would: Untitled.
+    check("untitled chat reads as the sidebar would", "Untitled: \"Untitled\"" in body, body[:900])
+    check("loaded chat shows its title", f"Recent: {titles[recent]}" in body, body[:900])
+    check("missing and deleted read Session unavailable",
+          "Missing: Session unavailable; deleted: Session unavailable" in body, body[:900])
+    check("another profile's chat reads quietly", "Other profile: Session in work" in body, body[:900])
+    check("user message references resolve", f"Compare {t_old} with {titles[recent]}, please." in body, body[:900])
+    check("inline code and addresses stay literal",
+          f"@session:default/{old}" in body and f"x@session:{old}" in body, body[:900])
+    check("ordinary links and mentions untouched", "docs link" in body and "https://example.org" in body
+          and "@alice" in body, body[:900])
+    dead = [x for x in (missing, deleted, untitled) if f"session-link/{x}" in frame["anchors"]]
+    check("dead references are not links; live ones are", dead == [untitled]
+          and all(f"session-link/{x}" in frame["anchors"] for x in (old, long_, md, recent)),
+          sorted(k for k in frame["anchors"] if k.startswith("session-link/")))
+    queries = wire_queries(j, before)
+    check("each unseen id asks the gateway once, whatever its form",
+          len(queries) == len(set(queries)) and recent not in queries and hub not in queries, queries)
+    # Re-render: visit another chat and come back.
+    open_chat(w, recent)
+    open_chat(w, hub)
+    time.sleep(3)
+    again = wire_queries(j, before)
+    check("re-render and revisit ask nothing again", again == queries, [queries, again])
+    click_link(w, old)
+    opened = soft_wait(w, lambda f: f["state"]["session"] == old, 10)
+    check("clicking a gateway-resolved link opens that chat", opened is not None, w.read()["state"]["session"])
+    shot(w, j.out, "session-links-opened")
+
+    # Streaming: 3-character deltas split every token; the raw id never paints, no partial id is asked for.
+    stream = (f"Streaming refs: @session:default/{old} then @session:{recent}, "
+              f"and @session:default/{missing} end.")
+    b.set_control("model.json", {"reply": stream, "chunk": 3, "delay": 6})
+    try:
+        new_chat(w)
+        type_into_draft(w, "stream some links")
+        before_stream = time.time()
+        press_send(w, "stream some links")
+        raw, links, frames = [], set(), 0
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            f = w.read()
+            frames += 1
+            text = painted_text(f)
+            if "@session:" in text:
+                raw.append(text[-160:])
+            links |= {k.removeprefix("session-link/") for k in f["anchors"] if k.startswith("session-link/")}
+            if not f["state"]["running"] and f["state"]["messages"] and f["state"]["messages"][-1][0] == "assistant":
+                break
+            time.sleep(0.03)
+        final = painted_text(w.read())
+        check("streamed tokens never paint raw", not raw, raw[:3])
+        check("streaming links only whole ids", links <= {old, recent}, sorted(links))
+        partial = [q for q in wire_queries(j, before_stream) if q not in (old, recent, missing)]
+        check("no lookup for a partial id", not partial, partial)
+        check("streamed reply settles to titles",
+              f"Streaming refs: {t_old} then {titles[recent]}, and Session unavailable end." in final,
+              [final[-300:], frames])
+        shot(w, j.out, "session-links-streamed")
+    finally:
+        b.set_control("model.json", None)
 
 
 def main(binary, out):

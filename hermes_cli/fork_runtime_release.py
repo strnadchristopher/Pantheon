@@ -252,7 +252,8 @@ def _verified(root, build):
     return directory, receipt
 
 
-def stage(root, release):
+def stage(root, release, *, on_phase=None):
+    """Download and install ``release``. ``on_phase("installing")`` marks the end of the download."""
     Release.parse(release.build, release.commit)
     directory = root / "releases" / release.build
     with locked(root):
@@ -260,16 +261,25 @@ def stage(root, release):
             receipt = _verified(root, release.build)[1]
             if receipt["commit"] != release.commit:
                 raise ValueError("Cached runtime commit does not match the checked commit")
+            if on_phase:
+                on_phase("installing")
             return receipt
         # The virtual environment's entry points use absolute paths. A staged release stays
         # at its permanent address and becomes usable only when its verified receipt exists.
         if directory.exists():
             abandoned = Path(tempfile.mkdtemp(prefix="interrupted-", dir=directory.parent))
             directory.rename(abandoned / directory.name)
-        return _stage_candidate(directory, release)
+        return _stage_candidate(directory, release, on_phase)
 
 
-def _stage_candidate(directory, release):
+def _rtc_extras(source: Path) -> list[str]:
+    # An update or rollback can stage a tag predating subscription voice.
+    with (source / "pyproject.toml").open("rb") as manifest:
+        extras = tomllib.load(manifest).get("project", {}).get("optional-dependencies", {})
+    return ["--extra", "pantheon-rtc"] if "pantheon-rtc" in extras else []
+
+
+def _stage_candidate(directory, release, on_phase=None):
     directory.mkdir(parents=True, mode=0o700)
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)
@@ -290,9 +300,12 @@ def _stage_candidate(directory, release):
                 raise ValueError("The Pantheon beta branch moved since the check. Check again before staging.")
             raise ValueError("Fork tag commit does not match the release manifest")
         _run([*git, "checkout", "--quiet", "--detach", commit], source, env)
+        # The source is here; the rest (toolchain, dependencies, dashboard) installs it.
+        if on_phase:
+            on_phase("installing")
         cache = directory.parent.parent / "beta-cache" if release.is_beta else scratch / "cache"
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
-              "--out", str(directory / "venv"), "--extra", "web",
+              "--out", str(directory / "venv"), "--extra", "web", *_rtc_extras(source),
               *(["--extra", "pantheon-plugins"] if release.is_beta else []),
               "--cache", str(cache)], source, env)
         if release.is_beta:
@@ -415,7 +428,10 @@ def _handoff(build, name):
 def check(root, name=None, *, running_identity=None):
     running = _running_gateway_identity() if running_identity is None else running_identity
     name = name or channel()
-    release = latest(name)
+    return _check_release(root, name, latest(name), running)
+
+
+def _check_release(root, name, release, running):
     selected = _selected_release(root)
     running_commit = running.get("sha")
     matches_running = running_commit == release.commit
@@ -447,18 +463,29 @@ def check(root, name=None, *, running_identity=None):
     }
 
 
-def runtime_update_status(name):
+def runtime_update_status(name, stage=True):
+    from hermes_cli.fork_runtime_update import auto_stage, read_job
     from hermes_cli.version_info import get_code_identity
 
     # This HTTP handler runs on the backend serving the client. Its cached startup
     # identity still describes that process after the release selection changes.
     running = get_code_identity()
+    root = release_root().resolve()
     try:
-        return check(release_root(), name, running_identity=running)
-    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError):
+        job = read_job(root)
+        if job and job["state"] == "running" and job["channel"] == name:
+            # Poll the local job without refetching the release feed every two seconds.
+            candidate = Release.parse(job["build"], job["commit"])
+            return {**_check_release(root, name, candidate, running), "job": job}
+        status = check(root, name, running_identity=running)
+        # Older desktops expect a detected release to download at once. Current ones pass
+        # stage=False and download only when Update backend is pressed (start_stage).
+        status["job"] = auto_stage(root, name, status) if stage else read_job(root)
+        return status
+    except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
         return {"running_commit": running.get("sha"), "running_version": running.get("version"),
-                "message": f"Could not check Pantheon {name}. Run hermes fork-runtime --channel {name} check "
-                           "on the backend host for details."}
+                "check_failed": True, "message": f"Could not check Pantheon {name}: {exc}",
+                "job": read_job(root)}
 
 
 def command(args):

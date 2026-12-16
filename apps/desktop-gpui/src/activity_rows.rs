@@ -37,6 +37,29 @@ pub(crate) fn toggle(id: &str, cx: &mut App) {
     });
 }
 
+/// The stored reason of a failed turn: the first non-empty line of its row text
+/// ("Claude 5-hour limit reached. Resets 4:10 AM."), which the row shows next to "Turn failed".
+fn failed_turn_reason(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod failed_turn_tests {
+    use super::failed_turn_reason;
+
+    #[test]
+    fn the_stored_reason_is_the_first_line() {
+        assert_eq!(
+            failed_turn_reason("\nClaude 5-hour limit reached. Resets 4:10 AM.\nmore").as_deref(),
+            Some("Claude 5-hour limit reached. Resets 4:10 AM.")
+        );
+        assert_eq!(failed_turn_reason("  \n"), None);
+    }
+}
+
 fn expanded(id: &str, cx: &App) -> bool {
     cx.try_global::<ExpandedRows>()
         .is_some_and(|state| state.0.contains(id))
@@ -96,8 +119,8 @@ pub fn render_background_result(
         )
         || kind == "failed_turn";
     let label = match kind {
-        "async_delegation_complete" if failed => "Subagent failed",
-        "async_delegation_complete" => "Subagent finished",
+        "async_delegation_complete" if failed => "Thrall failed",
+        "async_delegation_complete" => "Thrall finished",
         "process_complete" => "Background process finished",
         "model_switch" => "Model changed",
         "auto_continue" => "Turn resumed",
@@ -112,7 +135,12 @@ pub fn render_background_result(
         .or_else(|| metadata["goal"].as_str())
         .or_else(|| metadata["display_text"].as_str())
         .unwrap_or("");
-    let title = if let Some(status) = process_status {
+    let reason = (kind == "failed_turn")
+        .then(|| failed_turn_reason(&msg.text()))
+        .flatten();
+    let title = if let Some(reason) = reason {
+        format!("{label} · {reason}")
+    } else if let Some(status) = process_status {
         status.to_owned()
     } else if title.is_empty() {
         label.to_owned()
@@ -142,7 +170,7 @@ pub fn render_background_result(
                 .hover(move |style| style.bg(palette.hover))
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .text_color(if failed { palette.error } else { palette.muted })
                         .child(crate::icons::icon(
                             if failed { "cross" } else { "check" },
@@ -155,11 +183,11 @@ pub fn render_background_result(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
+                        .text_size(crate::theme::scaled(13.))
                         .text_color(palette.muted)
                         .child(title),
                 )
-                .child(muted(meta, palette).text_size(px(12.)))
+                .child(muted(meta, palette).text_size(crate::theme::scaled(12.)))
                 .child(disclosure(open, palette))
                 .on_click(
                     cx.listener(move |app, _, _, cx| app.toggle_activity_row(click_id.clone(), cx)),
@@ -205,112 +233,50 @@ pub(crate) fn duration(seconds: f64) -> String {
     }
 }
 
-fn tool_row(
+/// The expansion key of a tool line's inline details.
+pub(crate) fn tool_details_id(scope: u64, messages: &[Message], index: usize) -> String {
+    let call = messages[index]
+        .tool_call_id
+        .clone()
+        .unwrap_or_else(|| format!("row-{index}"));
+    format!("tool-{scope}-{call}")
+}
+
+/// Whether the reader opened (or, for thinking, flipped) this row.
+pub(crate) fn is_open(id: &str, cx: &App) -> bool {
+    expanded(id, cx)
+}
+
+/// A tool line's details, inline under it while open (and while it folds
+/// away): the call's arguments and its output, in the transcript's
+/// inspectable tool view.
+pub(crate) fn tool_details(
     scope: u64,
-    call: ToolCall,
+    messages: &[Message],
+    index: usize,
     palette: Palette,
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
-) -> AnyElement {
-    let id = format!("tool-{scope}-{:?}-{}", cx.entity_id(), call.id);
-    let open = expanded(&id, cx);
-    let click_id = id.clone();
-    let running = call.status == "running";
-    let failed = matches!(call.status.as_str(), "failed" | "error");
-    let stopped = match call.status.as_str() {
-        "cancelled" | "canceled" => Some("Cancelled"),
-        "interrupted" => Some("Interrupted"),
-        _ => None,
-    };
-    let status = if running {
-        "pending"
-    } else if failed {
-        "cross"
-    } else {
-        "check"
-    };
-    let status_ink = if failed { palette.error } else { palette.muted };
-    let probe = presentation.probe.clone();
-    let tool_id = call.id.clone();
-    column()
-        .w_full()
-        .min_w_0()
-        .when(open, |view| view.pb(px(8.)))
-        .child(
-            row()
-                .id(SharedString::from(id.clone()))
-                .relative()
-                .children(
-                    probe
-                        .as_ref()
-                        .map(|p| p.region(format!("transcript-tool/{tool_id}"), None)),
-                )
-                .gap(px(8.))
-                .w_full()
-                .min_h(px(32.))
-                .px(px(4.))
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.hover))
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(palette.muted)
-                        .child(crate::icons::icon("tool", palette.muted, 13.)),
-                )
-                .child(
-                    div()
-                        .text_size(px(13.))
-                        .text_color(palette.ink)
-                        .child(call.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .text_color(palette.muted)
-                        .child(hermes_desktop_gpui::transcript::tool::summary(
-                            &call.args,
-                            &call.result,
-                        )),
-                )
-                .child(crate::icons::icon(status, status_ink, 13.))
-                .when_some(stopped, |view, label| {
-                    view.child(muted(label, palette).text_size(px(11.)))
-                })
-                .when_some(call.duration_s, |view, seconds| {
-                    view.child(muted(duration(seconds), palette).text_size(px(12.)))
-                })
-                .child(disclosure(open, palette))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.toggle_transcript_row(click_id.clone(), cx)
-                })),
-        )
-        .when(failed && !open, |view| {
-            view.child(
-                div()
-                    .pl(px(24.))
-                    .pb(px(6.))
-                    .text_size(px(12.))
-                    .text_color(palette.error)
-                    .child(hermes_desktop_gpui::transcript::tool::error(&call.result)),
-            )
-        })
-        .when_some(transition(&id, cx), |view, opening| {
-            let details = tool_ui::details(
-                &id,
-                &call.args,
-                &call.result,
-                running,
-                palette,
-                presentation,
-                cx,
-            );
-            if reduced_motion() {
-                return view.child(details);
-            }
-            view.child(
+) -> Option<AnyElement> {
+    let id = tool_details_id(scope, messages, index);
+    let opening = transition(&id, cx)?;
+    let call: ToolCall = tool_call(messages, index);
+    let details = tool_ui::details(
+        &id,
+        &call.args,
+        &call.result,
+        call.status == "running",
+        palette,
+        presentation,
+        cx,
+    );
+    let frame = div().w_full().min_w_0().pt(px(4.)).pb(px(8.)).pl(px(22.));
+    if reduced_motion() {
+        return Some(frame.child(details).into_any_element());
+    }
+    Some(
+        frame
+            .child(
                 div()
                     .w_full()
                     .min_h_0()
@@ -323,44 +289,30 @@ fn tool_row(
                         move |v, t| v.max_h(px(600. * if opening { t } else { 1. - t })),
                     ),
             )
-        })
-        .into_any_element()
+            .into_any_element(),
+    )
 }
 
-pub(crate) fn mono_tail(text: &str, palette: Palette) -> Div {
-    // Bound huge tool payloads before layout. Keep Unicode boundaries intact.
-    let end = text
-        .char_indices()
-        .nth(32_768)
-        .map_or(text.len(), |(index, _)| index);
-    div()
-        .w_full()
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .font_family("JetBrains Mono")
-        .text_color(palette.muted)
-        .child(text[..end].to_owned())
-        .when(end < text.len(), |view| view.child("\n… output truncated"))
-}
-
-/// One tool call's row, on its own (the Praxis view lists them individually).
-pub(crate) fn render_tool_step(
-    scope: u64,
-    messages: &[Message],
-    index: usize,
-    palette: Palette,
-    presentation: &Presentation,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    tool_row(scope, tool_call(messages, index), palette, presentation, cx)
-}
-
+/// A thinking row; `expand` is the "Expand thinking" setting.
 pub(crate) fn render_thinking(
     message: &Message,
     id: &str,
+    expand: bool,
     palette: Palette,
     presentation: &Presentation,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    tool_ui::thinking(message, id, palette, presentation, cx)
+    tool_ui::thinking(message, id, expand, palette, presentation, cx)
 }
+
+/// Forgets which thinking rows the reader flipped: a new setting applies to
+/// every row.
+pub(crate) fn clear_thinking_flips(cx: &mut App) {
+    cx.default_global::<ExpandedRows>();
+    cx.update_global::<ExpandedRows, _>(|state, _| {
+        state.0.retain(|id| !id.starts_with(THINKING_PREFIX));
+    });
+}
+
+/// Every thinking row's id starts with this.
+pub(crate) const THINKING_PREFIX: &str = "thinking-";

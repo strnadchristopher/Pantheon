@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import errno
 import hashlib
 import hmac
 import json
@@ -47,6 +48,7 @@ from gateway.platforms.webhook_filters import DEFAULT_SCRIPT_TIMEOUT_SECONDS, We
 from gateway.platforms.webhook_mcp_events import (
     handle_mcp_event_control, mcp_event_delivery_id, render_mcp_event_prompt)
 from gateway.response_filters import is_autonomous_silence_response
+from gateway.session_context import mask_session_context
 from gateway.webhook_targets import is_dispatchable_target, is_known_platform as _is_known_platform
 from persistence import AuthorityRefusal
 
@@ -298,8 +300,14 @@ class WebhookAdapter(BasePlatformAdapter):
         except OSError as exc:
             await self._runner.cleanup()
             self._runner = None
+            address = self._host or "all IPv4+IPv6 interfaces"
             logger.error("[webhook] Could not bind %s:%d: %s. Set a different host or port in config.yaml under "
-                         "platforms.webhook.extra.", self._host or "all IPv4+IPv6 interfaces", self._port, exc)
+                         "platforms.webhook.extra.", address, self._port, exc)
+            if exc.errno == errno.EADDRINUSE:
+                # A previous listener (or its TIME_WAIT sockets on macOS) can clear after startup.
+                self._set_fatal_error("webhook_address_in_use",
+                                      f"Webhook address {address}:{self._port} is already in use.",
+                                      retryable=True)
             return False
         from gateway.platforms.shared_ingress import listener_base_url
         self._mark_connected(listener_base=listener_base_url(self._host, self._port))
@@ -596,7 +604,8 @@ class WebhookAdapter(BasePlatformAdapter):
                     route_name, delivery["deliver"], len(prompt), delivery_id)
         failed = {"status": "error", "error": "Delivery failed", "delivery_id": delivery_id}
         try:
-            result = await self._direct_deliver(prompt, delivery)
+            with mask_session_context():
+                result = await self._direct_deliver(prompt, delivery)
         except Exception:
             logger.exception("[webhook] direct-deliver failed route=%s delivery=%s", route_name, delivery_id)
             return web.json_response(failed, status=502)

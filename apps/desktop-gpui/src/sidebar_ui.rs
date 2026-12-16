@@ -183,6 +183,8 @@ impl Workspace {
                 .mx(px(12.))
                 .mt(px(10.))
                 .gap(px(12.))
+                .relative()
+                .children(probe::region(&self.probe, "sidebar-fixed-header", None))
                 .child(
                     button("new-chat", "", palette)
                         .track_focus(&self.new_chat_focus)
@@ -197,7 +199,14 @@ impl Workspace {
                         // never reached this button's children.
                         .relative()
                         .children(probe::region(&self.probe, "new-chat", None))
-                        .child(crate::icons::icon("message", palette.ink, ICON))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .size(px(ICON))
+                                .children(probe::region(&self.probe, "new-chat-icon", None))
+                                .child(crate::icons::icon("message", palette.ink, ICON)),
+                        )
                         .child(
                             div()
                                 .relative()
@@ -209,23 +218,27 @@ impl Workspace {
                             div()
                                 .ml_auto()
                                 .font_family("JetBrains Mono")
-                                .text_size(px(11.))
+                                .text_size(crate::theme::scaled(11.))
                                 .text_color(palette.muted)
                                 .child(shortcut("N")),
                         )
                         .on_click(cx.listener(|app, _, window, cx| app.new_chat(window, cx))),
                 )
-                .children(self.home_sidebar(palette, cx))
-                .children(self.projects_menu(palette, cx))
+                // Search sits directly above Home; render order is also Tab order.
+                .when(online && !archived_view, |column| {
+                    column.child(self.sidebar_search_field(palette, cx))
+                })
                 .when(!online, |column| {
                     column.child(
                         row()
                             .gap(px(8.))
                             .px(px(4.))
                             .child(div().size(px(5.)).rounded_full().bg(palette.muted))
-                            .child(muted(self.machine_status(), palette).text_size(px(12.))),
+                            .child(muted(self.machine_status(), palette).text_size(crate::theme::scaled(12.))),
                     )
-                }),
+                })
+                .children(self.home_sidebar(palette, cx))
+                .children(self.projects_menu(palette, cx)),
         )
         .child(
             column()
@@ -243,14 +256,17 @@ impl Workspace {
                 .when(archived_view, |list| {
                     list.children(self.archived_rows(palette, cx))
                 })
-                .when(!archived_view, |list| {
+                .when(!archived_view && self.sidebar_searching(), |list| {
+                    list.children(self.sidebar_search_rows(palette, cx))
+                })
+                .when(!archived_view && !self.sidebar_searching(), |list| {
                     list.children(self.session_rows(false, palette, cx))
                         .when(no_chats, |list| {
                             list.child(
                                 muted("No chats yet", palette)
                                     .px(px(10.))
                                     .py(px(8.))
-                                    .text_size(px(12.)),
+                                    .text_size(crate::theme::scaled(12.)),
                             )
                         })
                         .children(self.archived_entry(palette, cx))
@@ -327,7 +343,7 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
             )
             .child(div().flex_1())
-            .when(self.update_count() > 0, |row| {
+            .when_some(self.update_key_hint(), |row, hint| {
                 row.child(
                     button("sidebar-update", "", palette)
                         .relative()
@@ -339,19 +355,12 @@ impl Workspace {
                         .justify_center()
                         .children(probe::region(&self.probe, "sidebar-update", None))
                         .child(update_key(palette))
-                        .tooltip(tooltip(
-                            if self.update_count() == 1 {
-                                "Update available"
-                            } else {
-                                "Updates available"
-                            },
-                            palette,
-                        ))
-                        .on_click(
-                            cx.listener(|app, _, window, cx| {
-                                app.show(Overlay::Updates, window, cx)
-                            }),
-                        ),
+                        .tooltip(tooltip(hint, palette))
+                        // Checks the offered channel again and downloads; restart stays a
+                        // separate choice on Settings → Updates.
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.download_offered_updates(window, cx)
+                        })),
                 )
             })
             .child(
@@ -395,7 +404,7 @@ impl Workspace {
                 .w_full()
                 .flex_none()
                 .rounded(px(8.))
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .text_color(palette.muted)
                 .children(probe::region(&self.probe, "sidebar-archived", None))
                 .child(crate::icons::icon("archive", palette.muted, ICON))
@@ -433,7 +442,7 @@ impl Workspace {
                 )
                 .child(
                     div()
-                        .text_size(px(14.5))
+                        .text_size(crate::theme::scaled(14.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(palette.ink)
                         .child("Archived"),
@@ -450,7 +459,7 @@ impl Workspace {
                 .flex_none()
                 .px(px(10.))
                 .py(px(8.))
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .into_any_element()
         };
         if let Some(error) = &archived.error {
@@ -461,7 +470,7 @@ impl Workspace {
                 button("archived-retry", "Try again", palette)
                     .flex_none()
                     .mx(px(4.))
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .on_click(cx.listener(|app, _, _, cx| app.list_archived(false, cx)))
                     .into_any_element(),
             );
@@ -481,7 +490,7 @@ impl Workspace {
             rows.push(
                 button("archived-more", "Load more", palette)
                     .flex_none()
-                    .text_size(px(13.))
+                    .text_size(crate::theme::scaled(13.))
                     .on_click(cx.listener(|app, _, _, cx| app.list_archived(true, cx)))
                     .into_any_element(),
             );
@@ -537,14 +546,25 @@ impl Workspace {
         let right_sid = sid.clone();
         let more_id = SharedString::from(format!("more:{sid}"));
         let has_control = control.is_some();
+        // Live chats get Pin beside Archive: the same optimistic, revision-fenced
+        // change as the row menu's Pin, so the two can never disagree.
+        let pinned = view.pinned;
+        let pin_id = SharedString::from(format!("pin:{sid}"));
+        let pin_sid = sid.clone();
         // Hover actions sit over the row's end; the title runs under them and
         // fades out just before the first one, rather than ellipsizing early.
-        let actions = 1 + usize::from(has_menu) + usize::from(has_control);
+        let actions = 1 + 2 * usize::from(has_menu) + usize::from(has_control);
         let clear = 6. + 26. * actions as f32 + 2.;
         let hovered = self.pantheon.hovered.as_deref() == Some(sid.as_str());
         let fade = (!renaming && (hovered || menu_open)).then_some(clear);
         let hover_sid = sid.clone();
+        let drag = (!renaming && !busy && archive)
+            .then(|| self.session_drag(&sid, &view.title, None, palette))
+            .flatten();
         let row = button(SharedString::from(format!("stored:{sid}")), "", palette)
+            .when_some(drag, |item, drag| {
+                item.on_drag(drag, crate::composer_ui::session_drag_preview)
+            })
             // A scroll column has a definite height, so shrinkable rows with
             // overflow (min-height 0) collapsed once history outgrew it.
             .h(px(SESSION_ROW_HEIGHT))
@@ -609,7 +629,7 @@ impl Workspace {
                         .max_w(relative(0.55))
                         .line_clamp(1)
                         .text_ellipsis()
-                        .text_size(px(11.5))
+                        .text_size(crate::theme::scaled(11.5))
                         .text_color(palette.error)
                         .child(note),
                 )
@@ -638,6 +658,13 @@ impl Workspace {
                                 app.row_menu_from_keys(key_sid.clone(), window, cx)
                             }
                             "delete" => app.delete_row(key_sid.clone(), window, cx),
+                            // A focused row pins/unpins with one key, like the hover button.
+                            "p" if !(event.keystroke.modifiers.control
+                                || event.keystroke.modifiers.platform
+                                || event.keystroke.modifiers.alt) =>
+                            {
+                                app.toggle_pin(key_sid.clone(), cx)
+                            }
                             _ => return,
                         }
                         cx.stop_propagation();
@@ -656,6 +683,36 @@ impl Workspace {
                         .group_hover(ROW_GROUP, |style| style.visible())
                         .when(menu_open, |actions| actions.visible())
                         .children(control)
+                        .when(has_menu, |actions| {
+                            actions.child(
+                                button(pin_id.clone(), "", palette)
+                                    .relative()
+                                    .size(px(24.))
+                                    .px(px(0.))
+                                    .rounded(px(6.))
+                                    .justify_center()
+                                    .children(probe::region(&self.probe, pin_id.to_string(), None))
+                                    .child(crate::theme::icon(
+                                        if pinned { "unpin" } else { "pin" },
+                                        "",
+                                        palette.ink.opacity(0.8),
+                                        ICON,
+                                        true,
+                                    ))
+                                    .tooltip(tooltip_with(
+                                        if pinned { "Unpin" } else { "Pin to top" },
+                                        Some("P"),
+                                        palette,
+                                    ))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        cx.stop_propagation();
+                                        app.toggle_pin(pin_sid.clone(), cx);
+                                    })),
+                            )
+                        })
                         .child(
                             button(action_id.clone(), "", palette)
                                 .relative()

@@ -15,15 +15,7 @@ use hermes_desktop_gpui::{
 };
 use std::cell::Cell;
 
-/// A guarded mid-chat pick waiting on the user: the gateway wrote nothing yet.
-#[derive(Clone, Debug)]
-pub struct ModelConfirm {
-    pub session: String,
-    pub choice: Option<ModelChoice>,
-    pub token: String,
-    pub pinned: bool,
-    pub message: String,
-}
+use super::model_switch_confirm::{ModelConfirm, ModelConfirmPhase};
 
 pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
@@ -100,6 +92,37 @@ impl Picker {
 }
 
 impl Workspace {
+    /// Open the model picker for the active chat: the pill's click, `/model` and the palette.
+    pub(super) fn open_model_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_overlay() != Some(Overlay::ModelPicker) {
+            self.show(Overlay::ModelPicker, window, cx);
+        }
+        self.model_picker_opened(window, cx);
+    }
+
+    /// The picker just opened: a fresh search, focus in it, and current catalog and quotas.
+    fn model_picker_opened(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_overlay() != Some(Overlay::ModelPicker) {
+            return;
+        }
+        self.models.cursor = (String::new(), 0);
+        self.models.reveal.set(true);
+        self.return_focus = Some(self.models.trigger.clone());
+        let probe = self.probe.clone();
+        self.models.input.update(cx, |editor, cx| {
+            editor.set_text(String::new(), cx);
+            editor.observation = probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
+            editor.focus.focus(window);
+        });
+        self.warm_model_catalog(cx);
+        if matches!(&self.models.catalog, Some(Ok(catalog)) if catalog.providers.iter().any(|p| model_routing::is_seat(&p.slug)))
+        {
+            // Refresh the preview without blocking first paint.
+            // Admission always reads again for subscription Auto.
+            self.read_fork_quotas(cx);
+        }
+    }
+
     pub(super) fn warm_model_catalog(&mut self, cx: &mut Context<Self>) {
         self.request_model_catalog(false, cx);
     }
@@ -267,7 +290,7 @@ impl Workspace {
                 + if tile.draft_model.is_none() { 15. } else { 0. }))
             .px(px(8.))
             .gap(px(4.))
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .when(enhancing, |pill| {
                 pill.child(
                     div()
@@ -318,26 +341,7 @@ impl Workspace {
                 pill.on_click(cx.listener(move |app, event, window, cx| {
                     app.activate_tile(key, cx);
                     app.show_chrome_menu(Overlay::ModelPicker, event, window, cx);
-                    if app.current_overlay() != Some(Overlay::ModelPicker) {
-                        return;
-                    }
-                    app.models.cursor = (String::new(), 0);
-                    app.models.reveal.set(true);
-
-                    app.return_focus = Some(app.models.trigger.clone());
-                    let probe = app.probe.clone();
-                    app.models.input.update(cx, |editor, cx| {
-                        editor.set_text(String::new(), cx);
-                        editor.observation =
-                            probe.map(|probe| (probe, "modelPicker".into(), "Search models"));
-                        editor.focus.focus(window);
-                    });
-                    app.warm_model_catalog(cx);
-                    if matches!(&app.models.catalog,Some(Ok(catalog)) if catalog.providers.iter().any(|p|model_routing::is_seat(&p.slug))){
-                        // Refresh the preview without blocking first paint.
-                        // Admission always reads again for subscription Auto.
-                        app.read_fork_quotas(cx);
-                    }
+                    app.model_picker_opened(window, cx);
                 }))
             })
     }
@@ -435,6 +439,8 @@ impl Workspace {
             Some("Models can be changed after this turn")
         } else if tile.editing_effort {
             Some("Saving chat settings…")
+        } else if tile.model_confirm.is_some() {
+            Some("Finish confirming the model change")
         } else if tile.create_pending
             || tile.routing
             || tile.refreshing
@@ -548,7 +554,7 @@ impl Workspace {
         confirm: Option<String>,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tile) = self.tabs.iter().find(|tile| tile.key == key) else {
+        let Some(tile) = self.tile_ref(key) else {
             return false;
         };
         let Some(snapshot) = &tile.session else {
@@ -605,39 +611,10 @@ impl Workspace {
                 tile.editing_effort = true;
                 tile.model_rollback = Some((previous, tile.subscription_pinned));
                 tile.draft_model = optimistic;
-                tile.model_confirm = None;
                 return true;
             }
         }
         false
-    }
-
-    /// Applies the guarded pick the composer is asking about, with its one-time token.
-    pub(crate) fn confirm_model(&mut self, cx: &mut Context<Self>) {
-        let Some(ask) = self.tile().model_confirm.clone() else {
-            return;
-        };
-        let current = self.tile().session.as_ref().map(|s| s.session_id.as_str());
-        if current != Some(ask.session.as_str())
-            || self.model_change_unavailable(self.tile()).is_some()
-        {
-            return;
-        }
-        if self.send_model(ask.choice, Some(ask.token), cx) {
-            if let Some(tile) = self.tile_mut(self.active) {
-                tile.subscription_pinned = ask.pinned;
-            }
-            self.schedule_save(cx);
-        }
-        cx.notify();
-    }
-
-    /// Declines the guarded pick: nothing was written, so there is nothing to undo.
-    pub(crate) fn keep_model(&mut self, cx: &mut Context<Self>) {
-        if let Some(tile) = self.tile_mut(self.active) {
-            tile.model_confirm = None;
-        }
-        cx.notify();
     }
 
     pub(super) fn model_written(
@@ -657,11 +634,22 @@ impl Workspace {
         };
         tile.editing_effort = false;
         let previous = tile.model_rollback.take();
+        let draft = tile.model_confirm.take().and_then(|ask| match ask.phase {
+            ModelConfirmPhase::Switching(draft) => Some(draft),
+            _ => None,
+        });
         let result = reply.decode::<SetModel>();
+        let applied_now = !matches!(&result, Ok(ModelReply::Applied(receipt))
+            if receipt.status.as_deref() == Some("deferred"));
         let saved = match &result {
             Ok(ModelReply::Applied(receipt)) => {
                 receipt.session_id == session
-                    && receipt.execution_generation == tile.generation
+                    && receipt.execution_generation >= tile.generation
+                    && tile
+                        .session
+                        .as_ref()
+                        .and_then(|snapshot| snapshot.revision)
+                        .is_none_or(|revision| receipt.revision >= revision)
                     && choice.as_ref().is_none_or(|c| {
                         model_routing::seat_matches(
                             c,
@@ -680,6 +668,7 @@ impl Workspace {
         match result {
             Ok(ModelReply::Confirm(ask)) => {
                 // The guard wrote nothing: ask, and only the returned token applies the target.
+                let can_compact = ask.offers_compaction();
                 let target = ask
                     .target_model
                     .or_else(|| choice.as_ref().map(|c| c.model.clone()))
@@ -691,6 +680,8 @@ impl Workspace {
                     choice,
                     token: ask.confirm,
                     pinned,
+                    can_compact,
+                    phase: ModelConfirmPhase::Ready,
                     message: if message.is_empty() {
                         format!("Switch this chat to {target}?")
                     } else {
@@ -702,6 +693,7 @@ impl Workspace {
                 tile.notice = Some(noop.note.unwrap_or_else(|| "Model unchanged".into()))
             }
             Ok(ModelReply::Applied(receipt)) if saved => {
+                tile.generation = receipt.execution_generation;
                 let choice = choice.or_else(|| {
                     Some(ModelChoice {
                         provider: receipt.provider.clone().unwrap_or_default(),
@@ -717,6 +709,7 @@ impl Workspace {
                     snapshot.info.auto_routed = None;
                     snapshot.info.route_reason = None;
                     snapshot.revision = Some(receipt.revision);
+                    snapshot.execution_generation = receipt.execution_generation;
                 }
                 tile.notice = None;
                 if let Some(stored) = stored {
@@ -741,6 +734,14 @@ impl Workspace {
             Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
         }
         self.settle_composer_settings(key, saved, cx);
+        if saved && let Some(draft) = draft {
+            if applied_now {
+                self.send_confirmed_draft(key, draft, cx);
+            } else if let Some(tile) = self.tile_mut(key) {
+                tile.notice =
+                    Some("Model change deferred. Your draft is still in the composer.".into());
+            }
+        }
         self.schedule_save(cx);
         cx.notify();
     }
@@ -893,7 +894,7 @@ impl Workspace {
                             .px(px(10.))
                             .pt(px(if top && i > 0 { 10. } else { 4. }))
                             .pb(px(2.))
-                            .text_size(px(11.))
+                            .text_size(crate::theme::scaled(11.))
                             .font_weight(if top {
                                 FontWeight::MEDIUM
                             } else {
@@ -968,7 +969,7 @@ impl Workspace {
                     palette,
                 )
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(crate::theme::scaled(12.))
                 .text_color(palette.muted)
                 .px(px(16.))
                 .on_click(cx.listener(|app, _, _, cx| app.request_model_catalog(true, cx))),
@@ -996,8 +997,12 @@ impl Workspace {
                     .cursor_pointer()
                     .hover(move |chip| chip.bg(palette.hover))
                     .on_click(cx.listener(|app, _, window, cx| app.open_quota_pane(window, cx)))
-                    .child(div().text_size(px(12.)).child(quota.label.clone()))
-                    .child(muted(quota.remaining(), palette).text_size(px(12.)))
+                    .tooltip(crate::shell_widgets::tooltip(
+                        SharedString::from(format!("{}: {}", quota.label, quota.describe())),
+                        palette,
+                    ))
+                    .child(div().text_size(crate::theme::scaled(12.)).child(quota.label.clone()))
+                    .child(muted(quota.remaining(), palette).text_size(crate::theme::scaled(12.)))
             })
             .collect();
         (!chips.is_empty()).then(|| {

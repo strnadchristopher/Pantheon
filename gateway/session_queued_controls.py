@@ -58,11 +58,13 @@ def queued_controls(authority, row):
     lists none, so its clients show none)."""
     payload = row.get('payload') or {}
     text = payload.get('text')
-    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY or not isinstance(text, str) or not text.strip()
+    extra = set(payload) - _TEXT_ONLY
+    if (row.get('status') != 'queued' or extra - {'attachments_v1'} or not isinstance(text, str) or not text.strip()
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
-    return ['steer', 'replace']
+    # steer-attachments-v1: a row with attachments steers its text only and stays queued (_steer_text_only).
+    return ['steer'] if extra else ['steer', 'replace']
 
 
 def pending_rows(authority, ref):
@@ -71,7 +73,8 @@ def pending_rows(authority, ref):
     client must not retire an admission it no longer sees. Callers do NOT hold the stream lock:
     transfer IDs are snapshotted under a brief lock, then all storage reads run outside it."""
     from gateway.session_authority import admission_row
-    rows = {row['admission_id']: row for row in authority._pending_rows(ref)}
+    rows = {row['admission_id']: row for row in authority._pending_rows(ref)
+            if (row['payload'].get('local_automation_v1') or {}).get('home_result') is not True}
     live = authority.sessions.get(ref.session_id)
     if live is not None:
         with live.event_stream.lock:
@@ -147,6 +150,29 @@ def _deliver(authority, session_id, generation, agent, admission_id, text):
     return entry[1][admission_id]
 
 
+def _steer_text_only(authority, ref, row, receipt, generation, live):
+    """``steer-attachments-v1``: a steer reaches the agent as text only (``AIAgent.steer``), so a queued
+    admission with attachments is not transferred: its text joins the running turn now and the row
+    itself, text and attachments, stays queued in its place and runs as its own turn. A retry for the
+    same claim steers nothing more."""
+    from gateway.session_busy_controls import person_input_joined
+    steered = authority.__dict__.setdefault('text_steered_queued', {})
+    with live.event_stream.lock:
+        agent = _receiving_agent(authority, ref.session_id, generation)
+        if agent is None:
+            raise AuthorityRefusal('steer_unavailable', field='admission_id',
+                                   detail='the running turn has no agent to take a steer yet')
+        if steered.get(row['admission_id']) != generation:
+            if not agent.steer(row['payload']['text']):
+                raise AuthorityRefusal('steer_unavailable', field='admission_id',
+                                       detail='the running turn did not take the steer')
+            steered[row['admission_id']] = generation
+            while len(steered) > 256:
+                steered.pop(next(iter(steered)))
+    person_input_joined(authority, ref)
+    return {**asdict(receipt), 'attachments_queued': True}
+
+
 async def steer_queued(connection, ref, params):
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
@@ -167,6 +193,8 @@ async def steer_queued(connection, ref, params):
     if handle.execution_state != 'running':
         raise AuthorityRefusal('session_idle')
     generation, text, live = handle.execution_generation, row['payload']['text'], authority.sessions[ref.session_id]
+    if 'attachments_v1' in row['payload']:
+        return _steer_text_only(authority, ref, row, receipt, generation, live)
     session_id = ref.session_id
     with live.event_stream.lock:
         agent = _receiving_agent(authority, session_id, generation)
@@ -250,7 +278,7 @@ async def replace_queued(connection, ref, params):
         raise AuthorityRefusal('admission_conflict')  # that request id names other work
     try:
         admitted = await authority.submit(actor, request, queue_while_restarting=connection._operator is True,
-                                          replaces=QueuedReplacement(old_id))
+                                          replaces=QueuedReplacement(old_id), home_dispatch=True)
     finally:
         old = store.admissions.get(admission_id=old_id)
         if old_id in authority.cancel_obligations and (old.status, old.outcome) == ('terminal', 'cancelled'):

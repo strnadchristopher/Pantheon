@@ -39,15 +39,22 @@ PY
 build=${meta[0]} name=${meta[1]} url=${meta[2]} sha=${meta[3]} size=${meta[4]}
 
 mkdir -p "$root/releases"
-exec 8>"$root/install.lock"
-flock -n 8 || { echo "Another Pantheon install or update is running" >&2; exit 1; }
+# Keep this inode for the native updater and future installs.
+exec 8>>"$root/install.lock"
+flock -n -E 75 8 || {
+  status=$?
+  if [[ $status == 75 ]]; then
+    echo "Another Pantheon install or update is running. Try again when it finishes." >&2
+  fi
+  exit "$status"
+}
 [[ ! -e $root/current || -L $root/current ]] || { echo "$root/current is not a symlink; refusing to replace it" >&2; exit 1; }
 [[ ! -e $root/previous || -L $root/previous ]] || { echo "$root/previous is not a symlink; refusing to replace it" >&2; exit 1; }
 if [[ $(readlink "$root/current" 2>/dev/null || true) == "$root/releases/$build" ]]; then
   echo "Pantheon $build is already installed."
 else
   echo "Downloading $name"
-  curl -fL --progress-bar --proto '=https,http' --max-filesize "$size" -o "$work/$name" "$url"
+  curl -fL --progress-bar --proto '=https,http' --max-filesize "$size" -o "$work/$name" "$url" 8>&-
   [[ $(stat -c %s "$work/$name") == "$size" ]] || { echo "Archive size mismatch" >&2; exit 1; }
   [[ $(sha256sum "$work/$name" | cut -d' ' -f1) == "$sha" ]] || { echo "Archive SHA-256 mismatch; nothing installed" >&2; exit 1; }
   # Reject absolute/parent paths and link members before anything is unpacked.

@@ -16,6 +16,7 @@ from gateway.session_persistence import authority_persistence
 from hermes_cli import fork_subscriptions as subscriptions
 from hermes_cli import projects_db as pdb
 from hermes_cli import session_assist_db as assist
+from tests.fixtures.storage_seed import seed_session
 from tests.gateway.test_fork_subscriptions import quota_snapshot, rank_quota
 from tests.gateway.test_session_create_tier_cwd import _owner
 from tests.waiting import async_wait_until
@@ -252,6 +253,113 @@ def test_one_off_topics_get_no_project(env):
         await submit(env, sid, 'how hot does lava get on average?', 'i1')
         assert (await info(env, sid))['session_project'] is None
         assert not (env['home'] / 'projects.db').exists() or not pdb.list_projects(pdb.connect(env['home'] / 'projects.db'))
+    run(go(), env)
+
+
+@pytest.mark.parametrize('direct', [True, False], ids=['explicit-name', 'helper-triage'])
+def test_home_skips_project_intent_and_keeps_auto_model_routing(env, monkeypatch, direct):
+    monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: env['owner'].actor.subject)
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        pid = pdb.create_project(conn, name='Gimme', instructions='Use the project test suite.')
+    text = 'create a project named Night Market' if direct else 'the Gimme widget tests are failing'
+    env['fake'].route = {'tier': 'quick', 'reason': 'Quick check', 'project': {'match': 'existing', 'name': 'Gimme'}}
+
+    async def go():
+        candidate = await create(env)
+        home = await rpc(env, 'session.resume', home=True, session_id=candidate)
+        sid = home['session_id']
+        assert sid == candidate
+        assert await submit(env, sid, text, 'home-first') == text
+        info_ = await info(env, sid)
+        assert info_['session_project'] is None
+        assert info_['auto_routed'] and info_['route_tier'] == 'quick'
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert [project.id for project in pdb.list_projects(conn)] == [pid]
+
+        ordinary = await create(env, 'ordinary-project-chat')
+        await submit(env, ordinary, text, 'ordinary-first')
+        project = (await info(env, ordinary))['session_project']
+        assert project['name'] == ('Night Market' if direct else 'Gimme')
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert pdb.get_project(conn, pid) is not None
+            if direct:
+                assert len(pdb.list_projects(conn)) == 2
+
+    run(go(), env)
+
+
+def test_adopting_project_chat_as_home_detaches_the_board_card(env, monkeypatch):
+    monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: env['owner'].actor.subject)
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        pid = pdb.create_project(conn, name='Gimme')
+
+    async def go():
+        sid = await create(env, project_id=pid)
+        assert (await info(env, sid))['session_project']['id'] == pid
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            card = conn.execute('SELECT id FROM project_cards WHERE session_id=?', (sid,)).fetchone()
+        assert card is not None
+
+        home = await rpc(env, 'session.resume', home=True, session_id=sid)
+        assert home['session_id'] == sid
+        assert home['info']['session_project'] is None
+        assert authority_persistence(env['authority']).sessions.get(sid).project_id == ''
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert pdb.get_project(conn, pid) is not None
+            detached = conn.execute('SELECT project_id, session_id, status FROM project_cards WHERE id=?', (card[0],)).fetchone()
+            assert tuple(detached) == (pid, None, 'todo')
+
+    run(go(), env)
+
+
+def test_adopting_home_during_enhancement_drops_stale_project_context(env, monkeypatch):
+    monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: env['owner'].actor.subject)
+    monkeypatch.setattr(prompt_enhancer, 'ENHANCE_TIMEOUT_S', 30)
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        pid = pdb.create_project(conn, name='Gimme', instructions='Use the project test suite.')
+
+    async def go():
+        sid = await create(env, project_id=pid)
+        env['fake'].hang = True
+        env['fake'].enhance = {'prompt': 'Explain this result and how to validate it with the Gimme project test suite.'}
+        text = 'Explain this result.'
+        pending = asyncio.create_task(submit(env, sid, text, 'adopting-home', enhance=True))
+        try:
+            await async_wait_until(lambda: env['fake'].calls['enhance'] > 0, what='enhancement started')
+            home = await rpc(env, 'session.resume', home=True, session_id=sid)
+            assert home['info']['session_project'] is None
+        finally:
+            env['fake'].released.set()
+        assert await pending == text
+
+    run(go(), env)
+
+
+def test_legacy_compression_parent_cannot_file_an_adopted_home_tip(env, monkeypatch):
+    from gateway.session_local_migration import bind_native_transport
+
+    owner, authority = env['owner'], env['authority']
+    monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: owner.actor.subject)
+    bind_native_transport(authority, owner.actor, {'provider': 'local', 'profile_id': authority.profile_id,
+                                                  'instance_id': authority.instance_id})
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        pid = pdb.create_project(conn, name='Gimme')
+    store = authority_persistence(authority)
+    root = seed_session(store, 'old-desktop-root', 'gui', end_reason='compression')
+    tip = seed_session(store, 'old-desktop-tip', 'gui', parent_session_id=root)
+
+    async def go():
+        await rpc(env, 'session.set_project', session_id=root, project_id=pid)
+        assert store.sessions.get(tip).project_id == pid
+        home = await rpc(env, 'session.resume', home=True, session_id=root)
+        assert home['session_id'] == tip
+        assert store.sessions.get(tip).project_id == ''
+
+        denied = await owner.dispatch({'id': 2, 'method': 'session.set_project', 'params': {
+            'session_id': root, 'project_id': pid}})
+        assert denied.get('error', {}).get('data', {}).get('reason') == 'invalid_project', denied
+        assert store.sessions.get(tip).project_id == ''
+
     run(go(), env)
 
 

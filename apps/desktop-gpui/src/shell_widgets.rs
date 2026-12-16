@@ -81,14 +81,14 @@ impl Render for Tooltip {
             .border_1()
             .border_color(palette.line)
             .font_family("Geist")
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .text_color(palette.ink)
             .child(self.text.clone())
             .when_some(self.detail.clone(), |tip, detail| {
                 tip.child(
                     div()
                         .font_family("JetBrains Mono")
-                        .text_size(px(11.))
+                        .text_size(crate::theme::scaled(11.))
                         .text_color(palette.muted)
                         .child(detail),
                 )
@@ -297,15 +297,15 @@ impl RenderOnce for Switch {
                     .gap(px(2.))
                     .child(
                         div()
-                            .text_size(px(14.))
+                            .text_size(crate::theme::scaled(14.))
                             .text_color(palette.ink)
                             .child(self.label),
                     )
                     .when_some(self.description, |text, description| {
                         text.child(
                             div()
-                                .text_size(px(12.))
-                                .line_height(px(17.))
+                                .text_size(crate::theme::scaled(12.))
+                                .line_height(crate::theme::scaled(17.))
                                 .text_color(palette.muted)
                                 .child(description),
                         )
@@ -332,7 +332,7 @@ pub(crate) fn section(label: impl Into<SharedString>, palette: Palette) -> Div {
         .pt(px(18.))
         .pb(px(6.))
         .px(px(10.))
-        .text_size(px(12.))
+        .text_size(crate::theme::scaled(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(palette.muted)
         .child(label.into())
@@ -372,7 +372,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
                 .cursor_pointer()
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .text_color(if chosen { palette.ink } else { palette.muted })
                 .when(chosen, |segment| {
                     // A raised segment is invisible on white glass; a quiet

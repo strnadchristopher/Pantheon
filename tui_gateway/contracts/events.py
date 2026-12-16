@@ -147,11 +147,39 @@ event("notice", NoticePayload, doc="Informational one-liner for the session (cap
 # ── turn stream ───────────────────────────────────────────────────────────────────────────────
 
 
+class UserEchoAttachment(Payload):
+    """One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored
+    user image row with (``@image:<path>``, quoted like ``format_reference_value``)."""
+
+    name: str
+    mime: str
+    kind: Literal["image", "file"]
+    path: str
+    ref: str
+
+
+class UserEcho(Payload):
+    """``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``).
+    ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as
+    ``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the
+    admission's request id (the ``submission_id``/``input_id`` the sender used; null on the
+    standalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user
+    row's uid when it is already written (null when the turn writes it later)."""
+
+    text: str
+    submission_id: str | None = None
+    message_uid: str | None = None
+    attachments: list[UserEchoAttachment] = Field(default_factory=list)
+    #: ``@session:`` references in ``text``, in order of first appearance.
+    session_refs: list[str] = Field(default_factory=list)
+
+
 class MessageStartPayload(Payload):
-    """``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;
-    ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card
-    (``session_automation.admission_display``: a background-process completion) and its model
-    text, so a viewer that did not submit the turn paints the same header the submitter would."""
+    """``message.start``. ``gateway/session_authority._stamp_claim`` adds an automation admission's
+    async-result card (``session_automation.admission_display``: a background-process completion)
+    and its model text, so a viewer that did not submit the turn paints the same header the
+    submitter would. A person's prompt instead carries ``user_message`` (``user-echo-v1``), so
+    every subscriber paints the user bubble before the reply; never both."""
 
     display_kind: str | None = None
     display_text: str | None = None
@@ -160,10 +188,12 @@ class MessageStartPayload(Payload):
     #: ``stream_segments.TurnSegments`` identity of the prompt turn; a client that sees the same id again is
     #: looking at a re-sent frame of the turn it already has, not a new turn.
     turn_id: str | None = None
+    user_message: UserEcho | None = None
 
 
 event("message.start", MessageStartPayload,
-      doc="A turn began streaming; an automation turn carries its async-result card.")
+      doc="A turn began streaming; an automation turn carries its async-result card, a person's "
+          "prompt its user_message echo.")
 
 
 class StreamDeltaPayload(Payload):
@@ -385,6 +415,15 @@ class SessionTitlePayload(Payload):
 
 
 event("session.title", SessionTitlePayload, doc="Auto-titling renamed the session (``session_id`` is the stored key).")
+
+
+class SessionUpdatedPayload(OpenPayload):
+    """Session-authority change notice; mutations may also carry their operation-specific result."""
+
+    transcript_changed: bool | None = None
+
+
+event("session.updated", SessionUpdatedPayload, doc="A session changed; refresh its transcript when requested.")
 
 
 class ReactionPayload(Payload):
@@ -706,6 +745,10 @@ class SubagentEventPayload(Payload):
     summary: str | None = None
     duration_seconds: float | None = None
     tool_preview: str | None = None
+    # ``subagent.tool`` only: the call's phrasable arguments (``tool_progress._subagent_tool_args``:
+    # whitelisted keys, redacted and bounded; a URL's origin, a code block's first line). Absent from
+    # older emitters.
+    tool_args: dict[str, JsonValue] | None = None
 
 
 for _name, _doc in (

@@ -29,6 +29,8 @@ pub(crate) struct Native {
     saving: BTreeSet<ViewKey>,
     dirty: BTreeSet<ViewKey>,
     polled: BTreeMap<ViewKey, std::time::Instant>,
+    /// Each inline directive's occurrence count at the last transcript scan.
+    directives: BTreeMap<ViewKey, usize>,
     pub(super) inventory: InventorySync,
 }
 pub(super) struct Pending {
@@ -215,7 +217,7 @@ impl Workspace {
             .rounded(px(6.))
             .bg(palette.chip())
             .font_family("JetBrains Mono")
-            .text_size(px(12.))
+            .text_size(crate::theme::scaled(12.))
             .truncate()
             .children(probe::region(
                 &self.probe,
@@ -269,6 +271,9 @@ impl Workspace {
                     .and_then(crate::icons::canonical)
                     .map(|name| crate::icons::icon(name, palette.muted, 12.)),
             )
+            .when_some(node.tooltip.clone(), |chip, tip| {
+                chip.tooltip(crate::shell_widgets::tooltip(tip, palette))
+            })
             .child(text);
         let Some(action) = action else {
             return Some(chip.into_any_element());
@@ -399,7 +404,7 @@ impl Workspace {
         if self.native.host.scope().is_none() {
             return;
         }
-        let mut keys = vec![];
+        let mut now = BTreeMap::<ViewKey, usize>::new();
         for tile in &self.tabs {
             for (ix, message) in tile.messages.iter().enumerate() {
                 if message.role != "assistant" || !message.text_str().contains("::") {
@@ -410,17 +415,51 @@ impl Workspace {
                         && let Some(key) =
                             self.native_directive_key(name, resource, tile.stored.clone())
                     {
-                        keys.push(key);
+                        *now.entry(key).or_default() += 1;
+                    }
+                }
+            }
+            // A streaming reply's finished lines: a pasted tag refetches before the reply settles.
+            // The partial last line is skipped so a half-typed address never opens a view.
+            let settled = &tile.stream[..tile.stream.rfind('\n').map_or(0, |end| end + 1)];
+            if settled.contains("::") {
+                for block in crate::markdown::parse_assistant(settled) {
+                    if let MdBlock::NativeDirective { name, resource, .. } = block
+                        && let Some(key) =
+                            self.native_directive_key(&name, &resource, tile.stored.clone())
+                    {
+                        *now.entry(key).or_default() += 1;
                     }
                 }
             }
         }
-        for key in keys {
-            if !self.native.host.views.contains_key(&key) {
-                self.open_native_key(key, cx);
-            }
+        let views = &self.native.host.views;
+        let (open, refetch) =
+            plugins::directive_scan(&self.native.directives, &now, |k| views.contains_key(k));
+        self.native.directives = now;
+        for key in open {
+            self.open_native_key(key, cx);
+        }
+        for key in refetch {
+            self.reload_native_key(&key, cx);
         }
         self.prepare_native_inputs(cx);
+    }
+    /// Fetch an open view again, as a first open would: a later reply pasted its address.
+    fn reload_native_key(&mut self, key: &ViewKey, cx: &mut Context<Self>) {
+        let (Some(p), Ok(rpc), Some(surface)) = (
+            self.native.host.plugin(&key.plugin),
+            self.native.host.handle(&key.plugin),
+            self.native.host.views.get(key),
+        ) else {
+            return;
+        };
+        if let Ok(effects) = p.load(&surface.view, &rpc) {
+            self.native
+                .polled
+                .insert(key.clone(), std::time::Instant::now());
+            self.native_effects(key, effects, None, cx);
+        }
     }
     fn open_native_key(&mut self, key: ViewKey, cx: &mut Context<Self>) {
         self.native
@@ -921,7 +960,7 @@ impl Workspace {
         Some(
             div()
                 .flex_none()
-                .text_size(px(13.))
+                .text_size(crate::theme::scaled(13.))
                 .child(crate::icons::icon(&text, color?, 13.))
                 .into_any_element(),
         )
@@ -948,7 +987,7 @@ impl Workspace {
             .px(px(0.))
             .rounded(px(6.))
             .justify_center()
-            .text_size(px(13.))
+            .text_size(crate::theme::scaled(13.))
             .child(crate::icons::icon(
                 &text,
                 color.unwrap_or(palette.ink.opacity(0.8)),
@@ -1113,7 +1152,7 @@ impl Workspace {
                         .border_b_1()
                         .border_color(palette.line.opacity(0.55))
                         .child(
-                            div().min_w_0().truncate().text_size(px(13.)).child(
+                            div().min_w_0().truncate().text_size(crate::theme::scaled(13.)).child(
                                 self.native
                                     .host
                                     .plugin(&key.plugin)

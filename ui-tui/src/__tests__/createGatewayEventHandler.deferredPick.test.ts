@@ -17,6 +17,19 @@ const ctx = (sys = vi.fn()) =>
     voice: { setProcessing: vi.fn(), setRecording: vi.fn(), setVoiceEnabled: vi.fn() }
   }) as any
 
+it('refreshes the attached transcript on a durable update from another producer', () => {
+  patchUiState({ sid: 'shared-home' })
+  const context = ctx()
+  const handle = createGatewayEventHandler(context)
+
+  handle({ payload: { transcript_changed: true }, session_id: 'another-chat', type: 'session.updated' } as any)
+  handle({ payload: { transcript_changed: false }, session_id: 'shared-home', type: 'session.updated' } as any)
+  expect(context.session.resumeById).not.toHaveBeenCalled()
+
+  handle({ payload: { transcript_changed: true }, session_id: 'shared-home', type: 'session.updated' } as any)
+  expect(context.session.resumeById).toHaveBeenCalledExactlyOnceWith('shared-home')
+})
+
 describe('a model pick made during a turn that did not apply at the boundary', () => {
   afterEach(() => { patchOverlayState({ confirm: null }) })
 

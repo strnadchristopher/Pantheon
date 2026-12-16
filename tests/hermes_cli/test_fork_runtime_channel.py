@@ -7,6 +7,28 @@ import pytest
 from hermes_cli import fork_runtime_release as fork
 
 
+@pytest.fixture
+def anyio_backend():
+    return "asyncio"
+
+
+@pytest.fixture
+async def runtime_client(anyio_backend, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from hermes_cli.web_routers import actions
+
+    async def inline(call, *args, **kwargs):
+        return call(*args, **kwargs)
+
+    # Run the route's already-stubbed host work in-process with the ASGI transport.
+    monkeypatch.setattr(actions, "asyncio", SimpleNamespace(to_thread=inline))
+    app = FastAPI()
+    app.include_router(actions.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        yield client
+
+
 @pytest.mark.parametrize("origin", [
     "git@github.com:strnadchristopher/Pantheon.git",
     "https://github.com/strnadchristopher/pantheon/",
@@ -59,21 +81,26 @@ def test_advertised_release_reads_the_chosen_feed_and_refetches_on_switch(tmp_pa
 
 
 @pytest.mark.parametrize("name", ["stable", "beta"])
-def test_native_runtime_check_uses_the_requested_feed_and_running_identity(tmp_path, monkeypatch, name):
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-    from hermes_cli import version_info
-    from hermes_cli.web_routers.actions import router
+@pytest.mark.anyio
+async def test_native_runtime_check_uses_the_requested_feed_and_running_identity(tmp_path, monkeypatch,
+                                                                                runtime_client, name):
+    action = "/api/hermes/fork-runtime/update"
+    invalid = await runtime_client.post(action, json={"channel": "nightly", "build": "invalid"})
+    assert invalid.status_code == 422
+    from hermes_cli import fork_runtime_update as update, version_info
 
-    app = FastAPI()
-    app.include_router(router)
-    client = TestClient(app)
+    client = runtime_client
     root = tmp_path / "releases-store"
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profile"))
     monkeypatch.setenv("HERMES_FORK_CHANNEL", "beta" if name == "stable" else "stable")
     monkeypatch.setattr(fork, "release_root", lambda: root)
     running = {"sha": "a" * 40, "version": "0.22.0"}
     monkeypatch.setattr(version_info, "get_code_identity", lambda: running)
+    spawned = []
+    monkeypatch.setattr(update, "_spawn", lambda *args: spawned.append(args))
+    active = [object()]
+    monkeypatch.setattr(update, "_active_work", lambda: active)
+    monkeypatch.setattr(update, "cutover_problem", lambda: None)
     commit = "b" * 40
     build = "20261211.0715-" + commit[:12] if name == "stable" else commit
     payload = {"buildId": build, "commit": commit} if name == "stable" else {
@@ -90,25 +117,94 @@ def test_native_runtime_check_uses_the_requested_feed_and_running_identity(tmp_p
         transport=httpx.MockTransport(feed), **kwargs,
     ))
     route = "/api/hermes/fork-runtime/check"
-    offered = client.get(route, params={"channel": name})
+    offered = await client.get(route, params={"channel": name})
     assert offered.status_code == 200
     assert offered.json()["update_command"] == f"hermes fork-runtime --channel {name} apply {build}"
+    assert offered.json()["job"]["state"] == "running"
+    assert offered.json()["job"]["action"] == "stage"
+    assert [args[:4] for args in spawned] == [(root, "stage", name, build)]
+    assert not (root / "selection.json").exists()
+    await client.get(route, params={"channel": name})
+    assert len(spawned) == 1
 
-    directory = root / "releases" / build
-    directory.mkdir(parents=True)
-    fork._atomic_json(directory / "verified.json", {"build": build, "commit": commit, "version": "0.23.0"})
-    fork._atomic_json(root / "selection.json", {"current": build, "previous": None})
-    pending = client.get(route, params={"channel": name}).json()
+    def build_runtime(store, candidate, **_):
+        assert candidate.build == build
+        directory = store / "releases" / build
+        directory.mkdir(parents=True)
+        fork._atomic_json(directory / "verified.json", {"build": build, "commit": commit, "version": "0.23.0"})
+
+    monkeypatch.setattr(fork, "stage", build_runtime)
+    monkeypatch.setattr(fork, "_verified", lambda *_: (None, {"build": build}))
+    request_body = {"channel": name, "build": build}
+    assert (await client.post(action, json=request_body)).json()["ok"] is False
+    assert update.run_job(*spawned[0]) == 0
+    pending = (await client.get(route, params={"channel": name})).json()
     assert pending["current"] == build
     assert pending["selected_commit"] == commit
     assert pending["running_commit"] == running["sha"]
     assert pending["running_version"] == "0.22.0"
     assert pending["handoff_required"] is True
     assert pending["update_command"] is None
+    assert pending["job"]["state"] == "done"
 
-    running.update(sha=commit, version="0.23.0")
-    applied = client.get(route, params={"channel": name}).json()
+    assert (await client.post(action, json=request_body)).json() == {
+        "ok": False, "waiting": True, "message": "Waiting for active work to finish", "active": ["Running work"],
+    }
+    assert len(spawned) == 1
+    active.clear()
+    assert not (await client.post(action, json={**request_body, "build": "wrong"})).json()["ok"]
+    for _ in range(2):
+        assert (await client.post(action, json=request_body)).json() == {"ok": True, "build": build}
+    assert [args[:4] for args in spawned] == [(root, "stage", name, build), (root, "cutover", name, build)]
+    in_progress = (await client.get(route, params={"channel": name})).json()
+    assert in_progress["job"]["state"] == "running"
+    assert in_progress["running_commit"] == "a" * 40
+
+    def cutover(store, target):
+        assert (store, target) == (root, build)
+        running.update(sha=commit, version="0.23.0")
+
+    monkeypatch.setattr(update, "_cutover", cutover)
+    assert update.run_job(*spawned[1]) == 0
+
+    applied = (await client.get(route, params={"channel": name})).json()
     assert applied["running_commit"] == commit
     assert applied["handoff_required"] is False
     assert applied["available"] is None
-    assert requests == [fork.FEEDS[name]] * 3
+    assert applied["job"]["state"] == "done"
+    assert not (await client.post(action, json=request_body)).json()["ok"]
+    # Five checks, plus a fresh resolve for each cutover request that got past its checks.
+    assert requests == [fork.FEEDS[name]] * 7
+
+
+@pytest.mark.anyio
+async def test_failed_stage_retries_in_the_background_after_a_delay(tmp_path, monkeypatch, runtime_client):
+    from hermes_cli import fork_runtime_update as update, version_info
+
+    client = runtime_client
+    root = tmp_path / "runtime"
+    candidate = fork.Release.beta("b" * 40)
+    monkeypatch.setattr(fork, "release_root", lambda: root)
+    monkeypatch.setattr(fork, "latest", lambda _: candidate)
+    monkeypatch.setattr(version_info, "get_code_identity", lambda: {"sha": "a" * 40})
+    spawned = []
+    monkeypatch.setattr(update, "_spawn", lambda *args: spawned.append(args))
+
+    def fail(*args, **_):
+        raise ValueError("Build failed")
+
+    monkeypatch.setattr(fork, "stage", fail)
+    route = "/api/hermes/fork-runtime/check"
+    await client.get(route, params={"channel": "beta"})
+    assert update.run_job(*spawned[0]) == 1
+    failed = (await client.get(route, params={"channel": "beta"})).json()["job"]
+    assert failed["state"] == "failed" and failed["error"] == "Build failed"
+    assert len(spawned) == 1
+    action = "/api/hermes/fork-runtime/update"
+    body = {"channel": "beta", "build": candidate.build}
+    assert (await client.post(action, json=body)).json()["ok"] is False
+    monkeypatch.setattr(update, "STAGE_RETRY_DELAY", 0)
+    await client.get(route, params={"channel": "beta"})
+    assert [job[1] for job in spawned] == ["stage", "stage"]
+    assert update.run_job(*spawned[0]) == 1
+    assert (await client.get(route, params={"channel": "beta"})).json()["job"]["state"] == "running"

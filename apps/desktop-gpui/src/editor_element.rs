@@ -157,6 +157,20 @@ impl Element for EditorElement {
         let caret_rect = layout.caret_rect(caret, window.scale_factor());
         let accent = editor.accent;
         let muted = editor.muted;
+        // A suggestion shows only to the focused editor; live words show regardless, and so
+        // does a predicted next prompt, which stands where the placeholder would.
+        let ghost = editor
+            .showable_ghost()
+            .filter(|ghost| !ghost.takeable || ghost.base.is_empty() || focus.is_focused(window))
+            .cloned();
+        let ghost_size = layout
+            .lines
+            .iter()
+            .rev()
+            .find(|line| line.start <= caret)
+            .map_or(editor.font_size(), |line| line.font_size);
+        let ghost_probe = editor.observation.as_ref().map(|(probe, _, _)| probe.clone());
+        let mut ghost_painted = None;
         let observing = editor.observation.is_some();
         let shows_caret = (!observing || caret::observed_caret())
             && focus.is_focused(window)
@@ -342,6 +356,22 @@ impl Element for EditorElement {
                     );
                 }
             }
+            if let Some(ghost) = &ghost {
+                ghost_painted = paint_ghost(ghost, caret_rect, ghost_size, muted, bounds, window, cx)
+                    .map(|painted| {
+                        if let Some(probe) = &ghost_probe {
+                            probe.record(
+                                "composer-ghost".into(),
+                                painted,
+                                None,
+                                Some(serde_json::json!({
+                                    "text": ghost.text.as_ref(), "takeable": ghost.takeable,
+                                })),
+                            );
+                        }
+                        ghost.takeable
+                    });
+            }
             if layout.height > bounds.size.height {
                 let thumb_height = (bounds.size.height
                     * (f32::from(bounds.size.height) / f32::from(layout.height)))
@@ -366,6 +396,7 @@ impl Element for EditorElement {
             window.paint_quad(fill(painted_caret, accent));
         }
         self.0.update(cx, |editor, _| {
+            editor.ghost_painted.set(ghost_painted == Some(true));
             editor.scroll = layout.scroll;
             editor.reveal_caret = false;
             if editor.dragging
@@ -397,4 +428,66 @@ impl Element for EditorElement {
             ));
         });
     }
+}
+
+/// Paint the ghost's first line at the caret, on the caret's row. A suggestion
+/// is clipped at the edge as in a terminal; live words keep their newest end
+/// behind an ellipsis. Returns the painted bounds, or `None` when the row has
+/// no room to start it (then it is not shown and cannot be taken).
+fn paint_ghost(
+    ghost: &Ghost,
+    caret: Bounds<Pixels>,
+    font_size: Pixels,
+    color: Hsla,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Bounds<Pixels>> {
+    let line_height = caret.size.height;
+    let origin = point(caret.left() + px(1.), caret.top());
+    let room = bounds.right() - origin.x - px(4.);
+    let first = ghost.text.split('\n').next().unwrap_or_default();
+    if room < font_size || first.trim().is_empty() {
+        return None;
+    }
+    let font = window.text_style().font();
+    let shape = |text: &str, window: &Window| {
+        window
+            .text_system()
+            .shape_text(
+                text.to_owned().into(),
+                font_size,
+                &[TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+                None,
+            )
+            .ok()
+            .and_then(|lines| lines.into_iter().next())
+    };
+    let mut shaped = shape(first, window)?;
+    let width = shaped.size(line_height).width;
+    if !ghost.takeable && width > room {
+        // Drop the oldest words until the rest fits after a one-glyph ellipsis.
+        let excess = width - room + font_size;
+        let start = first
+            .char_indices()
+            .map(|(index, _)| index)
+            .find(|&index| {
+                shaped
+                    .position_for_index(index, line_height)
+                    .is_some_and(|at| at.x >= excess)
+            })
+            .unwrap_or(first.len());
+        shaped = shape(&format!("…{}", first[start..].trim_start()), window)?;
+    }
+    let painted = shaped.size(line_height).width.min(room);
+    let _ = shaped.paint(origin, line_height, TextAlign::Left, None, window, cx);
+    Some(Bounds::new(origin, size(painted, line_height)))
 }

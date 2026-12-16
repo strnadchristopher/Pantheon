@@ -148,3 +148,31 @@ async def test_omitted_resume_racing_a_delete_answers_not_found(tmp_path, monkey
     reply = await conn.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'session.resume',
                                  'params': {'session_id': ref.session_id, 'omit_messages': True}})
     assert reply['error']['data']['reason'] == 'not_found', reply
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('streamed', ['', None, 'partial reply'])
+async def test_resume_of_a_session_with_a_live_stream_passes_the_wire_contract(tmp_path, monkeypatch, streamed):
+    """``stream_text`` rides the resume reply of a running session (``''`` before the first delta, ``None``
+    when the replay epoch moved); ``CanonicalSnapshot`` must declare it."""
+    import dataclasses
+    from gateway import session_local
+    from gateway.session_controls import AuthorityConnection
+    authority, actor, ref, _physical = await _local_session(tmp_path, monkeypatch)
+    monkeypatch.setattr(session_local, 'local_session_info', lambda *a: {'desktop_protocol': 'hermes-gateway-v1'})
+    real_attach = authority.attach
+
+    async def running_attach(*a, **k):
+        snap = await real_attach(*a, **k)
+        return dataclasses.replace(snap, handle=dataclasses.replace(snap.handle, execution_state='running'))
+
+    monkeypatch.setattr(authority, 'attach', running_attach)
+    live = authority.sessions[ref.session_id]
+    monkeypatch.setattr(type(live.event_stream), 'stream_text_at', lambda self, *a: streamed)
+    conn = AuthorityConnection(authority, object(), {'user_id': 'owner'})
+    conn.actor = actor
+    authority.events[actor.transport_id] = object()
+    reply = await conn.dispatch({'jsonrpc': '2.0', 'id': 1, 'method': 'session.resume',
+                                 'params': {'session_id': ref.session_id, 'display_projection': True}})
+    assert 'error' not in reply, reply
+    assert reply['result']['running'] is True and reply['result']['stream_text'] == streamed

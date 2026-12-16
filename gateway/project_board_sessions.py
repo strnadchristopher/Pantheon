@@ -1,13 +1,23 @@
 """Project membership and board projections of canonical admissions and pending controls."""
+import asyncio
 from dataclasses import replace
+from functools import partial
 import json
+import logging
+import re
 import uuid
 from pathlib import Path
 
+from gateway.response_filters import is_intentional_silence_response
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_board as board, project_pull_request, projects_db
+from hermes_cli.github_pr_preview import PrPreviewError
 from hermes_cli.sqlite_util import write_txn
+from persistence.conversation.messages import TranscriptRead, TranscriptView
 from persistence.core.errors import AuthorityRefusal
+from persistence.core.identity import MessageId
+
+logger = logging.getLogger(__name__)
 
 
 def creation_policy(policy, eligible):
@@ -21,13 +31,78 @@ def database(authority):
     return projects_db.connect_closing(Path(authority_persistence(authority).scope.profile_dir) / 'projects.db')
 
 
+async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False):
+    """Create a native task chat without attaching the caller as a viewer."""
+    from gateway.session_local import commit_local_session, stage_local_session
+    from gateway.session_local_recovery import restore_local_session
+    from gateway.session_runtime_workers import tracked_write
+    from gateway.session_subscriptions import warm_desktop_route
+
+    params = dict(source='gui', request_id=request_id)
+    if project is not None:
+        params['project_id'] = project.id
+        if project.primary_path:
+            params.update(cwd=project.primary_path, cwd_explicit=True)
+    await asyncio.to_thread(warm_desktop_route, params)
+    staged = stage_local_session(authority, actor, params, client_local=client_local,
+                                 desktop_local=desktop_local, project_chat=True)
+    if not isinstance(staged, dict):
+        return staged
+    await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
+                                           epoch=authority.epoch, receipt=staged))
+    return restore_local_session(authority, staged['session_id'])
+
+
 def named_card(authority, card):
-    """Project the current session name without changing the saved task or its revision."""
+    """Project the current session name (and, In Progress, its latest step) without changing the
+    saved task or its revision."""
     if card['session_id'] and card['status'] != 'todo':
         session = authority_persistence(authority).sessions.get(card['session_id'])
         if session and session.title and session.title.strip():
-            return dict(card, title=session.title)
+            card = dict(card, title=session.title)
+    if card['session_id'] and card['status'] == 'running':
+        try:
+            activity = latest_action(authority, card['session_id'])
+        except Exception:  # health: allow BLE001 -- a card never fails over its activity line
+            logger.debug('board activity read failed for %s', card['session_id'], exc_info=True)
+            activity = None
+        if activity:
+            card = dict(card, activity=activity)
     return card
+
+
+_ACTIVITY_TAIL = 12  # transcript rows read for an In Progress card's latest step
+_ACTIVITY_CHARS = 120
+_ACTIVITY_KEYS = ('command', 'path', 'file_path', 'query', 'url', 'pattern', 'goal', 'name', 'action')
+
+
+def _step(name, arguments):
+    """``Tool · its leading argument``: one line of what the chat just did."""
+    label = (name or 'tool').replace('_', ' ')
+    try:
+        args = json.loads(arguments) if isinstance(arguments, str) else (arguments or {})
+    except ValueError:
+        args = {}
+    lead = next((str(args[key]) for key in _ACTIVITY_KEYS if isinstance(args, dict) and args.get(key)), '')
+    lead = ' '.join(lead.split())
+    line = f'{label} · {lead}' if lead else label
+    return line if len(line) <= _ACTIVITY_CHARS else line[:_ACTIVITY_CHARS - 1] + '…'
+
+
+def latest_action(authority, sid):
+    """The chat's most recent tool step from a bounded transcript tail, else its latest reply line."""
+    rows = authority_persistence(authority).messages.read_transcript(
+        sid, TranscriptRead(limit=_ACTIVITY_TAIL, latest=True, include_lineage=True))
+    for message in reversed(rows):
+        if message.role == 'assistant' and message.tool_calls:
+            calls = list(_calls(message.tool_calls).values())
+            if calls:
+                return _step(*calls[-1])
+        if message.role == 'tool' and message.tool_name:
+            return _step(message.tool_name, '{}')
+        if message.role == 'user':
+            return None  # the turn has not taken a step yet
+    return None
 
 
 def recover_routing(authority):
@@ -77,6 +152,19 @@ def visible_rows(home, rows):
     return [r for r in rows if hidden.isdisjoint((r.get('id'), r.get('session_id'), r.get('resolved_id')))]
 
 
+def detach_home_cards(authority, lineage):
+    """Keep previously linked work as standalone cards in its original projects."""
+    home = Path(authority_persistence(authority).scope.profile_dir)
+    if not (home / 'projects.db').is_file():
+        return
+    with database(authority) as db, write_txn(db):
+        rows = db.execute("SELECT * FROM project_cards WHERE session_id IN (SELECT value FROM json_each(?))",
+                          (json.dumps(lineage),)).fetchall()
+        for row in rows:
+            board.update(db, row, session_id=None, status='todo', pr=None, model=None, attempt=None,
+                         prior_seq=0, detail=None, create_key=uuid.uuid4().hex)
+
+
 def sync_membership(authority, sid, text=''):
     """Called on new GUI creation, membership change and submission. Never enumerate old sessions."""
     from gateway.session_assist import session_project
@@ -90,6 +178,9 @@ def sync_membership(authority, sid, text=''):
         return
     project = session_project(authority, sid)
     with database(authority) as db, write_txn(db):
+        from gateway.session_home import is_home
+        if is_home(store, sid):
+            return  # Home's binder detaches any pre-existing card under this same database lock.
         row = db.execute('SELECT * FROM project_cards WHERE session_id=?', (sid,)).fetchone()
         if not project:
             if row and row['status'] != 'todo':
@@ -103,10 +194,15 @@ def sync_membership(authority, sid, text=''):
                     from hermes_cli import session_assist_db
                     original = session_assist_db.submission(store.scope.profile_dir, sid, historical.request_id)
                     text = original['original_text'] if original else historical.payload['text']
-            db.execute("""INSERT INTO project_cards(project_id,id,owner,session_id,body,title,status)
-                          VALUES(?,?,?,?,?,?,'needs_you')""", (pid, sid, live.source.user_id, sid, text, board.title(text)))
+            at = board.now()
+            db.execute("""INSERT INTO project_cards(project_id,id,owner,session_id,body,title,status,created_at,moved_at)
+                          VALUES(?,?,?,?,?,?,'needs_you',?,?)""",
+                       (pid, sid, live.source.user_id, sid, text, board.title(text), at, at))
         else:
             changes = {'body': text, 'title': board.title(text)} if text and not row['body'] and row['status'] != 'todo' else {}
+            if text:
+                # A dismissed chat that gets a new message is live work again.
+                changes['dismissed_at'] = None
             board.update(db, row, project_id=pid, **changes)
 
 
@@ -137,19 +233,212 @@ def project_guidance(authority, sid):
     if not project:
         return ''
     with database(authority) as db:
-        return board.guidance(board.settings(db, project['id']))
+        on_board = db.execute("SELECT 1 FROM project_cards WHERE session_id=? AND status!='todo'",
+                              (sid,)).fetchone() is not None
+        return board.guidance(board.settings(db, project['id']), on_board)
 
 
-def session_projection(authority, row):
-    """Read current state without attaching a viewer or scheduling execution."""
+def complete_from_agent(authority, sid):
+    """``desktop_project complete``: the running turn declares its board task finished.
+
+    The declaration covers the turn that made it; a later user turn clears it (see
+    ``_declared``). A machinery turn (a background notification) does not."""
+    store = authority_persistence(authority)
+    running = next((a for a in store.admissions.list(session_id=sid) if a.status == 'started'), None)
+    turn = running or store.admissions.latest_admission(session_id=sid, payload_marker='text')
+    with database(authority) as db, write_txn(db):
+        row = db.execute("SELECT * FROM project_cards WHERE session_id=? AND status!='todo'", (sid,)).fetchone()
+        if row is None:
+            raise ValueError('Only a project board task can be completed')
+        board.update(db, row, completed_by='agent', completed_seq=turn.seq if turn else 0)
+
+
+def latest_turn_seq(authority, sid):
+    if sid is None:
+        return 0
+    turn = authority_persistence(authority).admissions.latest_admission(session_id=sid, payload_marker='text')
+    return turn.seq if turn else 0
+
+
+def _machinery(admission):
+    """A background notification or other automation wake, not something the user said."""
+    payload = admission.payload
+    return bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+
+
+def _silent(admission, result):
+    """A completed turn that said nothing (housekeeping, or ``[SILENT]`` after a background
+    notification). A failed, interrupted or unsettled turn always counts. A ``cancelled`` input never
+    ran: it was withdrawn while queued, replaced, or folded into a later notification batch."""
+    if admission.status == 'terminal' and admission.outcome == 'cancelled':
+        return True
+    if admission.status != 'terminal' or admission.outcome != 'completed' or result.get('failed') or result.get('error'):
+        return False
+    response = result.get('final_response')
+    return not (isinstance(response, str) and response.strip()) or is_intentional_silence_response(response)
+
+
+def _settled(store, admission):
+    stored = store.admissions.settled_result(admission_id=admission.admission_id)
+    return ((stored.result or {}).get('result') or {}) if stored else {}
+
+
+def _substantive(store, sid, latest):
+    """``(admission, result)`` of the newest settled turn that said something, else None.
+
+    A silent turn leaves the card where its previous turn put it. The common case reads only the
+    latest turn; the session's history is walked only when that turn was silent."""
+    result = _settled(store, latest)
+    if not _silent(latest, result):
+        return latest, result
+    for admission in reversed(store.admissions.list(session_id=sid, pending_only=False)):
+        if admission.seq >= latest.seq or 'text' not in admission.payload:
+            continue
+        result = _settled(store, admission)
+        if not _silent(admission, result):
+            return admission, result
+    return None
+
+
+def _declared(store, sid, row, latest):
+    """Whether a declared completion still holds: no user turn was admitted after it."""
+    if not row['completed_by']:
+        return False
+    covered = row['completed_seq'] or 0
+    if latest is None or latest.seq <= covered:
+        return True
+    if not _machinery(latest):
+        return False
+    return all(_machinery(a) for a in store.admissions.list(session_id=sid, pending_only=False)
+               if a.seq > covered and 'text' in a.payload)
+
+
+_QUESTION_TAIL = 80  # transcript rows read to find what a finished turn ended on
+
+
+def _text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(str(part.get('text') or '') for part in content if isinstance(part, dict))
+    return ''
+
+
+def _calls(tool_calls):
+    """``{call id: (tool name, raw arguments)}`` from a stored assistant row's ``tool_calls``."""
+    if isinstance(tool_calls, str):
+        try:
+            tool_calls = json.loads(tool_calls)
+        except ValueError:
+            return {}
+    found = {}
+    for call in tool_calls if isinstance(tool_calls, list) else ():
+        function = (call or {}).get('function') or {}
+        arguments = function.get('arguments')
+        found[call.get('id')] = (function.get('name') or '', arguments if isinstance(arguments, str)
+                                 else json.dumps(arguments or {}))
+    return found
+
+
+def _unanswered(name, arguments, content):
+    """The question a timed-out or unanswered clarify or approval left with the user, else None."""
+    text = _text(content)
+    if name == 'clarify':
+        try:
+            reply = json.loads(text)
+        except ValueError:
+            return None
+        if not isinstance(reply, dict):
+            return None
+        responses = [r for r in reply.get('responses') or () if isinstance(r, dict)]
+        open_ = [r for r in responses if r.get('status') == 'unanswered']
+        if open_ or reply.get('outcome') in {'timed_out', 'undelivered'}:
+            return str((open_ or responses or [{}])[0].get('question') or 'A question is waiting for you')
+        return None
+    if 'timed out without user response' in text or 'approval was withdrawn before the user answered' in text:
+        try:
+            command = json.loads(arguments).get('command')
+        except (ValueError, AttributeError):
+            command = None
+        return f'Approval needed: {command}' if command else 'Approval needed'
+    return None
+
+
+def _waiting_question(authority, sid, seq):
+    """What the last substantive turn ended waiting on: its final tool batch was a clarify or an
+    approval the user never answered. Read from a bounded transcript tail, once per turn."""
+    memo = getattr(authority, '_board_questions', None)
+    if memo is None:
+        memo = authority._board_questions = {}
+    if (sid, seq) in memo:
+        return memo[(sid, seq)]
+    rows = authority_persistence(authority).messages.read_transcript(
+        sid, TranscriptRead(limit=_QUESTION_TAIL, latest=True, include_lineage=True))
+    turns, current = [], []
+    for message in rows:
+        if message.role == 'user' and current:
+            turns.append(current)
+            current = []
+        current.append(message)
+    turns.append(current)
+    question = None
+    for turn in reversed(turns):
+        replies = [m for m in turn if m.role == 'assistant']
+        final = _text(replies[-1].content) if replies else ''
+        if not final.strip() or is_intentional_silence_response(final):
+            continue  # a silent turn: the one before it is what the card shows
+        batches = [index for index, m in enumerate(turn) if m.role == 'assistant' and m.tool_calls]
+        if batches:
+            calls = _calls(turn[batches[-1]].tool_calls)
+            for message in turn[batches[-1] + 1:]:
+                if message.role != 'tool':
+                    continue
+                name, arguments = calls.get(message.tool_call_id, (message.tool_name or '', '{}'))
+                question = _unanswered(name or message.tool_name or '', arguments, message.content)
+                if question:
+                    break
+        break
+    if len(memo) > 512:
+        memo.clear()
+    memo[(sid, seq)] = question[:240] if question else None
+    return memo[(sid, seq)]
+
+
+_SILENCE_PREFIX = re.compile(r'^\s*\[(?:SILENT|静默|沉默|审核)\]\s*[:\-–—]?\s*', re.IGNORECASE)
+
+
+def card_detail(text):
+    """The line a card shows under its title: the reply without silence markers. A reply that is
+    only a marker, or nothing, gives ``None``; the autonomous lane's ``[SILENT] nothing new`` prefix
+    and a marker closing a real reply are control tokens, not something to read."""
+    from gateway.response_filters import strip_trailing_silence_marker
+    if not isinstance(text, str) or is_intentional_silence_response(text):
+        return None
+    cleaned = _SILENCE_PREFIX.sub('', strip_trailing_silence_marker(text) or '').strip()
+    return cleaned[:240] or None
+
+
+# What a card says for a turn that ended without a reply, instead of the bare ledger word.
+_UNFINISHED = {
+    'unknown': 'Stopped mid-turn (the backend restarted). Check the chat, then retry or mark done.',
+    'interrupted': 'Interrupted before it finished. Retry or mark done.',
+}
+
+
+def session_projection(authority, row, link=None):
+    """Read current state without attaching a viewer or scheduling execution.
+
+    A finished turn is Done only when completion was declared (by the agent or the user) or a
+    linked pull request says so. Otherwise its result waits for the user in Needs You."""
     sid = row['session_id']
     store = authority_persistence(authority)
     if sid is None or row['status'] in {'triage', 'todo'}:
         return {}
     pending = store.admissions.list(session_id=sid)
     admission = next((a for a in pending if a.status in {'started', 'unknown'}), None)
+    latest = store.admissions.latest_admission(session_id=sid, payload_marker='text')
     if admission is None:
-        admission = store.admissions.latest_admission(session_id=sid, payload_marker='text')
+        admission = latest
     if admission is None or (row['attempt'] and admission.seq <= row['prior_seq']):
         if row['attempt'] and row['status'] == 'needs_you':
             return dict(status='needs_you', detail=row['detail'])  # routing failed before admission
@@ -160,16 +449,153 @@ def session_projection(authority, row):
         if prompt:
             return dict(status='needs_you', detail=(prompt.get('question') or prompt.get('description')
                         or prompt.get('command') or 'Approval required')[:240])
+    declared = _declared(store, sid, row, latest)
+    cleared = {} if declared or not row['completed_by'] else dict(completed_by=None, completed_seq=None)
     if admission.status in {'started', 'queued'}:
-        return dict(status='running', detail=None)
-    stored = store.admissions.settled_result(admission_id=admission.admission_id)
-    result = ((stored.result or {}).get('result') or {}) if stored else {}
+        # A background notification usually ends silently: the card waits for what it says.
+        return {} if _machinery(admission) else dict(status='running', detail=None, **cleared)
+    judged = _substantive(store, sid, admission)
+    if judged is None:
+        return cleared  # nothing but silent turns since the card last moved
+    admission, result = judged
+    if row['attempt'] and admission.seq <= row['prior_seq']:
+        return cleared
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
-    summary = result.get('error') or result.get('final_response') or admission.outcome or admission.status
-    return dict(status='done' if successful else 'needs_you', detail=str(summary)[:240])
+    summary = card_detail(result.get('error') or result.get('final_response')) or _UNFINISHED.get(
+        admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
+    if not successful:
+        return dict(status='needs_you', detail=summary, **cleared)
+    if declared:
+        return dict(status='done', detail=summary)
+    if link and project_pull_request.stored_state(link) != 'CLOSED':
+        return dict(status='done', detail=summary)  # the pull request decides (``_project_pr``)
+    question = _waiting_question(authority, sid, admission.seq)
+    return dict(status='needs_you', detail=question or summary, **cleared)
 
 
-def _project_pr(link, config, observation, changes):
+# A pull request the chat itself opened: the result of `gh pr create`, a POST to the pulls API, or a
+# GitHub tool that creates one. A URL in prose, the user's words or any other tool's output never links.
+_PR_URL = re.compile(r'https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/pull/(\d{1,9})\b')
+# ``gh`` global flags may sit before the subcommand: ``gh -R owner/repo pr create``.
+_GH_PR_CREATE = re.compile(r'\bgh(?:\s+(?:-R|--repo)(?:\s+|=)\S+)*\s+pr\s+create\b')
+_GH_API_PULLS = re.compile(r'\bgh\s+api\b.*?\brepos/[^/\s"\']+/[^/\s"\']+/pulls(?![/\w])', re.DOTALL)
+_GH_API_WRITE = re.compile(r'(?:\s-X\s*|--method[\s=]+)POST\b|\s(?:-f|-F|--field|--raw-field|--input)\s', re.IGNORECASE)
+_CREATE_TOOL = re.compile(r'create_?pull_?request|pull_?request_?create|create_pr\b', re.IGNORECASE)
+_SCAN_PAGE = 500
+
+
+def _creates_pull_request(name, arguments):
+    try:
+        command = json.loads(arguments)
+    except ValueError:
+        command = None
+    text = json.dumps(command) if command is not None else arguments
+    if isinstance(command, dict):
+        text = ' '.join(str(v) for v in command.values() if isinstance(v, str)) or text
+    if _CREATE_TOOL.search(name or ''):
+        return True
+    return bool(_GH_PR_CREATE.search(text) or (_GH_API_PULLS.search(text) and _GH_API_WRITE.search(text)))
+
+
+def _opened_match(content):
+    """The pull request URL match a creating call's result names, else None. The created
+    pull request is the first URL (``gh pr create`` prints it; an API reply opens with its
+    ``html_url`` before a body that may cite others)."""
+    text = _text(content)
+    try:
+        result = json.loads(text)
+    except ValueError:
+        result = None
+    if isinstance(result, dict):
+        if isinstance(result.get('exit_code'), int) and result['exit_code'] != 0:
+            return None  # e.g. "a pull request for branch ... already exists"
+        if isinstance(result.get('html_url'), str):
+            text = result['html_url']
+    return _PR_URL.search(text)
+
+
+def _opened_number(content, repo):
+    """The pull request number a creating call's result names in *repo*, else None."""
+    match = _opened_match(content)
+    if match is None or f'{match[1]}/{match[2]}'.lower() != repo.lower():
+        return None
+    return int(match[3])
+
+
+def opened_pull_requests(store, sid):
+    """URLs of the pull requests the chat's own calls opened, oldest first. The same strict
+    rule as card linking: a URL in prose or in any other tool's output does not count."""
+    opened = []
+    for segment in store.lineage.chain(sid) or (sid,):
+        after, calls = MessageId(0), {}
+        while True:
+            page = store.messages.read_transcript(segment, TranscriptRead(
+                view=TranscriptView.ALL, limit=_SCAN_PAGE, after_id=after))
+            for message in page:
+                if message.role == 'assistant' and message.tool_calls:
+                    calls.update(_calls(message.tool_calls))
+                elif message.role == 'tool' and message.tool_call_id:
+                    name, arguments = calls.get(message.tool_call_id, (message.tool_name or '', '{}'))
+                    if _creates_pull_request(name, arguments) and (match := _opened_match(message.content)):
+                        if match[0] not in opened:
+                            opened.append(match[0])
+            if len(page) < _SCAN_PAGE:
+                break
+            after = page[-1].id
+    return opened
+
+
+def _scan_opened_pull_requests(authority, row, config):
+    """Link a pull request the card's own chat opened in the project repository, as ``link_pr``
+    would. Reads only transcript rows past the card's ``scan_mark``, so a refresh reads what is new
+    and a card from before this feature is back-filled once."""
+    sid, repo = row['session_id'], config['repo']
+    if sid is None or not repo or row['status'] in {'todo', 'triage'}:
+        return row
+    store = authority_persistence(authority)
+    mark = MessageId(row['scan_mark'] or 0)
+    top, opened = mark, None
+    for segment in store.lineage.chain(sid) or (sid,):
+        after, calls = mark, {}
+        while True:
+            page = store.messages.read_transcript(segment, TranscriptRead(
+                view=TranscriptView.ALL, limit=_SCAN_PAGE, after_id=after))
+            for message in page:
+                top = max(top, message.id)
+                if message.role == 'assistant' and message.tool_calls:
+                    calls.update(_calls(message.tool_calls))
+                elif message.role == 'tool' and message.tool_call_id:
+                    if message.tool_call_id not in calls:  # its call was read on an earlier refresh
+                        for found, _ in store.messages.transcript_tool_calls_before([segment], message.id):
+                            calls.update({k: v for k, v in _calls(found).items() if k not in calls})
+                    name, arguments = calls.get(message.tool_call_id, (message.tool_name or '', '{}'))
+                    if _creates_pull_request(name, arguments):
+                        opened = _opened_number(message.content, repo) or opened
+            if len(page) < _SCAN_PAGE:
+                break
+            after = page[-1].id
+    if top == mark:
+        return row
+    with database(authority) as db:
+        if opened is not None and not (row['pr'] and not project_pull_request.terminal_link(row['pr'])):
+            try:
+                board.link_pull_request(db, row['project_id'], sid, opened, accept_merged=True)
+            except AuthorityRefusal as exc:
+                if exc.reason == 'github_unavailable':
+                    return row  # not verified yet: the next refresh reads these rows again
+                logger.info('Not linking pull request #%s to card %s: %s', opened, row['id'], exc.reason)
+            except (ValueError, PrPreviewError) as exc:
+                # Closed, merged, on another base or already linked: link_pr refuses it as well.
+                logger.info('Not linking pull request #%s to card %s: %s', opened, row['id'], exc)
+        with write_txn(db):
+            # Bookkeeping only: the card's revision is what a person's action compares.
+            db.execute('UPDATE project_cards SET scan_mark=? WHERE project_id=? AND id=? AND session_id=?',
+                       (top, row['project_id'], row['id'], sid))
+        return db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?',
+                          (row['project_id'], row['id'])).fetchone() or row
+
+
+def _project_pr(link, config, observation, changes, declared=False):
     stored = project_pull_request.stored_state(link)
     if stored == 'VERIFYING':
         # The PUT was accepted. A stale OPEN sample must never offer another write.
@@ -192,8 +618,9 @@ def _project_pr(link, config, observation, changes):
         fresh = dict(fresh, mergeable=False, detail=detail)
     else:
         detail = fresh['detail']
-    # The active control or failed admission is what the person needs to respond to.
-    if changes.get('status') not in {'needs_you', 'running'}:
+    # The active control or failed admission is what the person needs to respond to. Declared
+    # completion outlasts a closed or unreadable pull request, never an open or merged one.
+    if changes.get('status') not in {'needs_you', 'running'} and not (declared and state not in {'OPEN', 'MERGED'}):
         changes.update(status=status, detail=detail)
     changes['pr'] = json.dumps(fresh)
 
@@ -213,10 +640,15 @@ def refresh(authority, row, config, observation=None):
             return None
     if row['status'] == 'todo':
         return board.card(row)
-    changes = session_projection(authority, row)
+    before = row['pr']
+    row = _scan_opened_pull_requests(authority, row, config)
+    if row['pr'] != before:
+        observation = None  # it observed the previous link
     link = json.loads(row['pr']) if row['pr'] else None
+    changes = session_projection(authority, row, link)
     if link and row['status'] != 'triage':
-        _project_pr(link, config, observation, changes)
+        declared = bool(row['completed_by']) and 'completed_by' not in changes
+        _project_pr(link, config, observation, changes, declared)
     with database(authority) as db, write_txn(db):
         try:
             return board.card(board.update(db, row, **changes))

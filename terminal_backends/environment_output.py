@@ -602,7 +602,11 @@ def _drain_fd_waiter(proc, fd: int, waiter, output: _BoundedOutputCollector, dec
     while True:
         if stop is not None and stop.is_set():
             return
-        if waiter.wait(0.1):
+        # Once the shell has exited, tighten the idle probe to 50 ms (3 * 50 ms = 150 ms grace)
+        # so orphaned pipes held silently by a backgrounded grandchild finish quickly while
+        # active descendants (writing every ~10 ms) still drain completely.
+        poll_s = 0.05 if (idle_after_exit or proc.poll() is not None) else 0.1
+        if waiter.wait(poll_s):
             try:
                 chunk = os.read(fd, 4096)
             except (ValueError, OSError):
@@ -612,8 +616,6 @@ def _drain_fd_waiter(proc, fd: int, waiter, output: _BoundedOutputCollector, dec
             output.append(decoder.decode(chunk))
             idle_after_exit = 0
         elif proc.poll() is not None:
-            # bash is gone and the pipe was idle ~100ms; allow two more cycles
-            # for a buffered tail, then stop (a grandchild may hold the pipe).
             idle_after_exit += 1
             if idle_after_exit >= 3:
                 return

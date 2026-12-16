@@ -1,9 +1,9 @@
-"""Tests for native OpenAI Responses server-side compaction (gpt-5.6 only).
+"""Tests for native OpenAI Responses server-side compaction.
 
 Live behavior verified 2026-08-08 against api.openai.com: gpt-5.6 and
 gpt-5.3-codex accept ``context_management`` and emit compaction items;
 gpt-5.1/gpt-5.2 fail server-side (HTTP 500 / stream stall) with no
-structured rejection — hence the hard model-family gate these tests pin.
+structured rejection — hence the model-family gate on the direct API.
 """
 
 from types import SimpleNamespace
@@ -47,7 +47,7 @@ class TestModelGate:
         assert is_native_compaction_model("gpt-5.6-mini")
         assert is_native_compaction_model("GPT-5.6-2026-07-15")
 
-    def test_other_models_ineligible(self):
+    def test_other_models_ineligible_without_codex_oauth(self):
         # gpt-5.1/5.2 fail server-side on context_management (live-verified);
         # gpt-5.3-codex works upstream but is outside the supported set.
         for model in ("gpt-5.1", "gpt-5.2", "gpt-5.3-codex", "gpt-4o", "o3", ""):
@@ -78,6 +78,14 @@ class TestRouteGate:
 
 
 class TestRequestGate:
+    @pytest.mark.parametrize("codex", [False, True])
+    def test_native_requests_respect_the_host_cap(self, codex):
+        agent = _agent(base_url="https://chatgpt.com/backend-api/codex" if codex else "https://api.openai.com/v1")
+        agent.compression_max_prompt_tokens = 150_000
+        agent.context_compressor = SimpleNamespace(threshold_tokens=500_000)
+        result = native_compaction_context_management(agent, is_codex_backend=codex)
+        assert 0 < result[0]["compact_threshold"] < 150_000
+
     def test_eligible_route_gets_payload(self):
         payload = native_compaction_context_management(
             _agent(), is_codex_backend=False
@@ -429,7 +437,7 @@ class TestAgentInitConfig:
 
         home = tmp_path / ".hermes"
         home.mkdir()
-        lines = ["compression:", "  codex_responses_native: true"]
+        lines = ["compression:", "  codex_responses_native: true", "  max_prompt_tokens: 0"]
         if threshold_yaml is not None:
             lines.append(f"  codex_responses_compact_threshold: {threshold_yaml}")
         (home / "config.yaml").write_text("\n".join(lines) + "\n", encoding="utf-8")

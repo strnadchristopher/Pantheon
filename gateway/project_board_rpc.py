@@ -9,7 +9,8 @@ from weakref import WeakValueDictionary
 
 from pydantic import ValidationError
 
-from gateway import project_board_inspections, project_board_sessions as sessions
+from agent import title_generator
+from gateway import project_board_files as files, project_board_inspections, project_board_sessions as sessions
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -19,19 +20,21 @@ from gateway.session_runtime_workers import track_mutation
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
-from tui_gateway.contracts.project_board import BoardActParams, BoardProjectParams, BoardSaveParams, BoardSettingsParams
+from tui_gateway.contracts.project_board import (BoardActParams, BoardAttachParams, BoardDeleteParams, BoardDetachParams,
+                                                 BoardProjectParams, BoardSaveParams, BoardSettingsParams)
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
-    'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'},
+    'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
+    'complete': {'needs_you'},
 }
 
 
 def handlers(connection):
     return {f'projects.board.{name}': partial(_handle, connection, name)
-            for name in ('list', 'save', 'act', 'settings', 'configure')}
+            for name in ('list', 'save', 'attach', 'detach', 'act', 'delete', 'settings', 'configure')}
 
 
 def _own(actor, row):
@@ -52,6 +55,19 @@ def _read(authority, operation, *args):
 def _change(db, row, changes):
     with write_txn(db):
         return board.update(db, row, **changes)
+
+
+def _require_project_session(authority, session_id):
+    from gateway.session_home import is_home
+    if is_home(authority_persistence(authority), session_id):
+        raise AuthorityRefusal('invalid_project', field='session_id',
+                               detail='Shared Home does not belong to a project.')
+
+
+def _link_session(authority, row, session_id):
+    with sessions.database(authority) as db, write_txn(db):
+        _require_project_session(authority, session_id)
+        return board.update(db, row, session_id=session_id)
 
 
 async def _handle(connection, name, ref, params):
@@ -80,12 +96,50 @@ async def _handle(connection, name, ref, params):
         revision = request.revision if 'revision' in request.model_fields_set else None
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
+        if card['status'] == 'todo' and card['title'] == board.title(card['body']) and board.needs_title(card['body']):
+            _title_later(authority, card)
         return {'card': card}
+    if isinstance(request, BoardAttachParams):
+        async with _lock(authority, (pid, request.id)):
+            card = await asyncio.to_thread(files.attach, authority, actor, pid, request.id, request.name,
+                                           request.content_base64)
+        return {'card': card}
+    if isinstance(request, BoardDetachParams):
+        async with _lock(authority, (pid, request.id)):
+            card = await asyncio.to_thread(files.detach, authority, actor, pid, request.id, request.attachment_id)
+        return {'card': card}
+    if isinstance(request, BoardDeleteParams):
+        async with _lock(authority, (pid, request.id)):
+            deleted = await asyncio.to_thread(_read, authority, board.delete, actor, pid, request.id)
+            if deleted is not None:
+                await asyncio.to_thread(files.discard, board.attachments(deleted), authority)
+        return {'deleted': deleted is not None}
     request = cast(BoardActParams, request)
     if request.action == 'merge':
         # A disconnected caller cannot release the card lock while its GitHub write is in flight.
         return await asyncio.shield(track_mutation(authority, _locked_act(connection, request)))
     return await _locked_act(connection, request)
+
+
+def _title_later(authority, card):
+    """Name a To Do in the background; the board's next poll shows it."""
+    if not hasattr(authority, '_board_title_tasks'):
+        authority._board_title_tasks = set()
+    task = asyncio.create_task(_title_todo(authority, card))
+    authority._board_title_tasks.add(task)
+    task.add_done_callback(authority._board_title_tasks.discard)
+
+
+async def _title_todo(authority, card):
+    pid, cid, body = card['project_id'], card['id'], card['body']
+    try:
+        project = await asyncio.to_thread(_read, authority, board.project_name, pid)
+        async with async_owner_scope(authority):
+            name = await asyncio.to_thread(title_generator.generate_title, body, project=project)
+        if name and name.strip():
+            await asyncio.to_thread(_read, authority, board.name_todo, pid, cid, body, name.strip())
+    except Exception:
+        logger.debug('Project card title generation failed', exc_info=True)
 
 
 async def _locked_act(connection, request):
@@ -96,7 +150,9 @@ async def _locked_act(connection, request):
 
 def _rows(db, pid, actor):
     config = board.settings(db, pid)
-    return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? ORDER BY rowid', (pid,))
+    # Dismissed Done cards leave the board; their chats stay in the sidebar.
+    return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? AND dismissed_at IS NULL '
+                                          'ORDER BY rowid', (pid,))
                     if _own(actor, r)]
 
 
@@ -138,6 +194,15 @@ async def _listed_card(authority, row, config):
         lock.release()
 
 
+def _model_pick(request):
+    model, provider = request.model.strip(), request.provider.strip()
+    if not (model or provider):
+        return None
+    if request.action != 'triage' or not (model and provider):
+        raise AuthorityRefusal('invalid_params', field='model')
+    return {'model': model, 'provider': provider}
+
+
 async def _act(connection, request):
     actor, authority = connection.actor, connection.authority
     pid, cid, action = request.project_id, request.id, request.action
@@ -146,8 +211,13 @@ async def _act(connection, request):
     if not _own(actor, row) or (action == 'merge' and 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('permission_denied')
     board.require_revision(row, request.revision)
-    if row['status'] not in _ACTION_STATES[action]:
+    if row['status'] not in _ACTION_STATES[action] or row['dismissed_at'] is not None:
         raise AuthorityRefusal('revision_conflict', detail='Refresh the project board')
+    if action == 'dismiss':
+        # A dismissed card never starts again: its files go with it.
+        dismissed = await asyncio.to_thread(read, _change, row, dict(dismissed_at=board.now(), attachments=None))
+        await asyncio.to_thread(files.discard, board.attachments(row), authority)
+        return board.card(dismissed)
     ref = SessionRef(authority.profile_id, row['session_id']) if row['session_id'] else None
     if ref:
         authority.authorize(actor, ref, 'session:control')
@@ -161,6 +231,14 @@ async def _act(connection, request):
             if authority._pending_rows(ref):
                 raise AuthorityRefusal('session_busy')
             return await asyncio.to_thread(_merge, authority, row, request)
+    if action == 'complete':
+        # Mark done: the person read the result and there is nothing left to do. It holds until
+        # they send this chat something new.
+        if ref and authority._handle(ref).execution_state == 'running':
+            raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
+        seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
+        return board.card(await asyncio.to_thread(read, _change, row, dict(
+            status='done', completed_by='user', completed_seq=seq)))
     if action == 'shelve':
         pending = getattr(authority, '_board_jobs', {}).get(row['attempt'])
         if pending is not None:
@@ -170,6 +248,7 @@ async def _act(connection, request):
         return await _shelve(connection, ref, row)
     if not row['body'].strip():
         raise AuthorityRefusal('invalid_params', field='body')
+    pick = _model_pick(request)
     prior = None
     if ref:
         handle = authority._handle(ref)
@@ -188,10 +267,11 @@ async def _act(connection, request):
     if jobs is None:
         jobs = authority._board_jobs = {}
     # Record the task before yielding the revision write to a reader. It waits for this action's lock.
-    task = asyncio.create_task(_launch(connection, pid, cid, attempt))
+    task = asyncio.create_task(_launch(connection, pid, cid, attempt, pick))
     jobs[attempt] = task
     task.add_done_callback(lambda done: jobs.pop(attempt, None))
-    changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0)
+    changes = dict(status='triage', detail=None, attempt=attempt, prior_seq=prior.seq if prior else 0,
+                   completed_by=None, completed_seq=None)
     if row['pr'] and (action == 'reopen' or project_pull_request.terminal_link(row['pr'])):
         changes['pr'] = None
     row = await asyncio.to_thread(read, _change, row, changes)
@@ -253,35 +333,36 @@ async def _shelve(connection, ref, row):
 
 
 async def _session(connection, row):
-    from gateway.session_local import commit_local_session, stage_local_session
-    from gateway.session_local_recovery import restore_local_session
-    from gateway.session_runtime_workers import tracked_write
     authority = connection.authority
     if row['session_id']:
         ref = SessionRef(authority.profile_id, row['session_id'])
         authority.authorize(connection.actor, ref, 'session:submit')
+        await asyncio.to_thread(_require_project_session, authority, ref.session_id)
         return ref, row
     project = await asyncio.to_thread(_read, authority, projects_db.get_project, row['project_id'])
     if project is None:
         raise AuthorityRefusal('not_found')
-    params = dict(source='gui', project_id=project.id, request_id='project-' + row['create_key'])
-    from gateway.session_subscriptions import warm_desktop_route
-    await asyncio.to_thread(warm_desktop_route, params)
-    if project.primary_path:
-        params.update(cwd=project.primary_path, cwd_explicit=True)
-    staged = stage_local_session(authority, connection.actor, params, client_local=connection.native_owner,
-                                 desktop_local=getattr(connection.transport, 'desktop_local', False), project_chat=True)
-    store = authority_persistence(authority)
-    if isinstance(staged, dict):
-        await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=staged))
-        ref = restore_local_session(authority, staged['session_id'])
-    else:
-        ref = staged
-    row = await asyncio.to_thread(_read, authority, _change, row, dict(session_id=ref.session_id))
+    ref = await sessions.create_task_chat(authority, connection.actor, 'project-' + row['create_key'], project,
+                                          client_local=connection.native_owner,
+                                          desktop_local=getattr(connection.transport, 'desktop_local', False))
+    row = await asyncio.to_thread(_link_session, authority, row, ref.session_id)
     return ref, row
 
 
-async def _launch(connection, pid, cid, attempt):
+async def _pin_model(connection, ref, pick):
+    """The person's pick replaces automatic routing on the task's chat."""
+    from gateway.session_assist import mark_manual
+    from gateway.session_mutations import mutate_session
+    authority = connection.authority
+    record = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
+    await mutate_session(authority, connection.actor, ref, {
+        'session_id': ref.session_id, 'request_id': f'board-model-{uuid.uuid4().hex}', 'operation': 'model',
+        'expected_revision': record.runtime_revision, 'expected_generation': record.runtime_generation,
+        'payload': pick})
+    await asyncio.to_thread(mark_manual, authority, ref.session_id)
+
+
+async def _launch(connection, pid, cid, attempt, pick=None):
     from gateway.session_assist import _frozen_route, _prepare
     authority = connection.authority
     key = (pid, cid)
@@ -299,17 +380,24 @@ async def _launch(connection, pid, cid, attempt):
                 for admission in pending:
                     if admission.status == 'unknown':
                         await authority.resolve_unknown(connection.actor, ref, admission.admission_id, admission.generation)
-                body = row['body']
+                # The card's files go with its text, as a session composer sends them.
+                references, attachments = await files.stage_for_task(authority, ref.session_id, row)
+                body = '\n\n'.join([row['body'], *references])
+                if pick is not None:
+                    await _pin_model(connection, ref, pick)
             params = await _prepare(connection, ref, {'text': body, 'submission_id': attempt},
-                                    body, attempt, False, triage=True)
+                                    body, attempt, False, triage=pick is None)
             async with _lock(authority, key):
                 row = await asyncio.to_thread(read, board.get, pid, cid)
                 if (row['attempt'], row['status']) != (attempt, 'triage'):
                     return
                 _, model, _ = await asyncio.to_thread(_frozen_route, authority, ref.session_id)
-                await authority.submit(connection.actor, Submission(attempt, ref, {'text': params['text']}, 'queue'),
-                                       resumes_hold=True)
-                await asyncio.to_thread(read, _change, row, dict(status='running', model=model, detail=None))
+                payload = {'text': params['text'], **({'attachments': attachments} if attachments else {})}
+                await authority.submit(connection.actor, Submission(attempt, ref, payload, 'queue'), resumes_hold=True)
+                # The chat owns its own copies now.
+                await asyncio.to_thread(read, _change, row, dict(status='running', model=model, detail=None,
+                                                                 attachments=None))
+                await asyncio.to_thread(files.discard, board.attachments(row), authority)
     except Exception as exc:  # a routing or admission failure is actionable on the original card
         logger.warning('Project triage failed for %s', cid, exc_info=True)
         async with _lock(authority, key):

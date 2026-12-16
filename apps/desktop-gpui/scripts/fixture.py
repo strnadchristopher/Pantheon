@@ -17,11 +17,27 @@ import zlib
 # The installed fixture is concatenated by gateway.rs; standalone Python tests
 # import the same helper module through their scripts directory.
 if "seed_transcript_details" not in globals():
-    from transcript_fixture import seed_transcript_details, stream_transcript_thinking, release_transcript_thinking
+    from transcript_fixture import (
+        seed_transcript_details, stream_transcript_thinking, release_transcript_thinking,
+        seed_home, home_request, submit_home_task, finish_home_dispatch,
+        HOME, FORMER_HOME, HOME_ATTENTION,
+    )
+if "activity_tick" not in globals():
+    from activity_fixture import ACTIVITY_METHODS, activity_request, activity_tick, guard_child_resume, submit_activity
 if "VoiceFixture" not in globals():
-    from voice_fixture import VoiceFixture
+    from voice_fixture import CONTINUITY_RESULT, VoiceFixture
 if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
+if "GoalLane" not in globals():
+    from goal_fixture import GoalLane
+if "FiveLane" not in globals():
+    from five_fixture import FiveLane
+if "GenUiRoundsLane" not in globals():
+    from genui_rounds_fixture import GenUiRoundsLane
+if "ReviveLane" not in globals():
+    from revive_fixture import ReviveLane
+if "VoiceUxLane" not in globals():
+    from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
 PROFILE = "synthetic-profile"
 EFFORTS = {"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -115,7 +131,9 @@ def composer_before_request(fixture, method, params):
             raise ValueError("Synthetic composer save failed; retry is available")
     if method == "session.activity" and params.get("session_id") in fixture.sessions:
         running = fixture.sessions[params["session_id"]]["running"]
-        return {"state": "working" if running else "idle", "name": "Fixture", "reason": "Synthetic model call is healthy",
+        tracker = fixture.activity and fixture.activity.get("tracker") and params["session_id"] == fixture.activity["session"]
+        return {"state": "stalled" if tracker else ("working" if running else "idle"),
+                "name": "Fixture", "reason": "Synthetic activity evidence" if tracker else "Synthetic model call is healthy",
                 "last_activity_at": time.time() - 12, "seconds_since_activity": 12,
                 "last_model_call": None, "last_tool_call": None, "background": [], "events": []}
     return None
@@ -128,6 +146,7 @@ def write(frame):
 class Fixture:
     def __init__(self, first_run, long_mode=False):
         self.studio = os.environ.get("PARITY_STUDIO_ONLY") == "1"
+        self.model_switch = os.environ.get("PARITY_MODEL_SWITCH_ONLY") == "1"
         self.long_mode = long_mode or os.environ.get("PARITY_LONG") == "1"
         # PARITY_ERROR_TRAY_ONLY=1: every archive is refused, so the error tray fills.
         self.refuse_archive = os.environ.get("PARITY_ERROR_TRAY_ONLY") == "1"
@@ -135,7 +154,16 @@ class Fixture:
         content = os.environ.get("PARITY_CONTENT") if os.environ.get("HERMES_GPUI_PARITY_FIXTURE") == "1" else None
         self.parity = json.loads(Path(content).read_text(encoding="utf-8")) if content else None
         native_dir = os.environ.get("PARITY_NATIVE_PLUGIN_FIXTURES")
-        self.update_polls = 0
+        # Synthetic backend update: staged and ready; the first cutover fails, the second succeeds.
+        self.cutovers = 0
+        self.cutover_polls = 0
+        self.backend_job = None
+        self.backend_updated = False
+        # PARITY_BACKEND_UNSTAGED: the release is only offered until Update backend downloads it.
+        self.backend_staged = os.environ.get("PARITY_BACKEND_UNSTAGED") != "1"
+        self.stage_polls = 0
+        # PARITY_BACKEND_BUSY=n: the first n restarts are refused while work runs.
+        self.backend_busy = int(os.environ.get("PARITY_BACKEND_BUSY") or 0)
         self.native_fixtures = Path(native_dir) if native_dir else None
         self.instance = os.environ.get("PARITY_NATIVE_INSTANCE", INSTANCE) if self.native_fixtures else INSTANCE
         self.native_board_path = Path(os.environ["PARITY_NATIVE_BOARD"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_BOARD") else None
@@ -147,7 +175,9 @@ class Fixture:
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
         self.quota_log_path = Path(quota_log) if quota_log else None
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
-                      if quota_log and os.environ.get("PARITY_PRAXIS_VOICE") == "1" else None)
+                      if quota_log and "1" in (os.environ.get("PARITY_PRAXIS_VOICE"),
+                                               os.environ.get("PARITY_VOICEUX_ONLY")) else None)
+        self.held_voice_task = None
         self.held_lists: list[Any] = []
         self.guide = first_run and not self.parity
         self.approval_mode = "off" if self.parity else "smart"
@@ -165,10 +195,13 @@ class Fixture:
             self.seed_native_session()
         self.shell_ui_settings = None
         # Profile config keys behind "Auto Archive Inactive Chats" (backend default: off).
-        self.shell_config = {"sessions.auto_archive": False, "sessions.auto_archive_days": 3}
+        self.shell_config = {"sessions.auto_archive": False, "sessions.auto_archive_days": 3,
+                             "compression.max_prompt_tokens": 150000}
         self.seed_shell_lane(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.r5_seed(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
+        if os.environ.get("PARITY_SESSION_REF") == "1":
+            self.seed_session_links()
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
@@ -189,6 +222,23 @@ class Fixture:
             self.seed_realistic()
         if self.long_mode:
             self.seed_long()
+        if os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
+            for name in ("empty", "history", "running", "loading"):
+                self.sessions[f"navigation-{name}"] = {
+                    "navigation_fixture": True, "title": f"Navigation {name}", "messages": ([
+                        {"role": "user", "content": "Keep my existing history"}
+                    ] if name == "history" else []),
+                    "running": name == "running", "seq": 0, "generation": 0, "prompts": [],
+                }
+        self.home_dispatch_fixture = os.environ.get("PARITY_HOME_ONLY") == "1"
+        self.home_migration = self.home_dispatch_fixture
+        self.home_dispatch_pending = False
+        if self.home_migration:
+            self.seed_home(HOME, "Shared Home conversation", HOME_ATTENTION)
+            self.seed_home(FORMER_HOME, "Earlier Home conversation", "This is the earlier Home history.")
+            project = self.r5_project("Packaging", "#4f9dff", pid="p_home_fixture")
+            self.sessions[HOME]["project_id"] = project["id"]
+            self.sessions[FORMER_HOME]["project_id"] = project["id"]
         self.subscriptions = set()
         self.inputs = {}
         self.creates = {}
@@ -200,6 +250,9 @@ class Fixture:
         self.next_row_id = 1
         self.routines = []
         self.connections = {}
+        # The profile's shared prompt history (``.hermes_history``), newest first.
+        self.prompt_history = ["Summarize the open pull requests and flag anything blocking the release",
+                               "deploy staging"]
         # Activity lane fixture: its stage file lives beside the synthetic quota log.
         self.activity: dict[str, Any] | None = None
         self.activity_phase = ""
@@ -207,6 +260,16 @@ class Fixture:
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
         self.board = ProjectBoardLane(self)
+        # Goal lane fixture: its stage file lives beside the synthetic quota log too.
+        self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
+        self.rounds = (GenUiRoundsLane(self, Path(quota_log))
+                       if quota_log and os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1" else None)
+        self.voiceux = VoiceUxLane()
+        # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
+        self.five = FiveLane(self, Path(quota_log) if quota_log else None)
+        self.five.seed()
+        # Revive features (`PARITY_REVIVE_ONLY=1`): suggestions, slash commands, the bot screen.
+        self.revive = ReviveLane(self, Path(quota_log) if quota_log else None)
 
     def seed_native_session(self):
         if os.environ.get("PARITY_NATIVE_PROBE_ONLY"):
@@ -260,6 +323,12 @@ class Fixture:
             {"role": "assistant", "row_id": 100025, "content": "[Release check](/synthetic/home/release-notes.md)\n\nSelect this paragraph and continue into the code below. **Formatting** and `inline code` stay readable. Open the [release notes](https://example.com/releases) for details.\n\n```python\ndef release_ready(checks):\n    return all(checks)  # required\n\nprint('ready:', release_ready([True, True]))\n```\n\n> Keep the build small and the result clear.\n\n| Check | Status |\n| --- | --- |\n| Tests | Passed |\n| Package | Ready |"},
             {"role": "user", "display_kind": "async_delegation_complete", "row_id": 100026, "content": "Build review complete: all checks passed."},
         ])
+        if os.environ.get("PARITY_CODE_WRAP") == "1":
+            messages[-3]["content"] = "Show the PowerShell checksum check as one line."
+            command = ("$hash = (Get-FileHash -Algorithm SHA256 -Path $archive).Hash; "
+                       "if ($hash -ne '" + "0123456789abcdef" * 4 + "') { throw 'Wrong download' }; "
+                       "Expand-Archive -Path $archive -DestinationPath $folder; Write-Output 'Verified'")
+            messages[-2]["content"] = f"Check the download first.\n\nCopy this command:\n\n```powershell\n{command}\n```\n\nThen open the folder."
         self.sessions["transcript-polish"] = {"title": "Transcript polish", "messages": messages,
             "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0}
 
@@ -309,6 +378,35 @@ class Fixture:
                 {"role": "user", "content": title}, {"role": "assistant", "content": "Done."}],
                 "running": False, "seq": 0, "generation": 0, "prompts": []}
 
+    # Live voice accounts: no ChatGPT sign-in and a paid Nous sign-in (GPT-Live stays on its API
+    # key under auto, the journey's default: Nous credits come after the user's own key), a
+    # SuperGrok sign-in and no xAI key (Grok's next call is the plan).
+    VOICE_CREDENTIALS = {"gpt-live": {"subscription": False, "api_key": True, "nous": True},
+                         "grok-live": {"subscription": True, "api_key": False}}
+
+    def voice_accounts(self, method, key, value):
+        """Settings → Voice: ``voice.live_access`` and the per-engine ``voice.<engine>.auth``."""
+        voice = self.voice
+        if voice is None:
+            return None
+        auth = self.__dict__.setdefault("voice_auth", {"gpt-live": "auto", "grok-live": "auto"})
+        engines = {"voice.gpt_live.auth": "gpt-live", "voice.grok_live.auth": "grok-live"}
+        if method == "config.get" and key == "voice.live_access":
+            def access(engine):
+                has = self.VOICE_CREDENTIALS[engine]
+                order = {"auto": ("subscription", "api_key", "nous"), "subscription": ("subscription",),
+                         "api_key": ("api_key",), "nous": ("nous",)}[auth[engine]]
+                return {"auth": auth[engine], "credentials": dict(has),
+                        "next": next((kind for kind in order if has.get(kind)), None)}
+            return {"engines": {engine: access(engine) for engine in auth}}
+        if method == "config.set" and key in engines:
+            if value not in ("auto", "subscription", "api_key", *(("nous",) if key == "voice.gpt_live.auth" else ())):
+                raise ValueError("invalid params")
+            auth[engines[key]] = value
+            voice.log.with_name("voice-auth.json").write_text(json.dumps(auth), encoding="utf-8")
+            return {"key": key, "value": value}
+        return None
+
     def shell_request(self, method, p):
         """Shell-lane RPCs. Returns None for anything else."""
         if method == "desktop.ui_settings.get":
@@ -320,6 +418,8 @@ class Fixture:
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
             return self.shell_ui_settings
         key = p.get("key")
+        if (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
+            return accounts
         if method == "config.get" and key in self.shell_config:
             return {"key": key, "value": self.shell_config[key]}
         if method == "config.set" and key in self.shell_config:
@@ -328,6 +428,11 @@ class Fixture:
                 raise ValueError("invalid params")
             if key == "sessions.auto_archive_days" and (type(value) not in (int, float) or value <= 0):
                 raise ValueError("invalid params")
+            if key == "compression.max_prompt_tokens":
+                if type(value) is not int or value < 0:
+                    raise ValueError("invalid params")
+                if self.quota_log_path:
+                    self.quota_log_path.with_name("prompt-cap-saved.txt").write_text(str(value))
             self.shell_config[key] = value
             return {"key": key, "value": value, "saved": True}
         if method == "session.archive" and self.refuse_archive:
@@ -370,6 +475,7 @@ class Fixture:
         self.helper = {"provider": "auto", "model": ""}
         if not count:
             return
+        self.sessions["synthetic-001"]["messages"][-1]["content"] += " The brass sundial is ready."
         self.r5_project("Gimme", "#4f9dff", auto=True, pid="p_gimme",
                         instructions="Flutter app. Run the widget tests before saying it works.")
         self.r5_project("Finances", "#34c38f", pid="p_fin")
@@ -563,6 +669,23 @@ class Fixture:
         return sent
     # --- end round 5 lane ----------------------------------------------------
 
+    SESSION_LINKS = "fixture-session-links"
+
+    def seed_session_links(self):
+        """A reply citing stored chats: one past the first sidebar page (titled by
+        the stored listing), one in it, a missing one, another profile's, and one in code."""
+        if "synthetic-005" not in self.sessions:
+            return
+        self.sessions["synthetic-005"]["title"] = "Root-cause the Dec 15 gateway outage and harden rollback and cutover"
+        reply = ("Earlier work: @session:default/synthetic-005, then @session:default/synthetic-090. "
+                 "Again (@session:synthetic-005).\n\n"
+                 "Gone: @session:default/missing-404; elsewhere: @session:work/synthetic-006.\n\n"
+                 "Literal: `@session:default/synthetic-007`")
+        self.sessions[self.SESSION_LINKS] = {"title": "Session links", "messages": [
+            {"role": "user", "content": "Which chats covered the outage?"},
+            {"role": "assistant", "content": reply}],
+            "running": False, "seq": 0, "generation": 0, "prompts": []}
+
     def seed_history(self, count):
         """Synthetic stored chats for list geometry: short, long and unbroken titles."""
         for index in range(1, min(count, 400) + 1):
@@ -592,6 +715,12 @@ class Fixture:
                 {"function": {"name": "deliverable", "arguments": {"id": "checks", "label": "Build checks", "value": 42, "unit": "passed", "status": "done"}}}]},
             {"role": "tool", "name": "export", "content": "MEDIA:/synthetic/home/release-notes.md"}])
 
+        if os.environ.get("PARITY_ARTIFACT_MEDIA"):
+            session["messages"].extend([
+                {"role": "assistant", "content": "MEDIA:/synthetic/home/photo.png"},
+                {"role": "assistant", "content": "MEDIA:/synthetic/home/Pantheon.mp4"},
+            ])
+
     def rightbar_get(self, route, params):
         if route == "/api/git/status":
             return {"branch": "polish/right-sidebar", "defaultBranch": "main",
@@ -616,6 +745,10 @@ class Fixture:
         if route == "/api/fs/read-data-url":
             if self.native_fixtures is None:
                 raise ValueError("image_fixture_unavailable")
+            if params.get("path") == "/synthetic/home/Pantheon.mp4" and os.environ.get("PARITY_ARTIFACT_MEDIA"):
+                directory = Path(os.environ["PARITY_ARTIFACT_MEDIA"])
+                key = "thumb" if params.get("preview") == "thumb" else int(params["second"])
+                return json.loads((directory / f"{key}.json").read_text())
             photo = self.native_fixtures / "photo.png"
             return {"dataUrl": "data:image/png;base64," + base64.b64encode(photo.read_bytes()).decode()}
         if route == "/api/fs/read-text":
@@ -860,6 +993,8 @@ class Fixture:
             if self.session_canvas and path in {f"/blocks/{CANVAS_BOARD_ID}", f"/blocks/{CANVAS_BOARD_ID}/state"}:
                 return self.session_canvas_board(path)
             board = path.removeprefix("/blocks/").removesuffix("/state")
+            if self.rounds and (read := self.rounds.read(path)) is not None:
+                return read
             if self.pane_paste and board in PANE_BOARDS:
                 return {"state": {}} if path.endswith("/state") else PANE_BOARDS[board]
             staged = self.genui_acceptance_reply(route)
@@ -974,6 +1109,15 @@ class Fixture:
                         route_tier=row.get("route_tier"), route_reason=row.get("route_reason"),
                         session_project=self.r5_ref(row.get("project_id")),
                         project={"name": "home", "path": "/synthetic/home"})
+        if row.get("source") == "updates":
+            info["source"] = "updates"
+        if row.get("source") == "subagent":
+            # A delegated child's stored lineage (gateway.session_local.subagent_lineage).
+            info["source"] = "subagent"
+            if parent := row.get("parent"):
+                info["parent_session_id"] = parent
+                if title := (self.sessions.get(parent) or {}).get("title"):
+                    info["parent_title"] = title
         return info
 
     def event(self, sid, kind, payload):
@@ -1040,10 +1184,42 @@ class Fixture:
              "five_hour": window(35, -40 * 60, "stale"), "weekly": {"status": "unknown"}},
         ]}
 
+    def seed_home(self, sid, title, text=None):
+        seed_home(self, sid, title, text)
+
+    def home_request(self, method, p):
+        return home_request(self, method, p)
+
+    def finish_home_dispatch(self):
+        finish_home_dispatch(self)
+
+    def hold_navigation_resume(self, sid):
+        """Empty-tab journey: keep one chat's resume pending while its gate file exists."""
+        if sid != "navigation-loading" or not self.quota_log_path or os.environ.get("PARITY_EMPTY_TAB_ONLY") != "1":
+            return
+        gate = self.quota_log_path.with_name("navigation-resume.hold")
+        deadline = time.monotonic() + 20
+        while gate.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        if gate.exists():
+            raise ValueError("navigation resume gate timed out")
+
+    def prompt_history_request(self, method, p):
+        if method == "prompt.history.list" and not p:
+            return {"entries": list(self.prompt_history)}
+        if method == "prompt.history.add" and set(p) == {"text"} and isinstance(p["text"], str):
+            text = p["text"].strip()
+            if text and self.prompt_history[:1] != [text]:
+                self.prompt_history.insert(0, text)
+            return {"ok": True}
+        return None
+
     def request(self, method, p):
         self.composer_log(method, p)
-        for handler in (self.composer_request, self.shell_request, self.r5_request,
-                        self.board.request):  # None: not theirs
+        for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
+                        self.r5_request,
+                        self.home_request, self.board.request, self.goal.request,
+                        self.prompt_history_request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
@@ -1057,8 +1233,10 @@ class Fixture:
             return {"instance_id": self.instance, "profile_id": PROFILE,
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
-                    + (["project-board-v1"] if self.board_on else [])
-                    + (["native-live-voice-v1"] if self.voice else []),
+                    + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
+                    + self.five.capabilities()
+                    + (["native-live-voice-v1", "native-live-voice-engines-v1",
+                        "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
@@ -1095,7 +1273,6 @@ class Fixture:
         if method == "mcp.servers.remove":
             del self.connections[p["name"]]
             return {"ok": True}
-
         if method == "setup.status":
             return {"provider_configured": True}
         if method in {"config.get", "config.set"} and self.desktop:
@@ -1130,6 +1307,8 @@ class Fixture:
         if method == "session.mutate" and self.desktop and sid in self.sessions:
             return self.mutate_fixture_session(sid, p)
         if method == "session.resume" and sid in self.sessions:
+            guard_child_resume(self, sid)
+            self.hold_navigation_resume(sid)
             return self.snapshot(sid)
         if method == "session.detach":
             self.subscriptions.discard(sid)
@@ -1158,8 +1337,12 @@ class Fixture:
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if row["messages"] and not row.get("archived") and not row.get("board_shelved")
-                and (query in key.casefold() or query in row["title"].casefold())]
+                if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
+                and not (p.get("chats_only") and row.get("source") == "subagent")
+                and (query in key.casefold() or query in row["title"].casefold()
+                     or any(msg.get("role") in ("user", "assistant") and not msg.get("display_kind")
+                            and isinstance(msg.get("content"), str) and query in msg["content"].casefold()
+                            for msg in row["messages"]))]
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
         end = start + limit
@@ -1177,8 +1360,10 @@ class Fixture:
         if composer_log:
             with open(composer_log, "a", encoding="utf-8") as log:
                 params = p.get("payload") or p
-                route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio else {}
-                if self.studio and method == "prompt.submit":
+                route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio or self.model_switch else {}
+                if self.model_switch:
+                    route.update(operation=p.get("operation"), text=p.get("text"))
+                if (self.studio or self.model_switch) and method == "prompt.submit":
                     row = self.sessions[p["session_id"]]
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
                 log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
@@ -1189,6 +1374,9 @@ class Fixture:
                    for p in self.composer_catalog()["providers"])
 
     def composer_catalog(self):
+        if self.model_switch:
+            return {"providers": [{"slug": "mock", "name": "Mock",
+                                  "models": ["mock-model", "second-model", "wide-model"]}]}
         if self.studio:
             rows = [{"slug": "mock", "name": "Mock", "models": ["mock-model", "second-model"],
                      "capabilities": {"mock-model": {"reasoning_efforts": ["low", "medium"]}}}]
@@ -1213,6 +1401,8 @@ class Fixture:
             return handled
         sid = p.get("session_id")
         row = self.sessions.get(sid)
+        if self.model_switch and method == "session.mutate" and row and p.get("operation") == "compress":
+            return self.compress_for_model(sid, row, p)
         if method == "session.mutate" and row and p.get("operation") == "model":
             if row["running"] or p.get("expected_revision") != row.get("revision", 0) or p.get("expected_generation") != row["generation"]:
                 raise ValueError("stale model edit")
@@ -1222,9 +1412,22 @@ class Fixture:
                 raise ValueError("invalid params")
             revision = row.get("revision", 0)
             assert isinstance(revision, int)
+            if self.model_switch and not row.get("compacted") and model in ("second-model", "wide-model"):
+                token = f"{sid}:{revision}:{model}"
+                if p["payload"].get("confirm") != token:
+                    kind, message = {
+                        "second-model": ("context", "This chat has about 80,000 tokens, exceeding "
+                                         "the 64,000-token context window for Second Model."),
+                        "wide-model": ("context_cache", "This session holds about 160,000 tokens. "
+                                       "The next reply would re-read the whole chat uncached."),
+                    }[model]
+                    return {"status": "confirmation_required", "confirm": token, "target_model": model,
+                            "confirm_message": message, "warnings": [{"kind": kind, "message": message}]}
             row.update(model="mock-model" if model == "reset" else model, revision=revision + 1,
                        provider=provider, effort=p["payload"].get("reasoning", row.get("effort", "medium")),
                        manual_model=model != "reset", auto_routed=False)
+            if self.model_switch:
+                row["generation"] += 1
             return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"], "provider": provider}
         if method in ("image.attach_bytes", "file.attach") and row:
             name = p.get("name", "image.png")
@@ -1243,11 +1446,42 @@ class Fixture:
                 return {"status": "rejected", "execution_generation": row["generation"], "authority_epoch": 1}
             if not row["running"] or p["execution_generation"] != row["generation"]:
                 raise ValueError("stale generation")
+            if self.voice and self.voice.session == sid and self.held_voice_task == sid:
+                self.voice.record("steer", generation=row["generation"], text=p["text"])
+            if p.get("voice_aside"):
+                # Like the gateway (#168609): a spoken correction persists as the user's own words,
+                # marked so the voice reads only the reply that follows it (voice::corrected_reply).
+                self.append_message(sid, "user", p["text"])
+                self.sessions[sid]["messages"][-1].update(display_kind="steer",
+                                                          display_metadata={"voice_aside": True})
             return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
         if method == "prompt.submit" and row and row["running"] and p.get("queued"):
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
                     "ref": {"profile_id": PROFILE, "session_id": sid}}
         return None
+
+    def compress_for_model(self, sid, row, p):
+        revision = row.get("revision", 0)
+        if row["running"] or (p["expected_revision"], p["expected_generation"]) != (revision, row["generation"]):
+            raise ValueError("stale compression")
+        gate = self.quota_log_path.with_name("model-compaction.hold")
+        deadline = time.monotonic() + 20
+        while gate.exists() and time.monotonic() < deadline:
+            time.sleep(.02)
+        if gate.exists():
+            raise ValueError("compaction gate timed out")
+        if not row.get("compression_failed_once"):
+            row["compression_failed_once"] = True
+            return {"status": "noop", "summary": {"headline": "Compression aborted",
+                                                   "note": "Synthetic summarizer unavailable"}}
+        row.update(compacted=True, revision=revision + 1, generation=row["generation"] + 1)
+        row["messages"].clear()
+        self.append_message(sid, "user", "Compacted conversation summary")
+        self.append_message(sid, "assistant", "Ready to continue.")
+        result = {"session_id": sid, "operation": "compress", "revision": row["revision"],
+                  "execution_generation": row["generation"], "target_session_id": sid + "-compressed"}
+        self.event(sid, "session.updated", result)
+        return result
 
     def mutate_fixture_session(self, sid, p):
         if sid == "transcript-polish" and p.get("operation") in ("rewind", "branch"):
@@ -1266,6 +1500,8 @@ class Fixture:
                 "revision": row["revision"], "execution_generation": row["generation"]}
 
     def http_get(self, route, params):
+        if (voice_settings := self.voiceux.http_get(route, params)) is not None:
+            return voice_settings
         if self.session_canvas and route == "/api/fs/read-data-url":
             return self.session_canvas_image(params)
         if self.pane_paste and route == "/api/fs/read-data-url":
@@ -1301,26 +1537,49 @@ class Fixture:
         if route == "/api/cron/jobs":
             return self.routines
         if route == "/api/hermes/fork-runtime/check":
-            if log := os.environ.get("PARITY_REFRESH_LOG"):
-                with Path(log).open("a", encoding="utf-8") as stream:
-                    print(params["channel"], file=stream)
-            stable = "20261211.0715-" + "b" * 12
-            channel = params["channel"]
-            if channel == "stable" and self.update_polls > 2:
-                return {"current": stable, "selected_commit": "b" * 40, "running_commit": "b" * 40,
-                        "running_version": "0.15.0", "message": "The running backend matches Pantheon Stable."}
-            if channel not in {"beta", "stable"}:
-                raise ValueError("invalid channel")
-            build = "b" * 40 if channel == "beta" else stable
-            return {"running_commit": "a" * 40, "running_version": "0.14.2", "available": build,
-                    "message": "Select the release on the backend host.",
-                    "update_command": f"hermes fork-runtime --channel {channel} apply {build}"}
-        if route == "/api/actions/hermes-update/status":
-            self.update_polls += 1
-            done = self.update_polls > 2
-            return {"running": not done, "exit_code": 0 if done else None,
-                    "lines": ["Pulling changes…" if not done else "Update complete."]}
+            return self.backend_check(params)
         raise ValueError("unsupported_request")
+
+    def backend_check(self, params):
+        """The backend release check: offered, staging through its phases, selected, cut over."""
+        if log := os.environ.get("PARITY_REFRESH_LOG"):
+            with Path(log).open("a", encoding="utf-8") as stream:
+                print(params["channel"], file=stream)
+        channel = params["channel"]
+        if channel not in {"beta", "stable"}:
+            raise ValueError("invalid channel")
+        build = "b" * 40 if channel == "beta" else "20261211.0715-" + "b" * 12
+        job = self.backend_job
+        if job is not None and job["state"] == "running" and job["action"] == "stage":
+            self.stage_polls += 1
+            if self.stage_polls == 2:
+                job["phase"] = "installing"
+            elif self.stage_polls > 3:
+                job["state"] = "done"
+                self.backend_staged = True
+        elif job is not None and job["state"] == "running":
+            self.cutover_polls += 1
+            if self.cutover_polls > 2:
+                if self.cutovers == 1:
+                    job.update(state="failed", error="The updated backend did not start correctly, "
+                               "so the previous version was restored.",
+                               log=["systemctl --user start hermes-gateway.service hermes-dashboard.service",
+                                    "Verify: hermes-gateway.service is not running the selected build",
+                                    "The new services did not verify. Restoring the previous ones."])
+                else:
+                    job["state"] = "done"
+                    self.backend_updated = True
+        if self.backend_updated:
+            return {"current": build, "selected_commit": "b" * 40, "running_commit": "b" * 40,
+                    "running_version": "0.15.0", "available": None, "handoff_required": False,
+                    "message": "The running backend matches the Pantheon release.", "job": job}
+        if not self.backend_staged:
+            return {"current": None, "selected_commit": None, "running_commit": "a" * 40,
+                    "running_version": "0.14.2", "available": build, "commit": "b" * 40,
+                    "handoff_required": False, "message": "A release is available.", "job": job}
+        return {"current": build, "selected_commit": "b" * 40, "running_commit": "a" * 40,
+                "running_version": "0.14.2", "available": None, "handoff_required": True,
+                "message": "The release is selected.", "job": job}
 
     def routine_snapshot(self, action=None):
         # Only the explicit routines journey supplies this synthetic profile.
@@ -1364,12 +1623,37 @@ class Fixture:
             audio = base64.b64decode(params["data_url"].split(",", 1)[1], validate=True)
             if not audio.startswith(b"RIFF") or params["mime_type"] != "audio/wav":
                 raise ValueError("invalid audio")
+            if self.quota_log_path and self.quota_log_path.with_name("transcribe-refuse").exists():
+                raise TranscriptionRefused(TRANSCRIPTION_REFUSAL)
             return {"ok": True, "transcript": "Synthetic dictated text"}
         if route.startswith("/api/git/"):
             return self.rightbar_post(route, params)
-        if route == "/api/hermes/update":
-            self.update_polls = 0
-            return {"ok": True, "name": "hermes-update"}
+        if route == "/api/hermes/fork-runtime/stage":
+            build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
+            if params["build"] != build:
+                return {"ok": False, "moved": True, "build": build, "message": "Checking again."}
+            if self.backend_staged:
+                return {"ok": True, "build": build}
+            if self.backend_job is None or self.backend_job["state"] != "running":
+                self.stage_polls = 0
+                self.backend_job = {"action": "stage", "build": build, "state": "running",
+                                    "phase": "downloading"}
+            return {"ok": True, "build": build}
+        if route == "/api/hermes/fork-runtime/update":
+            if self.backend_busy > 0:
+                self.backend_busy -= 1
+                return {"ok": False, "waiting": True, "message": "Waiting for active work to finish",
+                        "active": ["Refactor the sidebar (agent turn)", "Nightly digest (cron)"]}
+            if self.backend_updated:
+                return {"ok": False, "message": "The backend is already up to date."}
+            build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
+            if params["build"] != build:
+                return {"ok": False, "message": "The selected backend release changed. Check again."}
+            if self.backend_job is None or self.backend_job["state"] != "running":
+                self.cutovers += 1
+                self.cutover_polls = 0
+                self.backend_job = {"action": "cutover", "build": build, "state": "running"}
+            return {"ok": True, "build": self.backend_job["build"]}
         if route != "/api/cron/jobs":
             raise ValueError("unsupported_request")
         routine = {"id": f"routine-{len(self.routines) + 1}", "enabled": True,
@@ -1426,12 +1710,12 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
+        if (self.rounds and self.rounds.submit(sid, text)) or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text):
+            pass
+        elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
             self.canvas_pending = sid, part
             self.event(sid, "message.delta", {"text": part, "offset": 0})
-        elif text.casefold() == "fixture activity":
-            self.start_activity(sid)
         elif self.parity and text == self.parity["prompt"]:
             partial, tail, code = (self.parity[key] for key in ("partial", "tail", "code"))
             self.event(sid, "message.delta", {"text": partial, "offset": 0})
@@ -1443,6 +1727,9 @@ class Fixture:
             self.append_message(sid, "assistant", "Voice receipt recovered.")
             row["running"] = False
             receipt.update(status="terminal", outcome="completed", admission_id=p["input_id"])
+        elif spoken and text == "Fixture continuity":
+            self.held_voice_task = sid
+            self.event(sid, "tool.start", {"name": "fixture_check", "args": "fixture private tool arguments"})
         elif text.casefold() == "fixture approval":
             prompt = {"kind": "approval", "prompt_id": p["input_id"],
                       "command": "Render synthetic release notes", "choices": ["once", "deny"],
@@ -1469,6 +1756,17 @@ class Fixture:
         elif text.casefold() != "fixture hold":
             self.complete(sid, f"Fixture reply: {text}")
         return receipt
+
+    def release_voice_task(self):
+        if self.held_voice_task is None:
+            return
+        release = self.voice.log.with_name("voice-finish-task")
+        if release.exists():
+            release.unlink()
+            sid = self.held_voice_task
+            self.held_voice_task = None
+            self.complete(sid, CONTINUITY_RESULT)
+            self.voice.record("fixture_task_finished")
 
     def release_stream(self):
         if self.canvas_pending is not None and self.canvas_media_delivered:
@@ -1537,85 +1835,6 @@ class Fixture:
         final_row_id = self.append_message(sid, "assistant", text)
         self.finish_reply(sid, text, "complete", final_row_id)
 
-    # --- Activity lane: synthetic live stack and durable report/tool history ---
-    def start_activity(self, sid):
-        self.activity = {"session": sid, "children": {}, "processes": []}
-        self.activity_phase = "two"
-        for ident, goal in (("reader", "Review the activity lifecycle"), ("tester", "Verify session recovery")):
-            child = {"subagent_id": ident, "goal": goal, "model": "Mock", "status": "running", "started_at": time.time() - 12}
-            self.activity["children"][ident] = child
-            self.event(sid, "subagent.start", child)
-            self.event(sid, "subagent.tool", {"subagent_id": ident, "tool_name": "read_file", "text": "Checking the session boundary"})
-        todo_state = {"revision": 1, "todos": [
-            {"content": "Read the existing activity contracts", "status": "completed"},
-            {"content": "Build the compact activity shelf", "status": "completed"},
-            {"content": "Check snapshot recovery", "status": "completed"},
-            {"content": "Verify the rendered states", "status": "in_progress"},
-            {"content": "Review control feedback", "status": "pending"},
-            {"content": "Run the final tests", "status": "pending"},
-            {"content": "Document the result", "status": "pending"}]}
-        self.sessions[sid]["todo_state"] = todo_state
-        self.event(sid, "todo.updated", todo_state)
-        self.activity["processes"] = [{"session_id": "watch", "command": "cargo watch -x check", "status": "running",
-            "uptime_seconds": 18, "output_tail": "Checking hermes-desktop-gpui\nFinished dev profile in 1.8s"}]
-        self.event(sid, "agent.terminal.output", {"process_id": "watch", "chunk": "Waiting for file changes…\n"})
-        self.event(sid, "tool.generating", {"name": "terminal"})
-        self.event(sid, "tool.start", {"tool_id": "check", "name": "terminal", "args": {"command": "cargo check --locked"}})
-        self.event(sid, "message.delta", {"text": "Reviewing the activity surfaces and session recovery.\n\n```rust\nfn session_ready() -> bool {\n    true\n}\n```", "offset": 0})
-
-    def activity_tick(self):
-        if not self.activity or not self.activity_stage or not self.activity_stage.exists():
-            return
-        phase = self.activity_stage.read_text().strip()
-        if phase == self.activity_phase:
-            return
-        self.activity_phase = phase
-        sid = self.activity["session"]
-        if phase == "three":
-            child = {"subagent_id": "reviewer", "goal": "Inspect the final UI", "model": "Mock", "status": "running", "started_at": time.time()}
-            self.activity["children"]["reviewer"] = child
-            self.event(sid, "subagent.start", child)
-        elif phase == "tools-done":
-            for ident, name, args in (("check", "terminal", {"command": "cargo check --locked"}),
-                                      ("source", "read_file", {"path": "src/status_stack_ui.rs"})):
-                self.event(sid, "tool.complete", {"tool_id": ident, "name": name, "args": args, "result": {"success": True, "output": "All checks passed"}, "duration_s": 1.8})
-                self.sessions[sid]["messages"].append({"role": "tool", "name": name, "tool_call_id": ident,
-                    "args": args, "content": "All checks passed", "duration_s": 1.8})
-        elif phase == "finished":
-            for child in self.activity["children"].values():
-                child["status"] = "completed"
-                self.event(sid, "subagent.complete", {**child, "summary": "Session recovery verified", "duration_seconds": 42})
-            self.sessions[sid]["messages"].append({"role": "user", "row_id": 9001,
-                "display_kind": "async_delegation_complete", "display_metadata": {"title": "Session recovery", "duration_seconds": 42},
-                "content": "## Session recovery verified\n\nThe activity snapshot survives reopening the chat.\n\n- Tool status is preserved.\n- Stop controls remain scoped to the owning session.\n\n```text\nSnapshot: healthy\nReplay: complete\n```"})
-            self.event(sid, "message.delta", {"text": None})
-            self.complete(sid, "The activity surfaces are ready for review.")
-
-    def activity_request(self, method, p):
-        if not self.activity or p.get("session_id") != self.activity["session"]:
-            return {"subagents": []} if method == "subagent.list" else {"processes": []}
-        if method == "subagent.list":
-            return {"subagents": [child for child in self.activity["children"].values() if child["status"] == "running"]}
-        if method == "subagent.tail":
-            return {"available": True, "text": "read_file src/workspace.rs\nChecked event ordering and session ownership.\nSnapshot and live events agree.", "truncated": False}
-        if method == "subagent.interrupt":
-            child = self.activity["children"].get(p["subagent_id"])
-            if child:
-                child["status"] = "interrupted"
-                self.event(p["session_id"], "subagent.complete", child)
-            return {"found": child is not None}
-        if method == "process.list":
-            return {"processes": self.activity["processes"]}
-        if method == "process.kill":
-            for process in self.activity["processes"]:
-                if process["session_id"] == p["process_id"]:
-                    process["status"] = "exited"
-                    process["exit_code"] = 0
-                    return {"status": "killed"}
-            return {"status": "not_found"}
-        raise ValueError("unsupported_request")
-    # --- End activity lane fixture ---
-
     def control(self, method, sid, p):
         if sid not in self.subscriptions:
             raise ValueError("permission_denied")
@@ -1623,6 +1842,10 @@ class Fixture:
         if p["execution_generation"] != row["generation"]:
             raise ValueError("stale_generation")
         if method == "session.interrupt":
+            if self.voice and self.voice.session == sid:
+                self.voice.record("agent_interrupt", generation=row["generation"])
+                if self.held_voice_task == sid:
+                    self.held_voice_task = None
             row["prompts"].clear()
             if self.quota_log_path:
                 gate = self.quota_log_path.with_name("composer-stop-terminal.hold")
@@ -1638,6 +1861,8 @@ class Fixture:
         if value not in prompt["choices"]:
             raise ValueError("invalid_params")
         row["prompts"].remove(prompt)
+        if self.voice and self.voice.session == sid:
+            self.voice.record("prompt_answer", prompt_kind=prompt["kind"], value=value)
         self.event(sid, prompt["kind"] + ".settled", {"prompt_id": prompt["prompt_id"]})
         self.complete(sid, f"Fixture response recorded: {value}")
         return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
@@ -1651,13 +1876,22 @@ def dispatch(fixture, request):
     if "voice_live" in request:
         if fixture.voice is not None:
             fixture.voice.request(request, fixture.subscriptions)
+            fixture.release_voice_task()
         return
-    if not {"http_get", "http_post", "method", "native_plugin"} & request.keys():
+    if isinstance(request.get("audio"), str) and "jsonrpc" not in request:
+        # The local bridge's audio-socket channel: dictation's live words.
+        for frame in fixture.voiceux.audio(request):
+            write(frame)
+        return
+    if not {"http_get", "http_post", "http_put", "method", "native_plugin"} & request.keys():
         return
     if fixture.held_plugin_list(request):
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
-    fixture.activity_tick()
+    activity_tick(fixture)
+    fixture.goal.tick()
+    if fixture.rounds:
+        fixture.rounds.tick()
     try:
         if "native_plugin" in request:
             reply["result"] = fixture.native_plugin(request["native_plugin"])
@@ -1665,12 +1899,18 @@ def dispatch(fixture, request):
             reply["result"] = fixture.http_get(request["http_get"], request["params"])
         elif "http_post" in request:
             reply["result"] = fixture.http_post(request["http_post"], request["params"])
-        elif request.get("method") in {"subagent.list", "subagent.tail", "subagent.interrupt", "process.list", "process.kill"}:
-            reply["result"] = fixture.activity_request(request["method"], request["params"])
+        elif "http_put" in request:
+            reply["result"] = fixture.voiceux.http_put(request["http_put"], request["params"])
+        elif request.get("method") in ACTIVITY_METHODS:
+            reply["result"] = activity_request(fixture, request["method"], request["params"])
         else:
             reply["result"] = fixture.request(request["method"], request["params"])
+    except TranscriptionRefused as refused:
+        # The bridge's shape for a refused upload: the backend's reason rides in data.detail.
+        reply["error"] = {"code": 400, "message": "transcription_failed", "data": {"detail": str(refused)}}
     except ValueError as error:
-        reply["error"] = {"code": 4001, "message": str(error)}
+        # A lane may carry the exact wire error it stands for (e.g. an owner's -32601).
+        reply["error"] = getattr(error, "rpc_error", None) or {"code": 4001, "message": str(error)}
     write(reply)
     fixture.release_stream()
 

@@ -34,6 +34,11 @@ def _completed_events():
 
 def test_codex_stream_records_first_lifecycle_event_before_text(monkeypatch):
     agent = _agent()
+    # The stream's prefetch gate asks the plugin manager for hooks, which discovers plugins on first
+    # use; a plugin's import may read the clock. Settle discovery before the fixture clock starts.
+    from hermes_cli import plugins
+
+    plugins.has_hook("pre_tool_call")
     ticks = iter((100.0, 200.0, 300.0))
     monkeypatch.setattr("agent.codex_runtime.time.time", lambda: next(ticks))
     attempts = 0

@@ -22,6 +22,7 @@ from contextlib import contextmanager
 import faulthandler
 import logging
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -324,6 +325,41 @@ async def run_bounded_async(
 # --- Bounded execution — sync flavor -------------------------------------------
 
 
+_BOUNDED_SYNC_POOL: queue.SimpleQueue = queue.SimpleQueue()
+_BOUNDED_SYNC_POOL_MAX = 8
+
+
+def _bounded_sync_worker_loop(inbox: queue.SimpleQueue) -> None:
+    while True:
+        item = inbox.get()
+        ctx, fn, box, done, abandoned = item
+        try:
+            box["value"] = ctx.run(fn)
+        except BaseException as exc:  # health: allow BLE001 -- re-raised in caller; must not vanish
+            box["exc"] = exc
+        finally:
+            done.set()
+        if abandoned[0]:
+            return
+        if _BOUNDED_SYNC_POOL.qsize() >= _BOUNDED_SYNC_POOL_MAX:
+            return
+        _BOUNDED_SYNC_POOL.put(inbox)
+
+
+def _submit_bounded_sync_worker(label: str, item: tuple) -> None:
+    try:
+        inbox = _BOUNDED_SYNC_POOL.get_nowait()
+    except queue.Empty:
+        inbox = queue.SimpleQueue()
+        inbox.put(item)
+        threading.Thread(
+            target=_bounded_sync_worker_loop, args=(inbox,),
+            name=f"deadline-{label}", daemon=True,
+        ).start()
+        return
+    inbox.put(item)
+
+
 def run_bounded_sync(
     fn: Callable[[], Any],
     timeout: Optional[float],
@@ -346,17 +382,10 @@ def run_bounded_sync(
 
     box: dict[str, Any] = {}
     done = threading.Event()
+    abandoned = [False]
     ctx = contextvars.copy_context()
 
-    def _worker() -> None:
-        try:
-            box["value"] = ctx.run(fn)
-        except BaseException as exc:  # re-raised in caller; must not vanish
-            box["exc"] = exc
-        finally:
-            done.set()
-
-    threading.Thread(target=_worker, name=f"deadline-{label}", daemon=True).start()
+    _submit_bounded_sync_worker(label, (ctx, fn, box, done, abandoned))
     deadline = start + timeout_s
     while not done.is_set():
         remaining = deadline - time.monotonic()
@@ -365,6 +394,7 @@ def run_bounded_sync(
         done.wait(min(_BOUNDED_SYNC_WAIT_SLICE_S, remaining))
 
     if not done.is_set():
+        abandoned[0] = True
         logger.warning("[deadline] %r timed out after %.1fs; worker abandoned", label, timeout_s)
         # Mark suspect BEFORE owner cleanup so a recycle in on_timeout never
         # inherits a stale flag on the healed replacement.

@@ -13,9 +13,10 @@ from agent.compression_marker import _elision_marker, elide_middle
 
 class SummaryInputSamplingMixin:
     @classmethod
-    def _bound_summary_input(cls, content: str) -> str:
+    def _bound_summary_input(cls, content: str, *, max_chars: int | None = None) -> str:
         """Cap total summarizer input, keeping head and tail and marking the omitted middle."""
-        if len(content) <= cls._SUMMARY_INPUT_MAX_CHARS:
+        limit = min(cls._SUMMARY_INPUT_MAX_CHARS, max_chars) if max_chars is not None else cls._SUMMARY_INPUT_MAX_CHARS
+        if len(content) <= limit:
             return content
 
         marker_template = (
@@ -26,7 +27,7 @@ class SummaryInputSamplingMixin:
         omitted = len(content)
         for _ in range(2):
             marker = marker_template.format(omitted=omitted)
-            remaining = max(cls._SUMMARY_INPUT_MAX_CHARS - len(marker), 0)
+            remaining = max(limit - len(marker), 0)
             head_chars = int(remaining * 0.45)
             tail_chars = remaining - head_chars
             omitted = max(len(content) - head_chars - tail_chars, 0)

@@ -81,12 +81,7 @@ def record(
     at = outcomes.instant(at) or outcomes.utc_now()
     with ledger(home, write=True) as conn:
         latest = latest_outcome(conn, routine_id)
-        prior = conn.execute(
-            "SELECT status, fingerprint FROM routine_outcomes WHERE routine_id=? AND notable=1 "
-            "ORDER BY at DESC, rowid DESC LIMIT 1",
-            (routine_id,),
-        ).fetchone()
-        distinct = _notable(latest, prior, outcome)
+        distinct = is_notable(conn, routine_id, outcome, latest=latest)
         changed = conn.execute(
             "INSERT OR IGNORE INTO routine_outcomes VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
@@ -116,14 +111,21 @@ def record(
         )
 
 
-def _notable(latest, prior, outcome: outcomes.Outcome) -> bool:
+def is_notable(conn, routine_id, outcome: outcomes.Outcome, *, latest=None) -> bool:
     if outcome.status == "quiet":
         return False
+    if conn is None:
+        return True
+    prior = conn.execute(
+        "SELECT status, fingerprint FROM routine_outcomes WHERE routine_id=? AND notable=1 "
+        "ORDER BY at DESC, rowid DESC LIMIT 1",
+        (routine_id,),
+    ).fetchone()
     if prior and (prior["status"], prior["fingerprint"]) == (
         outcome.status,
         outcome.fingerprint,
     ):
-        return outcome.status == "failure" and latest["status"] != "failure"
+        return outcome.status == "failure" and (latest or latest_outcome(conn, routine_id))["status"] != "failure"
     return True
 
 
@@ -181,6 +183,17 @@ def put_item(
         "(routine_id, kind, id, at, summary, session_id, fingerprint, ignored) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (routine_id, kind, uuid4().hex, at, summary, session_id, fingerprint, ignored),
     )
+
+
+def execution_reference(home, execution_id):
+    with ledger(home) as conn:
+        if conn is None:
+            return {}
+        row = conn.execute(
+            "SELECT routine_id, session_id FROM routine_outcomes WHERE execution_id=?",
+            (execution_id,),
+        ).fetchone()
+    return {'id': row['routine_id'], 'session_id': row['session_id']} if row else {}
 
 
 def latest_outcome(conn, routine_id):

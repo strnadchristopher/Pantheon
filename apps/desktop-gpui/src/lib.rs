@@ -1,13 +1,17 @@
 pub mod frontend_switch;
 pub mod gateway;
+mod local_attach;
 pub mod local_runtime;
 pub mod machines;
 pub mod native_update;
+pub mod patch_notes;
 pub mod remote;
 pub mod window_chrome;
+pub mod windows_identity;
 pub mod wire;
 pub mod workflow_reads;
 
+pub mod closed_chats;
 pub mod drafts;
 pub mod error_log;
 pub mod tiling;
@@ -24,6 +28,7 @@ pub mod quota_view;
 pub mod reveal;
 pub mod right_sidebar;
 pub mod routines;
+pub mod session_ref;
 pub mod sidebar_motion;
 
 pub mod transcript;
@@ -35,10 +40,22 @@ pub mod native_inventory_sync;
 pub mod native_plugins;
 
 pub mod activity_state;
+pub mod artifact_media;
 pub mod activity_summary;
 pub mod dictation;
+pub mod goal_status;
 pub mod voice;
 pub mod voice_io;
 
 pub mod optimistic_send;
 pub mod praxis;
+pub mod prompt_history;
+pub mod stt_settings;
+pub mod user_echo;
+pub mod busy_attachments;
+
+pub mod context_usage;
+pub mod next_prompt;
+pub mod project_decisions;
+pub mod proof;
+pub mod recovery;

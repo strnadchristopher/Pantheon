@@ -69,7 +69,12 @@ impl Layout {
         let selection = editor.selection();
         let empty = editor.text.is_empty();
         let content = if empty {
-            editor.placeholder.as_ref()
+            // Live words take the placeholder's place rather than sitting over it.
+            if editor.showable_ghost().is_some() {
+                ""
+            } else {
+                editor.placeholder.as_ref()
+            }
         } else {
             &editor.text
         };
@@ -212,7 +217,7 @@ impl Layout {
                         key.muted.opacity(0.65)
                     } else if let Some(color) = decoration.color {
                         rgb(color).into()
-                    } else if decoration.link {
+                    } else if decoration.link || decoration.reference {
                         key.accent
                     } else {
                         key.color
@@ -221,6 +226,8 @@ impl Layout {
                         Some(key.accent.opacity(0.35))
                     } else if decoration.highlight {
                         Some(key.accent.opacity(0.22))
+                    } else if decoration.reference {
+                        Some(key.accent.opacity(0.13))
                     } else if decoration.code {
                         Some(key.muted.opacity(0.09))
                     } else {

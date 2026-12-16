@@ -2,8 +2,8 @@ use crate::{
     probe,
     shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
-    ui::{button, muted, row},
-    workspace::Workspace,
+    ui::{button, muted, row, row_title},
+    workspace::{TILE_LIMIT_NOTICE, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -191,7 +191,7 @@ impl Workspace {
                     .into_iter()
                     .enumerate()
                     .filter_map(|(index, (key, bounds))| {
-                        let tile = self.tabs.iter().find(|tile| tile.key == key)?;
+                        let tile = self.tile_ref(key)?;
                         let header_only = self.fullscreen.is_some_and(|focused| key != focused);
                         let header = if !self.classic && bounds.y == 0. {
                             landing::CHAT_BAR_HEIGHT
@@ -231,14 +231,68 @@ impl Workspace {
         caption_edge: bool,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Div {
+    ) -> Stateful<Div> {
         let key = tile.key;
         let title = self.tile_title(tile);
+        // The header carries the chat into any composer as `@session:`.
+        let drag = tile
+            .session
+            .as_ref()
+            .map(|session| session.stored_session_id.as_str())
+            .or(tile.stored.as_deref())
+            .and_then(|sid| {
+                let profile = tile
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.info.profile_name.as_deref());
+                self.session_drag(sid, &title, profile, palette)
+            });
+        let project = self.tile_project(tile);
         let bot = tile.canonical_bot_chat || self.is_home(tile);
         let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
             && self.shell.leading_tile.get() == Some(key);
+        let name = crate::ui::pantheon_ui::chat_name(
+            project.as_ref(),
+            if bot && (self.is_home(tile) || title == "Bot Chat") {
+                String::new()
+            } else {
+                title
+            },
+            if active { palette.ink } else { palette.muted },
+            palette,
+        )
+        .when(project.is_some(), |name| {
+            name.children(probe::region(
+                &self.probe,
+                format!("project-header/{key}"),
+                None,
+            ))
+        })
+        .text_size(crate::theme::scaled(13.))
+        .font_weight(FontWeight::MEDIUM);
+        let identity = if self.layout_full_notice == Some(key) && self.layout_count() >= 8 {
+            // The notice shares the title's flexible space, leaving the actions their full size.
+            row()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h(px(18.))
+                .line_height(px(18.))
+                .overflow_hidden()
+                .children(probe::region(&self.probe, "layout-full-notice", None))
+                .child(
+                    row_title(format!("Full · {TILE_LIMIT_NOTICE}"))
+                        .id(("layout-full-notice", key as usize))
+                        .text_size(crate::theme::scaled(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink)
+                        .tooltip(tooltip_with(TILE_LIMIT_NOTICE, None::<&str>, palette)),
+                )
+        } else {
+            name
+        };
         let icon_button = |id: ElementId, icon: &'static str| {
             button(id, "", palette)
                 .relative()
@@ -256,9 +310,20 @@ impl Workspace {
                 ))
         };
         row()
+            .id(("chat-header", key as usize))
+            .when_some(drag, |header, drag| {
+                header
+                    .cursor(CursorStyle::OpenHand)
+                    .on_drag(drag, crate::composer_ui::session_drag_preview)
+            })
             .flex_none()
             .h(px(height))
             .relative()
+            .children(probe::region(
+                &self.probe,
+                format!("chat-header/{key}"),
+                None,
+            ))
             .gap(px(6.))
             .pl(px(if leading { 8. } else { 16. }))
             .pr(px(8.))
@@ -286,7 +351,20 @@ impl Workspace {
             .when(leading, |header| {
                 header.child(
                     icon_button("show-sidebar".into(), "layout-sidebar-left")
-                        .children(probe::region(&self.probe, "show-sidebar", None))
+                        // The only way back to the sidebar by mouse: give it a
+                        // resting fill so it reads as a button, not decoration.
+                        .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
+                        .track_focus(&self.show_sidebar_focus)
+                        .children(probe::region(
+                            &self.probe,
+                            "show-sidebar",
+                            Some(probe::Control {
+                                role: "button",
+                                name: "Show sidebar".into(),
+                                focus: self.show_sidebar_focus.clone(),
+                                disabled: false,
+                            }),
+                        ))
                         .tooltip(tooltip_with(
                             "Show sidebar",
                             Some(if cfg!(target_os = "macos") {
@@ -307,7 +385,7 @@ impl Workspace {
                 header.child(
                     icon_button("back-to-home".into(), "chevron-left")
                         .children(probe::region(&self.probe, "back-to-home", None))
-                        .tooltip(tooltip_with("Back to Home", None::<&str>, palette))
+                        .tooltip(tooltip_with("Back to Oracle", None::<&str>, palette))
                         .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
                 )
             })
@@ -325,10 +403,10 @@ impl Workspace {
                         .child(crate::brand::eye(palette.ink, 24.))
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(crate::theme::scaled(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
-                                .child("Home"),
+                                .child(self.home_name().to_owned()),
                         )
                         .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
                             90.,
@@ -337,26 +415,21 @@ impl Workspace {
                         ))),
                 )
             })
-            .child(
-                crate::ui::pantheon_ui::chat_name(
-                    self.tile_project(tile).as_ref(),
-                    if bot && (self.is_home(tile) || title == "Bot Chat") {
-                        String::new()
-                    } else {
-                        title
-                    },
-                    if active { palette.ink } else { palette.muted },
-                    palette,
-                )
-                .text_size(px(13.))
-                .font_weight(FontWeight::MEDIUM),
-            )
+            .children(self.subagent_lineage(tile, palette, cx))
+            .child(identity)
+            .when(active, |header| header.children(self.screen_button(palette, cx)))
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
+                    .track_focus(&tile.close_focus)
                     .children(probe::region(
                         &self.probe,
                         format!("tile-close-{key}"),
-                        None,
+                        Some(probe::Control {
+                            role: "button",
+                            name: "Close chat".into(),
+                            focus: tile.close_focus.clone(),
+                            disabled: false,
+                        }),
                     ))
                     .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
                     .on_click(cx.listener(move |app, _, w, cx| {
@@ -373,7 +446,17 @@ impl Workspace {
                 |header| {
                     header.child(
                         icon_button("rightbar-toggle".into(), "layout-sidebar-right")
-                            .children(probe::region(&self.probe, "rightbar-toggle", None))
+                            .track_focus(&self.rightbar_toggle_focus)
+                            .children(probe::region(
+                                &self.probe,
+                                "rightbar-toggle",
+                                Some(probe::Control {
+                                    role: "button",
+                                    name: "Show right sidebar".into(),
+                                    focus: self.rightbar_toggle_focus.clone(),
+                                    disabled: false,
+                                }),
+                            ))
                             .tooltip(tooltip_with(
                                 "Artifacts, changes and routines",
                                 Some(if cfg!(target_os = "macos") {
@@ -394,6 +477,92 @@ impl Workspace {
             .when(caption_edge && cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(8.)).flex_none())
             })
+    }
+
+    /// A Thrall (subagent) session's header names its parent, quietly, before the
+    /// title: "Thrall of Release notes /". The parent's name opens (or
+    /// focuses) the parent session. Read from the session itself, so it shows
+    /// however the tile was opened, restored or reopened.
+    fn subagent_lineage(
+        &self,
+        tile: &crate::workspace::Tile,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let info = &tile.session.as_ref()?.info;
+        let parent = hermes_desktop_gpui::activity_state::subagent_parent(
+            info.source.as_deref(),
+            info.parent_session_id.as_deref(),
+        )?
+        .to_owned();
+        let known = info
+            .parent_title
+            .as_deref()
+            .filter(|title| !title.trim().is_empty())
+            .or_else(|| self.known_session_title(&parent));
+        let (lead, name) = hermes_desktop_gpui::activity_state::parent_label(known);
+        let key = tile.key;
+        let openable = !parent.is_empty();
+        // The parent's tab is titled by its own resume; until then, its name.
+        let title = known.unwrap_or("Parent session").trim().to_owned();
+        Some(
+            row()
+                .relative()
+                .flex_shrink()
+                .min_w(px(0.))
+                .max_w(relative(0.5))
+                .gap(px(4.))
+                .text_size(crate::theme::scaled(12.))
+                .children(probe::region(
+                    &self.probe,
+                    format!("subagent-header/{key}"),
+                    None,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_color(palette.muted.opacity(0.8))
+                        .child(lead),
+                )
+                .child(
+                    div()
+                        .id(("subagent-parent", key as usize))
+                        .relative()
+                        .flex_shrink()
+                        .min_w_0()
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .text_color(palette.muted)
+                        .children(probe::region(
+                            &self.probe,
+                            format!("subagent-parent/{key}"),
+                            None,
+                        ))
+                        .child(name)
+                        .when(openable, |link| {
+                            link.cursor_pointer()
+                                .hover(move |s| s.text_color(palette.ink))
+                                .tooltip(tooltip_with(
+                                    "Open the parent session",
+                                    None::<&str>,
+                                    palette,
+                                ))
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    cx.stop_propagation();
+                                    app.open_stored(parent.clone(), title.clone(), window, cx);
+                                    app.focus_draft(window, cx);
+                                }))
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(2.))
+                        .text_color(palette.muted.opacity(0.8))
+                        .child("/"),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn sidebar_sash(&self, size: Size<Pixels>, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -627,6 +796,7 @@ impl Workspace {
                 ("Toggle sidebar", "Ctrl+D"),
                 ("Toggle right sidebar", "Ctrl+Shift+D"),
                 ("New chat in a new tile", "Ctrl+Alt+Enter"),
+                ("Reopen closed chat", "Ctrl+Shift+T"),
                 ("Next layout", "Ctrl+Alt+Space"),
                 ("Flip orientation", "Ctrl+Alt+/"),
                 ("Toggle fullscreen tile", "Ctrl+Alt+F"),

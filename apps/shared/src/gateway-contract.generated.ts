@@ -1055,7 +1055,7 @@ export interface GoalSnapshot {
   last_reason?: string | null
   wait_barrier?: WaitBarrierUntil | WaitBarrierTarget | null
 }
-/** ``hermes_cli/goals.py::GoalContract.to_dict``. */
+/** ``hermes_cli/goals/manager.py::GoalContract.to_dict``. */
 export interface GoalContractSnapshot {
   outcome?: string
   verification?: string
@@ -2712,6 +2712,7 @@ export interface SubagentSnapshot {
   last_tool?: string | null
   accepting_steer?: boolean | null
   child_session_id?: string | null
+  title?: string | null
 }
 /** Lifecycle of one delegated child (``agent/subagents/child_run.py``); ``failed`` / ``error`` / ``timeout`` / ``interrupted`` / ``completed`` are terminal. */
 export type SubagentStatus = 'queued' | 'running' | 'completed' | 'failed' | 'error' | 'timeout' | 'interrupted'
@@ -3126,6 +3127,7 @@ export interface PromptSubmitParams {
   surface?: string | null
   voice_context?: string | null
   voice_turn?: boolean | null
+  voice_aside?: VoiceAside | null
   title_preview?: string | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
@@ -3134,6 +3136,11 @@ export interface PromptSubmitParams {
   confirm_empty_truncate?: boolean | null
   confirm_deep_truncate?: boolean | null
   rebind_survivor_row_ids?: number[] | null
+}
+/** Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` / ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live voice (GPT-Live, ChatGPT, Grok, Gemini, ElevenLabs) already answered the user aloud, ``chained`` for STT -> Hermes -> TTS voice, where Hermes still owes the spoken answer. */
+export interface VoiceAside {
+  spoken: boolean
+  mode?: 'live' | 'chained' | null
 }
 /** ``status`` is absent only on the typed-stop-phrase reply (``voice_stopped``). After a truncation the survivor row ids let the client rebind its cached ``rowId``s (``None`` map entries: drop the cached id). ``turn_isolation`` marks a compute-host dispatch. */
 export interface PromptSubmitResult {
@@ -3172,6 +3179,33 @@ export interface ImageAttachParams {
 }
 /** ``content_base64`` (or the ``data`` alias) carries the bytes; ``filename`` / ``ext`` only hint the extension — magic bytes decide. */
 export interface ImageAttachBytesParams {
+  session_id: string
+  profile?: string | null
+  content_base64?: string | null
+  data?: string | null
+  filename?: string | null
+  ext?: string | null
+}
+export interface MediaAttachParams {
+  session_id: string
+  profile?: string | null
+  path: string
+}
+/** ``methods_prompt.py::_attached_media_result``: an audio file or video is queued for the next turn (``agent/media_input.py`` decides native parts vs a path note at submit). */
+export interface AttachedMediaResult {
+  attached: boolean
+  kind?: 'audio' | 'video' | null
+  path?: string | null
+  mime?: string | null
+  name?: string | null
+  count?: number | null
+  bytes?: number | null
+  remainder?: string | null
+  text?: string | null
+  message?: string | null
+}
+/** ``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` / ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams). */
+export interface MediaAttachBytesParams {
   session_id: string
   profile?: string | null
   content_base64?: string | null
@@ -4033,6 +4067,7 @@ export interface SessionCorrectionParams {
   session_id: string
   profile?: string | null
   text: string
+  voice_aside?: VoiceAside | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -4886,6 +4921,7 @@ export interface PluginsManageResult {
   unchanged?: boolean | null
   restart_required?: boolean | null
   gateway_reloaded?: boolean | null
+  platforms_restarted?: string[] | null
   activation?: PluginActivation | null
   cleared_memory_provider?: boolean | null
   name?: string | null
@@ -5000,7 +5036,7 @@ export interface PluginSettingField {
   has_value?: boolean | null
 }
 export type PluginSettingFieldType = 'string' | 'number' | 'boolean' | 'enum' | 'secret' | 'json'
-/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). */
+/** What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now`` kinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>`` language-pack layers), ``gateway_transforms`` / ``hooks`` (hook names), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded (``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the error) and skills, usable in every open chat of the profile from its next turn — the chats also get a note listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids) apply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a running process cannot import (installed after it booted, or never); ``missing_in`` names which processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them. ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a model-provider plugin's updated tree failed to import (the previous version keeps serving). ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving). */
 export interface PluginActivation {
   name: string
   key: string
@@ -5010,10 +5046,12 @@ export interface PluginActivation {
   missing_dependencies?: string[]
   missing_in?: PluginRestartTarget[]
   load_error?: string | null
+  dashboard_api_failed?: string[]
 }
 export interface PluginLiveNow {
   mcp_servers?: PluginLiveServer[]
   skills?: PluginLiveSkill[]
+  dashboard_apis?: string[]
 }
 /** One plugin MCP server connected at activation: its callable tool names, or the reason it did not connect. */
 export interface PluginLiveServer {
@@ -5165,7 +5203,12 @@ export interface ProjectCard {
   revision: number
   detail?: string | null
   model?: string | null
+  activity?: string | null
   pr?: BoardPullRequest | null
+  created_at?: number | null
+  moved_at?: number | null
+  dismissed_at?: number | null
+  attachments?: BoardAttachment[]
 }
 export interface BoardPullRequest {
   number: number
@@ -5175,6 +5218,12 @@ export interface BoardPullRequest {
   head_sha: string
   mergeable: boolean
   detail: string
+}
+export interface BoardAttachment {
+  id: string
+  name: string
+  kind: 'image' | 'media' | 'file'
+  size: number
 }
 export interface BoardSaveParams {
   profile?: string | null
@@ -5191,9 +5240,32 @@ export interface BoardActParams {
   project_id: string
   id: string
   revision: number
-  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge'
+  action: 'triage' | 'shelve' | 'retry' | 'reopen' | 'merge' | 'dismiss' | 'complete'
   expected_head_sha?: string
   expected_base?: string
+  model?: string
+  provider?: string
+}
+export interface BoardAttachParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  name: string
+  content_base64: string
+}
+export interface BoardDetachParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  attachment_id: string
+}
+export interface BoardDeleteParams {
+  profile?: string | null
+  project_id: string
+  id: string
+}
+export interface BoardDeleteResult {
+  deleted: boolean
 }
 export interface BoardSettingsParams {
   profile?: string | null
@@ -5213,6 +5285,42 @@ export interface BoardConfigureParams {
   pr_mode?: 'inherit' | 'on' | 'off'
   open_prs?: boolean
 }
+export interface DecisionsListParams {
+  profile?: string | null
+  project_id: string
+  include_dismissed?: boolean
+}
+export interface DecisionsListResult {
+  decisions: ProjectDecision[]
+}
+export interface ProjectDecision {
+  id: string
+  project_id: string
+  decision: string
+  rationale: string
+  revision: number
+  created_at: number
+  updated_at: number
+  dismissed_at?: number | null
+}
+export interface DecisionSaveParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  decision: string
+  rationale?: string
+  revision?: number
+}
+export interface DecisionResult {
+  decision: ProjectDecision
+}
+export interface DecisionActParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  revision: number
+  action: 'dismiss' | 'restore'
+}
 export interface CanonicalShellExecParams {
   session_id: string
   command: string
@@ -5223,6 +5331,7 @@ export interface UpstreamStatus {
   count: number
   scanned_at: string | null
   groups: UpstreamGroup[]
+  head?: string | null
 }
 export interface UpstreamGroup {
   id: string
@@ -5234,6 +5343,10 @@ export interface UpstreamGroup {
   state: State
   reason: string
   pantheon_commit: string | null
+  base?: string
+  conflict_files?: string[] | null
+  review_branch?: string | null
+  checks?: string[] | null
 }
 export type State = 'new' | 'recommended' | 'consider' | 'conflicts' | 'taken' | 'adapted' | 'skipped'
 export interface UpstreamAction {
@@ -5315,6 +5428,17 @@ export interface SessionPruneResult {
   skipped?: number | null
   skipped_ids?: string[] | null
 }
+/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+export interface PromptHistoryListResult {
+  entries: string[]
+}
+export interface PromptHistoryAddParams {
+  profile?: string | null
+  text: string
+}
+export interface PromptHistoryAddResult {
+  ok: boolean
+}
 export interface CommandObserveParams {
   session_id: string
   name: string
@@ -5347,6 +5471,8 @@ export interface CanonicalSessionInfo {
   unknown_toolsets?: string[] | null
   usage?: Usage | null
   source: string
+  parent_session_id?: string | null
+  parent_title?: string | null
   model?: string | null
   lazy: boolean
   profile_id: string
@@ -5751,6 +5877,7 @@ export interface CanonicalSnapshot {
   messages: TranscriptMessage[]
   messages_omitted?: boolean | null
   display_messages?: TranscriptMessage[] | null
+  stream_text?: string | null
   message_count: number
   running: boolean
   authority_epoch: number
@@ -5766,6 +5893,12 @@ export interface CanonicalSnapshot {
   pending_connection?: ConnectionRequestPayload | null
   todo_state?: TodoState | null
   open_requests?: OpenRequestEntry[] | null
+  transcript_etag?: string | null
+  prefix_etag?: string | null
+  not_modified?: boolean | null
+  delta?: boolean | null
+  base_message_count?: number | null
+  base_display_count?: number | null
 }
 export interface CanonicalPendingAdmission {
   admission_id: string
@@ -5815,6 +5948,8 @@ export interface CanonicalSnapshotInfo {
   usage?: Usage | null
   desktop_protocol: 'hermes-gateway-v1'
   source?: string | null
+  parent_session_id?: string | null
+  parent_title?: string | null
   model?: string | null
   lazy?: boolean | null
   profile_id?: string | null
@@ -5850,6 +5985,7 @@ export interface SessionProjectBadge {
 }
 export interface CanonicalResumeParams {
   profile?: string | null
+  home?: boolean
   session_id?: string
   title?: string | null
   latest?: 'cli' | 'tui' | null
@@ -5863,6 +5999,11 @@ export interface CanonicalResumeParams {
   display_projection?: boolean
   display_only?: boolean
   include_inventory?: boolean
+  if_none_match?: string | null
+  after_message_count?: number | null
+  after_display_count?: number | null
+  prefix_etag?: string | null
+  compact_artifacts?: boolean
 }
 export interface CanonicalListParams {
   profile?: string | null
@@ -5922,11 +6063,19 @@ export interface CanonicalSessionHandle {
   execution_generation: number
   execution_state: 'idle' | 'running' | 'waiting' | 'unknown' | 'terminal'
 }
-export interface CanonicalCorrectionParams {
+/** ``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer reaches the running agent as text only, so when the turn takes the text the owner also admits that text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer the turn does not take queues nothing: the client keeps its attachments. */
+export interface CanonicalSteerParams {
   profile?: string | null
   session_id: string
   execution_generation: number
   text: string
+  voice_aside?: VoiceAside | null
+  attachments?: CanonicalAttachment[] | null
+  submission_id?: string | null
+}
+export interface CanonicalAttachment {
+  path: string
+  mime: string
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5936,10 +6085,19 @@ export interface CanonicalCorrectionAck {
   execution_generation: number
   authority_epoch: number
   delivered?: false | null
+  attachments_queued?: boolean | null
+  admission_id?: string | null
 }
 /** A bare stop phrase typed while the session's voice chat is on: the chat ended, nothing was admitted (TUI-26). */
 export interface CanonicalVoiceStopped {
   voice_stopped: true
+}
+export interface CanonicalCorrectionParams {
+  profile?: string | null
+  session_id: string
+  execution_generation: number
+  text: string
+  voice_aside?: VoiceAside | null
 }
 export interface CanonicalEventsParams {
   profile?: string | null
@@ -5984,6 +6142,7 @@ export interface CanonicalSubmitParams {
   voice_context?: string | null
   interrupted?: boolean
   voice_turn?: boolean
+  voice_aside?: VoiceAside | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
   turn_author?: CanonicalTurnAuthor | null
@@ -5992,10 +6151,7 @@ export interface CanonicalSubmitParams {
   clarify_batch?: boolean
   typed_style?: boolean
   enhance?: boolean
-}
-export interface CanonicalAttachment {
-  path: string
-  mime: string
+  outbox_replay?: boolean
 }
 export interface CanonicalTurnAuthor {
   id?: string | null
@@ -6025,6 +6181,16 @@ export interface SessionReadResult {
   session_id: string
   unread: boolean
 }
+export interface SessionSuggestNextParams {
+  profile?: string | null
+  session_id: string
+  after: string
+}
+export interface SessionSuggestNextResult {
+  session_id: string
+  after: string
+  suggestion: string | null
+}
 export interface SessionSetProjectParams {
   profile?: string | null
   session_id: string
@@ -6048,6 +6214,17 @@ export interface CanonicalSteerQueuedParams {
   session_id: string
   admission_id: string
 }
+/** ``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments. Only its text was steered into the running turn; the admission itself (text and attachments) stays ``queued`` in its place and runs as its own turn. */
+export interface CanonicalSteerQueuedResult {
+  admission_id: string
+  ref: CanonicalSessionRef
+  sequence: number
+  status: 'queued' | 'started' | 'unknown' | 'terminal'
+  outcome: string | null
+  authority_epoch: number
+  execution_generation: number | null
+  attachments_queued?: boolean | null
+}
 /** The edited prompt: admitted as a NEW admission (``submission_id``) at the FIFO tail. */
 export interface CanonicalReplaceQueuedParams {
   profile?: string | null
@@ -6069,6 +6246,21 @@ export interface SessionWorktree {
   repo: string
   subagent_id?: string | null
   goal?: string | null
+}
+export interface CanonicalPollActivityParams {
+  profile?: string | null
+  session_ids?: string[]
+  git_paths?: string[]
+  include_active_list?: boolean
+  current_session_id?: string | null
+  if_none_match?: string | null
+}
+export interface CanonicalPollActivityResult {
+  etag: string
+  not_modified?: boolean | null
+  sessions?: Record<string, Record<string, unknown>> | null
+  git?: Record<string, unknown> | null
+  active_sessions?: Record<string, unknown>[] | null
 }
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
@@ -6651,13 +6843,30 @@ export interface UsageLimitCredits {
 export interface NoticePayload {
   message: string
 }
-/** ``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission; ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card (``session_automation.admission_display``: a background-process completion) and its model text, so a viewer that did not submit the turn paints the same header the submitter would. */
+/** ``message.start``. ``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card (``session_automation.admission_display``: a background-process completion) and its model text, so a viewer that did not submit the turn paints the same header the submitter would. A person's prompt instead carries ``user_message`` (``user-echo-v1``), so every subscriber paints the user bubble before the reply; never both. */
 export interface MessageStartPayload {
   display_kind?: string | null
   display_text?: string | null
   notification_category?: string | null
   text?: string | null
   turn_id?: string | null
+  user_message?: UserEcho | null
+}
+/** ``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``). ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as ``text`` followed by a blank line and one ``ref`` per attachment. ``submission_id`` is the admission's request id (the ``submission_id``/``input_id`` the sender used; null on the standalone TUI gateway, whose ``prompt.submit`` has none). ``message_uid`` is the stored user row's uid when it is already written (null when the turn writes it later). */
+export interface UserEcho {
+  text: string
+  submission_id?: string | null
+  message_uid?: string | null
+  attachments?: UserEchoAttachment[]
+  session_refs?: string[]
+}
+/** One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored user image row with (``@image:<path>``, quoted like ``format_reference_value``). */
+export interface UserEchoAttachment {
+  name: string
+  mime: string
+  kind: 'image' | 'file'
+  path: string
+  ref: string
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {
@@ -6760,6 +6969,11 @@ export interface SessionUsagePayload {
 export interface SessionTitlePayload {
   session_id: string
   title: string
+}
+/** Session-authority change notice; mutations may also carry their operation-specific result. */
+export interface SessionUpdatedPayload {
+  transcript_changed?: boolean | null
+  [key: string]: unknown
 }
 /** ``agent_callbacks`` reaction_callback. */
 export interface ReactionPayload {
@@ -6925,6 +7139,7 @@ export interface SubagentEventPayload {
   summary?: string | null
   duration_seconds?: number | null
   tool_preview?: string | null
+  tool_args?: Record<string, unknown> | null
 }
 /** ``agent/subagents/results.py::_extract_output_tail`` row. */
 export interface SubagentOutputTailEntry {
@@ -7268,7 +7483,7 @@ export interface RpcMethods {
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
   /** Queue an image uploaded as base64 (remote client); reply mirrors image.attach. */
   'image.attach_bytes': { params: ImageAttachBytesParams; result: AttachedImageResult }
-  /** Drop a queued image before the turn is sent. */
+  /** Drop a queued image or audio/video clip before the turn is sent. */
   'image.detach': { params: ImageDetachParams; result: ImageDetachResult }
   /** Generate an image through the tool's provider dispatcher and hand the renderer a data URL. */
   'image.generate': { params: ImageGenerateParams; result: ImageGenerateResult }
@@ -7312,6 +7527,10 @@ export interface RpcMethods {
   'mcp.servers.status': { params: ProfileParams; result: McpServersStatusResult }
   /** Return live server tools when connected (unless refresh=true), else probe; OAuth without token is not ok. */
   'mcp.servers.test': { params: McpServersTestParams; result: McpServersTestResult }
+  /** Queue a gateway-visible audio file or video for the next turn; 4016 when it is neither. */
+  'media.attach': { params: MediaAttachParams; result: AttachedMediaResult }
+  /** Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach. */
+  'media.attach_bytes': { params: MediaAttachBytesParams; result: AttachedMediaResult }
   /** Set/clear one author's emoji reaction on a message; returns the row's full reaction list. */
   'message.react': { params: MessageReactParams; result: MessageReactResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */
@@ -7748,6 +7967,8 @@ export const RPC_METHODS = [
   'mcp.servers.set_api_key',
   'mcp.servers.status',
   'mcp.servers.test',
+  'media.attach',
+  'media.attach_bytes',
   'message.react',
   'model.disconnect',
   'model.options',
@@ -7960,12 +8181,28 @@ export interface CanonicalRpcMethods {
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
+  /** Add a file to a To Do card. Starting the task gives it to the chat. */
+  'projects.board.attach': { params: BoardAttachParams; result: BoardCardResult }
   'projects.board.configure': { params: BoardConfigureParams; result: BoardSettings }
+  /** Delete a To Do card. A chat it was linked to is kept. */
+  'projects.board.delete': { params: BoardDeleteParams; result: BoardDeleteResult }
+  /** Remove a file from a To Do card. */
+  'projects.board.detach': { params: BoardDetachParams; result: BoardCardResult }
   'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
   'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
   'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
+  /** Dismiss a decision, or restore a dismissed one. Repeating the current state is a no-op. */
+  'projects.decisions.act': { params: DecisionActParams; result: DecisionResult }
+  /** A project's recorded decisions, most recently changed first; dismissed ones on request. */
+  'projects.decisions.list': { params: DecisionsListParams; result: DecisionsListResult }
+  /** Record a decision with its rationale, or correct an active one at its revision. */
+  'projects.decisions.save': { params: DecisionSaveParams; result: DecisionResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
+  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
+  'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
   /** Cancel a still-queued admission and admit the edited prompt as a new admission at the back of the FIFO, in one write bound to the replaced admission. Refusals: admission_started, admission_conflict (the submission_id replaced another admission), queue_full, unsupported_control, not_found. */
@@ -7974,8 +8211,8 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
-  /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
-  'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
+  /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
+  'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
@@ -7999,6 +8236,8 @@ export interface CanonicalRpcMethods {
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
+  /** Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match. */
+  'session.poll_activity': { params: CanonicalPollActivityParams; result: CanonicalPollActivityResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   /** Mark the session read now (its lineage's shared last_read_at watermark). */
@@ -8009,7 +8248,9 @@ export interface CanonicalRpcMethods {
   'session.set_project': { params: SessionSetProjectParams; result: SessionSetProjectResult }
   /** The session.usage dict on demand: what main's classic CLI read off its agent. */
   'session.stats': { params: SessionStatsParams; result: SessionStats }
-  'session.steer': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
+  'session.steer': { params: CanonicalSteerParams; result: CanonicalCorrectionResult }
+  /** A short predicted next prompt from the last exchange only (one bounded helper call). Nothing is stored or sent to the agent. */
+  'session.suggest_next': { params: SessionSuggestNextParams; result: SessionSuggestNextResult }
   /** One page of a stored conversation's display rows across its compression lineage (live rows and rows a compaction archived, each logical message once, and each compaction handoff as a `row_kind: 'compaction'` row at its position), from the oldest or the newest. Never attaches the caller. A page holds at most `limit` (1-500) rows, compaction rows included, plus up to 64 tool results of the call at its edge, and at most 2 MiB of JSON, cut between tool groups (a single larger row keeps only its role, kind, time, ids and the head of its text, and carries `truncated`). Oldest order: read on until a page is empty, then poll with the same `next_cursor` for the rows written since; `reset: true` means the rows the cursor covered changed shape, so the reply starts again from the first page. Latest order: read on until `next_cursor` is null; its cursor stays valid across later compactions and turns. A rotated lineage past `sessions.max_resume_messages` pages only its current segment (a cursor from before it crossed, or a latest-order cursor from before a compaction rotated that segment, answers `reset: true`). With `subagent_id`: a delegated child of the session (running: through the parent's roster; finished: through its stored row, when its ancestry reaches this conversation); a foreign or unknown child is `available: false`. Refusals: invalid_params (a cursor issued for another session, child or order, or not by this read), not_found, permission_denied, profile_mismatch. */
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
   /** The git checkouts this conversation and its subagents ran commands or edited files in, one row per (folder, lane); folders that no longer exist are omitted. */
@@ -8063,11 +8304,19 @@ export const CANONICAL_RPC_METHODS = [
   'kanban.run',
   'profiles.list',
   'projects.board.act',
+  'projects.board.attach',
   'projects.board.configure',
+  'projects.board.delete',
+  'projects.board.detach',
   'projects.board.list',
   'projects.board.save',
   'projects.board.settings',
+  'projects.decisions.act',
+  'projects.decisions.list',
+  'projects.decisions.save',
   'prompt.cancel',
+  'prompt.history.add',
+  'prompt.history.list',
   'prompt.receipt',
   'prompt.replace_queued',
   'prompt.resolve_unknown',
@@ -8087,6 +8336,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.interrupt',
   'session.list',
   'session.mutate',
+  'session.poll_activity',
   'session.prune',
   'session.read',
   'session.redirect',
@@ -8094,6 +8344,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.set_project',
   'session.stats',
   'session.steer',
+  'session.suggest_next',
   'session.transcript',
   'session.worktrees',
   'shell.exec',
@@ -8227,7 +8478,7 @@ export interface BackendGatewayEventMap {
   'message.interim': MessageInterimPayload
   /** The agent reacted to a message; paint it live. */
   'message.reaction': MessageReactionPayload
-  /** A turn began streaming; an automation turn carries its async-result card. */
+  /** A turn began streaming; an automation turn carries its async-result card, a person's prompt its user_message echo. */
   'message.start': MessageStartPayload
   /** The MoA aggregator started. */
   'moa.aggregating': MoaAggregatingPayload
@@ -8289,6 +8540,8 @@ export interface BackendGatewayEventMap {
   'session.resume_progress': SessionResumeProgressPayload
   /** Auto-titling renamed the session (``session_id`` is the stored key). */
   'session.title': SessionTitlePayload
+  /** A session changed; refresh its transcript when requested. */
+  'session.updated': SessionUpdatedPayload
   /** Mid-turn usage tick; message.complete carries the authoritative final usage. */
   'session.usage': SessionUsagePayload
   /** state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh). */
@@ -8400,6 +8653,7 @@ export const GATEWAY_EVENT_TYPES = [
   'session.reclaimed',
   'session.resume_progress',
   'session.title',
+  'session.updated',
   'session.usage',
   'sessions.changed',
   'setup.ready',

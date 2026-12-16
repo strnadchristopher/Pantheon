@@ -663,12 +663,36 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    info.update(subagent_lineage(authority, ref.session_id))
     if source in ('gui', 'desktop'):
         from gateway.session_assist import info_fields
         info.update(info_fields(authority, ref.session_id))
     if not info.get('provider'):  # unknown (an auto route before its agent builds): '' clears a viewer's
         info.pop('provider', None)
     return info
+
+
+def subagent_lineage(authority, session_id: str) -> dict:
+    """A delegated child's stored lineage for its viewers: ``parent_session_id`` and the parent's
+    ``parent_title`` (when it has one), so a window on the child can say whose subagent it is.
+    Only subagent rows carry them (a branch also has a parent; it is not a subagent), and the
+    row's ``source`` is reported as ``subagent`` even on a live route the child was later
+    continued on. Empty for every other session and for a row not written yet."""
+    try:
+        store = authority_persistence(authority)
+        row = store.sessions.get(session_id)
+        if row is None or row.source != 'subagent':
+            return {}
+        fields = {'source': 'subagent'}
+        if parent_id := (row.parent_session_id or '').strip():
+            fields['parent_session_id'] = parent_id
+            parent = store.sessions.get(parent_id)
+            if parent is not None and (title := (parent.title or '').strip()):
+                fields['parent_title'] = title
+        return fields
+    except Exception:  # health: allow BLE001 -- lineage is decoration; the session opens without it
+        logger.debug('subagent lineage read failed for %s', session_id, exc_info=True)
+        return {}
 
 
 def is_canonical_bot_chat(authority, store, row) -> bool:

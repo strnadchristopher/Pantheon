@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage
+from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -61,6 +61,8 @@ class CanonicalCreateParams(ProfileParams):
 
 
 class CanonicalResumeParams(ProfileParams):
+    # session_id is only a first-use Home migration candidate.
+    home: bool = False
     session_id: str = ''
     title: str | None = None
     # Bare `-c` / `--resume latest`: the owner resolves the most recent session of this surface
@@ -83,6 +85,12 @@ class CanonicalResumeParams(ProfileParams):
     # Set false to omit CLI/Ink banner inventory (``system_prompt``, ``tools``, ``skills``, ``mcp_servers``)
     # from ``info`` for clients that only render session metadata.
     include_inventory: bool = True
+    # ``compact-wire-v2`` conditional & append-only delta resume fields.
+    if_none_match: str | None = None
+    after_message_count: int | None = None
+    after_display_count: int | None = None
+    prefix_etag: str | None = None
+    compact_artifacts: bool = False
 
 
 class CanonicalSessionHandle(Result):
@@ -138,6 +146,10 @@ class SessionProjectBadge(Result):
 class CanonicalSnapshotInfo(SessionInventoryFields):
     desktop_protocol: Literal['hermes-gateway-v1']
     source: str | None = None
+    # A delegated child's stored lineage (``gateway.session_local.subagent_lineage``): only subagent
+    # sessions carry them. Absent from an owner that predates them.
+    parent_session_id: str | None = None
+    parent_title: str | None = None
     model: str | None = None
     lazy: bool | None = None
     profile_id: str | None = None
@@ -180,6 +192,10 @@ class CanonicalSnapshot(Result):
     messages_omitted: bool | None = None
     # Present only when ``display_projection`` was asked: the rows as main's TUI rendered them.
     display_messages: list[TranscriptMessage] | None = None
+    # With ``display_projection`` while a turn runs: the active display segment so far at the snapshot's
+    # watermark (``session_events.stream_text_at``). ``None`` when the replay ring no longer holds it
+    # (epoch moved); ``''`` when the segment has no text yet. Absent when the session is not running.
+    stream_text: str | None = None
     message_count: int
     running: bool
     authority_epoch: int
@@ -200,6 +216,13 @@ class CanonicalSnapshot(Result):
     todo_state: TodoState | None = None
     # The owner's server→client requests still unanswered (``session_server_requests.open_requests``).
     open_requests: list[OpenRequestEntry] | None = None
+    # ``compact-wire-v2`` conditional & delta resume metadata.
+    transcript_etag: str | None = None
+    prefix_etag: str | None = None
+    not_modified: bool | None = None
+    delta: bool | None = None
+    base_message_count: int | None = None
+    base_display_count: int | None = None
 
 
 class CanonicalListParams(ProfileParams):
@@ -301,6 +324,7 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     voice_context: str | None = None
     interrupted: bool = False
     voice_turn: bool = False
+    voice_aside: VoiceAside | None = None
     # Desktop composer presentation, committed per admission (``display_v1``): a hidden widget
     # intent persists ``display_kind=hidden`` (never a user bubble); a large paste's preview is
     # titler input only, never model input.
@@ -319,6 +343,8 @@ class CanonicalSubmitParams(CanonicalSessionParams):
     typed_style: bool = False
     # The composer's prompt-enhancement toggle: the helper model may rewrite the prompt before admission.
     enhance: bool = False
+    # Deliver a saved outbox entry without acknowledging a turn lost in a previous owner epoch.
+    outbox_replay: bool = False
 
 
 class CanonicalVoiceStopped(Result):
@@ -336,6 +362,14 @@ class CanonicalSubmitResult(RootModel):
 
 class CanonicalSteerQueuedParams(CanonicalSessionParams):
     admission_id: str
+
+
+class CanonicalSteerQueuedResult(AdmissionStatus):
+    """``steer-attachments-v1``: ``attachments_queued: true`` when the admission carried attachments.
+    Only its text was steered into the running turn; the admission itself (text and attachments) stays
+    ``queued`` in its place and runs as its own turn."""
+
+    attachments_queued: bool | None = None
 
 
 class CanonicalReplaceQueuedParams(CanonicalSessionParams):
@@ -361,6 +395,18 @@ class CanonicalInterruptParams(CanonicalControlParams):
 
 class CanonicalCorrectionParams(CanonicalControlParams):
     text: str
+    voice_aside: VoiceAside | None = None
+
+
+class CanonicalSteerParams(CanonicalCorrectionParams):
+    """``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer
+    reaches the running agent as text only, so when the turn takes the text the owner also admits that
+    text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated
+    when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer
+    the turn does not take queues nothing: the client keeps its attachments."""
+
+    attachments: list[CanonicalAttachment] | None = None
+    submission_id: str | None = None
 
 
 class CanonicalCorrectionAck(Result):
@@ -371,6 +417,10 @@ class CanonicalCorrectionAck(Result):
     # Only on a 'rejected' no agent ever saw (none was live): safe to admit as the next prompt. A plain
     # 'rejected' may follow delivery (a Codex steer whose ACK timed out), so clients never re-send it.
     delivered: Literal[False] | None = None
+    # steer-attachments-v1: the text was steered and the attachments (with the same text) were admitted
+    # as the queued admission ``admission_id``; they reach the model when this turn finishes.
+    attachments_queued: bool | None = None
+    admission_id: str | None = None
 
 
 class CanonicalCorrectionResult(RootModel):
@@ -419,7 +469,7 @@ for _name, _params, _result in (
     ('session.resume', CanonicalResumeParams, CanonicalSnapshot),
     ('session.list', CanonicalListParams, CanonicalListResult),
     ('session.interrupt', CanonicalInterruptParams, CanonicalSessionHandle),
-    ('session.steer', CanonicalCorrectionParams, CanonicalCorrectionResult),
+    ('session.steer', CanonicalSteerParams, CanonicalCorrectionResult),
     ('session.redirect', CanonicalCorrectionParams, CanonicalCorrectionResult),
     ('session.events.since', CanonicalEventsParams, CanonicalEventsResult),
     ('prompt.submit', CanonicalSubmitParams, CanonicalSubmitResult),
@@ -434,6 +484,23 @@ class SessionReadResult(Result):
 
 canonical_method('session.read', params=CanonicalSessionParams, result=SessionReadResult,
                  doc="Mark the session read now (its lineage's shared last_read_at watermark).")
+
+
+class SessionSuggestNextParams(CanonicalSessionParams):
+    #: The client's marker for the settled reply it asks about; echoed back so a stale answer is dropped.
+    after: str
+
+
+class SessionSuggestNextResult(Result):
+    session_id: str
+    after: str
+    #: One short line in the person's voice, or null when nothing is predictable or the helper is unavailable.
+    suggestion: str | None
+
+
+canonical_method('session.suggest_next', params=SessionSuggestNextParams, result=SessionSuggestNextResult,
+                 doc="A short predicted next prompt from the last exchange only (one bounded helper call). "
+                     "Nothing is stored or sent to the agent.")
 
 
 class SessionSetProjectParams(CanonicalSessionParams):
@@ -463,13 +530,15 @@ class CanonicalArchiveResult(Result):
 canonical_method('session.archive', params=CanonicalArchiveParams, result=CanonicalArchiveResult,
                  doc="Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision.")
 
-canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, result=AdmissionStatus,
+canonical_method('prompt.steer_queued', params=CanonicalSteerQueuedParams, result=CanonicalSteerQueuedResult,
                  doc="Hand a still-queued admission's text to the running turn's agent as a steer. "
                      "The admission reads 'started' with that turn (pending snapshots mark it "
                      "'steering') and never runs on its own; it settles terminal 'steered' when the "
                      "turn completes with its text, else 'interrupted' (its completion frame says "
                      "'cancelled', as an interrupted turn's does); a text the turn never consumed "
-                     "goes back to its queue place. "
+                     "goes back to its queue place. An admission with attachments "
+                     "(steer-attachments-v1) has only its text steered and stays queued, answered "
+                     "with attachments_queued: true. "
                      "Refusals: admission_started, session_idle, steer_unavailable (no agent to take "
                      "it: the admission stays queued), unsupported_control, not_found.")
 canonical_method('prompt.resume_queue', params=CanonicalSessionParams, result=CanonicalSessionHandle,
@@ -502,3 +571,24 @@ class SessionWorktreesResult(Result):
 canonical_method("session.worktrees", params=CanonicalSessionParams, result=SessionWorktreesResult,
                  doc="The git checkouts this conversation and its subagents ran commands or edited files in, one row per "
                      "(folder, lane); folders that no longer exist are omitted.")
+
+
+class CanonicalPollActivityParams(ProfileParams):
+    session_ids: list[str] = Field(default_factory=list)
+    git_paths: list[str] = Field(default_factory=list)
+    include_active_list: bool = True
+    current_session_id: str | None = None
+    if_none_match: str | None = None
+
+
+class CanonicalPollActivityResult(Result):
+    etag: str
+    not_modified: bool | None = None
+    sessions: dict[str, dict[str, JsonValue]] | None = None
+    git: dict[str, JsonValue] | None = None
+    active_sessions: list[dict[str, JsonValue]] | None = None
+
+
+canonical_method("session.poll_activity", params=CanonicalPollActivityParams, result=CanonicalPollActivityResult,
+                 doc="Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, "
+                     "processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match.")

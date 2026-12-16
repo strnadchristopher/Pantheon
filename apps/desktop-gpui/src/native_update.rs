@@ -55,6 +55,9 @@ impl Channel {
 type Result<T> = std::result::Result<T, String>;
 #[path = "native_update_beta.rs"]
 mod beta;
+#[path = "native_update_lock.rs"]
+mod lock;
+use lock::UpdateLock;
 #[cfg(test)]
 #[path = "native_update_tests.rs"]
 mod tests;
@@ -288,6 +291,11 @@ fn installed_identity() -> Option<&'static BuildIdentity> {
         .as_ref()
 }
 
+/// The commit this app runs. None for development builds, which have no identity file.
+pub fn installed_commit() -> Option<String> {
+    installed_identity().map(|identity| identity.commit.clone())
+}
+
 /// The channel the installed build was published on, from `fork-build.json` beside the
 /// executable. Builds from before channels existed, and development builds, are stable.
 pub fn read_installed_channel(exe_dir: Option<&Path>) -> Channel {
@@ -332,8 +340,8 @@ pub fn installed_build_id() -> Option<&'static str> {
         .as_deref()
 }
 
-/// Check the installed build's own channel feed (`HERMES_FORK_UPDATE_FEED` overrides it) for
-/// this platform, relative to the build installed alongside this binary.
+/// Check the running build's channel feed (`HERMES_FORK_UPDATE_FEED` overrides Stable) for
+/// this platform, relative to the selected install when available.
 pub fn check_latest() -> Result<Option<Release>> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
@@ -359,16 +367,34 @@ pub fn check_channel(
             )
         }
         Channel::Stable => {
-            let installed = if installed_channel() == Channel::Beta {
-                None
-            } else {
-                installed_build_id()
-            };
+            let current = root(platform).ok().map(|root| root.join("current"));
+            let installed = stable_baseline(
+                current.as_deref(),
+                installed_channel(),
+                installed_build_id(),
+            );
             let feed =
                 std::env::var("HERMES_FORK_UPDATE_FEED").unwrap_or_else(|_| channel.feed().into());
-            check(&feed, platform, installed)
+            check(&feed, platform, installed.as_deref())
         }
     }
+}
+
+fn stable_baseline(
+    current: Option<&Path>,
+    running_channel: Channel,
+    running_build: Option<&str>,
+) -> Option<String> {
+    if let Some(current) = current
+        && let Some(identity) = read_identity(current)
+    {
+        return (!identity.is_beta() && read_installed_channel(Some(current)) == Channel::Stable)
+            .then_some(identity.build_id);
+    }
+    if running_channel == Channel::Stable {
+        return running_build.map(str::to_owned);
+    }
+    None
 }
 
 pub fn check_beta(installed: Option<&str>) -> Result<Option<Release>> {
@@ -559,9 +585,14 @@ pub fn activate(
 #[derive(Debug)]
 pub struct PreparedUpdate {
     pub directory: PathBuf,
+    root: PathBuf,
+    platform: Platform,
+    identity: BuildIdentity,
     stage: PathBuf,
-    _lock: UpdateLock,
+    lock: Option<UpdateLock>,
     stage_created: bool,
+    staged: bool,
+    current_at_prepare: Option<PathBuf>,
     before: Option<(Option<PathBuf>, Option<PathBuf>)>,
 }
 impl Drop for PreparedUpdate {
@@ -572,24 +603,30 @@ impl Drop for PreparedUpdate {
     }
 }
 
-#[derive(Debug)]
-struct UpdateLock(PathBuf);
-
-impl UpdateLock {
-    fn acquire(root: &Path) -> Result<Self> {
-        let path = root.join(".update-lock");
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|e| format!("Could not lock the native install (.update-lock): {e}"))?;
-        Ok(Self(path))
+impl PreparedUpdate {
+    fn reacquire(&self) -> Result<Option<UpdateLock>> {
+        if self.lock.is_some() {
+            return Ok(None);
+        }
+        UpdateLock::acquire(&self.root).map(Some)
     }
-}
 
-impl Drop for UpdateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+    fn publish(&mut self) -> Result<()> {
+        if !self.staged {
+            return Ok(());
+        }
+        if self.directory.exists() {
+            // Rollback and channel switches can revisit a build. Keep existing trees immutable.
+            let serial = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            self.directory
+                .set_file_name(format!("{}-{serial}", self.identity.build_id));
+        }
+        fs::rename(self.stage.join("unpacked"), &self.directory).map_err(|e| e.to_string())?;
+        self.staged = false;
+        Ok(())
     }
 }
 
@@ -620,14 +657,18 @@ pub fn root(platform: Platform) -> Result<PathBuf> {
 }
 
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
-    prepare_with(root, platform, release, beta::build)
+    let mut prepared = prepare_staged_with(root, platform, release, |r, p, s, u, release| {
+        prepare_payload(r, p, s, u, release, &|_| {})
+    })?;
+    prepared.publish()?;
+    Ok(prepared)
 }
 
-fn prepare_with(
+fn prepare_staged_with(
     root: &Path,
     platform: Platform,
     release: &Release,
-    build_beta: impl FnOnce(&Path, Platform, &Path, &Path, &BuildIdentity) -> Result<()>,
+    stage_payload: impl FnOnce(&Path, Platform, &Path, &Path, &Release) -> Result<()>,
 ) -> Result<PreparedUpdate> {
     // Validate again at the filesystem boundary, even for callers constructing Release.
     match &release.asset {
@@ -643,45 +684,74 @@ fn prepare_with(
         _ => return Err("Invalid native release".into()),
     }
     fs::create_dir_all(root.join("releases")).map_err(|e| e.to_string())?;
+    let lock = UpdateLock::acquire(root)?;
+    // An installer can select this release after the offer was checked.
+    let current = root.join("current");
+    if fs::read_link(&current).is_ok()
+        && read_identity(&current).as_ref() == Some(&release.identity)
+        && platform
+            .required_files()
+            .iter()
+            .all(|name| current.join(name).is_file())
+    {
+        return Err("This native release is already current.".into());
+    }
     let mut prepared = PreparedUpdate {
         directory: root.join("releases").join(&release.identity.build_id),
-        stage: root.join(format!(".stage-{}", std::process::id())),
-        _lock: UpdateLock::acquire(root)?,
+        root: root.to_path_buf(),
+        platform,
+        identity: release.identity.clone(),
+        stage: root.join(format!(".stage-{:016x}", rand::random::<u64>())),
+        lock: Some(lock),
         stage_created: false,
+        staged: false,
+        current_at_prepare: None,
         before: None,
     };
-    let _ = fs::remove_dir_all(&prepared.stage); // leftover of a crashed run with this pid
     fs::create_dir(&prepared.stage).map_err(|e| e.to_string())?;
     prepared.stage_created = true;
     let unpacked = prepared.stage.join("unpacked");
     fs::create_dir(&unpacked).map_err(|e| e.to_string())?;
-    match &release.asset {
-        Some(asset) => prepare_archive(platform, &prepared.stage, &unpacked, asset)?,
-        None => build_beta(
-            root,
-            platform,
-            &prepared.stage,
-            &unpacked,
-            &release.identity,
-        )?,
-    }
+    stage_payload(root, platform, &prepared.stage, &unpacked, release)?;
     verify_tree(platform, &unpacked, &release.identity)?;
-    if prepared.directory.exists() {
-        // Rollback and switching channels can revisit a build. Keep every live tree
-        // immutable and activate this newly verified copy.
-        let serial = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_nanos();
-        prepared
-            .directory
-            .set_file_name(format!("{}-{serial}", release.identity.build_id));
-    }
-    fs::rename(&unpacked, &prepared.directory).map_err(|e| e.to_string())?;
+    prepared.staged = true;
     Ok(prepared)
 }
 
-fn prepare_archive(platform: Platform, stage: &Path, unpacked: &Path, asset: &Asset) -> Result<()> {
+/// The real stage a preparation has reached. The Updates bar shows it; checking is a preflight
+/// before either, and "restart needed" is the prepared result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Phase {
+    /// Fetching the archive (and verifying its size and SHA-256), or fetching the beta source.
+    Downloading = 1,
+    /// Unpacking and verifying the archive, or building the beta source.
+    Installing = 2,
+}
+
+fn prepare_payload(
+    root: &Path,
+    platform: Platform,
+    stage: &Path,
+    unpacked: &Path,
+    release: &Release,
+    phase: &(dyn Fn(Phase) + Sync),
+) -> Result<()> {
+    match &release.asset {
+        Some(asset) => prepare_archive(platform, stage, unpacked, asset, phase),
+        None => beta::build(root, platform, stage, unpacked, &release.identity, &|| {
+            phase(Phase::Installing)
+        }),
+    }
+}
+
+fn prepare_archive(
+    platform: Platform,
+    stage: &Path,
+    unpacked: &Path,
+    asset: &Asset,
+    phase: &(dyn Fn(Phase) + Sync),
+) -> Result<()> {
     let archive = stage.join("download.archive");
     let mut output = fs::File::create(&archive).map_err(|e| e.to_string())?;
     let mut response = agent(600)
@@ -691,6 +761,7 @@ fn prepare_archive(platform: Platform, stage: &Path, unpacked: &Path, asset: &As
     verify_download(response.body_mut().as_reader(), &mut output, asset)?;
     output.sync_all().map_err(|e| e.to_string())?;
     drop(output);
+    phase(Phase::Installing);
     match platform {
         Platform::Windows => extract_zip(&archive, unpacked),
         Platform::Linux => extract_tar_gz(&archive, unpacked),
@@ -721,23 +792,49 @@ pub fn apply(release: &Release) -> Result<PreparedUpdate> {
     apply_in(&root(platform)?, platform, release)
 }
 
+/// Download and verify a release for the native UI before it is ready to restart.
+pub fn prepare_update(release: &Release) -> Result<PreparedUpdate> {
+    prepare_update_with(release, &|_| {})
+}
+
+/// [`prepare_update`], reporting each real stage as it starts.
+pub fn prepare_update_with(
+    release: &Release,
+    phase: &(dyn Fn(Phase) + Sync),
+) -> Result<PreparedUpdate> {
+    let platform =
+        Platform::current().ok_or("Native updates are not available on this platform")?;
+    phase(Phase::Downloading);
+    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, |r, p, s, u, release| {
+        prepare_payload(r, p, s, u, release, phase)
+    })?;
+    prepared.release_preparation_lock()?;
+    Ok(prepared)
+}
+
+pub const UPDATE_BUSY: &str = lock::BUSY;
+pub const PREPARED_UPDATE_EXPIRED: &str =
+    "The native install changed while this update was ready. Check for updates and try again.";
+
+/// Activate the prepared release and launch it when the user requests an update.
+pub fn install_and_restart(prepared: &mut PreparedUpdate) -> Result<()> {
+    let lock = prepared.reacquire()?;
+    prepared.switch(lock.as_ref())?;
+    restart_locked(prepared, lock.as_ref())
+}
+
 pub fn apply_in(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare(root, platform, release)?;
-    switch(root, platform, &mut prepared)?;
+    prepared.switch(None)?;
     Ok(prepared)
 }
 
 #[path = "native_update_activation.rs"]
 mod activation;
-use activation::{restore, switch};
 
 /// Swap `current` and `previous` (manual rollback, and recovery from a failed launch).
 pub fn rollback_in(root: &Path, platform: Platform) -> Result<()> {
     let _lock = UpdateLock::acquire(root)?;
-    rollback_locked(root, platform)
-}
-
-fn rollback_locked(root: &Path, platform: Platform) -> Result<()> {
     match platform {
         #[cfg(unix)]
         Platform::Linux => {
@@ -756,6 +853,7 @@ fn rollback_locked(root: &Path, platform: Platform) -> Result<()> {
                 root,
                 helper: &helper,
                 stage: &stage,
+                lock: Some(&_lock),
             };
             let result = swap_pointers(&mut pointers);
             let _ = fs::remove_dir_all(stage);
@@ -781,24 +879,20 @@ fn swap_pointers(io: &mut impl Pointers) -> Result<()> {
 /// Launch the newly activated build. When it cannot be started the pointers are rolled
 /// back so the previous release stays the default. The caller quits afterwards.
 pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
-    let platform =
-        Platform::current().ok_or("Native updates are not available on this platform")?;
-    let root = root(platform)?;
-    let build = prepared
-        .directory
-        .file_name()
-        .ok_or("Invalid release directory")?;
-    if fs::read_link(root.join("current"))
-        .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_owned()))
-        != Some(build.to_owned())
-    {
+    let lock = prepared.reacquire()?;
+    restart_locked(prepared, lock.as_ref())
+}
+
+fn restart_locked(prepared: &PreparedUpdate, reacquired: Option<&UpdateLock>) -> Result<()> {
+    let root = &prepared.root;
+    let platform = prepared.platform;
+    if prepared.before.is_none() || !same_release(&root.join("current"), &prepared.directory) {
         return Err("The update is not the active release".into());
     }
     let mut launch = launcher(root.join("current").join(platform.binary()));
     launch.args(std::env::args_os().skip(1));
     if let Err(error) = launch.spawn() {
-        return match restore(&root, platform, prepared) {
+        return match prepared.restore(reacquired) {
             Ok(()) => Err(format!(
                 "Could not restart Pantheon: {error}. Restored the previous install."
             )),
@@ -808,7 +902,7 @@ pub fn restart(prepared: &PreparedUpdate) -> Result<()> {
         };
     }
     #[cfg(unix)]
-    prune_releases(&root);
+    prune_releases(root);
     Ok(())
 }
 
@@ -901,11 +995,22 @@ pub mod unix {
 pub mod windows {
     use super::*;
     use crate::local_runtime::command;
+    use std::process::{Command, Stdio};
+
+    pub(super) fn junction_command(helper: &Path, lock: &UpdateLock) -> Result<Command> {
+        let mut child = command(helper);
+        // Keep the exclusive file open if the updater exits during a pointer write.
+        child.stdin(Stdio::from(lock.try_clone_file().map_err(|error| {
+            format!("Could not retain the native update lock for junction switch: {error}")
+        })?));
+        Ok(child)
+    }
 
     pub struct Junctions<'a> {
         pub root: &'a Path,
         pub helper: &'a Path,
         pub stage: &'a Path,
+        pub(super) lock: Option<&'a UpdateLock>,
     }
     impl Pointers for Junctions<'_> {
         fn read(&mut self, name: &str) -> Result<Option<PathBuf>> {
@@ -928,6 +1033,7 @@ pub mod windows {
             }
         }
         fn set(&mut self, name: &str, target: Option<&Path>) -> Result<()> {
+            let lock = self.lock.ok_or("Missing native update lock")?;
             let exists = self.read(name)?.is_some();
             let pointer = self.root.join(name);
             let Some(target) = target else {
@@ -947,7 +1053,7 @@ pub mod windows {
                 return Err("Could not create native junction".into());
             }
             if exists {
-                if !command(self.helper)
+                if !junction_command(self.helper, lock)?
                     .args([&candidate, &pointer])
                     .status()
                     .map_err(|e| e.to_string())?

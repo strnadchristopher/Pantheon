@@ -17,6 +17,41 @@ class NativeFixture(unittest.TestCase):
         with mock.patch.dict(os.environ, {**base, **env}, clear=True):
             return fixture.Fixture(first_run=False)
 
+    def test_empty_navigation_sessions_are_opt_in_visible_and_hydrate_real_guards(self):
+        self.assertNotIn("navigation-empty", self.make().sessions)
+        state = self.make(PARITY_EMPTY_TAB_ONLY="1", PARITY_SESSION_ROWS="96")
+        visible = {row["session_id"] for row in state.stored_list({"limit": 20})["sessions"]}
+        self.assertTrue({"navigation-empty", "navigation-history", "navigation-running", "navigation-loading"} <= visible)
+        for sid in ("navigation-empty", "navigation-loading", "navigation-running"):
+            self.assertEqual(state.snapshot(sid)["messages"], [])
+        self.assertFalse(state.snapshot("navigation-empty")["running"])
+        self.assertTrue(state.snapshot("navigation-running")["running"])
+        self.assertEqual(state.snapshot("navigation-history")["messages"][0]["content"], "Keep my existing history")
+
+    def test_voice_fixture_can_keep_an_owned_turn_running_through_stream_replacement(self):
+        with tempfile.TemporaryDirectory() as directory, mock.patch.object(fixture, "write"):
+            log = Path(directory) / "quota.json"
+            state = self.make(PARITY_NATIVE_QUOTA_LOG=str(log), PARITY_PRAXIS_VOICE="1", PARITY_SESSION_ROWS="96")
+            self.assertIn("native-live-voice-engines-v1", state.request("runtime.describe", {})["capabilities"])
+            sid = "synthetic-096"
+            state.snapshot(sid)
+            voice = state.voice
+            frame = {"voice_live": "open", "session_id": sid, "subscription_id": sid + "-subscription",
+                     "engine": "gemini-live", "history": []}
+            voice.request(dict(frame, stream=1), state.subscriptions)
+            state.submit(sid, {"input_id": "fixture-owned", "text": "Fixture continuity", "surface": "voice-live"})
+            generation = state.sessions[sid]["generation"]
+            for op in ("interrupt", "close"):
+                voice.request({"voice_live": op, "stream": 1}, state.subscriptions)
+            voice.request(dict(frame, stream=2), state.subscriptions)
+            self.assertTrue(state.sessions[sid]["running"])
+            steer = {"session_id": sid, "execution_generation": generation, "text": "Actually, use the preview."}
+            self.assertEqual(state.composer_request("session.steer", steer)["status"], "queued")
+            log.with_name("voice-finish-task").touch()
+            state.release_voice_task()
+            self.assertFalse(state.sessions[sid]["running"])
+            self.assertEqual(state.sessions[sid]["messages"][-1]["text"], fixture.CONTINUITY_RESULT)
+
     def test_inventory_rows_use_the_live_plugins_manage_shape(self):
         rows = {row["install_dir"].rsplit("/", 1)[-1]: row
                 for row in self.make().plugin_inventory({"action": "list"})["plugins"]}
@@ -92,6 +127,10 @@ class NativeFixture(unittest.TestCase):
         self.assertEqual(sum(sid.startswith("synthetic-") for sid in ids), 96)
         titles = [row["title"] for row in first["sessions"]]
         self.assertTrue(any(len(title) > 80 for title in titles), "no long titles to truncate")
+        matches = state.request("session.list", {
+            "scope": "stored", "picker": True, "chats_only": True, "query": "brass sundial",
+        })
+        self.assertEqual([row["session_id"] for row in matches["sessions"]], ["synthetic-001"])
 
 
 if __name__ == "__main__":

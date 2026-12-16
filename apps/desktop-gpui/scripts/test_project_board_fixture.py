@@ -8,7 +8,8 @@ from unittest import mock
 
 import fixture
 
-CARD_KEYS = {"id", "project_id", "session_id", "title", "body", "status", "revision", "detail", "model", "pr"}
+CARD_KEYS = {"id", "project_id", "session_id", "title", "body", "status", "revision", "detail", "model", "pr",
+             "created_at", "moved_at", "dismissed_at"}
 
 
 class ProjectBoardFixture(unittest.TestCase):
@@ -25,6 +26,23 @@ class ProjectBoardFixture(unittest.TestCase):
         stopped = lane.request("projects.board.act", {"project_id": "p_gimme", "id": card["id"],
                                                      "revision": revision, "action": "shelve"})["card"]
         self.assertEqual((stopped["title"], stopped["body"]), (body, body))
+
+    def test_delete_takes_only_to_do_and_unshelves_the_chat(self):
+        state = self.make()
+        lane = state.board
+        card = next(c for c in lane.cards.values() if c["session_id"] == "board-login")
+        stopped = lane.request("projects.board.act", {"project_id": "p_gimme", "id": card["id"],
+                                                     "revision": card["revision"], "action": "shelve"})["card"]
+        self.assertTrue(state.sessions["board-login"].get("board_shelved"))
+        busy = next(c for c in lane.cards.values() if c["status"] != "todo")
+        with self.assertRaises(ValueError):
+            lane.request("projects.board.delete", {"project_id": "p_gimme", "id": busy["id"]})
+        gone = {"project_id": "p_gimme", "id": stopped["id"]}
+        self.assertEqual(lane.request("projects.board.delete", gone), {"deleted": True})
+        self.assertEqual(lane.request("projects.board.delete", gone), {"deleted": False})
+        self.assertNotIn("board_shelved", state.sessions["board-login"])
+        shown = lane.request("projects.board.list", {"project_id": "p_gimme"})["cards"]
+        self.assertNotIn(stopped["id"], [c["id"] for c in shown])
 
     def make(self, seeded=True, directory=None):
         if directory is None:
@@ -51,11 +69,33 @@ class ProjectBoardFixture(unittest.TestCase):
         self.assertEqual({card["status"] for card in cards.values()},
                          {"todo", "running", "needs_you", "pr_open", "done"})
         for card in cards.values():
-            self.assertEqual(set(card), CARD_KEYS)
+            expected = CARD_KEYS | {"activity"} if card["status"] == "running" else CARD_KEYS
+            self.assertEqual(set(card), expected)
+            if "activity" in card:
+                self.assertTrue(card["activity"].strip())
         pr = cards["Add dark theme tokens"]["pr"]
         self.assertEqual(set(pr), {"number", "url", "repo", "base", "head_sha", "mergeable", "detail"})
         self.assertEqual(self.cards(state)["Fix the login timeout"]["revision"], cards["Fix the login timeout"]["revision"],
                          "a no-op read keeps revisions")
+
+    def test_done_work_is_dismissed_off_the_board_and_reopen_brings_it_back(self):
+        state = self.make()
+        done = self.cards(state)["Set up CI"]
+        self.assertLess(done["moved_at"], done["created_at"] + 86_400 + 1)
+        self.assertIsNone(done["dismissed_at"])
+        running = self.cards(state)["Fix the login timeout"]
+        with self.assertRaisesRegex(ValueError, "invalid_transition"):
+            state.request("projects.board.act", {"project_id": "p_gimme", "id": running["id"],
+                                                 "revision": running["revision"], "action": "dismiss"})
+        gone = state.request("projects.board.act", {"project_id": "p_gimme", "id": done["id"],
+                                                    "revision": done["revision"], "action": "dismiss"})["card"]
+        self.assertTrue(gone["dismissed_at"])
+        self.assertNotIn("Set up CI", self.cards(state))
+        self.assertIn("board-ci", state.sessions, "the chat is kept")
+        back = state.request("projects.board.act", {"project_id": "p_gimme", "id": done["id"],
+                                                    "revision": gone["revision"], "action": "reopen"})["card"]
+        self.assertIsNone(back["dismissed_at"])
+        self.assertGreater(back["moved_at"], done["moved_at"])
 
     def test_create_edit_and_stale_save(self):
         state = self.make()
@@ -85,13 +125,32 @@ class ProjectBoardFixture(unittest.TestCase):
         self.assertEqual(opened["status"], "pr_open")
         self.assertEqual((opened["pr"]["repo"], opened["pr"]["base"]), ("acme/gimme", "main"))
 
-    def test_off_edits_directly(self):
+    def test_off_edits_directly_and_the_result_waits_until_marked_done(self):
         state = self.make()
         state.request("projects.board.configure", {"project_id": "p_gimme", "pr_mode": "off"})
         card = state.request("projects.board.save", {"project_id": "p_gimme", "id": "todo-3", "body": "Rename a label"})["card"]
         state.request("projects.board.act", {"project_id": "p_gimme", "id": "todo-3", "revision": card["revision"], "action": "triage"})
         self.cards(state)
+        finished = self.cards(state)["Rename a label"]
+        self.assertEqual((finished["status"], finished["detail"]), ("needs_you", "Edited directly: Rename a label"))
+        self.assertEqual(self.cards(state)["Rename a label"]["revision"], finished["revision"], "it stays put")
+        done = state.request("projects.board.act", {"project_id": "p_gimme", "id": "todo-3",
+                                                    "revision": finished["revision"], "action": "complete"})["card"]
+        self.assertEqual(done["status"], "done")
         self.assertEqual(self.cards(state)["Rename a label"]["status"], "done")
+
+    def test_mark_done_is_only_for_finished_needs_you_work(self):
+        state = self.make()
+        cards = self.cards(state)
+        research = cards["Research icon licensing"]
+        self.assertEqual(self.cards(state)["Research icon licensing"]["status"], "needs_you", "a result is not settled")
+        for title, reason in (("Choose the icon set", "session_busy"), ("Set up CI", "invalid_transition")):
+            with self.assertRaisesRegex(ValueError, reason):
+                state.request("projects.board.act", {"project_id": "p_gimme", "id": cards[title]["id"],
+                                                     "revision": cards[title]["revision"], "action": "complete"})
+        done = state.request("projects.board.act", {"project_id": "p_gimme", "id": research["id"],
+                                                    "revision": research["revision"], "action": "complete"})["card"]
+        self.assertEqual(done["status"], "done")
 
     def test_shelve_stops_the_run_keeps_the_chat_and_hides_it(self):
         state = self.make()

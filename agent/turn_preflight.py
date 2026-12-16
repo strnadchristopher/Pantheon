@@ -13,6 +13,7 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.compaction_config import compact_trigger, prompt_cap_reached, should_compact
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import automatic_compaction_status_message
 from agent.conversation_compression import (
@@ -100,9 +101,10 @@ def run_preflight_compression(
         _eligible
         and not _review_fork_first_request_pending(agent)
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
-        and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
+        and (provider_overflow_preflight or prompt_cap_reached(agent, request_pressure_tokens)
+             or not defer_preflight(request_pressure_tokens))
         and not _compression_cooldown
-        and compressor.should_compress(request_pressure_tokens)
+        and should_compact(agent, compressor, request_pressure_tokens)
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
@@ -119,7 +121,7 @@ def run_preflight_compression(
         # Compression is running: reset the blocked-overflow warning dedup so a
         # later blocked turn warns again.
         _clear_overflow_warn(agent)
-        _threshold = int(getattr(compressor, "threshold_tokens", 0) or 0)
+        _threshold = int(compact_trigger(agent, compressor) or 0)
         _context_length = int(getattr(compressor, "context_length", 0) or 0)
         logger.info(
             "Pre-API compression: ~%s request tokens >= %s threshold "
@@ -311,7 +313,7 @@ def compress_after_tool_results(
         and not bool(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
-        and _compressor.should_compress(_real_tokens)
+        and should_compact(agent, _compressor, _real_tokens)
     ):
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a

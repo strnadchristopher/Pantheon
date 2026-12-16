@@ -190,12 +190,60 @@ def person_input_joined(authority, ref):
         running.clear_turn_origin()
 
 
+def _attachments_valid(value):
+    """The checks ``session_ingress_media.admit_attachments`` makes of prompt.submit's attachments
+    (shape, image mime, count, a staged file in the image cache), run before any text is steered."""
+    from gateway.platforms.base import get_image_cache_dir
+    from gateway.session_ingress_media import _ATTACHMENT_LIMIT, _ATTACHMENT_MIMES
+    if (not isinstance(value, list) or not value or len(value) > _ATTACHMENT_LIMIT
+            or any(not isinstance(item, dict) or set(item) != {'path', 'mime'} or not isinstance(item['path'], str)
+                   or item['mime'] not in _ATTACHMENT_MIMES for item in value)):
+        return False
+    staging = get_image_cache_dir().resolve()
+    paths = [Path(item['path']) for item in value]
+    return all(path.is_absolute() and path.resolve().parent == staging and path.is_file() for path in paths)
+
+
+async def steer_with_attachments(connection, ref, params):
+    """``steer-attachments-v1``. A steer reaches the running agent as text only (``AIAgent.steer`` joins
+    it into the next tool result; Codex ``turn/steer`` is text too), so non-text content cannot join
+    the turn. The text is steered now and the same text with its attachments is admitted as a queued
+    prompt (the next turn), exactly as ``prompt.submit`` would admit it: ``attachments_queued: true``
+    and that admission's ``admission_id`` say so. A steer the turn did not take (``rejected``, a voice
+    stop) queues nothing: the attachments stay with the client, as the text does."""
+    if not _attachments_valid(params['attachments']):
+        raise AuthorityRefusal('invalid_params', field='attachments')
+    import uuid
+    queued = {'session_id': ref.session_id, 'text': params['text'], 'attachments': params['attachments'],
+              'submission_id': params.get('submission_id') or f'steer-{uuid.uuid4()}', 'queued': True}
+    connection.submission(ref, queued)  # a stranger / malformed request is refused before any text is steered
+    steer = {key: value for key, value in params.items() if key not in ('attachments', 'submission_id')}
+    steered = await correct(connection, ref, steer, verb='steer')
+    if steered.get('status') != 'queued':
+        return steered
+    receipt = await connection.submit(ref, queued)
+    return {**steered, 'attachments_queued': True, 'admission_id': receipt['admission_id']}
+
+
 async def correct(connection, ref, params, *, verb):
-    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation'}
+    # steer-attachments-v1: a steer may carry prompt.submit's ``attachments`` (and the ``submission_id``
+    # their queued admission is admitted under); a redirect never does.
+    extra = {'attachments', 'submission_id'} if verb == 'steer' else set()
+    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside'} - extra
             or not isinstance(params.get('text'), str) or not params['text'].strip()
-            or type(params.get('execution_generation')) is not int):
+            or type(params.get('execution_generation')) is not int
+            or params.get('submission_id') is not None and not (
+                isinstance(params['submission_id'], str) and params['submission_id'])):
         raise AuthorityRefusal('invalid_params')
+    from agent.voice_turn_route import parse_voice_aside
+    try:
+        voice = parse_voice_aside(params.get('voice_aside'))  # said aloud, per the client that heard it
+    except ValueError:
+        raise AuthorityRefusal('invalid_params') from None
+    spoken = {'voice': voice} if voice else {}
     authorize(connection, ref, params, 'session:control')
+    if params.get('attachments') is not None:
+        return await steer_with_attachments(connection, ref, params)
     # TUI-26: text typed during a running turn in Ink's interrupt/steer busy modes arrives here, not
     # at prompt.submit. A bare stop phrase in a LOCAL voice chat ends the chat and reaches no agent,
     # whatever generation is running.
@@ -211,7 +259,7 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
-        agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None)
+        agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None, voice)
         if latched:
             person_input_joined(authority, ref)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
@@ -228,7 +276,7 @@ async def correct(connection, ref, params, *, verb):
         method = getattr(agent, verb, None)
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
-        accepted = method(params['text'])
+        accepted = method(params['text'], **spoken)
         if accepted:
             person_input_joined(authority, ref)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),

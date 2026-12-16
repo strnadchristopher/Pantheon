@@ -118,6 +118,28 @@ def test_an_overdue_tool_is_visible_while_in_flight_and_clears_on_return(loop_ag
     assert project_activity(ledger.recent())["state"] == "idle"
 
 
+def test_a_quiet_foreground_call_is_bounded_by_its_own_timeout_not_the_generic_deadline(loop_agent, tmp_path):
+    """``sleep 540; ssh …`` with ``timeout=600`` emits nothing for nine minutes: still working, because
+    its bound is the declared timeout plus grace. The same call without its own budget is overdue."""
+    import threading
+
+    import tools.terminal_tool  # registers the terminal's declared deadline
+    from agent.activity_ledger import observe_tool_call
+
+    (tmp_path / "config.yaml").write_text("timeouts: {tools: {sequential_call: 0.1}}\n", encoding="utf-8")
+    notified = threading.Event()
+    loop_agent._emit_diagnostic_status = lambda message: notified.set()
+    loop_agent.steer = lambda message: None
+    ledger = ActivityLedger(loop_agent.session_id)
+    with observe_tool_call(loop_agent, "terminal", {"command": "sleep 2", "timeout": 2}, 0.1):
+        assert not notified.wait(0.6)
+        assert project_activity(ledger.recent())["state"] == "working"
+    with observe_tool_call(loop_agent, "terminal", {"command": "sleep 2", "background": True}, 0.1):
+        assert notified.wait(5)
+        assert project_activity(ledger.recent())["state"] == "stalled"
+    assert project_activity(ledger.recent())["state"] == "idle"
+
+
 def test_notifying_process_is_a_real_continuation(loop_agent, tmp_path):
     from agent.session_liveness import session_activity
     from terminal_backends.process_registry import process_registry

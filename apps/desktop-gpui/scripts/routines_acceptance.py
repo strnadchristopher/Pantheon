@@ -4,7 +4,7 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from parity_driver import apply_rect, require
+from parity_driver import require
 from shell_acceptance import set_appearance
 
 
@@ -88,37 +88,17 @@ def journey(window, out, log):
         window.resize("narrow")
         set_appearance(window, "Light")
         shot("compact")
-        window.click("noah-discuss")
-        window.wait(lambda f: "retry fix" in f["state"]["draft"], "no quoted change in composer")
-        shot("discuss")
-        window.click("noah-dismiss")
-        window.wait(lambda f: [i["id"] for i in snapshot()["items"]] == ["today"], "wrong item dismissed")
-        require("retry fix" in window.read()["state"]["draft"], "dismissing an update erased a draft")
+        require("noah-feed" not in window.read()["anchors"] and "noah-thread" not in window.read()["anchors"],
+                "removed Home controls returned")
+        window.click("draft")
+        window.ids.type_ascii("Review the routine results with me.")
+        shot("reply-draft")
         window.click("new-chat")
         window.state(draft="")
         window.click("noah-home")
-        window.wait(lambda f: "retry fix" in f["state"]["draft"], "returning to Home lost a draft")
+        window.state(home=True, draft="Review the routine results with me.")
         shot("return")
         window.resize("wide")
-        if "rightbar-panel" not in window.read()["anchors"]:
-            window.click("rightbar-toggle")
-        window.wait(lambda f: "home-expand" in f["anchors"], "Catch up missing")
-        time.sleep(.3)
-        anchors = window.read()["anchors"]
-        x, y, r, b = apply_rect(anchors["home-expand"])
-        left, top, right, bottom = apply_rect(anchors["rightbar-panel"])
-        require(left <= x < r <= right and top <= y < b <= bottom, "Catch up outside sidebar")
-        shot("catch-up")
-        window.click("home-expand")
-        window.wait(lambda f: "noah-separate" in f["anchors"], "Home did not expand")
-        time.sleep(.3)
-        require("home-expand" not in window.read()["anchors"], "Catch up stayed after expand")
-        window.click("noah-separate")
-        window.wait(lambda f: "back-to-home" in f["anchors"] and "afternoon" in f["state"]["draft"],
-                    "linked chat did not retain the requested briefing")
-        shot("linked")
-        window.click("back-to-home")
-        window.wait(lambda f: "retry fix" in f["state"]["draft"], "return link overwrote the Home draft")
         window.click("sidebar-settings")
         window.click("settings-tab-1")
         window.click("noah-setting")

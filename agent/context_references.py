@@ -600,6 +600,25 @@ def _ensure_reference_path_allowed(path: Path) -> None:
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
 
 
+def _other_profile_homes(own_home: Path) -> tuple[Path, Path, list[Path]]:
+    """``(root, own, siblings)`` resolved: a profile dir may link outside the root."""
+    from hermes_constants import get_default_hermes_root
+    root, own = get_default_hermes_root().resolve(), own_home.resolve()
+    profiles = root / "profiles"
+    linked = [p.resolve() for p in profiles.iterdir() if p.is_dir()] if profiles.is_dir() else []
+    return root, own, [root, *(p for p in linked if p != own)]
+
+
+def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
+    """Refuse a path in another profile's home (the root or a sibling, linked or not) that is not
+    under *own_home*: a confined turn must not attach a sibling's memories, persona, config or
+    session DB (#157590). Used by the messaging attachment stager (#169394); Pantheon's @-reference
+    expansion does not call it."""
+    _root, own, others = _other_profile_homes(own_home)
+    if any(deny_path_under(path, home) for home in others) and not deny_path_under(path, own):
+        raise ValueError("path belongs to another Hermes profile and cannot be attached")
+
+
 def _strip_trailing_punctuation(value: str) -> str:
     stripped = value.rstrip(TRAILING_PUNCTUATION)
     # Drop unbalanced closers so "(see @file:x.py)" does not swallow the ")".

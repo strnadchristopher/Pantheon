@@ -55,6 +55,57 @@ the same way and saves its delivered bytes. A press on the scrim over the left p
 closes the viewer without activating that pane. The image caption still opens Artifacts.
 The real dialog is the platform's Save As, which confirms replacing an existing file.
 Saves write a sibling temporary file and rename it over the target.
+
+## Session reference drag
+
+Run `bash apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_REF=1`
+after the native build. The journey uses XTest to drag a synthetic sidebar
+row and a neighboring chat header into the same draft. Both drops must
+insert the profile-qualified reference at the caret in the middle of the
+draft and leave the caret after the inserted token.
+
+`session-ref-dragging-row.png` and `session-ref-dragging-header.png` capture
+the preview chip and the highlighted composer before release.
+`session-ref-dropped-row.png` and `session-ref-dropped-header.png` capture
+the inserted references. Each PNG has a matching JSON observation.
+
+## Goal shelf
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_GOAL_ONLY=1` after the
+native build. The synthetic session-control fixture (`scripts/goal_fixture.py`)
+answers `session.control.read` and publishes `session.control.update`; a
+`goal-stage` file beside the private quota log moves the goal on. The journey
+sends `fixture goal` (paused waiting on the user), replies while it waits (the
+reply is held open, so the row shows the blocker check), clears the blocker
+(resumed), counts the next turn (active) and ends on the hold after three missed
+checks. It captures `goal-waiting-on-you.png`, `goal-checking.png`,
+`goal-resumed.png`, `goal-active.png` and `goal-gave-up.png`, plus expanded
+captures of the two held states. The goal then runs out of turns
+(`goal-out-of-turns.png`, expanded too): the row's Continue sends
+`/goal continue` through `command.dispatch` and the next round runs
+(`goal-continued.png`). Finally its judge gives up two days ago
+(`goal-stale.png`, `idle 2d` with the dismiss button), and one click clears it
+(`goal-dismissed.png`).
+
+## Session activity tracker
+
+Run this headless Gamescope selector after the native build.
+
+```sh
+apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_AGENT_TRACKER_ONLY=1
+```
+
+The same selector works with the standalone Xvfb `shell_acceptance.py` runner.
+The fixture seeds a stalled parent session, two exited processes, 18 live
+children, one completed child, and one queued spawn. The journey opens Activity
+evidence, dismisses the tracker with Escape and an outside click, verifies the
+roster stays within a narrow parent pane beside an unrelated session, scrolls
+to the last child, and sends it a synthetic message. It checks paged transcript
+reads and the steering receipt on the parent-scoped routes. It then verifies
+the child's final transcript, preserved parent draft, and tracker with no active
+children. The runner captures `session-agent-tracker-*.png` with matching JSON
+observations in its private output directory.
+
 ## Project boards
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_PROJECT_BOARD_ONLY=1`
@@ -72,6 +123,78 @@ narrow panel, a held mid-slide close and a relaunch that keeps unsent To Do text
 It asserts the workspace's tiles, active chat and draft are unchanged by the board.
 Inspect `board-*.png` with their observations. Repeat the open/close and panel
 slides with `PANTHEON_REDUCE_MOTION=1`, and check Light and Walglass by hand.
+
+## Evidence features
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_FIVE_ONLY=1` after the
+native build. The synthetic lane (`scripts/five_fixture.py`) answers
+`projects.decisions.*`, `session.context_breakdown` and `upstream.*`, and turns
+`fixture proof`, `fixture interrupt` and `fixture stall` into recorded tool rows,
+an interruption nobody asked for and a stalled turn. Flag files beside the
+private quota log make the next decision correction lose a race
+(`decision-conflict`) or report a model with no known window (`context-unknown`).
+
+The journey checks, through real controls: the Artifacts tab's **Proof of work**
+(a passing check that ran before later edits is flagged, a check with no exit
+code never reads as passed, a check opens its own output); the project's
+**Decisions** (record, correct at its revision, a lost race that explains itself
+and reloads without dropping the typed text, dismiss and restore, a long decision
+that wraps); the opt-in **Context use** chip (off until chosen from the status
+bar's menu or Settings, a turn updates the total and marks the split older, an
+unknown window stays unknown); **recovery checkpoints** (a chat whose last
+message has no reply, a draft hides the offer, Resume sends one visible message,
+an interruption and a stall offer Resume or Stop and Leave, and the person's own
+Stop raises nothing); and the **Updates** briefing's recorded facts (scan time,
+a checkout that moved since the scan, conflicting paths, a take's passing test
+commands). Geometry checks keep each control inside its panel or the window.
+`five-*.png` pair with `five-*.json` observations in the runner's output.
+
+## Project boards: lanes, steps and unread
+
+The Project boards journey (`PARITY_PROJECT_BOARD_ONLY=1`) also checks: the five lanes (PR Open
+inside Done with its Merge… and the lane's Merge all, which lists exactly what it would merge and
+sends nothing until confirmed); In Progress cards' latest step under the model line; a stored
+`[SILENT]` detail never shown; unread work (the `board-finish` flag lets the agent finish two
+held runs: both cards, the project's row and the Projects heading are marked; opening one card
+reads it, opening the other's chat from the sidebar reads it); and the composer's new To Do
+landing with an explicit Start; and, in a board chat, the next-prompt guess, the composer meter
+and the command list (`check_session_controls`). By hand: watch an In Progress card's step line change during a
+real turn.
+
+## Revive features
+
+Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_REVIVE_ONLY=1` after the native build
+(or pass the variable to `scripts/shell_acceptance.py`). The synthetic lane
+(`scripts/revive_fixture.py`) answers `session.suggest_next`, `complete.slash`,
+`command.dispatch`, `session.context_breakdown` and `display.*`, and logs every call to
+`revive-calls.jsonl` beside the private quota log. Flag files there: `suggest-unknown` (an owner
+without the method, answered with its real `-32601`), `suggest-none` (no guess) and
+`screen-missing` (screen not installed).
+
+The journey checks, through real controls:
+
+- **Pin**: hovering a row paints its Pin inside the row; Pin moves the chat under Pinned and
+  Unpin reverses it.
+- **Next prompt**: one `session.suggest_next` per settled reply, carrying only the session and
+  the reply it follows; the guess paints where the placeholder is and is never in the draft;
+  typing hides it, emptying the draft shows it again; Tab takes it without sending; the
+  Settings → Chats opt-out stops the calls; an owner without the method is asked once.
+- **Slash commands**: `/sta` lists commands and skills; `/status` prints a quiet result row and
+  never becomes a message; `/explain` prefills the draft; a refused `/broken` gives the typed
+  text back.
+- **Context meter**: the ring beside Live voice opens a popover with a reading, above the meter
+  and inside the window.
+- **Search**: the sidebar field replaces the list with server results; Escape returns.
+- **Computer use**: the header's monitor button opens the screen beside the live chat (the
+  sessions under it are not drawn); Start shows frames; Take over mints a viewer id and takes
+  the lease (frames pause); Escape closes the view without releasing; Hand back returns control
+  to the agent.
+- **System**: Settings → System shows health and recent gateway logs; Restart Hermes… asks
+  first, and Cancel sends nothing.
+
+`revive-*.png` pair with `revive-*.json`. By hand on Archie: hover a sidebar row in Light, Dark
+and Walglass (the actions fit beside a long title); confirm the composer meter turns the accent
+at 80%; confirm a real Restart Hermes; and take over a real Bot Screen on a remote machine.
 
 ## Windows type comparison
 

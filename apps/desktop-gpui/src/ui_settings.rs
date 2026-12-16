@@ -151,6 +151,55 @@ impl Backdrop {
     }
 }
 
+/// One text size for the whole app: labels, the conversation and the
+/// composer scale together; layout stays put.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TextSize {
+    Small,
+    Large,
+    Larger,
+    /// Unknown future values fall back to the default size.
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
+impl TextSize {
+    pub const ALL: [TextSize; 4] = [Self::Small, Self::Default, Self::Large, Self::Larger];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Default => "Default",
+            Self::Large => "Large",
+            Self::Larger => "Larger",
+        }
+    }
+
+    pub fn scale(self) -> f32 {
+        match self {
+            Self::Small => 0.9,
+            Self::Default => 1.0,
+            Self::Large => 1.1,
+            Self::Larger => 1.2,
+        }
+    }
+}
+
+/// The scale every painted text size is multiplied by, as `f32` bits (1.0).
+static TEXT_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+/// The current app-wide text scale.
+pub fn text_scale() -> f32 {
+    f32::from_bits(TEXT_SCALE.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Sets the app-wide text scale; true when it changed (so layouts must be redone).
+pub fn set_text_scale(scale: f32) -> bool {
+    TEXT_SCALE.swap(scale.to_bits(), std::sync::atomic::Ordering::Relaxed) != scale.to_bits()
+}
+
 /// How strongly the veil darkens (or, in Light, pales) an artwork, in
 /// percent. Higher reads more calmly; lower shows more of the painting.
 pub const VEIL_DEFAULT: u8 = 62;
@@ -196,9 +245,16 @@ pub struct UiSettings {
     /// `prompt.submit { enhance }` when the backend offers it.
     #[serde(default = "yes")]
     pub enhance_prompts: bool,
+    /// Sessions show the model's thinking in full (each row can still be
+    /// folded or opened on its own).
+    #[serde(default)]
+    pub expand_thinking: bool,
     /// Sidebar grouping: by date (the original) or by project.
     #[serde(default)]
     pub session_grouping: SessionGrouping,
+    /// The app-wide text size.
+    #[serde(default)]
+    pub text_size: TextSize,
     /// The release channel this app updates from. Unset follows the installed build's own
     /// channel (`native_update::installed_channel`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +264,16 @@ pub struct UiSettings {
     /// stable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend_update_channel: Option<Channel>,
+    /// The status bar's optional context-use chip. Its own key, not a `statusItems` entry:
+    /// builds that predate it ignore an unknown key but would reject an unknown item.
+    #[serde(default)]
+    pub context_meter: bool,
+    /// The composer's predicted next prompt after a reply (one small helper call per reply).
+    #[serde(default = "yes")]
+    pub suggest_next: bool,
+    /// The radial context meter beside Live voice in the composer.
+    #[serde(default = "yes")]
+    pub composer_context_meter: bool,
 }
 
 impl Default for UiSettings {
@@ -224,9 +290,14 @@ impl Default for UiSettings {
             walglass_transparency: GLASS_DEFAULT,
             auto_archive_inactive: true,
             enhance_prompts: true,
+            expand_thinking: false,
             session_grouping: SessionGrouping::Date,
+            text_size: TextSize::Default,
             update_channel: None,
             backend_update_channel: None,
+            context_meter: false,
+            suggest_next: true,
+            composer_context_meter: true,
         }
     }
 }
@@ -318,6 +389,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn context_use_is_opt_in_and_keeps_status_items_readable_by_older_builds() {
+        assert!(!UiSettings::default().context_meter);
+        let before = serde_json::json!({"statusItems": ["quota"], "appearance": "dark"});
+        assert!(!UiSettings::from_value(before).context_meter);
+        let mut settings = UiSettings::default();
+        settings.context_meter = true;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["contextMeter"], true);
+        // `statusItems` holds only values every build knows.
+        assert!(saved["statusItems"].as_array().unwrap().iter().all(|v| v != "context"));
+        assert!(UiSettings::from_value(saved).context_meter);
+    }
+
+    #[test]
+    fn next_prompt_and_composer_meter_default_on_and_opt_out_round_trips() {
+        let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert!(old.suggest_next && old.composer_context_meter);
+        let mut settings = UiSettings::default();
+        settings.suggest_next = false;
+        settings.composer_context_meter = false;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["suggestNext"], false);
+        let back = UiSettings::from_value(saved);
+        assert!(!back.suggest_next && !back.composer_context_meter);
+    }
+
+    #[test]
     fn prompt_enhancement_is_on_by_default_and_round_trips() {
         assert!(UiSettings::default().enhance_prompts);
         // A document saved before the toggle existed keeps it on.
@@ -327,6 +425,35 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["enhancePrompts"], false);
         assert!(!UiSettings::from_value(value).enhance_prompts);
+    }
+
+    #[test]
+    fn expand_thinking_is_off_by_default_and_round_trips() {
+        assert!(!UiSettings::default().expand_thinking);
+        // A document saved before the toggle existed keeps thinking folded.
+        assert!(!UiSettings::from_value(serde_json::json!({"statusOpen": false})).expand_thinking);
+        let mut settings = UiSettings::default();
+        settings.expand_thinking = true;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["expandThinking"], true);
+        assert!(UiSettings::from_value(value).expand_thinking);
+    }
+
+    #[test]
+    fn text_size_defaults_and_round_trips() {
+        assert_eq!(UiSettings::default().text_size, TextSize::Default);
+        // A document saved before the setting existed, or by a newer build, keeps the default.
+        let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert_eq!(old.text_size, TextSize::Default);
+        let newer = UiSettings::from_value(serde_json::json!({"textSize": "huge"}));
+        assert_eq!(newer.text_size, TextSize::Default);
+        let mut settings = UiSettings::default();
+        settings.text_size = TextSize::Larger;
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["textSize"], "larger");
+        assert_eq!(UiSettings::from_value(value).text_size, TextSize::Larger);
+        assert!(TextSize::ALL.windows(2).all(|w| w[0].scale() < w[1].scale()));
+        assert_eq!(TextSize::Default.scale(), 1.0);
     }
 
     #[test]

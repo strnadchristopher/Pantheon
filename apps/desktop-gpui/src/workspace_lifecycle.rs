@@ -1,3 +1,28 @@
+use crate::drafts::{OutboxDelivery, OutboxPrompt};
+use std::time::Duration;
+
+pub fn reconnect_delay(attempt: u8, jitter: u8) -> Duration {
+    let base_ms = 350_u64 << attempt.min(5);
+    Duration::from_millis(base_ms + base_ms * u64::from(jitter) / 512)
+}
+
+pub fn app_restart_blocked(
+    remote: bool,
+    running: bool,
+    client_work: bool,
+    outbox: &[OutboxPrompt],
+) -> bool {
+    client_work
+        || if remote {
+            // The remote owner keeps the turn. Unsent outbox entries can wait on disk.
+            outbox
+                .iter()
+                .any(|entry| entry.delivery == OutboxDelivery::Sending)
+        } else {
+            running || !outbox.is_empty()
+        }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boot {
     Connecting,
@@ -138,6 +163,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn remote_app_restart_waits_only_for_client_work_and_outbox_admission() {
+        let mut prompt = OutboxPrompt {
+            id: "unsent".into(),
+            text: "Keep this prompt".into(),
+            typed: true,
+            attachments: Vec::new(),
+            delivery: OutboxDelivery::Queued,
+        };
+        assert!(!app_restart_blocked(true, true, false, &[]));
+        assert!(app_restart_blocked(false, true, false, &[]));
+        assert!(app_restart_blocked(true, true, true, &[]));
+        assert!(app_restart_blocked(
+            false,
+            false,
+            false,
+            std::slice::from_ref(&prompt)
+        ));
+        assert!(!app_restart_blocked(
+            true,
+            true,
+            false,
+            std::slice::from_ref(&prompt)
+        ));
+        prompt.delivery = OutboxDelivery::Sending;
+        assert!(app_restart_blocked(true, true, false, &[prompt]));
+    }
+
+    #[test]
     fn opened_chat_can_disconnect_redial_and_return_to_ready() {
         assert_eq!(Boot::Ready.transition(Boot::Offline), Ok(Boot::Offline));
         assert_eq!(
@@ -146,6 +199,15 @@ mod tests {
         );
         assert_eq!(Boot::Reconnecting.transition(Boot::Ready), Ok(Boot::Ready));
         assert!(Boot::Offline.transition(Boot::Ready).is_err());
+    }
+
+    #[test]
+    fn reconnect_backoff_spreads_peers_after_a_shared_outage() {
+        assert_eq!(reconnect_delay(0, 0), Duration::from_millis(350));
+        assert!(reconnect_delay(0, 255) > reconnect_delay(0, 0));
+        assert!(reconnect_delay(1, 0) > reconnect_delay(0, 255));
+        assert_eq!(reconnect_delay(255, 255), reconnect_delay(5, 255));
+        assert!(reconnect_delay(255, 255) < Duration::from_secs(17));
     }
 
     #[test]
@@ -253,6 +315,127 @@ mod tests {
                     assert_eq!(current, submission(source));
                 }
             }
+        }
+    }
+}
+
+/// Navigation may consume only a single empty placeholder, never user work.
+/// `history_empty` requires a hydrated empty snapshot for stored sessions.
+pub struct EmptyNavigationTab<'a> {
+    pub draft: &'a str,
+    pub messages: usize,
+    pub history_empty: bool,
+    pub attachments: bool,
+    pub submission: &'a Submission,
+    pub outbox: bool,
+    pub running: bool,
+    pub loading: bool,
+    pub other_work: bool,
+}
+
+impl EmptyNavigationTab<'_> {
+    pub fn replaceable(&self, tabs: usize) -> bool {
+        tabs == 1
+            && self.draft.is_empty()
+            && self.messages == 0
+            && self.history_empty
+            && !self.attachments
+            && matches!(self.submission, Submission::Idle)
+            && !self.outbox
+            && !self.running
+            && !self.loading
+            && !self.other_work
+    }
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    fn empty() -> EmptyNavigationTab<'static> {
+        EmptyNavigationTab {
+            draft: "",
+            messages: 0,
+            history_empty: true,
+            attachments: false,
+            submission: &Submission::Idle,
+            outbox: false,
+            running: false,
+            loading: false,
+            other_work: false,
+        }
+    }
+
+    #[test]
+    fn replaces_only_the_sole_empty_tab() {
+        assert!(empty().replaceable(1));
+        for tabs in [0, 2, 3, 16] {
+            assert!(!empty().replaceable(tabs));
+        }
+        for draft in ["unfinished", " ", "\n\t"] {
+            assert!(!EmptyNavigationTab { draft, ..empty() }.replaceable(1));
+        }
+        assert!(
+            !EmptyNavigationTab {
+                messages: 1,
+                ..empty()
+            }
+            .replaceable(1)
+        );
+    }
+
+    #[test]
+    fn preserves_unknown_history_and_each_work_guard_independently() {
+        let protected = [
+            EmptyNavigationTab {
+                history_empty: false,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                attachments: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                outbox: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                running: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                loading: true,
+                ..empty()
+            },
+            EmptyNavigationTab {
+                other_work: true,
+                ..empty()
+            },
+        ];
+        for state in protected {
+            assert!(!state.replaceable(1));
+        }
+        let sent = Sent {
+            text: String::new(),
+            sequence: 1,
+            voice_input: None,
+            voice_generation: None,
+        };
+        for submission in [
+            Submission::AwaitingReceipt(sent.clone()),
+            Submission::CompletedBeforeReceipt(sent),
+            Submission::Recovery(Recovery {
+                text: String::new(),
+                uncertain: true,
+            }),
+        ] {
+            assert!(
+                !EmptyNavigationTab {
+                    submission: &submission,
+                    ..empty()
+                }
+                .replaceable(1)
+            );
         }
     }
 }

@@ -223,10 +223,12 @@ fn windows_junctions_switch_and_rollback_with_the_bundled_helper() {
         helper.is_file(),
         "compile scripts/desktop-fork/fork-junction.cs to target/fork-junction.exe first"
     );
+    let lock = UpdateLock::acquire(&root).unwrap();
     let mut io = windows::Junctions {
         root: &root,
         helper: &helper,
         stage: &stage,
+        lock: Some(&lock),
     };
     activate(&mut io, &old, || Ok(())).unwrap();
     activate(&mut io, &new, || Ok(())).unwrap();
@@ -249,6 +251,7 @@ fn windows_junctions_switch_and_rollback_with_the_bundled_helper() {
         old.canonicalize().unwrap()
     );
     drop(io);
+    drop(lock);
     // Explicitly remove junctions before recursive cleanup, preserving both targets.
     fs::remove_dir(root.join("current")).unwrap();
     fs::remove_dir(root.join("previous")).unwrap();
@@ -439,7 +442,7 @@ fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
         fs::read_link(root.join("current")).unwrap(),
         root.join("releases").join(b1)
     );
-    assert!(!root.join(".update-lock").exists());
+    assert!(root.join(lock::FILE_NAME).is_file());
     // Good update: pointer switches, previous retained, binary is executable and changed.
     let good = linux_release(b2, c2, &second, false);
     let prepared = apply_in(&root, Platform::Linux, &good).unwrap();
@@ -465,6 +468,52 @@ fn linux_apply_installs_verifies_hash_and_keeps_previous_on_failure() {
         0o111
     );
     drop(prepared);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// The Updates bar shows only stages that really started, and a failed preparation leaves no
+/// staging tree and no held lock behind.
+#[cfg(unix)]
+#[test]
+fn preparation_reports_real_stages_and_cleans_up_after_failure() {
+    use std::sync::Mutex;
+    let root = temp("phases");
+    let (build, commit) = ("20261208.1200-aaaaaaaaaaaa", COMMIT);
+    let files = payload(build, commit, b"one");
+    let stage = |release: &Release, seen: &Mutex<Vec<Phase>>| {
+        let report = |phase: Phase| seen.lock().unwrap().push(phase);
+        report(Phase::Downloading);
+        prepare_staged_with(&root, Platform::Linux, release, |r, p, s, u, release| {
+            prepare_payload(r, p, s, u, release, &report)
+        })
+    };
+    let stages = |root: &Path| {
+        fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".stage-"))
+            .count()
+    };
+
+    // A corrupt download fails while downloading: it never reports Installing.
+    let seen = Mutex::new(Vec::new());
+    let corrupt = linux_release(build, commit, &files, true);
+    assert!(stage(&corrupt, &seen).unwrap_err().contains("mismatch"));
+    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading]);
+    assert_eq!(stages(&root), 0);
+    assert!(!root.join("releases").join(build).exists());
+
+    // The failed attempt released its OS lock, so the retry proceeds through both stages.
+    let seen = Mutex::new(Vec::new());
+    let good = linux_release(build, commit, &files, false);
+    let mut prepared = stage(&good, &seen).unwrap();
+    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading, Phase::Installing]);
+    // Ready to restart: the preparation lock is released while the button waits.
+    prepared.release_preparation_lock().unwrap();
+    let other = UpdateLock::acquire(&root).expect("ready update must not hold the lock");
+    drop(other);
+    drop(prepared);
+    assert_eq!(stages(&root), 0);
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -572,19 +621,20 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
         .unwrap()
         .unwrap();
 
-    let failed = prepare_with(&root, Platform::Linux, &release, |_, _, _, _, _| {
+    let failed = prepare_staged_with(&root, Platform::Linux, &release, |_, _, _, _, _| {
         Err("synthetic compiler failure".into())
     });
     assert!(failed.is_err());
     assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
     assert!(!root.join("previous").exists());
-    assert!(!root.join(".update-lock").exists());
+    assert!(root.join(lock::FILE_NAME).is_file());
 
-    let mut prepared = prepare_with(
+    let mut prepared = prepare_staged_with(
         &root,
         Platform::Linux,
         &release,
-        |_, _, _, dest, identity| {
+        |_, _, _, dest, release| {
+            let identity = &release.identity;
             for (name, bytes, _) in payload(&identity.build_id, &identity.commit, b"new") {
                 fs::write(dest.join(name), bytes).unwrap();
             }
@@ -595,11 +645,15 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
     let older = root.join("releases/older");
     fs::create_dir(&older).unwrap();
     std::os::unix::fs::symlink(&older, root.join("previous")).unwrap();
-    switch(&root, Platform::Linux, &mut prepared).unwrap();
-    restore(&root, Platform::Linux, &prepared).unwrap();
+    assert_eq!(
+        rollback_in(&root, Platform::Linux).unwrap_err(),
+        UPDATE_BUSY
+    );
+    prepared.switch(None).unwrap();
+    prepared.restore(None).unwrap();
     assert_eq!(fs::read_link(root.join("current")).unwrap(), relative);
     assert_eq!(fs::read_link(root.join("previous")).unwrap(), older);
-    switch(&root, Platform::Linux, &mut prepared).unwrap();
+    prepared.switch(None).unwrap();
     prune_releases(&root);
     assert_eq!(read_identity(&root.join("current")).unwrap().commit, sha);
     drop(prepared);
@@ -609,5 +663,136 @@ fn beta_build_failure_keeps_current_and_verified_build_can_roll_back() {
         fs::read(root.join("current/hermes-desktop-gpui")).unwrap(),
         b"old"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn startup_preparation_yields_to_other_updates_and_retries_restart() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let root = temp("startup-preparation");
+    let old = root.join("releases/old");
+    let older = root.join("releases/older");
+    for dir in [&old, &older] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join(Platform::Linux.binary()), b"old").unwrap();
+    }
+    symlink(&old, root.join("current")).unwrap();
+    symlink(&older, root.join("previous")).unwrap();
+    let offer = beta::offer(&beta_tip(&"b".repeat(40)), None)
+        .unwrap()
+        .unwrap();
+    let mut prepared =
+        prepare_staged_with(&root, Platform::Linux, &offer, |_, _, _, dest, release| {
+            let identity = &release.identity;
+            for (name, bytes, _) in
+                payload(&identity.build_id, &identity.commit, b"#!/bin/sh\nexit 0\n")
+            {
+                fs::write(dest.join(name), bytes).unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+    prepared.release_preparation_lock().unwrap();
+    assert!(!prepared.directory.exists());
+
+    rollback_in(&root, Platform::Linux).unwrap();
+    assert_eq!(
+        install_and_restart(&mut prepared).unwrap_err(),
+        PREPARED_UPDATE_EXPIRED
+    );
+    assert!(!prepared.directory.exists());
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), older);
+    rollback_in(&root, Platform::Linux).unwrap();
+
+    let lock = UpdateLock::acquire(&root).unwrap();
+    assert_eq!(install_and_restart(&mut prepared).unwrap_err(), UPDATE_BUSY);
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), old);
+    drop(lock);
+
+    // A verified file without its executable bit makes spawn fail after activation.
+    let error = install_and_restart(&mut prepared).unwrap_err();
+    assert!(error.contains("Restored the previous install"), "{error}");
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), old);
+    assert_eq!(fs::read_link(root.join("previous")).unwrap(), older);
+
+    let binary = prepared.directory.join(Platform::Linux.binary());
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+    install_and_restart(&mut prepared).unwrap();
+    assert_eq!(
+        read_identity(&root.join("current")).unwrap(),
+        offer.identity
+    );
+    assert_eq!(fs::read_link(root.join("previous")).unwrap(), old);
+    drop(UpdateLock::acquire(&root).unwrap());
+    drop(prepared);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn stable_retry_preserves_rollback_after_another_installer_selects_the_offer() {
+    let root = temp("stable-retry");
+    let platform = Platform::Linux;
+    let old_build = "20261207.1200-aaaaaaaaaaaa";
+    let current = root.join("current");
+    let previous = root.join("previous");
+    let baseline = || stable_baseline(Some(&current), Channel::Stable, Some(old_build));
+    assert_eq!(baseline().as_deref(), Some(old_build));
+
+    let write_tree = |dir: &Path, build: &str, commit: &str, binary: &'static [u8]| {
+        for (name, bytes, _) in payload(build, commit, binary) {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+    };
+    let old = root.join("releases").join(old_build);
+    fs::create_dir_all(&old).unwrap();
+    write_tree(&old, old_build, COMMIT, b"old");
+    std::os::unix::fs::symlink(&old, &current).unwrap();
+
+    let offer = Release::parse(&serde_json::to_vec(&manifest()).unwrap(), platform).unwrap();
+    assert!(newer(&offer.identity.build_id, baseline().as_deref()));
+    let mut prepared = prepare_staged_with(&root, platform, &offer, |_, _, _, dest, release| {
+        let identity = &release.identity;
+        write_tree(dest, &identity.build_id, &identity.commit, b"staged");
+        Ok(())
+    })
+    .unwrap();
+    prepared.release_preparation_lock().unwrap();
+
+    let installed = root.join("releases").join(format!("{BUILD}-external"));
+    {
+        let _lock = UpdateLock::acquire(&root).unwrap();
+        fs::create_dir(&installed).unwrap();
+        write_tree(&installed, BUILD, COMMIT, b"installed");
+        activate(&mut unix::Symlinks { root: &root }, &installed, || Ok(())).unwrap();
+    }
+
+    assert_eq!(
+        install_and_restart(&mut prepared).unwrap_err(),
+        PREPARED_UPDATE_EXPIRED
+    );
+    drop(prepared);
+    assert!(!newer(&offer.identity.build_id, baseline().as_deref()));
+    assert_eq!(
+        stable_baseline(Some(&current), Channel::Beta, None).as_deref(),
+        Some(BUILD)
+    );
+
+    // An offer already in flight must also be rejected before staging starts.
+    let retry = prepare_staged_with(&root, platform, &offer, |_, _, _, _, _| {
+        panic!("the current release must not be staged again")
+    });
+    assert_eq!(
+        retry.unwrap_err(),
+        "This native release is already current."
+    );
+    assert_eq!(fs::read_link(&current).unwrap(), installed);
+    assert_eq!(fs::read_link(&previous).unwrap(), old);
+    assert_eq!(fs::read_dir(root.join("releases")).unwrap().count(), 2);
+    rollback_in(&root, platform).unwrap();
+    assert_eq!(fs::read_link(&current).unwrap(), old);
+    assert_eq!(fs::read_link(&previous).unwrap(), installed);
     fs::remove_dir_all(root).unwrap();
 }
