@@ -105,3 +105,44 @@ def journey(window, out, _log):
                  draftSelectionBytes=[len(second)] * 2)
     shot(window, out, "dropped-header")
     print("Session reference drag acceptance passed", flush=True)
+    transcript_links(window, out)
+
+
+LINKS = "fixture-session-links"
+TITLE = "Root-cause the Dec 15 gateway outage and harden rollback and cutover"
+
+
+def transcript_links(window, out):
+    """A reply's `@session:` tokens read as titles; clicking one opens that chat."""
+    window.click(f"stored:{LINKS}", from_edge=(18, 18))
+    window.state(session=LINKS, refreshing=False)
+
+    def painted(frame):
+        texts = [a.get("text") or {} for n, a in frame["anchors"].items() if n.startswith("transcript-text/")]
+        values = [t.get("value", "") for t in texts]
+        return values if any(TITLE in v for v in values) and "session-link/synthetic-005" in frame["anchors"] else None
+
+    frame = window.wait(painted, "session reference titles did not paint")
+    values = painted(frame)
+    body = "\n".join(values)
+    require(body.count(TITLE) == 2, f"both references to synthetic-005 show its title: {body!r}")
+    require("Synthetic chat 090" in body, f"the loaded chat shows its title: {body!r}")
+    require("@session:default/synthetic-005" not in body and "@session:synthetic-005" not in body,
+            "the raw id is gone")
+    require(f"{TITLE}, then" in body and f"({TITLE})." in body, "punctuation around a reference is kept")
+    require("Session unavailable;" in body and "Session in work." in body, "dead references read as quiet text")
+    require("`@session:default/synthetic-007`" in body or "@session:default/synthetic-007" in body,
+            "a reference in code stays literal")
+    for dead in ("missing-404", "synthetic-006", "synthetic-007"):
+        require(f"session-link/{dead}" not in frame["anchors"], f"{dead} is not a link")
+    shot(window, out, "transcript-links")
+    left, top, right, bottom = apply_rect(frame["anchors"]["session-link/synthetic-005"])
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    time.sleep(.3)
+    window.png(out / "session-ref-transcript-link-hover.png")
+    window.ids.button(True)
+    time.sleep(.05)
+    window.ids.button(False)
+    window.state(session="synthetic-005")
+    shot(window, out, "transcript-link-opened")
+    print("Session reference transcript link acceptance passed", flush=True)

@@ -115,9 +115,12 @@ class Model(BaseHTTPRequestHandler):
         if "take your time" in typed.casefold():
             delay = max(delay, float(settings.get("slow_delay", 8.0)))
         reply = f"Fake model ({body.get('model')}) heard: {typed[:80]}"
-        return self._complete(body, reply, delay)
+        # A scripted reply (``model.json`` ``reply``), streamed in ``chunk`` -character deltas when set.
+        if settings.get("reply"):
+            reply = settings["reply"]
+        return self._complete(body, reply, delay, int(settings.get("chunk") or 0))
 
-    def _complete(self, body: dict, text: str, delay: float = 0.0) -> None:
+    def _complete(self, body: dict, text: str, delay: float = 0.0, chunk_chars: int = 0) -> None:
         created, model = int(time.time()), body.get("model") or "fake"
         usage = {"prompt_tokens": 10, "completion_tokens": max(1, len(text) // 4), "total_tokens": 10 + len(text) // 4}
         if not body.get("stream"):
@@ -131,7 +134,8 @@ class Model(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
-        words = re.findall(r"\S+\s*", text)
+        words = ([text[i:i + chunk_chars] for i in range(0, len(text), chunk_chars)] if chunk_chars
+                 else re.findall(r"\S+\s*", text))
         pause = (delay / max(1, len(words))) if delay else 0.04
 
         def chunk(delta, finish=None, extra=None):

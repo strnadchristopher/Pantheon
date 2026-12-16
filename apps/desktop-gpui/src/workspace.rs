@@ -61,6 +61,8 @@ mod routine_detail_ui;
 mod routine_hub;
 #[path = "routines_ui.rs"]
 mod routines_ui;
+#[path = "session_links.rs"]
+pub(crate) mod session_links;
 #[path = "shell_state.rs"]
 pub(crate) mod shell_state;
 #[path = "slash_ui.rs"]
@@ -965,6 +967,8 @@ impl Tile {
 
 enum Operation {
     StatusStack(status_stack_state::Request),
+    /// Resolves one session id behind `@session:` transcript references to a title.
+    SessionLink(String),
     ChildSession(child_session::Request),
     RightSidebar(right_sidebar::Pending),
     TranscriptImage {
@@ -1469,6 +1473,9 @@ The quick brown fox jumps over the lazy dog.
             app.disconnected("Machines configuration could not be loaded".into(), cx);
         }
         app.watch_release_status(cx);
+        cx.default_global::<session_links::SessionLinks>();
+        cx.observe_global::<session_links::SessionLinks>(|app, cx| app.resolve_session_links(cx))
+            .detach();
         app
     }
 
@@ -1960,6 +1967,7 @@ The quick brown fox jumps over the lazy dog.
                 if !matches!(
                     operation,
                     Operation::StatusStack(_)
+                        | Operation::SessionLink(_)
                         | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
@@ -2072,6 +2080,7 @@ The quick brown fox jumps over the lazy dog.
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::ChildSession(request) => self.finish_child_session(request, reply, cx),
+            Operation::SessionLink(id) => self.finish_session_link(id, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
                 if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {

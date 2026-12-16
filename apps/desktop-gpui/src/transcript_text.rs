@@ -297,8 +297,23 @@ impl Element for TranscriptText {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) -> (LayoutId, ()) {
+        if let Some((value, spans, links)) =
+            crate::workspace::session_links::present(&self.value, &self.spans, &self.links, cx)
+        {
+            // The tail fade counts bytes from the end; a swapped title inside it would misalign.
+            let tail = self.value.len().saturating_sub(self.fade_tail);
+            if self.fade_tail > 0
+                && self.links.iter().any(|(range, url)| {
+                    range.end > tail && url.starts_with(hermes_desktop_gpui::session_ref::PREFIX)
+                })
+            {
+                self.fade_tail = 0;
+                self.fade_alphas.clear();
+            }
+            (self.value, self.spans, self.links) = (value, spans, links);
+        }
         let text = Self {
             value: self.value.clone(),
             selection: None,
@@ -531,14 +546,16 @@ impl Element for TranscriptText {
                 {
                     return;
                 }
-                binding.state.update(cx, |s, cx| {
+                let session = binding.state.update(cx, |s, cx| {
                     let i = index(event.position);
                     if s.dragging
                         && s.anchor == Some((binding.key, i))
                         && s.end == s.anchor
                         && let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&i))
                     {
-                        if hermes_desktop_gpui::right_sidebar::is_artifact_link(url) {
+                        if let Some(id) = url.strip_prefix(hermes_desktop_gpui::session_ref::OPEN) {
+                            return Some(id.to_owned());
+                        } else if hermes_desktop_gpui::right_sidebar::is_artifact_link(url) {
                             cx.emit(crate::transcript_selection::OpenArtifacts);
                         } else if url.starts_with("https://")
                             || url.starts_with("http://")
@@ -547,7 +564,13 @@ impl Element for TranscriptText {
                             cx.open_url(url);
                         }
                     }
+                    None
                 });
+                if let Some(id) = session {
+                    window.defer(cx, move |window, cx| {
+                        crate::workspace::session_links::open(id, window, cx)
+                    });
+                }
             });
         }
         if let Some((probe, key)) = &self.observe {
@@ -579,6 +602,35 @@ impl Element for TranscriptText {
                 );
             }
             probe.record(key.clone(), bounds, None, text);
+            // Where each openable session reference starts, for acceptance clicks.
+            for (range, url) in &self.links {
+                let Some(id) = url.strip_prefix(hermes_desktop_gpui::session_ref::OPEN) else {
+                    continue;
+                };
+                let (mut top, mut offset) = (bounds.top(), 0);
+                for line in lines.iter() {
+                    if range.start <= offset + line.len() {
+                        let at = |i: usize| line.position_for_index(i, line_height);
+                        if let Some(start) = at(range.start - offset) {
+                            let end = at(range.end.min(offset + line.len()) - offset)
+                                .filter(|end| end.y == start.y)
+                                .map_or(start.x + px(8.), |end| end.x);
+                            probe.record(
+                                format!("session-link/{id}"),
+                                Bounds::from_corners(
+                                    point(bounds.left() + start.x, top + start.y),
+                                    point(bounds.left() + end, top + start.y + line_height),
+                                ),
+                                None,
+                                None,
+                            );
+                        }
+                        break;
+                    }
+                    top += line.size(line_height).height;
+                    offset += line.len() + 1;
+                }
+            }
         }
     }
 }

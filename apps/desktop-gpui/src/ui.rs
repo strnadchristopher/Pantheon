@@ -1980,7 +1980,13 @@ impl Workspace {
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
                 let fade = tile.running || !tile.reveal.done(&tile.stream);
-                let blocks = crate::markdown::parse_live(&visible, !fade);
+                // A reference still arriving would paint its raw id, then jump to a title.
+                let visible = if fade {
+                    hermes_desktop_gpui::session_ref::settled_prefix(&visible)
+                } else {
+                    &visible
+                };
+                let blocks = crate::markdown::parse_live(visible, !fade);
                 // A board pasted mid-stream mounts as soon as its tag line ends.
                 let native = blocks
                     .iter()

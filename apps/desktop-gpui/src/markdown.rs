@@ -185,14 +185,14 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
         if inline.text.is_empty() {
             return;
         }
-        let body = std::mem::replace(
+        let body = with_session_links(std::mem::replace(
             inline,
             Inline {
                 text: String::new(),
                 spans: Vec::new(),
                 links: Vec::new(),
             },
-        );
+        ));
         out.push(if let Some(level) = heading {
             MdBlock::Heading(level, body)
         } else if let Some(marker) = item_marker.take() {
@@ -368,14 +368,14 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
             }
             Event::Start(Tag::TableHead) => table_header = true,
             Event::End(TagEnd::TableCell) => {
-                table_cells.push(std::mem::replace(
+                table_cells.push(with_session_links(std::mem::replace(
                     &mut inline,
                     Inline {
                         text: String::new(),
                         spans: Vec::new(),
                         links: Vec::new(),
                     },
-                ));
+                )));
             }
             Event::End(TagEnd::TableHead) | Event::End(TagEnd::TableRow) => {
                 out.push(MdBlock::TableRow {
@@ -432,6 +432,29 @@ fn parse_markdown(src: &str) -> Vec<MdBlock> {
         &mut item_marker,
     );
     out
+}
+
+/// `@session:` references in prose become links to that token; code and
+/// authored links keep them literal. The transcript shows each by its title.
+fn with_session_links(mut inline: Inline) -> Inline {
+    if !inline.text.contains(crate::session_ref::PREFIX) {
+        return inline;
+    }
+    let overlaps =
+        |a: &std::ops::Range<usize>, b: &std::ops::Range<usize>| a.start < b.end && b.start < a.end;
+    for range in crate::session_ref::find(&inline.text) {
+        let literal = inline
+            .spans
+            .iter()
+            .any(|(span, style)| style.code && overlaps(span, &range))
+            || inline.links.iter().any(|(link, _)| overlaps(link, &range));
+        if !literal {
+            let token = inline.text[range.clone()].to_owned();
+            inline.links.push((range, token));
+        }
+    }
+    inline.links.sort_by_key(|(range, _)| range.start);
+    inline
 }
 
 fn push(inline: &mut Inline, text: &str, style: Style) {
@@ -643,6 +666,44 @@ mod tests {
         assert!(
             matches!(&b[0], MdBlock::Code { lang, text } if lang == "rust" && text.starts_with("fn main"))
         );
+    }
+
+    #[test]
+    fn session_references_link_in_prose_only() {
+        let src = "See @session:default/local-a_b_c, and **@session:s2**.\nAgain @session:default/local-a_b_c.\n\n`@session:code/x` and [@session:d/y](https://e.x)\n\n```\n@session:fenced/z\n```\n\n| A |\n| - |\n| @session:t/c1 |\n";
+        let blocks = parse(src);
+        let MdBlock::Paragraph(p) = &blocks[0] else {
+            panic!()
+        };
+        let refs: Vec<_> = p
+            .links
+            .iter()
+            .map(|(r, url)| (&p.text[r.clone()], url.as_str()))
+            .collect();
+        assert_eq!(
+            refs,
+            [
+                (
+                    "@session:default/local-a_b_c",
+                    "@session:default/local-a_b_c"
+                ),
+                ("@session:s2", "@session:s2"),
+                (
+                    "@session:default/local-a_b_c",
+                    "@session:default/local-a_b_c"
+                ),
+            ]
+        );
+        assert!(!p.spans.iter().any(|(_, s)| s.italic));
+        let MdBlock::Paragraph(p) = &blocks[1] else {
+            panic!()
+        };
+        assert_eq!(p.links, vec![(20..32, "https://e.x".into())]);
+        assert!(matches!(&blocks[2], MdBlock::Code { text, .. } if text == "@session:fenced/z"));
+        let MdBlock::TableRow { cells, .. } = &blocks[4] else {
+            panic!()
+        };
+        assert_eq!(cells[0].links, vec![(0..13, "@session:t/c1".into())]);
     }
 
     #[test]
