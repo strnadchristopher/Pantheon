@@ -199,3 +199,30 @@ def test_enabled_project_plugin_declares_its_config_keys(hermes_home, tmp_path, 
     assert _set_notice("display.widget.size", "3", capsys)  # project plugins are opt-in
     monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
     assert not _set_notice("display.widget.size", "4", capsys)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("voice.gpt_live.auth", "subscription"),
+    ("voice.gpt_live.api_key", "sk-test"),
+    ("voice.gpt_live.base_url", "https://example.test/v1"),
+    ("voice.grok_live.auth", "api_key"),
+    ("voice.gemini_live.google_search", "true"),
+    ("voice.elevenlabs_live.voice", "rachel"),
+])
+def test_live_voice_engine_overrides_are_settable(key, value, hermes_home, capsys):
+    """`hermes config set voice.gpt_live.auth subscription` used to be refused outright ("Did you
+    mean: auth") although live_auth reads it; every unseeded live-engine override was."""
+    assert not _set_notice(key, value, capsys)
+
+
+def test_gpt_live_auth_set_is_what_the_live_engine_reads(hermes_home, capsys):
+    from hermes_cli.config import load_config
+    from speech.voice import live_auth
+
+    assert not _set_notice("voice.gpt_live.auth", "subscription", capsys)
+    assert live_auth.auth_preference(load_config()["voice"]["gpt_live"]) == live_auth.AUTH_SUBSCRIPTION
+
+
+def test_live_voice_typos_still_notice(hermes_home, monkeypatch, capsys):
+    monkeypatch.setattr("hermes_cli.config_runtime_keys.plugin_declared_config_keys", frozenset)
+    assert _set_notice("voice.gpt_live.auht", "subscription", capsys)
