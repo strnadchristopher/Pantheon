@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Which checks are red on beta too? One owner for that table: record it, look it up, compare to it.
+
+  lane red                   the red and flaky checks recorded for this platform, and how old the record is
+  lane red <check>           one check (PARITY_X=1, PARITY_X, check, test or full): exit 0 red or flaky,
+                             1 green, 2 not recorded
+  lane red --record          run every check on a detached worktree of origin/beta and write the table.
+                             It takes 15 to 25 minutes: start it as a background job with a completion
+                             notification and never wait on it. The table is replaced only when the
+                             whole pass completes. A check that fails runs a second time: red twice is
+                             `red`, red then green is `flaky`.
+  failure-line <log> <step>  the line of a lane log that names why <step> failed (what lane verify compares)
+  compare <log>              what `lane verify` prints about its failed steps; exit 0 when every failed
+                             step fails the same way as on beta
+
+The table lives in ${XDG_CACHE_HOME:-~/.cache}/pantheon-lane/red-<LANE_TARGET>.tsv, columns
+check, status, seconds, failure, sha, epoch. A lookup reads that file and the local origin/beta ref:
+no fetch, no ssh. A lane that itself failed (ssh, syntax, no runner) is `not tested`, never red.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+STEP_LINE = re.compile(r"^lane: step (.+?) (ok|FAILED) in [0-9.]+s$")
+# What names the failing step, in the order it matters: the last such line of a step's output wins.
+FAILURE = re.compile(
+    r"^(?:[\w.]*(?:Unavailable|Error|Exception)\b|error[\[:]|test (?!result).* FAILED$)"
+)
+WIDTH = 200
+
+
+def target() -> str:
+    return os.environ.get("LANE_TARGET", "linux-x86_64")
+
+
+def state_dir() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pantheon-lane"
+
+
+def table_path() -> Path:
+    return state_dir() / f"red-{target()}.tsv"
+
+
+def repo() -> Path:
+    return Path(os.environ.get("LANE_ROOT") or SCRIPTS.parents[2])
+
+
+def git(*args: str, cwd: Path | None = None, check: bool = False) -> str:
+    run = subprocess.run(["git", *args], cwd=cwd or repo(), capture_output=True, text=True, check=check)
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+
+# ── Names ────────────────────────────────────────────────────────────────────
+def canon(name: str) -> str:
+    """check | test | full | PARITY_X  (PARITY_X=other keeps its value: it is another journey)."""
+    name = name.strip().removeprefix("lane ").strip()
+    words = name.split()
+    if words and words[0] == "accept":
+        words = words[1:] or ["full"]
+        name = words[0]
+    if name.endswith("=1"):
+        name = name[:-2]
+    return name.lower() if name.lower() in ("check", "test", "full", "build", "fullshell") else name
+
+
+# ── The failure line ─────────────────────────────────────────────────────────
+def _clean(text: str) -> str:
+    return " ".join(ANSI.sub("", text).split())[:WIDTH]
+
+
+def _lines(log: Path) -> list[str]:
+    return [ANSI.sub("", ln).rstrip("\n") for ln in log.read_text(encoding="utf-8", errors="replace").splitlines()]
+
+
+def failed_steps(log: Path) -> list[str]:
+    return [m.group(1) for ln in _lines(log) if (m := STEP_LINE.match(ln)) and m.group(2) == "FAILED"]
+
+
+def failure_line(log: Path, step: str) -> str | None:
+    """The last line of <step>'s own output that names what failed; None when the step did not fail."""
+    lines = _lines(log)
+    for i, ln in enumerate(lines):
+        m = STEP_LINE.match(ln)
+        if not (m and m.group(2) == "FAILED" and m.group(1) == step):
+            continue
+        start = 0
+        for j in range(i - 1, -1, -1):
+            if STEP_LINE.match(lines[j]):
+                start = j + 1
+                break
+        hits = [ln2 for ln2 in lines[start:i] if FAILURE.match(ln2.strip())]
+        return _clean(hits[-1]) if hits else f"step {step} FAILED"
+    return None
+
+
+# ── The table ────────────────────────────────────────────────────────────────
+def load() -> dict[str, dict]:
+    rows: dict[str, dict] = {}
+    try:
+        text = table_path().read_text(encoding="utf-8")
+    except OSError:
+        return rows
+    for ln in text.splitlines():
+        f = ln.split("\t")
+        if len(f) >= 6:
+            rows[f[0]] = dict(status=f[1], seconds=f[2], failure=f[3], sha=f[4], epoch=int(f[5] or 0))
+    return rows
+
+
+def age(epoch: int) -> str:
+    s = max(0, int(time.time()) - epoch)
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= size:
+            return f"{s // size}{unit}"
+    return f"{s}s"
+
+
+def beta_note(rows: dict[str, dict]) -> str:
+    rec = max(rows.values(), key=lambda r: r["epoch"])
+    now = git("rev-parse", "--short=10", "origin/beta")
+    if not now:
+        where = "origin/beta is not known locally"
+    elif now == rec["sha"]:
+        where = f"origin/beta is now {now} (same)"
+    else:
+        n = git("rev-list", "--count", f"{rec['sha']}..origin/beta")
+        where = f"origin/beta is now {now} ({n + ' commits newer' if n else 'distance unknown'})"
+    return f"recorded at beta {rec['sha']}, {age(rec['epoch'])} ago; {where}"
+
+
+def show() -> int:
+    rows = load()
+    if not rows:
+        print(f"no table for {target()} yet. Record one (15 to 25 minutes; run it as a background job "
+              f"with a completion notification): lane red --record")
+        return 1
+    for name, r in rows.items():
+        if r["status"] in ("red", "flaky"):
+            print(f"{name}\t{r['status']}\t{r['failure']}")
+    print(beta_note(rows))
+    return 0
+
+
+def lookup(name: str) -> int:
+    rows, key = load(), canon(name)
+    r = rows.get(key)
+    if r is None:
+        print(f"{key}: not recorded" + ("" if rows else f" (no table yet: lane red --record)"))
+        return 2
+    extra = f": {r['failure']}" if r["failure"] else ""
+    print(f"{key}: {r['status']} on beta {r['sha']} ({r['seconds']}s, recorded {age(r['epoch'])} ago){extra}")
+    return 0 if r["status"] in ("red", "flaky") else (1 if r["status"] == "green" else 2)
+
+
+def compare(log: Path) -> int:
+    rows, same = load(), []
+    steps = failed_steps(log)
+    for step in steps:
+        key, r = canon(step), None
+        r = rows.get(key)
+        here = failure_line(log, step)
+        if r is None or r["status"] not in ("red", "flaky"):
+            same.append(False)
+        elif r["failure"] == here:
+            same.append(True)
+            print(f"lane: {key} fails the same way on beta {r['sha']} (recorded {age(r['epoch'])} ago): "
+                  f"not caused by this change. It still proves nothing about it.")
+        else:
+            same.append(False)
+            print(f"lane: {key} is red on beta too, but fails differently here: look at it.")
+            print(f"  here: {here}\n  beta: {r['failure']}")
+    return 0 if same and all(same) else 1
+
+
+# ── Record ───────────────────────────────────────────────────────────────────
+def plan() -> list[tuple[str, list[str]]]:
+    flags: list[str] = []
+    for m in re.finditer(r"PARITY_[A-Z0-9_]+=[^\s,]+", (SCRIPTS / "journeys").read_text(encoding="utf-8")):
+        if m.group(0) not in flags:
+            flags.append(m.group(0))
+    return [("check", ["check"]), ("test", ["test"])] + [(canon("accept " + f), ["accept", f]) for f in flags] + [
+        ("full", ["accept"])]
+
+
+def beta_worktree(root: Path) -> tuple[Path, str]:
+    git("fetch", "origin", "beta", cwd=root, check=True)
+    wt = state_dir() / "beta-worktree"
+    if (wt / ".git").exists():
+        git("checkout", "-f", "--detach", "origin/beta", cwd=wt, check=True)
+    else:
+        git("worktree", "prune", cwd=root)
+        git("worktree", "add", "-f", "--detach", str(wt), "origin/beta", cwd=root, check=True)
+    return wt, git("rev-parse", "--short=10", "HEAD", cwd=wt)
+
+
+def record() -> int:
+    root, started = repo(), time.time()
+    lane = os.environ.get("BETA_RED_LANE") or str(SCRIPTS / "lane")
+    wt, sha = beta_worktree(root)
+    logs = state_dir() / "red-logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PARITY_") and k != "LANE_BASE"}
+    env.update(LANE_ROOT=str(wt), LANE_NAME="beta-red")
+    if "LANE_HOST" not in env:  # one host for the whole pass, so the timings compare
+        hosts = subprocess.run([lane, "hosts"], env=env, capture_output=True, text=True, check=False)
+        picked = re.search(r"^picked: (\S+)", hosts.stdout, re.M)
+        if hosts.returncode == 0 and picked:
+            env["LANE_HOST"] = picked.group(1)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+    def run(name: str, args: list[str], tag: str) -> tuple[int, float, Path]:
+        log, t0 = logs / f"{name}{tag}.log", time.time()
+        with log.open("w", encoding="utf-8") as out:
+            proc = subprocess.Popen([lane, *args], env=env, stdout=out, stderr=subprocess.STDOUT)
+            try:
+                rc = proc.wait()
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        return rc, time.time() - t0, log
+
+    def tested(rc: int, log: Path) -> bool:  # a lane that itself failed proves nothing about beta
+        return rc not in (2, 255) and bool(failed_steps(log))
+
+    rows, steps = [], plan()
+    for n, (name, args) in enumerate(steps, 1):
+        rc, secs, log = run(name, args, "")
+        status, failure = "green", ""
+        if rc != 0:
+            if not tested(rc, log):
+                status, failure = "not tested", _clean(next((x for x in reversed(_lines(log)) if x.strip()), f"lane exit {rc}"))
+            else:
+                failure = failure_line(log, failed_steps(log)[0]) or ""
+                rc2, secs2, log2 = run(name, args, ".retry")
+                secs += secs2
+                status = "flaky" if rc2 == 0 else "red" if tested(rc2, log2) else "not tested"
+        print(f"beta-red: [{n}/{len(steps)}] {name} {status} {secs:.1f}s" + (f"  {failure}" if failure else ""),
+              file=sys.stderr, flush=True)
+        rows.append((name, status, f"{secs:.1f}", failure.replace("\t", " "), sha, str(int(time.time()))))
+    path = table_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + f".tmp{os.getpid()}")
+    tmp.write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8")
+    os.replace(tmp, path)
+    print(f"beta-red: recorded {len(rows)} checks at beta {sha} in {time.time() - started:.0f}s -> {path}", file=sys.stderr)
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        return show()
+    head, rest = argv[0], argv[1:]
+    if head in ("-h", "--help", "help"):
+        print((__doc__ or "").strip())
+        return 0
+    if head == "--record":
+        return record()
+    if head == "failure-line" and len(rest) == 2:
+        line = failure_line(Path(rest[0]), rest[1])
+        if line is None:
+            return 1
+        print(line)
+        return 0
+    if head == "compare" and len(rest) == 1:
+        return compare(Path(rest[0]))
+    if head.startswith("-") or rest:
+        print("lane red: see `lane red --help`", file=sys.stderr)
+        return 2
+    return lookup(head)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
