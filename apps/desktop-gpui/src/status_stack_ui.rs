@@ -602,7 +602,7 @@ impl Workspace {
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    ) -> Vec<(SharedString, AnyElement)> {
         let sessions: Vec<SessionCard> = self
             .home_thralls(tile)
             .into_iter()
@@ -627,7 +627,10 @@ impl Workspace {
         sessions
             .into_iter()
             .chain(workers)
-            .map(|card| self.session_card(tile, card, palette, cx))
+            .map(|card| {
+                let id = SharedString::from(card.id.clone());
+                (id, self.session_card(tile, card, palette, cx))
+            })
             .collect()
     }
 
@@ -721,10 +724,13 @@ impl Workspace {
             .rounded_full()
             .border_1()
             .border_color(palette.line)
-            .bg(palette.ink.opacity(0.045))
+            // The roster floats over the transcript with no panel behind it,
+            // so each card carries its own opaque surface.
+            .bg(palette.elevated)
+            .shadow_md()
             .when(openable, |card| {
                 card.cursor_pointer()
-                    .hover(move |card| card.bg(palette.ink.opacity(0.065)))
+                    .hover(move |card| card.border_color(palette.muted.opacity(0.6)))
             })
             .when(observed, |card| {
                 let probe = self.probe.clone();

@@ -13,7 +13,7 @@ def journey(window, out, log):
 
     def capture(name):
         window.ids.move(0, 0)
-        time.sleep(0.28)  # Let the entrance and hover settle before capturing on the compositor.
+        time.sleep(0.45)  # Let the staggered entrance and hover settle before capturing.
         window.png(out / (name + ".png"))
         (out / (name + ".json")).write_text(json.dumps(window.read()), encoding="utf-8")
 
@@ -22,11 +22,14 @@ def journey(window, out, log):
         return window.wait(lambda f: "activity-scroll" in f["anchors"], "tracker panel did not open")
 
     def roster_gap(frame):
+        # The Thralls roster has no panel: it stacks up from 8 px above the
+        # activity pill, which stays visible beneath it.
         panel = rect(frame, "composer-activity-popover")
+        pill = rect(frame, "composer-activity-pill")
         textbox = rect(frame, "composer-input-surface")
-        # The popover probe sits inside its one-pixel border; measure the visible edge.
-        gap = textbox[1] - (panel[3] + 1)
-        require(abs(gap - 8) <= 1 / 64, f"expected an 8 px roster gap, measured {gap} px")
+        gap = pill[1] - panel[3]
+        require(abs(gap - 8) <= 1 / 64, f"expected an 8 px gap above the activity pill, measured {gap} px")
+        require(pill[3] <= textbox[1], "activity pill fell below the textbox")
         return textbox
 
     def calls(filename, method):
