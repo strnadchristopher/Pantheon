@@ -584,9 +584,21 @@ impl Workspace {
                             | Kind::Image { .. }
                             | Kind::Cell
                     );
+            // A plain label beside buttons keeps its words: unwrapped, its
+            // min_w_0 column shrinks to a sliver and wraps per character.
+            let label = parallel && !table && matches!(n.kind, Kind::Text | Kind::Muted);
+            let text = n.kind == Kind::Text;
             let element =
                 self.native_node_in(&owner, n, palette, if head { 2 } else { table as u8 }, cx);
-            if narrow {
+            if label {
+                div()
+                    .flex_shrink_0()
+                    .max_w_full()
+                    // Sit on the buttons' 30px centre line.
+                    .when(text, |label| label.flex().items_center().min_h(px(30.)))
+                    .child(element)
+                    .into_any_element()
+            } else if narrow {
                 div()
                     .w(px(22.))
                     .flex_none()
