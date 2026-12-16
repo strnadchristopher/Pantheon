@@ -302,6 +302,9 @@ pub struct Tile {
     pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
     pub(crate) composer_top: Rc<Cell<Pixels>>,
+    /// Top edge of the activity pill above the composer; the Thralls roster
+    /// stacks up from just above it.
+    pub(crate) activity_top: Rc<Cell<Pixels>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,
@@ -485,6 +488,7 @@ impl Tile {
             talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
             composer_top: Rc::new(Cell::new(px(0.))),
+            activity_top: Rc::new(Cell::new(px(0.))),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),
