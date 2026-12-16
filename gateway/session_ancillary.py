@@ -155,9 +155,15 @@ async def attach_file(connection, ref, params):
     authorize(connection, ref, params, 'session:submit')
     if staged_upload is not None and not _reachable_upload_home(connection, staged_upload.get('profile_home')):
         raise AuthorityRefusal('permission_denied')
+    return await stage_session_file(connection.authority, ref.session_id, params)
+
+
+async def stage_session_file(authority, session_id, params):
+    """Stage one file for ``session_id`` the way ``file.attach`` does; the caller has authorized it.
+    A project board task's card files reach its chat through here when the task starts."""
     from gateway.session_policy import policy_for_source
-    authority = connection.authority
-    source = authority.sessions[ref.session_id].source
+    staged_upload = params.get('staged_upload')
+    source = authority.sessions[session_id].source
     policy = policy_for_source(authority.runner, source)
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server

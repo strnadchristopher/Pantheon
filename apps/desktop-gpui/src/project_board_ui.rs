@@ -1009,11 +1009,25 @@ impl Workspace {
             .child(crate::icons::icon("chevron-up", palette.muted, 13.))
             .tooltip(tooltip("Model for new tasks", palette))
             .on_click(cx.listener(|app, _, _, cx| app.toggle_composer_menu(cx)));
+        let reading = self.boards.files.reading();
         let send = icon_button("board-composer-send", "arrow-up", palette)
             .children(probe::region(&self.probe, "board-composer-send", None))
-            .tooltip(tooltip_with("Add to To Do", Some("Enter"), palette))
-            .when(empty || !ready, |send| send.opacity(0.45).cursor_default())
+            .tooltip(tooltip_with(
+                if reading { "Reading files…" } else { "Add to To Do" },
+                Some("Enter"),
+                palette,
+            ))
+            .when(empty || !ready || reading, |send| send.opacity(0.45).cursor_default())
             .on_click(cx.listener(|app, _, _, cx| app.submit_board_composer(cx)));
+        let attach = icon_button("board-composer-attach", "plus", palette)
+            .children(probe::region(&self.probe, "board-composer-attach", None))
+            .tooltip(tooltip("Attach files", palette))
+            .on_click(cx.listener(|app, _, window, cx| {
+                // Typing (and Enter) carries on in the composer after picking.
+                app.focus_board_composer(window, cx);
+                app.pick_board_files(cx);
+            }));
+        let files = self.board_file_chips(palette, cx);
         Some(
             div()
                 .id("board-composer")
@@ -1022,28 +1036,47 @@ impl Workspace {
                 .px(px(BOARD_PAD))
                 .pb(px(BOARD_PAD))
                 .child(
-                    row()
+                    div()
+                        .id("board-composer-surface")
                         .relative()
-                        .gap(px(8.))
-                        .pl(px(14.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .pl(px(6.))
                         .pr(px(6.))
                         .py(px(6.))
                         .rounded(px(12.))
                         .bg(card_fill(palette))
                         .border_1()
                         .border_color(palette.line)
+                        .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                            style
+                                .bg(palette.brand_ink.opacity(0.08))
+                                .border_color(palette.brand_ink.opacity(0.7))
+                        })
+                        .on_drop(cx.listener(|app, paths: &ExternalPaths, window, cx| {
+                            app.focus_board_composer(window, cx);
+                            app.attach_board_paths(paths.paths().to_vec(), cx);
+                            cx.stop_propagation();
+                        }))
                         .children(probe::region(&self.probe, "board-composer", None))
+                        .children(files.map(|files| div().pl(px(2.)).child(files)))
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .max_h(px(160.))
-                                .py(px(4.))
-                                .text_size(crate::theme::scaled(14.))
-                                .child(editor),
-                        )
-                        .child(pill)
-                        .child(send),
+                            row()
+                                .gap(px(8.))
+                                .child(attach)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .max_h(px(160.))
+                                        .py(px(4.))
+                                        .text_size(crate::theme::scaled(14.))
+                                        .child(editor),
+                                )
+                                .child(pill)
+                                .child(send),
+                        ),
                 )
                 .when(self.boards.composer_menu, |bar| {
                     bar.child(self.board_composer_menu(palette, cx))
@@ -1199,6 +1232,15 @@ impl Workspace {
                 } else {
                     palette.muted
                 },
+            ))
+        } else if view.status == Status::Todo && !view.card.attachments.is_empty() {
+            let files = match view.card.attachments.len() {
+                1 => "1 attachment".to_owned(),
+                n => format!("{n} attachments"),
+            };
+            Some((
+                view.card.model.as_ref().map_or(files.clone(), |model| format!("{model} · {files}")),
+                palette.muted,
             ))
         } else {
             view.card.model.clone().map(|model| (model, palette.muted))
@@ -1991,6 +2033,10 @@ impl Workspace {
                                 .relative()
                                 .children(probe::region(&self.probe, "board-body", None))
                                 .child(editor.clone()),
+                        )
+                        .children(
+                            self.board_card_files(&view.card, view.pending.is_none(), palette, cx)
+                                .map(|files| div().pt(px(12.)).pb(px(4.)).child(files)),
                         ),
                 )
                 .child(

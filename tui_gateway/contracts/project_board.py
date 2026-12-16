@@ -18,6 +18,14 @@ class BoardPullRequest(Result):
     detail: str
 
 
+class BoardAttachment(Result):
+    #: A file a To Do card carries to its chat when the task starts.
+    id: str
+    name: str
+    kind: Literal['image', 'media', 'file']
+    size: int
+
+
 class ProjectCard(Result):
     id: str
     project_id: str
@@ -36,6 +44,7 @@ class ProjectCard(Result):
     created_at: int | None = None
     moved_at: int | None = None
     dismissed_at: int | None = None
+    attachments: list[BoardAttachment] = []
 
 
 class BoardProjectParams(ProfileParams):
@@ -54,6 +63,17 @@ class BoardSaveParams(BoardProjectParams):
     id: str
     body: str
     revision: int = 0
+
+
+class BoardAttachParams(BoardProjectParams):
+    id: str
+    name: str
+    content_base64: str
+
+
+class BoardDetachParams(BoardProjectParams):
+    id: str
+    attachment_id: str
 
 
 class BoardDeleteParams(BoardProjectParams):
@@ -97,6 +117,10 @@ class BoardSettings(Result):
 canonical_method('projects.board.list', params=BoardProjectParams, result=BoardListResult)
 canonical_method('projects.board.save', params=BoardSaveParams, result=BoardCardResult)
 canonical_method('projects.board.act', params=BoardActParams, result=BoardCardResult)
+canonical_method('projects.board.attach', params=BoardAttachParams, result=BoardCardResult,
+                 doc='Add a file to a To Do card. Starting the task gives it to the chat.')
+canonical_method('projects.board.detach', params=BoardDetachParams, result=BoardCardResult,
+                 doc='Remove a file from a To Do card.')
 canonical_method('projects.board.delete', params=BoardDeleteParams, result=BoardDeleteResult,
                  doc='Delete a To Do card. A chat it was linked to is kept.')
 canonical_method('projects.board.settings', params=BoardSettingsParams, result=BoardSettings)

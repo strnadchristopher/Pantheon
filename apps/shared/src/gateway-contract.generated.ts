@@ -5208,6 +5208,7 @@ export interface ProjectCard {
   created_at?: number | null
   moved_at?: number | null
   dismissed_at?: number | null
+  attachments?: BoardAttachment[]
 }
 export interface BoardPullRequest {
   number: number
@@ -5217,6 +5218,12 @@ export interface BoardPullRequest {
   head_sha: string
   mergeable: boolean
   detail: string
+}
+export interface BoardAttachment {
+  id: string
+  name: string
+  kind: 'image' | 'media' | 'file'
+  size: number
 }
 export interface BoardSaveParams {
   profile?: string | null
@@ -5238,6 +5245,19 @@ export interface BoardActParams {
   expected_base?: string
   model?: string
   provider?: string
+}
+export interface BoardAttachParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  name: string
+  content_base64: string
+}
+export interface BoardDetachParams {
+  profile?: string | null
+  project_id: string
+  id: string
+  attachment_id: string
 }
 export interface BoardDeleteParams {
   profile?: string | null
@@ -8161,9 +8181,13 @@ export interface CanonicalRpcMethods {
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
+  /** Add a file to a To Do card. Starting the task gives it to the chat. */
+  'projects.board.attach': { params: BoardAttachParams; result: BoardCardResult }
   'projects.board.configure': { params: BoardConfigureParams; result: BoardSettings }
   /** Delete a To Do card. A chat it was linked to is kept. */
   'projects.board.delete': { params: BoardDeleteParams; result: BoardDeleteResult }
+  /** Remove a file from a To Do card. */
+  'projects.board.detach': { params: BoardDetachParams; result: BoardCardResult }
   'projects.board.list': { params: BoardProjectParams; result: BoardListResult }
   'projects.board.save': { params: BoardSaveParams; result: BoardCardResult }
   'projects.board.settings': { params: BoardSettingsParams; result: BoardSettings }
@@ -8280,8 +8304,10 @@ export const CANONICAL_RPC_METHODS = [
   'kanban.run',
   'profiles.list',
   'projects.board.act',
+  'projects.board.attach',
   'projects.board.configure',
   'projects.board.delete',
+  'projects.board.detach',
   'projects.board.list',
   'projects.board.save',
   'projects.board.settings',

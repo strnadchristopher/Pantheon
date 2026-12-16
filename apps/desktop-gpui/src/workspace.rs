@@ -7,6 +7,8 @@ mod attachments;
 pub(crate) mod board;
 #[path = "project_board_ui.rs"]
 mod board_ui;
+#[path = "project_board_files.rs"]
+mod board_files;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
 #[path = "child_session.rs"]
