@@ -126,6 +126,106 @@ def test_gh_pr_create_links_the_pull_request(env, github):
     run(go(), env)
 
 
+@pytest.mark.parametrize('command', [
+    f'gh -R {REPO} pr create --base beta --fill',
+    f'gh --repo {REPO} pr create --fill',
+    f'gh --repo={REPO} pr create --fill',
+])
+def test_gh_pr_create_with_a_repo_flag_first_links(env, github, command):
+    """``gh -R owner/repo pr create`` is how board chats usually open pull requests."""
+    async def go():
+        pid, sid = await board_chat(env)
+        turn(env, sid, 'Fix the synthetic bug', 'Opened a pull request.',
+             *opened('create', command, f'https://github.com/{REPO}/pull/9\n'))
+        card = await listed(env, pid)
+        assert card['status'] == 'pr_open' and card['pr']['number'] == 9, card
+    run(go(), env)
+
+
+def test_a_pull_request_merged_before_the_board_looked_settles_the_card(env, monkeypatch):
+    monkeypatch.setattr(project_pull_request, 'inspect',
+                        lambda repo, number, base: (pull_request(number, 'merged, clean, checks: success'), 'MERGED'))
+
+    async def go():
+        pid, sid = await board_chat(env)
+        turn(env, sid, 'Ship it', 'Opened the pull request; it needs your review.',
+             *opened('create', f'gh -R {REPO} pr create --fill', f'https://github.com/{REPO}/pull/14'))
+        card = await listed(env, pid)
+        assert card['status'] == 'done' and card['pr']['number'] == 14, card
+    run(go(), env)
+
+
+def test_a_closed_pull_request_the_chat_opened_still_needs_the_user(env, monkeypatch):
+    monkeypatch.setattr(project_pull_request, 'inspect',
+                        lambda repo, number, base: (pull_request(number, 'closed, clean, checks: success'), 'CLOSED'))
+
+    async def go():
+        pid, sid = await board_chat(env)
+        turn(env, sid, 'Ship it', 'Opened the pull request.',
+             *opened('create', 'gh pr create --fill', f'https://github.com/{REPO}/pull/15'))
+        card = await listed(env, pid)
+        assert card['status'] == 'needs_you' and card['pr'] is None, card
+    run(go(), env)
+
+
+def withdraw(env, sid, text, automation=False):
+    """Admit one input and cancel it while queued: withdrawn, replaced or folded, it never runs."""
+    authority = env['authority']
+    ledger = authority_persistence(authority).admissions
+    payload = {'text': text}
+    if automation:
+        payload['local_automation_v1'] = {'display_kind': 'process_complete', 'display_text': 'Process finished'}
+    admitted, _ = ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+                               request_id=f'turn-{uuid.uuid4().hex}', payload=payload)
+    ledger.cancel(epoch=authority.epoch, admission_id=admitted.admission_id)
+
+
+@pytest.mark.parametrize('automation', [True, False])
+def test_an_input_cancelled_before_it_ran_does_not_decide_the_card(env, automation):
+    """A notification folded into a later batch (or a message withdrawn) settles ``cancelled``; the
+    turn before it decides, and so does a merged pull request linked to the card."""
+    async def go():
+        pid, sid = await board_chat(env)
+        turn(env, sid, 'Review the change', 'Review findings: two issues. Approve the fix?')
+        before = await listed(env, pid)
+        withdraw(env, sid, 'Background process proc_1 finished', automation)
+        after = await listed(env, pid)
+        assert (after['status'], after['detail']) == ('needs_you', before['detail']), after
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'task'), pr=json.dumps(pull_request(40, 'merged')))
+        assert (await listed(env, pid))['status'] == 'done'
+    run(go(), env)
+
+
+def test_an_interrupted_turn_says_what_to_do_next(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        claimed = start(env, sid, 'Do the thing')
+        finish(env, claimed, '', outcome='interrupted')
+        card = await listed(env, pid)
+        assert card['status'] == 'needs_you' and card['detail'].startswith('Interrupted before it finished'), card
+    run(go(), env)
+
+
+def test_unlinked_cards_are_rescanned_once_when_the_matcher_learns_more(tmp_path):
+    path = tmp_path / 'projects.db'
+    with projects_db.connect_closing(path) as db, write_txn(db):
+        db.execute("INSERT INTO projects(id, slug, name, created_at) VALUES ('p', 'p', 'P', 1)")
+        for cid, pr in (('unlinked', None), ('linked', json.dumps(pull_request(3)))):
+            db.execute("INSERT INTO project_cards(project_id, id, owner, body, title, status, pr, scan_mark) "
+                       "VALUES ('p', ?, 'human', 'B', 'B', 'needs_you', ?, 50)", (cid, pr))
+        db.execute("DELETE FROM project_meta WHERE key = 'pr_scan_version'")
+    projects_db._INITIALIZED_PATHS.clear()
+    with projects_db.connect_closing(path) as db:
+        marks = {cid: project_board.get(db, 'p', cid)['scan_mark'] for cid in ('unlinked', 'linked')}
+        assert marks == {'unlinked': None, 'linked': 50}, marks
+        with write_txn(db):
+            db.execute("UPDATE project_cards SET scan_mark = 60 WHERE id = 'unlinked'")
+    projects_db._INITIALIZED_PATHS.clear()
+    with projects_db.connect_closing(path) as db:  # once only: the advanced mark survives a reopen
+        assert project_board.get(db, 'p', 'unlinked')['scan_mark'] == 60
+
+
 @pytest.mark.parametrize('case', ['prose', 'user', 'foreign', 'not-created', 'failed-create'])
 def test_only_a_pull_request_the_chat_opened_in_the_project_repo_links(env, github, case):
     url = f'https://github.com/{REPO}/pull/4'
@@ -180,9 +280,9 @@ def test_existing_history_is_back_filled_once_and_never_rescanned(env, github, m
     links = []
     link = project_board.link_pull_request
 
-    def counted(db, pid, sid, number):
+    def counted(db, pid, sid, number, **kwargs):
         links.append(number)
-        return link(db, pid, sid, number)
+        return link(db, pid, sid, number, **kwargs)
     monkeypatch.setattr(project_board, 'link_pull_request', counted)
 
     async def go():
