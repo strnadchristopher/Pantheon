@@ -385,6 +385,37 @@ impl Editor {
         }
     }
 
+    /// Byte offset of the caret (the moving end of the selection).
+    pub fn caret(&self) -> usize {
+        self.caret
+    }
+
+    /// Whether a range is selected rather than a bare caret.
+    pub fn has_selection(&self) -> bool {
+        self.anchor != self.caret
+    }
+
+    /// Replace `range` (byte offsets) as one undoable edit, caret after the new text.
+    /// A completion pick: it keeps the draft's typed provenance.
+    pub fn replace_range(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let valid = range.start <= range.end
+            && range.end <= self.text.len()
+            && self.text.is_char_boundary(range.start)
+            && self.text.is_char_boundary(range.end);
+        if !valid {
+            return false;
+        }
+        self.history.break_burst();
+        let replaced = self.replace(range, text, cx).is_ok();
+        self.history.break_burst();
+        replaced
+    }
+
     pub fn has_typed_provenance(&self) -> bool {
         self.typed_only
     }
