@@ -25,12 +25,23 @@ class ProcessActivity:
     last_progress: float = field(default_factory=time.monotonic)
     last_progress_at: float = field(default_factory=time.time)
     last_output_at: float | None = None
-    counters: dict[tuple[int, float], tuple[float, int | None]] = field(default_factory=dict)
+    counters: dict[tuple[int, float], tuple[float, int | None, int | None]] = field(default_factory=dict)
     evidence: ActivityEvent | None = None
     sampled_at: float = 0
 
 
-def _counters(session) -> dict[tuple[int, float], tuple[float, int | None]]:
+def _io_moved(io) -> int | None:
+    """Bytes this process moved through any descriptor. Linux ``read_chars``/``write_chars`` count
+    sockets and pipes, so an ``ssh`` waiting on remote work shows its keepalives here while its
+    CPU, local output and disk writes all stay at zero. Other platforms fall back to their byte counts."""
+    for names in (("read_chars", "write_chars"), ("read_bytes", "write_bytes")):
+        counts = [getattr(io, name, None) for name in names]
+        if all(isinstance(count, int) for count in counts):
+            return sum(int(count) for count in counts if count is not None)
+    return None
+
+
+def _counters(session) -> dict[tuple[int, float], tuple[float, int | None, int | None]]:
     if session.pid_scope != "host" or session.wsl_chain or not session.pid:
         return {}
     # psutil is optional on older Python installs supported by embedded Hermes.
@@ -53,10 +64,11 @@ def _counters(session) -> dict[tuple[int, float], tuple[float, int | None]]:
                 except psutil.Error:
                     continue
                 try:
-                    written = process.io_counters().write_bytes
+                    io = process.io_counters()
+                    written, moved = io.write_bytes, _io_moved(io)
                 except (AttributeError, NotImplementedError, psutil.Error):
-                    written = None
-                result[process.pid, created] = (cpu.user + cpu.system, written)
+                    written = moved = None
+                result[process.pid, created] = (cpu.user + cpu.system, written, moved)
         return result if root.is_running() else {}
     except (OSError, psutil.Error):
         return {}
@@ -114,16 +126,20 @@ def sample_process_activity(session, now: float, mono: float) -> str | None:
 def _update_sample(session, activity, counters, now, mono) -> str | None:
     shared = counters.keys() & activity.counters.keys()
     cpu = sum(max(0, counters[key][0] - activity.counters[key][0]) for key in shared) if shared else None
-    written = sum(value for _, value in counters.values() if value is not None)
+    written = sum(value for _, value, _ in counters.values() if value is not None)
+    # Remote work (``ssh host 'job > log'``) burns no local CPU and prints nothing; bytes on its socket
+    # are the only local sign it is alive, so they count as progress like CPU and output do.
+    moved = any(counters[key][2] is not None and activity.counters[key][2] is not None
+                and counters[key][2] > activity.counters[key][2] for key in shared)
     output_changed = activity.last_output_at != session.last_output_at
     activity.counters = counters
     activity.last_output_at = session.last_output_at
     if not shared:
         activity.last_progress = mono  # restart the CPU observation window after an unsupported sample
-    if output_changed or cpu or (counters.keys() - shared):
+    if output_changed or cpu or moved or (counters.keys() - shared):
         activity.last_progress, activity.last_progress_at = mono, now
 
-    stalled = bool(activity.window and cpu == 0 and not output_changed
+    stalled = bool(activity.window and cpu == 0 and not output_changed and not moved
                    and mono - activity.last_progress >= activity.window)
     previous = activity.evidence
     new_stall = stalled and not (previous and previous.stalled)
@@ -134,7 +150,7 @@ def _update_sample(session, activity, counters, now, mono) -> str | None:
     activity.evidence = ActivityEvent(
         ActivityKind.PROCESS, session.id, activity.last_progress_at, session.id, detail,
         last_output_at=activity.last_output_at, cpu_seconds_delta=cpu,
-        bytes_written=written if any(value is not None for _, value in counters.values()) else None,
+        bytes_written=written if any(value is not None for _, value, _ in counters.values()) else None,
         stalled=stalled, pid=activity.pid, birth=activity.birth, notifying=session.notify_on_complete,
     )
     recovered = previous and previous.stalled and not stalled
