@@ -5873,6 +5873,12 @@ export interface CanonicalSnapshot {
   pending_connection?: ConnectionRequestPayload | null
   todo_state?: TodoState | null
   open_requests?: OpenRequestEntry[] | null
+  transcript_etag?: string | null
+  prefix_etag?: string | null
+  not_modified?: boolean | null
+  delta?: boolean | null
+  base_message_count?: number | null
+  base_display_count?: number | null
 }
 export interface CanonicalPendingAdmission {
   admission_id: string
@@ -5973,6 +5979,11 @@ export interface CanonicalResumeParams {
   display_projection?: boolean
   display_only?: boolean
   include_inventory?: boolean
+  if_none_match?: string | null
+  after_message_count?: number | null
+  after_display_count?: number | null
+  prefix_etag?: string | null
+  compact_artifacts?: boolean
 }
 export interface CanonicalListParams {
   profile?: string | null
@@ -6215,6 +6226,21 @@ export interface SessionWorktree {
   repo: string
   subagent_id?: string | null
   goal?: string | null
+}
+export interface CanonicalPollActivityParams {
+  profile?: string | null
+  session_ids?: string[]
+  git_paths?: string[]
+  include_active_list?: boolean
+  current_session_id?: string | null
+  if_none_match?: string | null
+}
+export interface CanonicalPollActivityResult {
+  etag: string
+  not_modified?: boolean | null
+  sessions?: Record<string, Record<string, unknown>> | null
+  git?: Record<string, unknown> | null
+  active_sessions?: Record<string, unknown>[] | null
 }
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
@@ -8186,6 +8212,8 @@ export interface CanonicalRpcMethods {
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
+  /** Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match. */
+  'session.poll_activity': { params: CanonicalPollActivityParams; result: CanonicalPollActivityResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }
   /** Mark the session read now (its lineage's shared last_read_at watermark). */
@@ -8282,6 +8310,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.interrupt',
   'session.list',
   'session.mutate',
+  'session.poll_activity',
   'session.prune',
   'session.read',
   'session.redirect',

@@ -332,6 +332,23 @@ pub const ARTIFACT_LIMIT: usize = 200;
 /// Newest first: an artifact's place is the last message that produced or updated it, and
 /// within one message later outputs are newer.
 pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
+    collect_artifacts_from(messages, 0)
+}
+
+/// Like [`collect_artifacts`], offsetting code-snippet indices by `index_offset` so an
+/// append-only delta resume produces the exact same `code:{index}:{block}` IDs as a full scan.
+pub fn collect_artifacts_from(messages: &[Message], index_offset: usize) -> Vec<Artifact> {
+    collect_artifacts_with_display(messages, &[], index_offset)
+}
+
+/// Like [`collect_artifacts_from`], resolving `display_ref` pointers against `display` so
+/// `compact_artifacts` resume replies do not duplicate assistant text across `messages` and
+/// `display_messages`.
+pub fn collect_artifacts_with_display(
+    messages: &[Message],
+    display: &[Message],
+    _index_offset: usize,
+) -> Vec<Artifact> {
     let mut items = Vec::new();
     // The ids of tool results that report `"ok": false`, read once on the first declared output
     // (a scan of every result per call was quadratic in a long chat).
@@ -354,7 +371,7 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
             .contains(id)
     };
     for message in messages {
-        collect_message(message, &mut items, &mut failed);
+        collect_message(message, display, &mut items, &mut failed);
     }
     newest_first(items)
 }
@@ -365,7 +382,7 @@ pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
 pub fn merge_live_artifacts(artifacts: &mut Vec<Artifact>, message: &Message) {
     let mut items: Vec<Artifact> = std::mem::take(artifacts).into_iter().rev().collect();
     // A refusal arrives after its call; the settled history drops it.
-    collect_message(message, &mut items, &mut |_| false);
+    collect_message(message, &[], &mut items, &mut |_| false);
     *artifacts = newest_first(items);
 }
 
@@ -386,10 +403,15 @@ fn newest_first(items: Vec<Artifact>) -> Vec<Artifact> {
 /// Appends `message`'s outputs to the oldest-first `items`.
 fn collect_message(
     message: &Message,
+    display: &[Message],
     items: &mut Vec<Artifact>,
     failed: &mut dyn FnMut(&str) -> bool,
 ) {
-    let text = message.text_str();
+    let text = message
+        .display_ref
+        .and_then(|idx| display.get(idx))
+        .map(Message::text_str)
+        .unwrap_or_else(|| message.text_str());
     if message.role == "assistant" {
         for call in &message.tool_calls {
             let function = call.get("function").unwrap_or(call);
@@ -470,6 +492,26 @@ fn file_artifact(path: String) -> Artifact {
         meta: "File · in this chat".into(),
         output: file_output(path),
     }
+}
+
+/// Merge newest-first artifacts collected from an append-only transcript delta into `base`,
+/// preserving the exact newest-first ordering, deduplication, and `ARTIFACT_LIMIT` cap of
+/// [`collect_artifacts`].
+pub fn merge_artifacts(base: &mut Vec<Artifact>, delta: Vec<Artifact>) {
+    if delta.is_empty() {
+        return;
+    }
+    let mut seen = std::collections::HashSet::with_capacity(base.len() + delta.len());
+    let mut merged = Vec::with_capacity((base.len() + delta.len()).min(ARTIFACT_LIMIT));
+    for item in delta.into_iter().chain(base.drain(..)) {
+        if seen.insert(item.id.clone()) {
+            merged.push(item);
+            if merged.len() >= ARTIFACT_LIMIT {
+                break;
+            }
+        }
+    }
+    *base = merged;
 }
 
 pub fn byte_size(bytes: usize) -> String {

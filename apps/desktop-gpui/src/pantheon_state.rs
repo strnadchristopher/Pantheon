@@ -1844,6 +1844,11 @@ impl Workspace {
                             omit_messages: true,
                             display_only: false,
                             include_inventory: self.compact_wire_supported().then_some(false),
+                            if_none_match: None,
+                            after_message_count: None,
+                            after_display_count: None,
+                            prefix_etag: None,
+                            compact_artifacts: false,
                         },
                         cx,
                     ) {
