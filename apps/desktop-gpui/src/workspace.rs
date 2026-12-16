@@ -967,7 +967,7 @@ impl Tile {
 
 enum Operation {
     StatusStack(status_stack_state::Request),
-    /// Resolves one `@session:` transcript reference to a title.
+    /// Resolves one session id behind `@session:` transcript references to a title.
     SessionLink(String),
     ChildSession(child_session::Request),
     RightSidebar(right_sidebar::Pending),
@@ -2080,7 +2080,7 @@ The quick brown fox jumps over the lazy dog.
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::ChildSession(request) => self.finish_child_session(request, reply, cx),
-            Operation::SessionLink(token) => self.finish_session_link(token, reply, cx),
+            Operation::SessionLink(id) => self.finish_session_link(id, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
                 if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {

@@ -20,6 +20,8 @@ pub(crate) const UNAVAILABLE: &str = "Session unavailable";
 pub(crate) struct SessionLinks {
     shown: HashMap<String, Shown>,
     wanted: BTreeSet<String>,
+    /// Lookups in flight, by session id: every token form awaiting that id's answer.
+    asking: HashMap<String, Vec<String>>,
 }
 impl Global for SessionLinks {}
 
@@ -38,6 +40,41 @@ impl SessionLinks {
         if !answers.is_empty() {
             cx.update_global(|links: &mut Self, _| links.shown.extend(answers));
         }
+    }
+
+    /// What another form of a reference to `id` (bare or profile-qualified) already resolved to.
+    fn answered(id: &str, cx: &App) -> Option<Shown> {
+        cx.try_global::<Self>()?
+            .shown
+            .iter()
+            .find_map(|(token, shown)| match shown {
+                Shown::Open(_) if session_ref::parts(token).is_some_and(|(_, at)| at == id) => {
+                    Some(shown.clone())
+                }
+                Shown::Unavailable(text)
+                    if text == UNAVAILABLE
+                        && session_ref::parts(token).is_some_and(|(_, at)| at == id) =>
+                {
+                    Some(shown.clone())
+                }
+                _ => None,
+            })
+    }
+
+    /// Adds `token` to the lookup already asking for `id`; false when none is.
+    fn join(id: &str, token: &str, cx: &mut App) -> bool {
+        if !cx
+            .try_global::<Self>()
+            .is_some_and(|links| links.asking.contains_key(id))
+        {
+            return false;
+        }
+        cx.update_global(|links: &mut Self, _| {
+            if let Some(tokens) = links.asking.get_mut(id) {
+                tokens.push(token.to_owned());
+            }
+        });
+        true
     }
 
     /// The title a resolved reference to `id` showed, for opening its tile.
@@ -137,8 +174,13 @@ impl Workspace {
                 Shown::Unavailable(format!("Session in {profile}"))
             } else if let Some(title) = self.known_session_title(id) {
                 Shown::Open(title.to_owned())
+            } else if let Some(shown) = SessionLinks::answered(id, cx) {
+                shown
+            } else if SessionLinks::join(id, &token, cx) {
+                // `@session:x` and `@session:me/x` share one lookup.
+                Shown::Pending
             } else if self.call(
-                Operation::SessionLink(token.clone()),
+                Operation::SessionLink(id.to_owned()),
                 List {
                     scope: "stored",
                     picker: false,
@@ -151,6 +193,9 @@ impl Workspace {
                 },
                 cx,
             ) {
+                cx.update_global(|links: &mut SessionLinks, _| {
+                    links.asking.insert(id.to_owned(), vec![token.clone()]);
+                });
                 Shown::Pending
             } else {
                 // Not connected: the next paint of the reference asks again.
@@ -164,26 +209,29 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_session_link(
-        &mut self,
-        token: String,
-        reply: Reply,
-        cx: &mut Context<Self>,
-    ) {
-        let id = session_ref::parts(&token).map_or("", |(_, id)| id);
+    pub(super) fn finish_session_link(&mut self, id: String, reply: Reply, cx: &mut Context<Self>) {
+        let tokens = cx.update_global(|links: &mut SessionLinks, _| {
+            links.asking.remove(&id).unwrap_or_default()
+        });
         let shown = reply
             .decode::<List>()
             .ok()
             .and_then(|page| {
                 page.sessions
                     .into_iter()
-                    .find(|row| row.session_id == id || row.resolved_id.as_deref() == Some(id))
+                    .find(|row| row.session_id == id || row.resolved_id.as_deref() == Some(&id))
             })
             .map_or_else(
                 || Shown::Unavailable(UNAVAILABLE.into()),
                 |row| Shown::Open(row.display_title()),
             );
-        SessionLinks::record(vec![(token, shown)], cx);
+        SessionLinks::record(
+            tokens
+                .into_iter()
+                .map(|token| (token, shown.clone()))
+                .collect(),
+            cx,
+        );
         cx.notify();
     }
 
