@@ -1076,6 +1076,8 @@ enum Operation {
     WriteApproval,
     ReadEffort,
     Slash(u64, String),
+    /// `commands.catalog` for the `/` list's desktop gate.
+    SlashCatalog,
     RestartHermes,
     SkillDispatch {
         tile: u64,
@@ -1188,6 +1190,8 @@ pub struct Workspace {
     pub(super) known_skills: BTreeSet<String>,
     /// Built-in and plugin slash commands `complete.slash` has named (not skills).
     pub(super) known_commands: BTreeSet<String>,
+    /// Which registry commands the `/` list offers on desktop.
+    pub(super) slash_gate: slash::Gate,
     pub(super) native: plugin_ui::Native,
     pub launch: Launch,
     pub machines: machines::Machines,
@@ -1409,6 +1413,7 @@ impl Workspace {
             right_sidebar: right_sidebar::State::default(),
             known_skills: BTreeSet::new(),
             known_commands: BTreeSet::new(),
+            slash_gate: slash::Gate::default(),
             overlay_surface: OverlaySurface::Hidden,
             theme: if probe.is_some() {
                 Theme::Dark
@@ -2090,6 +2095,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::WriteUiSettings
                         | Operation::ReadUpstream
                         | Operation::Slash(..)
+                        | Operation::SlashCatalog
                         | Operation::PromptHistory(_)
                         | Operation::PromptHistoryAdd
                         // Settings → Voice shows its own reasons beside the list.
@@ -2557,6 +2563,7 @@ The quick brown fox jumps over the lazy dog.
             }
             Operation::Submit(key) => self.submitted(key, reply, cx),
             Operation::Slash(key, query) => self.slash_completed(key, query, reply, cx),
+            Operation::SlashCatalog => self.slash_catalog_loaded(reply, cx),
             Operation::SkillDispatch { tile, text, typed } => {
                 self.skill_dispatched(tile, text, typed, reply, cx)
             }

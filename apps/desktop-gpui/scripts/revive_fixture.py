@@ -27,7 +27,15 @@ SLASH_ITEMS = [
     {"text": "/explain", "meta": "Explain the last reply", "kind": "command"},
     {"text": "/broken", "meta": "Always refuses (synthetic)", "kind": "command"},
     {"text": "/release-notes", "meta": "⚡ Draft release notes", "kind": "skill"},
+    # A registry command the desktop doesn't run: `commands.catalog` gates it out of the list.
+    {"text": "/stash-terminal", "meta": "Terminal only (synthetic)", "kind": "command"},
 ]
+CATALOG = {
+    "commands": {"/status": {"desktop": None}, "/explain": {"desktop": None}, "/broken": {"desktop": None},
+                 "/stash-terminal": {"desktop": "terminal"}},
+    "canon": {"/status": "/status", "/explain": "/explain", "/broken": "/broken", "/stash-terminal": "/stash-terminal"},
+    "retired": {},
+}
 
 
 class ReviveLane:
@@ -64,6 +72,7 @@ class ReviveLane:
         handler = {
             "session.suggest_next": self.suggest,
             "complete.slash": self.slash,
+            "commands.catalog": lambda _method, _p: CATALOG,
             "command.dispatch": self.dispatch,
             # The composer's meter reads the same breakdown as the evidence lane's chip.
             "session.context_breakdown": lambda _method, p: self.fixture.five.context(p.get("session_id")),

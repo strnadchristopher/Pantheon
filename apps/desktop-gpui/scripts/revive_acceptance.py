@@ -30,6 +30,48 @@ def flag(log, name, on=True):
         path.unlink(missing_ok=True)
 
 
+def check_slash_like_electron(window, need, require, draft, shot):
+    """Electron's `/` rules: gated commands, arrow picks, inline skill-only refs, Space takes."""
+    def names(frame):
+        return frame["state"].get("slashSkills") or []
+
+    def clear():
+        window.ids.key("a", "Control_L")
+        window.ids.key("BackSpace")
+        need(lambda f: draft(f) == "" and not names(f), "the draft did not clear")
+
+    window.click("draft")
+    window.ids.type_ascii("/")
+    frame = need(lambda f: "release-notes" in names(f), "a bare / listed no skills")
+    require(names(frame) == ["status", "explain", "broken", "release-notes"],
+            f"commands then skills, without the terminal-only one: {names(frame)}")
+    # Nothing typed after the slash: Enter is not a pick.
+    window.ids.key("Down")
+    window.ids.key("Down")
+    window.ids.key("Up")
+    window.ids.key("Return")
+    need(lambda f: draft(f) == "/explain ", "Enter did not take the arrowed-to row")
+    clear()
+
+    window.ids.type_ascii("ship it /")
+    frame = need(lambda f: names(f) == ["release-notes"], "an inline / must offer skills only")
+    shot("slash-inline")
+    window.ids.type_ascii("rel ")
+    frame = need(lambda f: draft(f) == "ship it /release-notes " and not names(f),
+                 "Space did not complete the inline skill")
+    window.ids.type_ascii("now")
+    need(lambda f: draft(f) == "ship it /release-notes now" and not names(f), "the list reopened on the argument")
+    clear()
+
+    window.ids.type_ascii("/st")
+    need(lambda f: names(f)[:1] == ["status"], "the command list did not open")
+    window.ids.key("Escape")
+    need(lambda f: not names(f) and draft(f) == "/st", "Escape must close the list and keep the draft")
+    window.ids.type_ascii("a")
+    need(lambda f: names(f)[:1] == ["status"], "typing after Escape must reopen the list")
+    clear()
+
+
 def journey(window, out, log):
     def need(condition, reason):
         try:
@@ -37,7 +79,7 @@ def journey(window, out, log):
         except Exception as error:
             state = window.read()["state"]
             seen = {key: state.get(key) for key in ("draftFocused", "overlay", "nextPrompt", "sidebarSearch", "screen", "contextUse",
-                                                    "session", "draft", "running", "messages")}
+                                                    "session", "draft", "slash", "slashSkills", "running", "messages")}
             raise AssertionError(f"{reason}; observed {json.dumps(seen)[:6000]}") from error
 
     def shot(name, settle=0.3, park=True):
@@ -188,6 +230,7 @@ def journey(window, out, log):
     window.ids.key("a", "Control_L")
     window.ids.key("BackSpace")
     shot("slash-refused")
+    check_slash_like_electron(window, need, require, draft, shot)
 
     # ── 4. The composer's context meter ───────────────────────────────────────────────────────
     frame = need(lambda f: "composer-context" in f["anchors"], "no context meter beside Live voice")
