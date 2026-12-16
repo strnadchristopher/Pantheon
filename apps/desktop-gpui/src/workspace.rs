@@ -53,6 +53,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "board_project_picker.rs"]
+mod project_picker;
 #[path = "prompt_cap_settings.rs"]
 mod prompt_cap;
 #[path = "recovery_ui.rs"]

@@ -957,7 +957,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
                  state_reset: bool, exec_start: float) -> dict[str, Any]:
     """Assemble the tool result for one settled cell (disposing the kernel where the contract says so)."""
     from tools.code_execution_tool import (
-        _sandbox_failure_hint, _sanitize_output_text, _truncate_stdout_text,
+        _sandbox_failure_hint, _sanitize_output_text, _truncate_stdout_text, fresh_kernel_hint,
     )
     def clean(text: str) -> str:
         return _sanitize_output_text(text)
@@ -1025,9 +1025,9 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         trace = clean(str(payload.get("traceback", "")))
         result.update(status="error", exit_code=1, error=trace or "Cell raised an exception.",
                       output=_with_stderr(stdout_text, cell_stderr + trace) if (cell_stderr or trace) else stdout_text)
-        hint = _sandbox_failure_hint(trace, enabled_tools=sandbox_tools)
-        if hint:
-            result["hint"] = hint
+        hints = [_sandbox_failure_hint(trace, enabled_tools=sandbox_tools), fresh_kernel_hint(trace, reused)]
+        if any(hints):
+            result["hint"] = " ".join(filter(None, hints))
     elif cell_status == "exit":
         # The cell called sys.exit(): honor it as end-of-kernel.
         _REGISTRY.discard(key, kernel)

@@ -195,6 +195,18 @@ def test_where_finds_a_function_from_the_words_of_a_request(tmp_path: Path):
         "src/project_board_ui.rs:3", "board_picker_menu"]
 
 
+def test_where_reads_a_two_word_phrase_as_a_phrase(tmp_path: Path):
+    """`settings page = settings ui` is about the settings page. A request that says "Page 1 of 3"
+    is not, and used to be pulled to the settings code by the single word "page"."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "settings_ui.rs").write_text(
+        "fn settings_ui() {\n    // the settings ui: one page per group of settings\n}\n", encoding="utf-8")
+    (tmp_path / "src" / "table.rs").write_text(
+        'fn page_label() {\n    let text = "Page 1 of 3";\n}\n', encoding="utf-8")
+    assert _where(tmp_path, "Page 1 of 3 label is cut off")[0].startswith("src/table.rs")
+    assert _where(tmp_path, "the settings page is cramped")[0].startswith("src/settings_ui.rs")
+
+
 def test_where_says_how_to_teach_it_a_word_it_does_not_know(tmp_path: Path):
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "editor.rs").write_text("fn caret() {}\n", encoding="utf-8")
