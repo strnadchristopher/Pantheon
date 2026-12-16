@@ -36,6 +36,13 @@ pre-commit:
       glob: "*.{js,ts,tsx}"
       run: "{just} oxlint {staged_files}"
 
+    # Autofix, not a gate: beta CI only warns on fmt drift; stable requires it clean.
+    # Skipped when rustfmt is not installed.
+    - name: rustfmt gpui
+      glob: "apps/desktop-gpui/**/*.rs"
+      run: "command -v rustfmt >/dev/null 2>&1 && rustfmt --edition 2024 {staged_files} || true"
+      stage_fixed: true
+
     - name: lint tests
       root: tests-js/
       glob: "*.{js,ts,tsx}"

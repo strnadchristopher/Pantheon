@@ -530,7 +530,11 @@ impl Workspace {
                     .pr(px(10.))
                     .justify_between()
                     .gap(px(12.))
-                    .children(crate::probe::region(&self.probe, "palette-search-history", None))
+                    .children(crate::probe::region(
+                        &self.probe,
+                        "palette-search-history",
+                        None,
+                    ))
                     .children(crate::probe::region(&self.probe, "palette-selected", None))
                     .child(div().min_w_0().truncate().child("Search all chats"))
                     .child(

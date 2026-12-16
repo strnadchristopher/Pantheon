@@ -222,7 +222,9 @@ pub(crate) fn contact_sheet(palette: crate::theme::Palette) -> gpui::Div {
                                     div()
                                         .text_size(crate::theme::scaled(11.))
                                         .text_color(palette.muted)
-                                        .when(name.len() > 14, |label| label.text_size(crate::theme::scaled(10.)))
+                                        .when(name.len() > 14, |label| {
+                                            label.text_size(crate::theme::scaled(10.))
+                                        })
                                         .child(*name),
                                 )
                         }))

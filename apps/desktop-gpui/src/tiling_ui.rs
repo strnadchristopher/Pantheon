@@ -417,7 +417,9 @@ impl Workspace {
             })
             .children(self.subagent_lineage(tile, palette, cx))
             .child(identity)
-            .when(active, |header| header.children(self.screen_button(palette, cx)))
+            .when(active, |header| {
+                header.children(self.screen_button(palette, cx))
+            })
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")
                     .track_focus(&tile.close_focus)

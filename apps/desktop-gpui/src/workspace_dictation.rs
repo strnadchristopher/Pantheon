@@ -50,9 +50,7 @@ pub(super) fn paint_live_words(tile: &Tile, cx: &mut App) {
             });
             editor.set_ghost(ghost, cx);
         }
-        None if editor.ghost().is_some_and(|ghost| !ghost.takeable) => {
-            editor.set_ghost(None, cx)
-        }
+        None if editor.ghost().is_some_and(|ghost| !ghost.takeable) => editor.set_ghost(None, cx),
         None => {}
     });
 }
@@ -60,7 +58,11 @@ pub(super) fn paint_live_words(tile: &Tile, cx: &mut App) {
 /// The microphone meter dictation and Live voice share: five bars following
 /// the real input level (0-1). Its box is fixed, so it never moves its row.
 pub(crate) fn level_bars(level: f32, palette: Palette) -> Div {
-    let level = if level.is_finite() { level.clamp(0., 1.) } else { 0. };
+    let level = if level.is_finite() {
+        level.clamp(0., 1.)
+    } else {
+        0.
+    };
     row()
         .h(px(20.))
         .flex_none()
@@ -134,7 +136,11 @@ impl Workspace {
         else {
             return;
         };
-        let Some(chunk) = tile.recorder.as_mut().and_then(|recorder| recorder.live_chunk()) else {
+        let Some(chunk) = tile
+            .recorder
+            .as_mut()
+            .and_then(|recorder| recorder.live_chunk())
+        else {
             return;
         };
         let sent = self.gateway.as_ref().is_some_and(|gateway| {

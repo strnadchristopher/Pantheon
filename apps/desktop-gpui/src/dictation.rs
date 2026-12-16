@@ -79,7 +79,11 @@ pub fn live_pcm(samples: &[f32], rate: u32, channels: u16) -> Vec<u8> {
         .chunks_exact(channels as usize)
         .map(|frame| {
             let sample = frame.iter().copied().sum::<f32>() / channels as f32;
-            if sample.is_finite() { sample.clamp(-1., 1.) } else { 0. }
+            if sample.is_finite() {
+                sample.clamp(-1., 1.)
+            } else {
+                0.
+            }
         })
         .collect();
     let count = (frames.len() as u64 * LIVE_RATE as u64 / rate as u64) as usize;
@@ -99,11 +103,13 @@ pub fn live_words_ghost(draft: &str, words: &str) -> Option<String> {
     if words.is_empty() {
         return None;
     }
-    Some(if draft.is_empty() || draft.ends_with(char::is_whitespace) {
-        words
-    } else {
-        format!(" {words}")
-    })
+    Some(
+        if draft.is_empty() || draft.ends_with(char::is_whitespace) {
+            words
+        } else {
+            format!(" {words}")
+        },
+    )
 }
 
 pub fn upload_data_url(wav: &[u8]) -> String {
@@ -330,7 +336,9 @@ mod tests {
     #[test]
     fn live_words_stream_mono_16k_s16le_from_any_device_format() {
         // 48 kHz stereo: every third frame survives, channels averaged.
-        let stereo: Vec<f32> = (0..12).flat_map(|i| [i as f32 / 12., i as f32 / 12.]).collect();
+        let stereo: Vec<f32> = (0..12)
+            .flat_map(|i| [i as f32 / 12., i as f32 / 12.])
+            .collect();
         let pcm = live_pcm(&stereo, 48_000, 2);
         let decoded: Vec<i16> = pcm
             .chunks_exact(2)
@@ -350,9 +358,18 @@ mod tests {
 
     #[test]
     fn live_words_follow_the_draft_on_one_line() {
-        assert_eq!(live_words_ghost("", " hello\n world ").as_deref(), Some("hello world"));
-        assert_eq!(live_words_ghost("Note:", "buy milk").as_deref(), Some(" buy milk"));
-        assert_eq!(live_words_ghost("Note: ", "buy milk").as_deref(), Some("buy milk"));
+        assert_eq!(
+            live_words_ghost("", " hello\n world ").as_deref(),
+            Some("hello world")
+        );
+        assert_eq!(
+            live_words_ghost("Note:", "buy milk").as_deref(),
+            Some(" buy milk")
+        );
+        assert_eq!(
+            live_words_ghost("Note: ", "buy milk").as_deref(),
+            Some("buy milk")
+        );
         assert_eq!(live_words_ghost("Note", "  "), None);
     }
 

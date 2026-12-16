@@ -116,7 +116,12 @@ impl Ledger {
     }
 
     /// A read's answer. Stale fences and other projects are ignored.
-    pub fn finish_read(&mut self, project: &str, fence: u64, result: Result<Vec<Decision>, String>) -> bool {
+    pub fn finish_read(
+        &mut self,
+        project: &str,
+        fence: u64,
+        result: Result<Vec<Decision>, String>,
+    ) -> bool {
         if self.project.as_deref() != Some(project) || fence != self.read {
             return false;
         }
@@ -152,7 +157,9 @@ impl Ledger {
         }
         self.writing = None;
         let project = match write {
-            Write::Save { project, .. } | Write::Dismiss { project, .. } | Write::Restore { project, .. } => project,
+            Write::Save { project, .. }
+            | Write::Dismiss { project, .. }
+            | Write::Restore { project, .. } => project,
         };
         if self.project.as_deref() != Some(project) {
             return true;
@@ -168,8 +175,11 @@ impl Ledger {
                     }
                     self.items.push(row);
                 }
-                self.items
-                    .sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
+                self.items.sort_by(|a, b| {
+                    b.updated_at
+                        .cmp(&a.updated_at)
+                        .then_with(|| b.id.cmp(&a.id))
+                });
             }
             Err(reason) => self.notice = Some(reason),
         }
@@ -235,13 +245,32 @@ mod tests {
         let mut ledger = Ledger::default();
         let fence = ledger.begin_read("p");
         ledger.finish_read("p", fence, Ok(vec![decision("a", 2), decision("b", 1)]));
-        let save = Write::Save { project: "p".into(), id: "c".into() };
+        let save = Write::Save {
+            project: "p".into(),
+            id: "c".into(),
+        };
         assert!(ledger.begin_write(save.clone()));
-        assert!(!ledger.begin_write(Write::Dismiss { project: "p".into(), id: "a".into() }), "one write at a time");
+        assert!(
+            !ledger.begin_write(Write::Dismiss {
+                project: "p".into(),
+                id: "a".into()
+            }),
+            "one write at a time"
+        );
         assert!(ledger.finish_write(&save, Ok(decision("c", 3))));
-        assert_eq!(ledger.items.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["c", "a", "b"]);
+        assert_eq!(
+            ledger
+                .items
+                .iter()
+                .map(|d| d.id.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "a", "b"]
+        );
 
-        let dismiss = Write::Dismiss { project: "p".into(), id: "a".into() };
+        let dismiss = Write::Dismiss {
+            project: "p".into(),
+            id: "a".into(),
+        };
         ledger.begin_write(dismiss.clone());
         let mut gone = decision("a", 4);
         gone.dismissed_at = Some(4);
@@ -249,16 +278,28 @@ mod tests {
         assert_eq!(ledger.active().count(), 2);
         assert_eq!(ledger.dismissed.as_ref().map(|d| d.id.as_str()), Some("a"));
 
-        let restore = Write::Restore { project: "p".into(), id: "a".into() };
+        let restore = Write::Restore {
+            project: "p".into(),
+            id: "a".into(),
+        };
         ledger.begin_write(restore.clone());
         ledger.finish_write(&restore, Ok(decision("a", 5)));
         assert!(ledger.dismissed.is_none());
         assert_eq!(ledger.items[0].id, "a");
 
-        let failed = Write::Save { project: "p".into(), id: "a".into() };
+        let failed = Write::Save {
+            project: "p".into(),
+            id: "a".into(),
+        };
         ledger.begin_write(failed.clone());
         ledger.finish_write(&failed, Err(refusal("revision_conflict")));
-        assert!(ledger.notice.as_deref().unwrap().contains("changed elsewhere"));
+        assert!(
+            ledger
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("changed elsewhere")
+        );
         assert_eq!(ledger.items.len(), 3, "a refused write changes nothing");
         assert_eq!(refusal("revision conflict"), refusal("revision_conflict"));
         assert!(refusal("Not found").contains("no longer exists"));

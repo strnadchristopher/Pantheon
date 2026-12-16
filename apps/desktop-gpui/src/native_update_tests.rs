@@ -507,7 +507,10 @@ fn preparation_reports_real_stages_and_cleans_up_after_failure() {
     let seen = Mutex::new(Vec::new());
     let good = linux_release(build, commit, &files, false);
     let mut prepared = stage(&good, &seen).unwrap();
-    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading, Phase::Installing]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Phase::Downloading, Phase::Installing]
+    );
     // Ready to restart: the preparation lock is released while the button waits.
     prepared.release_preparation_lock().unwrap();
     let other = UpdateLock::acquire(&root).expect("ready update must not hold the lock");

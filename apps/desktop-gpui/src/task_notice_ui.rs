@@ -50,7 +50,11 @@ impl Workspace {
         .rounded(px(6.))
         .text_size(crate::theme::scaled(13.))
         .text_color(palette.ink)
-        .children(probe::region(&self.probe, format!("task-notice-open/{key}"), None))
+        .children(probe::region(
+            &self.probe,
+            format!("task-notice-open/{key}"),
+            None,
+        ))
         .on_click(cx.listener(move |app, _, window, cx| {
             app.open_stored(session.clone(), title.clone(), window, cx);
         }));
@@ -75,7 +79,11 @@ impl Workspace {
                 .child(icons::icon("branch", palette.brand_ink, 13.))
                 .child(label)
                 .tooltip(tooltip(pr.url.clone(), palette))
-                .children(probe::region(&self.probe, format!("task-notice-pr/{key}"), None))
+                .children(probe::region(
+                    &self.probe,
+                    format!("task-notice-pr/{key}"),
+                    None,
+                ))
                 .on_click(move |_, _, cx| cx.open_url(&url))
         });
         column()
@@ -91,7 +99,11 @@ impl Workspace {
             .border_1()
             .border_color(palette.line)
             .bg(palette.elevated)
-            .children(probe::region(&self.probe, format!("task-notice/{key}"), None))
+            .children(probe::region(
+                &self.probe,
+                format!("task-notice/{key}"),
+                None,
+            ))
             .child(
                 row()
                     .gap(px(6.))
@@ -128,7 +140,11 @@ impl Workspace {
                         .line_height(crate::theme::scaled(18.))
                         .text_color(palette.muted)
                         .child(detail)
-                        .children(probe::region(&self.probe, format!("task-notice-recap/{key}"), None)),
+                        .children(probe::region(
+                            &self.probe,
+                            format!("task-notice-recap/{key}"),
+                            None,
+                        )),
                 )
             })
             .child(

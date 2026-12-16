@@ -136,7 +136,13 @@ impl Workspace {
         self.voice_access.error = None;
         let operation = Operation::VoiceAccess(action);
         self.voice_access.pending = match action {
-            Action::Read => self.call(operation, ReadLiveAccess { key: "voice.live_access" }, cx),
+            Action::Read => self.call(
+                operation,
+                ReadLiveAccess {
+                    key: "voice.live_access",
+                },
+                cx,
+            ),
             Action::Set(engine, choice) => {
                 // Show the choice at once; a refusal puts the gateway's value back.
                 if let Some(access) = &mut self.voice_access.access {
@@ -159,7 +165,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn finish_voice_access(&mut self, action: Action, reply: Reply, cx: &mut Context<Self>) {
+    pub(super) fn finish_voice_access(
+        &mut self,
+        action: Action,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
         self.voice_access.pending = false;
         match action {
             Action::Read => match reply.decode::<ReadLiveAccess>() {
@@ -233,7 +244,12 @@ impl Workspace {
             .into_any_element(),
         );
         if let Some(error) = state.error.clone() {
-            rows.push(muted(error, palette).px(px(10.)).text_size(crate::theme::scaled(12.)).into_any_element());
+            rows.push(
+                muted(error, palette)
+                    .px(px(10.))
+                    .text_size(crate::theme::scaled(12.))
+                    .into_any_element(),
+            );
         }
         rows
     }
@@ -250,7 +266,8 @@ impl Workspace {
             Engine::Grok => "voice-auth-grok",
         };
         let selected = Choice::parse(access.map_or("auto", |access| access.auth.as_str()));
-        let choices = Choice::offered(access.is_some_and(|access| access.credentials.nous.is_some()));
+        let choices =
+            Choice::offered(access.is_some_and(|access| access.credentials.nous.is_some()));
         let (credentials, next) = access.map_or_else(
             || ("Checking…".to_owned(), String::new()),
             |access| status_lines(engine, access),
@@ -269,30 +286,39 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(crate::theme::scaled(13.)).child(engine.name()))
+                    .child(
+                        div()
+                            .text_size(crate::theme::scaled(13.))
+                            .child(engine.name()),
+                    )
                     .child(muted(credentials, palette).text_size(crate::theme::scaled(12.)))
                     .when(!next.is_empty(), |column| {
                         column.child(muted(next, palette).text_size(crate::theme::scaled(12.)))
                     }),
             )
-            .child(div().flex_none().w(px(84. * choices.len() as f32)).child(segmented(
-                id,
-                choices,
-                selected,
-                palette,
-                |label| {
-                    probe::region(
-                        &self.probe,
-                        format!("{id}-{}", label.to_lowercase().replace(' ', "-")),
-                        None,
-                    )
-                },
-                move |choice, _, cx| {
-                    let _ = this.update(cx, |app, cx| {
-                        app.request_voice_access(Action::Set(engine, choice), cx)
-                    });
-                },
-            )))
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(84. * choices.len() as f32))
+                    .child(segmented(
+                        id,
+                        choices,
+                        selected,
+                        palette,
+                        |label| {
+                            probe::region(
+                                &self.probe,
+                                format!("{id}-{}", label.to_lowercase().replace(' ', "-")),
+                                None,
+                            )
+                        },
+                        move |choice, _, cx| {
+                            let _ = this.update(cx, |app, cx| {
+                                app.request_voice_access(Action::Set(engine, choice), cx)
+                            });
+                        },
+                    )),
+            )
             .into_any_element()
     }
 }
@@ -341,7 +367,10 @@ mod tests {
             format!("{credentials} | {next}")
         };
         assert_eq!(
-            lines(Engine::Gpt, access("auto", true, true, Some("subscription"))),
+            lines(
+                Engine::Gpt,
+                access("auto", true, true, Some("subscription"))
+            ),
             "ChatGPT signed in · OpenAI key added | Next call: ChatGPT plan"
         );
         assert_eq!(
@@ -354,7 +383,11 @@ mod tests {
         let mut state = State::default();
         assert_eq!(state.next("grok-live"), None);
         state.access = Some(LiveAccess {
-            engines: [("grok-live".into(), access("auto", true, true, Some("subscription")))].into(),
+            engines: [(
+                "grok-live".into(),
+                access("auto", true, true, Some("subscription")),
+            )]
+            .into(),
         });
         assert_eq!(state.next("grok-live"), Some(Billing::Subscription));
     }

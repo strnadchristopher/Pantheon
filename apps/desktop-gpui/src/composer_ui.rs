@@ -352,19 +352,14 @@ impl Workspace {
             }))
             // A fixed-height footer keeps activity changes from moving the transcript.
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(32.))
-                    .flex_none()
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(8.))
-                            .max_w(relative(1.))
-                            .bottom(px(2.))
-                            .child(self.activity_bar(tile, palette, cx)),
-                    ),
+                div().relative().w_full().h(px(32.)).flex_none().child(
+                    div()
+                        .absolute()
+                        .right(px(8.))
+                        .max_w(relative(1.))
+                        .bottom(px(2.))
+                        .child(self.activity_bar(tile, palette, cx)),
+                ),
             )
             .child(
                 // The textbox is just a textbox: Thralls live in the activity roster.
@@ -446,8 +441,12 @@ impl Workspace {
                                     column()
                                         .font_family(family)
                                         .font_weight(FontWeight::NORMAL)
-                                        .text_size(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_TEXT))
-                                        .line_height(crate::theme::scaled(hermes_desktop_gpui::landing::CHAT_LINE))
+                                        .text_size(crate::theme::scaled(
+                                            hermes_desktop_gpui::landing::CHAT_TEXT,
+                                        ))
+                                        .line_height(crate::theme::scaled(
+                                            hermes_desktop_gpui::landing::CHAT_LINE,
+                                        ))
                                         .child(
                                             div().text_color(palette.ink).child(
                                                 "Bright letters on glass. Il1 O0 Wm 0123456789",

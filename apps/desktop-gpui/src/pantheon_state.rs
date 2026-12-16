@@ -2288,7 +2288,10 @@ mod tests {
 
     #[test]
     fn a_load_failure_shows_as_one_truncated_line() {
-        assert_eq!(one_line_reason("permission\n denied", 40), "permission denied");
+        assert_eq!(
+            one_line_reason("permission\n denied", 40),
+            "permission denied"
+        );
         let long = "x".repeat(100);
         let line = one_line_reason(&long, 20);
         assert_eq!(line.chars().count(), 20);

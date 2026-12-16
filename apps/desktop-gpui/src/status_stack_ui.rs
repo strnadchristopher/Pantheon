@@ -8,9 +8,7 @@ use crate::{
     workspace::{Tile, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::activity_state::{
-    Process, Subagent, card_action, card_title,
-};
+use hermes_desktop_gpui::activity_state::{Process, Subagent, card_action, card_title};
 use hermes_desktop_gpui::goal_status::GoalState;
 
 struct SessionCard {
@@ -114,11 +112,7 @@ impl Workspace {
         let goal = state.goal.state(tile.running);
         // A recovery offer: last, so it never displaces the work rows above it.
         let checkpoint = self.checkpoint_shelf(tile, palette, cx);
-        if state.todos.is_empty()
-            && git.is_none()
-            && goal.is_none()
-            && checkpoint.is_none()
-        {
+        if state.todos.is_empty() && git.is_none() && goal.is_none() && checkpoint.is_none() {
             return div().into_any_element();
         }
         let observed = tile.key == self.active;
@@ -584,7 +578,10 @@ impl Workspace {
 
     /// Oracle's dispatched Thralls: independent sessions, each opened in its
     /// own conversation. Empty on every other session.
-    pub(crate) fn home_thralls<'a>(&self, tile: &'a Tile) -> Vec<hermes_desktop_gpui::transcript::HomeTask<'a>> {
+    pub(crate) fn home_thralls<'a>(
+        &self,
+        tile: &'a Tile,
+    ) -> Vec<hermes_desktop_gpui::transcript::HomeTask<'a>> {
         if !self.is_home(tile) {
             return Vec::new();
         }
@@ -612,7 +609,11 @@ impl Workspace {
                 label: task.title.into(),
                 hint: format!("Open {}", task.title),
                 action: hermes_desktop_gpui::transcript::thrall_status(task.phase).into(),
-                color: if task.phase == "blocked" { palette.brand_ink } else { palette.online },
+                color: if task.phase == "blocked" {
+                    palette.brand_ink
+                } else {
+                    palette.online
+                },
                 elapsed: None,
                 stopping: None,
                 level: 0,

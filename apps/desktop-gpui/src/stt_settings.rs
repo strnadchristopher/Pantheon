@@ -200,20 +200,41 @@ mod tests {
             ]
         );
         assert!(config.providers[4].ready());
-        assert_eq!(config.active().map(|row| row.name.as_str()), Some("Local Whisper"));
+        assert_eq!(
+            config.active().map(|row| row.name.as_str()),
+            Some("Local Whisper")
+        );
     }
 
     #[test]
     fn the_default_note_names_what_an_unset_choice_runs() {
         let mut config = config();
-        assert!(config.default_note().unwrap().starts_with("None chosen, so voice uses Local Whisper. Unset is free"));
+        assert!(
+            config
+                .default_note()
+                .unwrap()
+                .starts_with("None chosen, so voice uses Local Whisper. Unset is free")
+        );
         // Nothing is active while unset; the auto answer still names the row.
         config.providers[0].is_active = false;
-        assert!(config.default_note().unwrap().starts_with("None chosen, so voice uses Local Whisper."));
+        assert!(
+            config
+                .default_note()
+                .unwrap()
+                .starts_with("None chosen, so voice uses Local Whisper.")
+        );
         config.stt_auto_provider = Some("nous".into());
-        assert!(config.default_note().unwrap().starts_with("None chosen, so voice uses Nous Subscription."));
+        assert!(
+            config
+                .default_note()
+                .unwrap()
+                .starts_with("None chosen, so voice uses Nous Subscription.")
+        );
         config.stt_auto_provider = Some("disabled".into());
-        assert_eq!(config.default_note().as_deref(), Some("Speech-to-text is off for this profile."));
+        assert_eq!(
+            config.default_note().as_deref(),
+            Some("Speech-to-text is off for this profile.")
+        );
         config.stt_auto_provider = None;
         assert_eq!(config.default_note(), None);
     }

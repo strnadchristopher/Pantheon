@@ -2,7 +2,7 @@
 //! (the + button, a paste, a drop) and each new task carries them: they go up after the card's
 //! first save, one at a time, and Start waits for them. The gateway keeps them on the card and
 //! gives them to the task's chat when it starts (`gateway/project_board_files.py`).
-use super::{board::BoardOp, Operation, PastedImage, Workspace};
+use super::{Operation, PastedImage, Workspace, board::BoardOp};
 use crate::{composer_ui::hint, probe, theme::Palette, ui::row};
 use base64::Engine;
 use gpui::{prelude::*, *};
@@ -57,7 +57,9 @@ impl BoardFiles {
     }
 
     pub(crate) fn reading(&self) -> bool {
-        self.composer.iter().any(|file| file.bytes.is_none() && file.error.is_none())
+        self.composer
+            .iter()
+            .any(|file| file.bytes.is_none() && file.error.is_none())
     }
 
     fn push(&mut self, name: String, bytes: Option<Vec<u8>>) -> Option<u64> {
@@ -66,7 +68,9 @@ impl BoardFiles {
             return None;
         }
         self.next += 1;
-        let preview = bytes.as_deref().and_then(|bytes| PastedImage::preview_of(extension(&name), bytes));
+        let preview = bytes
+            .as_deref()
+            .and_then(|bytes| PastedImage::preview_of(extension(&name), bytes));
         self.composer.push(BoardFile {
             id: self.next,
             name,
@@ -92,7 +96,11 @@ impl BoardFiles {
 }
 
 impl Workspace {
-    pub(crate) fn focus_board_composer(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+    pub(crate) fn focus_board_composer(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(editor) = &self.boards.composer {
             editor.read(cx).focus.focus(window);
         }
@@ -100,7 +108,10 @@ impl Workspace {
 
     pub(crate) fn pick_board_files(&mut self, cx: &mut Context<Self>) {
         // An isolated rendered fixture supplies the chooser's answer, as the session composer's does.
-        if matches!(self.launch.mode, hermes_desktop_gpui::gateway::Mode::Fixture { .. }) {
+        if matches!(
+            self.launch.mode,
+            hermes_desktop_gpui::gateway::Mode::Fixture { .. }
+        ) {
             let paths = self
                 .state_dir
                 .as_ref()
@@ -163,7 +174,12 @@ impl Workspace {
             let results = read.await;
             let _ = this.update(cx, |app, cx| {
                 for (id, result) in results {
-                    let Some(file) = app.boards.files.composer.iter_mut().find(|file| file.id == id)
+                    let Some(file) = app
+                        .boards
+                        .files
+                        .composer
+                        .iter_mut()
+                        .find(|file| file.id == id)
                     else {
                         continue;
                     };
@@ -182,14 +198,20 @@ impl Workspace {
     }
 
     /// Images pasted into the composer join its files.
-    pub(crate) fn adopt_board_paste(&mut self, editor: &Entity<crate::editor::Editor>, cx: &mut Context<Self>) {
+    pub(crate) fn adopt_board_paste(
+        &mut self,
+        editor: &Entity<crate::editor::Editor>,
+        cx: &mut Context<Self>,
+    ) {
         let pasted = editor.update(cx, |editor, _| std::mem::take(&mut editor.pasted));
         for (ext, bytes) in pasted {
             if bytes.len() > MAX_PASTED {
                 self.boards.files.notice = Some("Paste an image smaller than 8 MB".into());
                 continue;
             }
-            self.boards.files.push(format!("Pasted image.{ext}"), Some(bytes));
+            self.boards
+                .files
+                .push(format!("Pasted image.{ext}"), Some(bytes));
         }
         cx.notify();
     }
@@ -208,7 +230,12 @@ impl Workspace {
         let ready = self.boards.files.outbox.iter().find_map(|(card, queue)| {
             let (project, file) = queue.front()?;
             self.boards.boards.get(project)?.card(card)?;
-            Some((card.clone(), project.clone(), file.name.clone(), file.bytes.clone()?))
+            Some((
+                card.clone(),
+                project.clone(),
+                file.name.clone(),
+                file.bytes.clone()?,
+            ))
         });
         let Some((card, project, name, bytes)) = ready else {
             return;
@@ -249,9 +276,10 @@ impl Workspace {
             Ok(done) => self.boards.board(&project).attached(done.card),
             Err(reason) => {
                 let name = sent.unwrap_or_default();
-                self.boards
-                    .board(&project)
-                    .note(&id, format!("{name} not attached · {}", model::short(&reason)));
+                self.boards.board(&project).note(
+                    &id,
+                    format!("{name} not attached · {}", model::short(&reason)),
+                );
             }
         }
         self.board_files_settled(project, id, cx);
@@ -260,7 +288,13 @@ impl Workspace {
 
     /// A card's files are all up (or it is gone): a Start that waited goes now.
     fn board_files_settled(&mut self, project: String, id: String, cx: &mut Context<Self>) {
-        if self.boards.files.outbox.get(&id).is_some_and(VecDeque::is_empty) {
+        if self
+            .boards
+            .files
+            .outbox
+            .get(&id)
+            .is_some_and(VecDeque::is_empty)
+        {
             self.boards.files.outbox.remove(&id);
         }
         if !self.boards.files.uploading(&id)
@@ -276,7 +310,12 @@ impl Workspace {
     }
 
     /// Take a file off a To Do card.
-    pub(crate) fn detach_board_file(&mut self, card: String, attachment: String, cx: &mut Context<Self>) {
+    pub(crate) fn detach_board_file(
+        &mut self,
+        card: String,
+        attachment: String,
+        cx: &mut Context<Self>,
+    ) {
         let Some(project) = self.boards.project.clone() else {
             return;
         };
@@ -305,7 +344,11 @@ impl Workspace {
     }
 
     /// The composer's files, above its text.
-    pub(crate) fn board_file_chips(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn board_file_chips(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let files = &self.boards.files;
         if files.composer.is_empty() && files.notice.is_none() {
             return None;
@@ -324,7 +367,11 @@ impl Workspace {
                     .rounded(px(4.))
                     .overflow_hidden()
                     .flex_none()
-                    .child(img(ImageSource::Image(preview.clone())).size_full().object_fit(ObjectFit::Cover))
+                    .child(
+                        img(ImageSource::Image(preview.clone()))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover),
+                    )
                     .into_any_element(),
                 None => crate::icons::icon("file", palette.muted, 13.).into_any_element(),
             };
@@ -338,8 +385,16 @@ impl Workspace {
                 .rounded(px(8.))
                 .bg(palette.ink.opacity(0.04))
                 .border_1()
-                .border_color(if failed { palette.error } else { palette.line.opacity(0.6) })
-                .children(probe::region(&self.probe, format!("board-composer-file-{id}"), None))
+                .border_color(if failed {
+                    palette.error
+                } else {
+                    palette.line.opacity(0.6)
+                })
+                .children(probe::region(
+                    &self.probe,
+                    format!("board-composer-file-{id}"),
+                    None,
+                ))
                 .child(face)
                 .child(
                     div()
@@ -347,7 +402,11 @@ impl Workspace {
                         .truncate()
                         .text_size(crate::theme::scaled(12.))
                         .text_color(if failed { palette.error } else { palette.muted })
-                        .opacity(if file.bytes.is_none() && !failed { 0.6 } else { 1. })
+                        .opacity(if file.bytes.is_none() && !failed {
+                            0.6
+                        } else {
+                            1.
+                        })
                         .child(file.name.clone()),
                 )
                 .tooltip(move |_, cx| hint(tip.clone(), palette, cx))
@@ -379,8 +438,19 @@ impl Workspace {
     }
 
     /// A To Do card's files, in its panel: each can be taken off before Start.
-    pub(crate) fn board_card_files(&self, card: &Card, editable: bool, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let uploading = self.boards.files.outbox.get(&card.id).map_or(0, VecDeque::len);
+    pub(crate) fn board_card_files(
+        &self,
+        card: &Card,
+        editable: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let uploading = self
+            .boards
+            .files
+            .outbox
+            .get(&card.id)
+            .map_or(0, VecDeque::len);
         if card.attachments.is_empty() && uploading == 0 {
             return None;
         }
@@ -396,8 +466,20 @@ impl Workspace {
                 .bg(palette.ink.opacity(0.04))
                 .border_1()
                 .border_color(palette.line.opacity(0.6))
-                .children(probe::region(&self.probe, format!("board-card-file:{}", file.name), None))
-                .child(crate::icons::icon(if file.kind == "image" { "image" } else { "file" }, palette.muted, 13.))
+                .children(probe::region(
+                    &self.probe,
+                    format!("board-card-file:{}", file.name),
+                    None,
+                ))
+                .child(crate::icons::icon(
+                    if file.kind == "image" {
+                        "image"
+                    } else {
+                        "file"
+                    },
+                    palette.muted,
+                    13.,
+                ))
                 .child(
                     div()
                         .min_w_0()
@@ -408,16 +490,20 @@ impl Workspace {
                 )
                 .when(editable, |chip| {
                     chip.child(
-                        crate::ui::button(SharedString::from(format!("board-card-file-remove-{}", file.id)), "", palette)
-                            .size(px(24.))
-                            .px_0()
-                            .flex_none()
-                            .justify_center()
-                            .child(crate::icons::icon("close", palette.muted, 12.))
-                            .tooltip(move |_, cx| hint("Remove attachment", palette, cx))
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.detach_board_file(card_id.clone(), attachment.clone(), cx)
-                            })),
+                        crate::ui::button(
+                            SharedString::from(format!("board-card-file-remove-{}", file.id)),
+                            "",
+                            palette,
+                        )
+                        .size(px(24.))
+                        .px_0()
+                        .flex_none()
+                        .justify_center()
+                        .child(crate::icons::icon("close", palette.muted, 12.))
+                        .tooltip(move |_, cx| hint("Remove attachment", palette, cx))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            app.detach_board_file(card_id.clone(), attachment.clone(), cx)
+                        })),
                     )
                 })
                 .when(!editable, |chip| chip.pr(px(8.)))
@@ -459,8 +545,8 @@ fn extension(name: &str) -> &'static str {
 
 fn is_media(name: &str) -> bool {
     const MEDIA: &[&str] = &[
-        "wav", "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "weba", "aiff", "aif", "amr", "mp4",
-        "mov", "m4v", "mkv", "avi", "mpeg", "mpg", "3gp", "wmv", "flv", "webm",
+        "wav", "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "weba", "aiff", "aif", "amr",
+        "mp4", "mov", "m4v", "mkv", "avi", "mpeg", "mpg", "3gp", "wmv", "flv", "webm",
     ];
     std::path::Path::new(name)
         .extension()
@@ -469,8 +555,15 @@ fn is_media(name: &str) -> bool {
 }
 
 fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
-    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-    let (limit, label) = if is_media(&name) { (MAX_MEDIA, "64 MB") } else { (MAX_FILE, "5 MB") };
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (limit, label) = if is_media(&name) {
+        (MAX_MEDIA, "64 MB")
+    } else {
+        (MAX_FILE, "5 MB")
+    };
     let meta = std::fs::metadata(path).map_err(|_| "Could not read this file".to_owned())?;
     if !meta.is_file() || meta.len() > limit {
         return Err(format!("Choose a file smaller than {label}"));
@@ -488,7 +581,7 @@ fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     // Not a glob: gpui's `test` macro would shadow `#[test]`.
-    use super::{extension, is_media, BoardFiles, MAX_FILES};
+    use super::{BoardFiles, MAX_FILES, extension, is_media};
 
     #[test]
     fn a_new_card_takes_only_the_files_that_were_read() {
@@ -496,13 +589,21 @@ mod tests {
         files.push("a.png".into(), Some(vec![1]));
         let reading = files.push("b.txt".into(), None).unwrap();
         let failed = files.push("c.txt".into(), None).unwrap();
-        files.composer.iter_mut().find(|f| f.id == failed).unwrap().error = Some("x".into());
+        files
+            .composer
+            .iter_mut()
+            .find(|f| f.id == failed)
+            .unwrap()
+            .error = Some("x".into());
         assert!(files.reading());
         files.composer.retain(|f| f.id != reading);
         files.take_for("p", "card");
         assert!(files.composer.is_empty());
         assert!(files.uploading("card"));
-        let names: Vec<_> = files.outbox["card"].iter().map(|(_, f)| f.name.as_str()).collect();
+        let names: Vec<_> = files.outbox["card"]
+            .iter()
+            .map(|(_, f)| f.name.as_str())
+            .collect();
         assert_eq!(names, ["a.png"]);
     }
 

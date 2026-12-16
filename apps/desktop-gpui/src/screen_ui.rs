@@ -166,12 +166,15 @@ impl Screen {
     }
 
     fn release_request(&self) -> Option<Release> {
-        self.viewer_id.as_ref().filter(|_| self.mine()).map(|id| Release {
-            viewer_id: id.clone(),
-            // Skip the connection's mint check after reconnect. The exact holder id
-            // still has to match under the gateway's lease lock.
-            force: self.viewer_reconnected,
-        })
+        self.viewer_id
+            .as_ref()
+            .filter(|_| self.mine())
+            .map(|id| Release {
+                viewer_id: id.clone(),
+                // Skip the connection's mint check after reconnect. The exact holder id
+                // still has to match under the gateway's lease lock.
+                force: self.viewer_reconnected,
+            })
     }
 
     pub(crate) fn human(&self) -> bool {
@@ -188,7 +191,9 @@ pub(crate) fn frame_bytes(data_url: &str) -> Option<Vec<u8>> {
     if !head.starts_with("data:image/") || !head.ends_with(";base64") {
         return None;
     }
-    base64::engine::general_purpose::STANDARD.decode(body.trim()).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(body.trim())
+        .ok()
 }
 
 impl Workspace {
@@ -252,8 +257,11 @@ impl Workspace {
                         }
                         let running = app.screen.status.as_ref().is_some_and(|s| s.running);
                         if running && !app.screen.reading_frame {
-                            app.screen.reading_frame =
-                                app.call(Operation::Screen(ScreenOp::Thumbnail), ReadThumbnail {}, cx);
+                            app.screen.reading_frame = app.call(
+                                Operation::Screen(ScreenOp::Thumbnail),
+                                ReadThumbnail {},
+                                cx,
+                            );
                         }
                     }
                     true
@@ -287,10 +295,18 @@ impl Workspace {
             }
             ScreenOp::TakeOver => {
                 self.screen.busy = Some("Taking over…");
-                match self.screen.viewer_id.clone().filter(|_| !self.screen.viewer_reconnected) {
+                match self
+                    .screen
+                    .viewer_id
+                    .clone()
+                    .filter(|_| !self.screen.viewer_reconnected)
+                {
                     Some(viewer_id) => self.call(
                         Operation::Screen(ScreenOp::Acquire),
-                        Acquire { viewer_id, reason: "Taken over from Pantheon".into() },
+                        Acquire {
+                            viewer_id,
+                            reason: "Taken over from Pantheon".into(),
+                        },
                         cx,
                     ),
                     None => self.call(Operation::Screen(ScreenOp::TakeOver), Observe {}, cx),
@@ -321,7 +337,8 @@ impl Workspace {
         match op {
             ScreenOp::Status => match reply.decode::<ReadStatus>() {
                 Ok(status) => {
-                    let resume_poll = self.screen.status.is_none() && self.screen.open && status.supported;
+                    let resume_poll =
+                        self.screen.status.is_none() && self.screen.open && status.supported;
                     self.screen.supported = Some(status.supported);
                     if !status.supported {
                         self.screen.open = false;
@@ -386,7 +403,11 @@ impl Workspace {
     }
 
     /// The header's button: only where the gateway reports a screen.
-    pub(crate) fn screen_button(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn screen_button(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if self.screen.supported != Some(true) || self.classic {
             return None;
         }
@@ -402,13 +423,25 @@ impl Workspace {
                 .when(self.screen.open, |b| b.bg(palette.selected))
                 .child(crate::icons::icon(
                     "monitor",
-                    if human { palette.brand_ink } else { palette.ink.opacity(0.6) },
+                    if human {
+                        palette.brand_ink
+                    } else {
+                        palette.ink.opacity(0.6)
+                    },
                     16.,
                 ))
                 .children(probe::region(&self.probe, "screen-toggle", None))
                 .tooltip(tooltip_with(
-                    if self.screen.mine() { "Agent's screen · you have control" } else { "Agent's screen" },
-                    Some(if cfg!(target_os = "macos") { "⌘ Shift S" } else { "Ctrl Shift S" }),
+                    if self.screen.mine() {
+                        "Agent's screen · you have control"
+                    } else {
+                        "Agent's screen"
+                    },
+                    Some(if cfg!(target_os = "macos") {
+                        "⌘ Shift S"
+                    } else {
+                        "Ctrl Shift S"
+                    }),
                     palette,
                 ))
                 .on_click(cx.listener(|app, _, window, cx| app.toggle_screen(window, cx)))
@@ -417,7 +450,12 @@ impl Workspace {
     }
 
     /// The view over the sessions area: screen left, live chat right.
-    pub(crate) fn screen_layer(&self, palette: Palette, left: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn screen_layer(
+        &self,
+        palette: Palette,
+        left: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         if !self.screen.open {
             return None;
         }
@@ -433,7 +471,11 @@ impl Workspace {
                 .right_0()
                 .occlude()
                 // The board's surface: glass where the window is glass, opaque otherwise.
-                .bg(if palette.glass { palette.stage } else { palette.stage.opacity(1.) })
+                .bg(if palette.glass {
+                    palette.stage
+                } else {
+                    palette.stage.opacity(1.)
+                })
                 .items_start()
                 .children(probe::region(&self.probe, "screen-layer", None))
                 .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
@@ -477,7 +519,11 @@ impl Workspace {
             .child(
                 row()
                     .gap(px(10.))
-                    .child(crate::icons::icon("monitor", palette.ink.opacity(0.75), 16.))
+                    .child(crate::icons::icon(
+                        "monitor",
+                        palette.ink.opacity(0.75),
+                        16.,
+                    ))
                     .child(
                         div()
                             .text_size(px(14.))
@@ -485,40 +531,58 @@ impl Workspace {
                             .text_color(palette.ink)
                             .child("Agent's screen"),
                     )
-                    .when_some(status.map(|s| s.geometry.clone()).filter(|g| !g.is_empty()), |r, g| {
-                        r.child(muted(g, palette).text_size(px(12.)))
-                    })
+                    .when_some(
+                        status.map(|s| s.geometry.clone()).filter(|g| !g.is_empty()),
+                        |r, g| r.child(muted(g, palette).text_size(px(12.))),
+                    )
                     .child(div().flex_1())
-                    .children(screen.busy.map(|busy| muted(busy, palette).text_size(px(12.))))
-                    .when(running && !human && screen.busy.is_none() && self.boot == Boot::Ready, |r| {
-                        r.child(
-                            button("screen-take-over", "Take over", palette)
-                                .relative()
-                                .h(px(28.))
-                                .px(px(10.))
-                                .rounded(px(6.))
-                                .text_size(px(12.))
-                                .bg(palette.brand)
-                                .text_color(palette.on_brand)
-                                .children(probe::region(&self.probe, "screen-take-over", None))
-                                .tooltip(tooltip("Pause the agent's screen use and take control", palette))
-                                .on_click(cx.listener(|app, _, window, cx| app.screen_button_act(ScreenOp::TakeOver, window, cx))),
-                        )
-                    })
-                    .when(mine && screen.busy.is_none() && self.boot == Boot::Ready, |r| {
-                        r.child(
-                            button("screen-hand-back", "Hand back", palette)
-                                .relative()
-                                .h(px(28.))
-                                .px(px(10.))
-                                .rounded(px(6.))
-                                .text_size(px(12.))
-                                .border_color(palette.line)
-                                .children(probe::region(&self.probe, "screen-hand-back", None))
-                                .tooltip(tooltip("Give control back to the agent", palette))
-                                .on_click(cx.listener(|app, _, window, cx| app.screen_button_act(ScreenOp::Release, window, cx))),
-                        )
-                    })
+                    .children(
+                        screen
+                            .busy
+                            .map(|busy| muted(busy, palette).text_size(px(12.))),
+                    )
+                    .when(
+                        running && !human && screen.busy.is_none() && self.boot == Boot::Ready,
+                        |r| {
+                            r.child(
+                                button("screen-take-over", "Take over", palette)
+                                    .relative()
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded(px(6.))
+                                    .text_size(px(12.))
+                                    .bg(palette.brand)
+                                    .text_color(palette.on_brand)
+                                    .children(probe::region(&self.probe, "screen-take-over", None))
+                                    .tooltip(tooltip(
+                                        "Pause the agent's screen use and take control",
+                                        palette,
+                                    ))
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.screen_button_act(ScreenOp::TakeOver, window, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when(
+                        mine && screen.busy.is_none() && self.boot == Boot::Ready,
+                        |r| {
+                            r.child(
+                                button("screen-hand-back", "Hand back", palette)
+                                    .relative()
+                                    .h(px(28.))
+                                    .px(px(10.))
+                                    .rounded(px(6.))
+                                    .text_size(px(12.))
+                                    .border_color(palette.line)
+                                    .children(probe::region(&self.probe, "screen-hand-back", None))
+                                    .tooltip(tooltip("Give control back to the agent", palette))
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        app.screen_button_act(ScreenOp::Release, window, cx)
+                                    })),
+                            )
+                        },
+                    )
                     .child(
                         button("screen-close", "", palette)
                             .relative()
@@ -529,11 +593,17 @@ impl Workspace {
                             .child(crate::icons::icon("close", palette.muted, 14.))
                             .children(probe::region(&self.probe, "screen-close", None))
                             .tooltip(tooltip_with(
-                                if mine { "Close (you keep control)" } else { "Close" },
+                                if mine {
+                                    "Close (you keep control)"
+                                } else {
+                                    "Close"
+                                },
                                 Some("Esc"),
                                 palette,
                             ))
-                            .on_click(cx.listener(|app, _, window, cx| app.close_screen(window, cx))),
+                            .on_click(
+                                cx.listener(|app, _, window, cx| app.close_screen(window, cx)),
+                            ),
                     ),
             );
         if let Some(error) = &screen.error {
@@ -572,10 +642,9 @@ impl Workspace {
             Some(status) if !status.running => column()
                 .gap(px(10.))
                 .child(muted(
-                    status
-                        .blocker
-                        .clone()
-                        .unwrap_or_else(|| "The screen is stopped. It starts when the agent needs it, or now.".into()),
+                    status.blocker.clone().unwrap_or_else(|| {
+                        "The screen is stopped. It starts when the agent needs it, or now.".into()
+                    }),
                     palette,
                 ))
                 .when(status.blocker.is_none() && screen.busy.is_none(), |c| {
@@ -588,7 +657,9 @@ impl Workspace {
                             .text_size(px(13.))
                             .border_color(palette.line)
                             .children(probe::region(&self.probe, "screen-start", None))
-                            .on_click(cx.listener(|app, _, window, cx| app.screen_button_act(ScreenOp::Start, window, cx))),
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                app.screen_button_act(ScreenOp::Start, window, cx)
+                            })),
                     )
                 })
                 .into_any_element(),
@@ -624,7 +695,8 @@ impl Workspace {
                     .into_any_element()
             }
         };
-        pane.child(body).child(muted(holder, palette).text_size(px(12.)))
+        pane.child(body)
+            .child(muted(holder, palette).text_size(px(12.)))
     }
 
     pub(crate) fn screen_observation(&self) -> serde_json::Value {
@@ -681,7 +753,10 @@ mod tests {
 
     #[test]
     fn only_a_base64_image_data_url_is_a_frame() {
-        assert_eq!(frame_bytes("data:image/jpeg;base64,/9j/"), Some(vec![0xff, 0xd8, 0xff]));
+        assert_eq!(
+            frame_bytes("data:image/jpeg;base64,/9j/"),
+            Some(vec![0xff, 0xd8, 0xff])
+        );
         assert_eq!(frame_bytes("data:text/html;base64,PGI+"), None);
         assert_eq!(frame_bytes("data:image/jpeg,raw"), None);
         assert_eq!(frame_bytes("not a url"), None);

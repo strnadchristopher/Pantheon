@@ -40,19 +40,19 @@ pub mod native_inventory_sync;
 pub mod native_plugins;
 
 pub mod activity_state;
-pub mod artifact_media;
 pub mod activity_summary;
+pub mod artifact_media;
 pub mod dictation;
 pub mod goal_status;
 pub mod voice;
 pub mod voice_io;
 
+pub mod busy_attachments;
 pub mod optimistic_send;
 pub mod praxis;
 pub mod prompt_history;
 pub mod stt_settings;
 pub mod user_echo;
-pub mod busy_attachments;
 
 pub mod context_usage;
 pub mod next_prompt;

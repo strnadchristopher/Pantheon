@@ -609,7 +609,12 @@ impl Workspace {
             self.boards.scroll = ScrollHandle::new();
             self.boards.project = Some(project.clone());
             // An unconfirmed Merge all belonged to the board the person was looking at.
-            if self.boards.merge_all.as_ref().is_some_and(|all| !all.confirmed) {
+            if self
+                .boards
+                .merge_all
+                .as_ref()
+                .is_some_and(|all| !all.confirmed)
+            {
                 self.boards.merge_all = None;
             }
         }
@@ -1398,7 +1403,12 @@ impl Workspace {
         let bounds = self.boards.card_bounds.borrow().get(&id).copied();
         let position = bounds.map_or_else(
             || gpui::point(gpui::px(240.), gpui::px(120.)),
-            |bounds| gpui::point(bounds.right() - gpui::px(6.), bounds.bottom() - gpui::px(4.)),
+            |bounds| {
+                gpui::point(
+                    bounds.right() - gpui::px(6.),
+                    bounds.bottom() - gpui::px(4.),
+                )
+            },
         );
         self.open_board_card_menu(id, position, window, cx);
     }
@@ -1518,7 +1528,12 @@ impl Workspace {
     }
 
     /// A card's own Merge…: its panel opens on the same confirmation the panel's button shows.
-    pub(crate) fn merge_from_card(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn merge_from_card(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_board_card(id.clone(), window, cx);
         self.begin_merge(id, cx);
     }
@@ -1602,24 +1617,36 @@ impl Workspace {
             return;
         };
         let project = all.project.clone();
-        if !all.confirmed || all.current.is_some() || all.stopped.is_some() || all.queue.is_empty() {
+        if !all.confirmed || all.current.is_some() || all.stopped.is_some() || all.queue.is_empty()
+        {
             return;
         }
         let (id, seen_revision, head, base) = all.queue.remove(0);
         let token = self.boards.next_token();
         let board = self.boards.board(&project);
-        let changed = board.card(&id).is_none_or(|card| {
-            card.revision != seen_revision || card.status != Status::PrOpen
-        });
+        let changed = board
+            .card(&id)
+            .is_none_or(|card| card.revision != seen_revision || card.status != Status::PrOpen);
         let stop = if changed {
-            Some("A pull request changed since you confirmed. Nothing after it was merged.".to_owned())
+            Some(
+                "A pull request changed since you confirmed. Nothing after it was merged."
+                    .to_owned(),
+            )
         } else {
             match board.begin_act(&id, Action::Merge, token) {
                 Begin::Send(revision) => {
                     if let Some(all) = self.boards.merge_all.as_mut() {
                         all.current = Some((id.clone(), token));
                     }
-                    self.send_board_act(project, id, Action::Merge, revision, token, Some((head, base)), cx);
+                    self.send_board_act(
+                        project,
+                        id,
+                        Action::Merge,
+                        revision,
+                        token,
+                        Some((head, base)),
+                        cx,
+                    );
                     None
                 }
                 _ => Some("Another change to a pull request is on its way.".to_owned()),
@@ -1635,7 +1662,13 @@ impl Workspace {
     }
 
     /// A merge answered: count it and send the next, or stop at the first refusal.
-    fn merge_all_answered(&mut self, id: &str, token: u64, refused: Option<&str>, cx: &mut Context<Self>) {
+    fn merge_all_answered(
+        &mut self,
+        id: &str,
+        token: u64,
+        refused: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(all) = self.boards.merge_all.as_mut() else {
             return;
         };
@@ -1751,7 +1784,11 @@ impl Workspace {
         }
         // The first sweep of a connection also reads boards this device has never read, once.
         let first = self.boards.swept_at.replace(Instant::now()).is_none();
-        let shown = self.boards.open.then(|| self.boards.project.clone()).flatten();
+        let shown = self
+            .boards
+            .open
+            .then(|| self.boards.project.clone())
+            .flatten();
         let mut due: Vec<String> = self
             .boards
             .boards
@@ -2262,7 +2299,8 @@ impl Workspace {
         {
             all.current = None;
             all.queue.clear();
-            all.stopped = Some("Connection lost. Check each pull request before merging again.".into());
+            all.stopped =
+                Some("Connection lost. Check each pull request before merging again.".into());
         }
         for board in self.boards.boards.values_mut() {
             board.interrupted();
@@ -2357,8 +2395,7 @@ impl Workspace {
         }
         if self.boards.composer.is_none() {
             let editor = cx.new(|cx| {
-                let mut editor =
-                    Editor::new(cx, "Describe a task — Enter adds it to To Do", false);
+                let mut editor = Editor::new(cx, "Describe a task — Enter adds it to To Do", false);
                 editor.min_height = gpui::px(22.);
                 editor
             });
@@ -2664,7 +2701,10 @@ impl Workspace {
     }
 }
 
-fn column_at(columns: &[Option<Bounds<Pixels>>; model::LANES], point: Point<Pixels>) -> Option<Status> {
+fn column_at(
+    columns: &[Option<Bounds<Pixels>>; model::LANES],
+    point: Point<Pixels>,
+) -> Option<Status> {
     columns
         .iter()
         .position(|bounds| bounds.is_some_and(|bounds| bounds.contains(&point)))

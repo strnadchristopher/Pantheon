@@ -311,7 +311,10 @@ impl Session {
                 (
                     session.http.clone(),
                     session.endpoint(path),
-                    session.access(force).await.map_err(|failure| (failure, None))?,
+                    session
+                        .access(force)
+                        .await
+                        .map_err(|failure| (failure, None))?,
                 )
             };
             let mut request = http

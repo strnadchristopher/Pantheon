@@ -805,9 +805,12 @@ pub fn prepare_update_with(
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
     phase(Phase::Downloading);
-    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, |r, p, s, u, release| {
-        prepare_payload(r, p, s, u, release, phase)
-    })?;
+    let mut prepared = prepare_staged_with(
+        &root(platform)?,
+        platform,
+        release,
+        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase),
+    )?;
     prepared.release_preparation_lock()?;
     Ok(prepared)
 }
