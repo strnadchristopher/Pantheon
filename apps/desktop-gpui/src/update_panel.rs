@@ -593,17 +593,22 @@ impl Workspace {
     }
 
     /// The sidebar key's tooltip follows what a click does now.
-    pub(crate) fn update_key_hint(&self) -> &'static str {
+    /// None hides the key: nothing is offered, downloading or waiting for a restart.
+    /// Upstream review badges never show it.
+    pub(crate) fn update_key_hint(&self) -> Option<&'static str> {
         let app = &self.native_update;
         let backend = backend_view(&self.backend_update, self.backend_status());
-        if app.preflight || app.busy || matches!(backend, View::Checking | View::Downloading(_) | View::Installing(_)) {
-            "Downloading update…"
+        if app.preflight
+            || app.busy
+            || matches!(backend, View::Downloading(_) | View::Installing(_))
+        {
+            Some("Downloading update…")
         } else if app.ready.is_some() || matches!(backend, View::Ready(_)) {
-            "Update downloaded · restart in Settings"
+            Some("Update downloaded · restart in Settings")
         } else if self.update_offered() {
-            "Download update"
+            Some("Download update")
         } else {
-            "Upstream changes to review"
+            None
         }
     }
 

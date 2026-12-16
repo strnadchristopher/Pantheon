@@ -343,7 +343,7 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
             )
             .child(div().flex_1())
-            .when(self.update_count() > 0, |row| {
+            .when_some(self.update_key_hint(), |row, hint| {
                 row.child(
                     button("sidebar-update", "", palette)
                         .relative()
@@ -355,7 +355,7 @@ impl Workspace {
                         .justify_center()
                         .children(probe::region(&self.probe, "sidebar-update", None))
                         .child(update_key(palette))
-                        .tooltip(tooltip(self.update_key_hint(), palette))
+                        .tooltip(tooltip(hint, palette))
                         // Checks the offered channel again and downloads; restart stays a
                         // separate choice on Settings → Updates.
                         .on_click(cx.listener(|app, _, window, cx| {
