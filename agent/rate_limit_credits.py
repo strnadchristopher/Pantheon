@@ -225,8 +225,8 @@ class RateLimitCreditsMixin:
             return cached
         enabled = True
         try:
-            from hermes_cli.config import load_config
-            display = (load_config() or {}).get("display")
+            from hermes_cli.config import load_config_readonly
+            display = (load_config_readonly() or {}).get("display")
             if isinstance(display, dict) and "credits_notices" in display:
                 enabled = bool(display["credits_notices"])
         except Exception:

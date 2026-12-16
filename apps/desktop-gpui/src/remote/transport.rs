@@ -1,6 +1,6 @@
 use super::auth::{Failure, SharedSession};
 use crate::{
-    gateway::{Incoming, decode},
+    gateway::{Incoming, Reply, ReplyHint, decode, decode_with_hints},
     wire::Identity,
 };
 use async_channel::{Receiver, Sender};
@@ -8,7 +8,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Instant,
@@ -31,20 +31,20 @@ const WIRE_COMPRESSION_ALGO: &str = "deflate-stream";
 const DEFLATE_SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Persistent raw-deflate (RFC 1951, wbits=-15) bidirectional WS frame codec.
-struct DeflateStreamCodec {
+pub(crate) struct DeflateStreamCodec {
     encoder: Compress,
     decoder: Decompress,
 }
 
 impl DeflateStreamCodec {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             encoder: Compress::new(Compression::default(), false),
             decoder: Decompress::new(false),
         }
     }
 
-    fn encode(&mut self, text: &str) -> Result<Vec<u8>, Failure> {
+    pub(crate) fn encode(&mut self, text: &str) -> Result<Vec<u8>, Failure> {
         let input = text.as_bytes();
         let mut out = Vec::with_capacity(input.len() / 2 + 16);
         out.push(0x01);
@@ -74,7 +74,7 @@ impl DeflateStreamCodec {
         Ok(out)
     }
 
-    fn decode(&mut self, frame: &[u8]) -> Result<String, Failure> {
+    pub(crate) fn decode(&mut self, frame: &[u8]) -> Result<String, Failure> {
         if frame.first() != Some(&0x01) {
             return Err(Failure::InvalidResponse);
         }
@@ -146,6 +146,47 @@ impl Stats {
             }
         }
     }
+    fn observe_incoming(&mut self, frame: &Incoming) {
+        self.messages += 1;
+        self.last_frame = Instant::now();
+        match frame {
+            Incoming::Event(event, _) => {
+                if let Some(sid) = event.session_id.as_deref() {
+                    if event.kind == "message.start" {
+                        self.running.insert(sid.to_owned());
+                    } else if event.kind == "message.complete" {
+                        self.running.remove(sid);
+                    }
+                }
+            }
+            Incoming::Reply {
+                reply: Reply::HydratedSnapshot(hydrated),
+                ..
+            } => {
+                let sid = &hydrated.snapshot.session_id;
+                if !sid.is_empty() {
+                    if hydrated.snapshot.running {
+                        self.running.insert(sid.clone());
+                    } else {
+                        self.running.remove(sid);
+                    }
+                }
+            }
+            Incoming::Reply {
+                reply: Reply::Result(payload),
+                ..
+            } => {
+                if let Some(sid) = payload["session_id"].as_str() {
+                    if payload["running"] == true {
+                        self.running.insert(sid.to_owned());
+                    } else if payload["running"] == false {
+                        self.running.remove(sid);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -158,6 +199,13 @@ pub struct Remote {
 /// Cancellation is owned by Gateway, not by any detached runtime thread.
 /// The Tokio runtime is private: no dependency on GPUI's platform executor.
 pub fn launch(remote: Remote) -> (Sender<String>, Receiver<Incoming>, Sender<()>) {
+    launch_with_hints(remote, Arc::new(Mutex::new(HashMap::new())))
+}
+
+pub(crate) fn launch_with_hints(
+    remote: Remote,
+    hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
+) -> (Sender<String>, Receiver<Incoming>, Sender<()>) {
     let (outgoing, outgoing_rx) = async_channel::bounded(64);
     let (incoming, incoming_rx) = async_channel::bounded(256);
     let (cancel, cancelled) = async_channel::bounded(1);
@@ -170,7 +218,7 @@ pub fn launch(remote: Remote) -> (Sender<String>, Receiver<Incoming>, Sender<()>
             Ok(runtime) => runtime.block_on(async {
                 tokio::select! {
                     _ = cancelled.recv() => Ok(()),
-                    result = run(&remote, outgoing_rx, incoming.clone(), stats.clone()) => result,
+                    result = run(&remote, outgoing_rx, incoming.clone(), stats.clone(), hints) => result,
                 }
             }),
             Err(_) => Err(Failure::Network),
@@ -257,6 +305,7 @@ async fn run(
     outgoing: Receiver<String>,
     incoming: Sender<Incoming>,
     stats: Arc<Mutex<Stats>>,
+    hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
 ) -> Result<(), Failure> {
     let ticket = remote.session.lock().await.ticket().await?;
     let config = WebSocketConfig::default()
@@ -360,6 +409,25 @@ async fn run(
                     if let Some(payload_text) = decoded_payload {
                         for line in payload_text.lines() {
                             if line.is_empty() { continue; }
+                            // Fast single-pass decode once attached: avoids parsing large
+                            // session.resume frames into a throwaway serde_json::Value before
+                            // hydrating into Snapshot on the reader thread.
+                            if identity && !line.contains("\"audio_in\"") {
+                                if !line.contains("\"jsonrpc\"") {
+                                    return Err(Failure::InvalidResponse);
+                                }
+                                let decoded = decode_with_hints(line.as_bytes(), false, Some(&hints))
+                                    .map_err(|_| Failure::InvalidResponse)?;
+                                if let Some(frame) = decoded {
+                                    stats.lock().unwrap().observe_incoming(&frame);
+                                    enqueue(frame, line.len())?;
+                                } else {
+                                    let value: Value = serde_json::from_str(line).map_err(|_| Failure::InvalidResponse)?;
+                                    if value["jsonrpc"] != "2.0" { return Err(Failure::InvalidResponse); }
+                                    stats.lock().unwrap().observe(&value);
+                                }
+                                continue;
+                            }
                             let value: Value = serde_json::from_str(line).map_err(|_| Failure::InvalidResponse)?;
                             if identity && value.get("audio_in").is_some() {
                                 if let Some(audio) = crate::voice::parse(&value) {
@@ -390,7 +458,7 @@ async fn run(
                                 profile_id = id.profile_id.clone();
                                 enqueue(Incoming::Connected(id), line.len())?;
                                 for (frame, size) in early.drain(..) { enqueue(frame, size)?; }
-                            } else if let Some(frame) = decode(line.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
+                            } else if let Some(frame) = decode_with_hints(line.as_bytes(), false, Some(&hints)).map_err(|_| Failure::InvalidResponse)? {
                                 if identity { enqueue(frame, line.len())?; }
                                 else {
                                     early_bytes += line.len();
@@ -485,7 +553,7 @@ async fn run(
 
 /// REST requests use the same namespace boundary as Electron's pluginRest.
 /// No plugin-supplied origin, profile or arbitrary RPC/CLI method is accepted.
-fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
+pub(crate) fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
     let request = &frame["native_plugin"];
     let route = &request["route"];
     let timeout = request
@@ -519,7 +587,7 @@ fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option
     ))
 }
 
-fn plugin_route(
+pub(crate) fn plugin_route(
     frame: &Value,
     profile: &str,
 ) -> Result<(reqwest::Method, String, Option<Value>), Failure> {
@@ -601,7 +669,7 @@ async fn plugin_http(
     Ok((id, reply))
 }
 
-fn workflow_route(
+pub(crate) fn workflow_route(
     frame: &Value,
     profile: &str,
 ) -> Result<(reqwest::Method, String, Option<Value>), Failure> {
@@ -678,6 +746,7 @@ fn workflow_route(
             "/api/cron/jobs"
             | "/api/audio/transcribe"
             | "/api/hermes/fork-runtime/update"
+            | "/api/hermes/fork-runtime/stage"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
             | "/api/git/review/commit",

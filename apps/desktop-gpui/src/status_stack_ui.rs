@@ -9,15 +9,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::activity_state::{
-    Process, Subagent, card_action, card_corners, card_title,
+    Process, Subagent, card_action, card_title,
 };
 use hermes_desktop_gpui::goal_status::GoalState;
-
-/// Two lines of text (title, then current action): a card never grows taller.
-const CARD_HEIGHT: f32 = 40.;
-const CARD_MAX_WIDTH: f32 = 240.;
-/// Only the row's two outer top corners take this radius.
-const CARD_RADIUS: f32 = 10.;
 
 struct SessionCard {
     id: String,
@@ -27,7 +21,11 @@ struct SessionCard {
     action: String,
     color: Hsla,
     elapsed: Option<String>,
+    /// `Some` for a subagent worker (its stop state); `None` for an
+    /// independent session, which opens as its own conversation.
     stopping: Option<bool>,
+    /// Nesting under the worker that spawned it.
+    level: usize,
 }
 
 // Every shelf row shares one geometry: a fixed leading glyph column, the
@@ -584,62 +582,52 @@ impl Workspace {
             })
     }
 
-    /// Home's dispatched conversations remain docked above its composer.
-    pub(crate) fn session_cards(
+    /// Oracle's dispatched Thralls: independent sessions, each opened in its
+    /// own conversation. Empty on every other session.
+    pub(crate) fn home_thralls<'a>(&self, tile: &'a Tile) -> Vec<hermes_desktop_gpui::transcript::HomeTask<'a>> {
+        if !self.is_home(tile) {
+            return Vec::new();
+        }
+        hermes_desktop_gpui::transcript::active_home_tasks(&tile.messages)
+    }
+
+    /// Every active Thrall on this session: Oracle's dispatched sessions
+    /// first, then subagent workers nested under the worker that spawned them.
+    pub(crate) fn thrall_count(&self, tile: &Tile) -> usize {
+        self.home_thralls(tile).len() + tile.live_activity.active_subagents().count()
+    }
+
+    pub(crate) fn thrall_rows(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.is_home(tile) {
-            return None;
-        }
-        let cards: Vec<_> = hermes_desktop_gpui::transcript::active_home_tasks(&tile.messages)
+    ) -> Vec<AnyElement> {
+        let sessions: Vec<SessionCard> = self
+            .home_thralls(tile)
             .into_iter()
             .map(|task| SessionCard {
                 id: task.session.into(),
                 session: task.session.into(),
                 label: task.title.into(),
                 hint: format!("Open {}", task.title),
-                action: "Open session".into(),
-                color: palette.online,
+                action: hermes_desktop_gpui::transcript::thrall_status(task.phase).into(),
+                color: if task.phase == "blocked" { palette.brand_ink } else { palette.online },
                 elapsed: None,
                 stopping: None,
+                level: 0,
             })
             .collect();
-        if cards.is_empty() {
-            return None;
-        }
-        let count = cards.len();
-        Some(
-            row()
-                .id(("session-cards", tile.key))
-                .relative()
-                .w_full()
-                .flex_none()
-                .when(tile.key == self.active, |view| {
-                    view.children(probe::region(&self.probe, "session-cards", None))
-                })
-                .children(
-                    cards.into_iter().enumerate().map(|(index, card)| {
-                        self.session_card(tile, card, index, count, palette, cx)
-                    }),
-                )
-                .into_any_element(),
-        )
-    }
-
-    pub(crate) fn subagent_pills(
-        &self,
-        tile: &Tile,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        tile.live_activity
-            .active_subagents()
-            .map(|child| {
-                self.session_card(tile, self.worker_card(child, palette), 0, 1, palette, cx)
-            })
+        let workers: Vec<SessionCard> = tile
+            .live_activity
+            .thrall_tree()
+            .into_iter()
+            .map(|(child, level)| self.worker_card(child, level, palette))
+            .collect();
+        sessions
+            .into_iter()
+            .chain(workers)
+            .map(|card| self.session_card(tile, card, palette, cx))
             .collect()
     }
 
@@ -673,7 +661,7 @@ impl Workspace {
             })
     }
 
-    fn worker_card(&self, child: &Subagent, palette: Palette) -> SessionCard {
+    fn worker_card(&self, child: &Subagent, level: usize, palette: Palette) -> SessionCard {
         let label = self.session_card_title(child);
         let hint = child
             .feedback
@@ -690,6 +678,7 @@ impl Workspace {
                 .elapsed()
                 .map(hermes_desktop_gpui::transcript::elapsed_label),
             stopping: Some(child.stopping),
+            level,
         }
     }
 
@@ -697,8 +686,6 @@ impl Workspace {
         &self,
         tile: &Tile,
         card: SessionCard,
-        index: usize,
-        count: usize,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -713,8 +700,8 @@ impl Workspace {
             color,
             elapsed,
             stopping,
+            level,
         } = card;
-        let (round_left, round_right) = card_corners(index, count);
         let worker = stopping.is_some();
         let openable = worker || !session.is_empty();
         let observed_action = action.clone();
@@ -722,39 +709,19 @@ impl Workspace {
         let card = row()
             .id(SharedString::from(format!("session-card-{key}-{id}")))
             .relative()
-            .when(!worker, |card| card.flex_1())
+            .tab_index(0)
+            .flex_none()
             .min_w_0()
-            .max_w(px(CARD_MAX_WIDTH))
-            .h(px(CARD_HEIGHT))
-            .pl(px(10.))
-            .pr(px(4.))
-            .gap(px(8.))
+            .w_full()
+            .max_w_full()
+            .h(px(56.))
+            .px(px(12.))
+            .gap(px(10.))
             .overflow_hidden()
-            .bg(palette
-                .ink
-                .opacity(if palette.dark { 0.045 } else { 0.035 }))
-            // Neighbours share one edge: each card draws its right side, the
-            // first also its left. The bottom is the input's own top border.
-            .border_t_1()
-            .border_r_1()
-            .border_color(palette.ink.opacity(0.07))
-            .when(round_left, |card| {
-                card.border_l_1().rounded_tl(px(CARD_RADIUS))
-            })
-            .when(round_right, |card| card.rounded_tr(px(CARD_RADIUS)))
-            .when(worker, |card| {
-                card.tab_index(0)
-                    .flex_none()
-                    .w_full()
-                    .max_w_full()
-                    .h(px(56.))
-                    .px(px(12.))
-                    .gap(px(10.))
-                    .rounded_full()
-                    .border_1()
-                    .border_color(palette.line)
-                    .bg(palette.ink.opacity(0.045))
-            })
+            .rounded_full()
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.ink.opacity(0.045))
             .when(openable, |card| {
                 card.cursor_pointer()
                     .hover(move |card| card.bg(palette.ink.opacity(0.065)))
@@ -842,7 +809,7 @@ impl Workspace {
                             if stopping {
                                 "Stopping…"
                             } else {
-                                "Stop subagent"
+                                "Stop Thrall"
                             },
                             palette,
                         ))
@@ -863,17 +830,13 @@ impl Workspace {
                     app.focus_draft(window, cx);
                 }
             }));
-        let ease = |t: f32| 1. - (1. - t).powi(3);
-        if worker || crate::shell_widgets::reduced_motion() {
-            card.into_any_element()
-        } else {
-            card.with_animation(
-                SharedString::from(format!("session-card-enter-{key}-{id}")),
-                Animation::new(std::time::Duration::from_millis(180)).with_easing(ease),
-                |card, t| card.opacity(0.4 + 0.6 * t),
-            )
+        // Nested Thralls step in under the worker that spawned them.
+        div()
+            .w_full()
+            .flex_none()
+            .pl(px(16. * level.min(4) as f32))
+            .child(card)
             .into_any_element()
-        }
     }
 }
 

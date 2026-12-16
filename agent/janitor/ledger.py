@@ -227,13 +227,25 @@ class Ledger:
         )
 
     def touch(self, path: Path) -> None:
-        if not self.path.is_file():
+        sig = _ledger_file_sig(self.path)
+        if sig is None:
             return
         path = canonical(path)
+        paths = [str(p) for p in (path, *path.parents)]
+        cache_key = str(self.path)
+        cached = _TRACKED_PATHS_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            if not any(item in cached[1] for item in paths):
+                return
         with self.locked(), self.connect(write=True) as db:
-            paths = [str(p) for p in (path, *path.parents)]
-            db.executemany("UPDATE resources SET last_used = ? WHERE path = ?",
-                           [(time.time(), item) for item in paths])
+            tracked = frozenset(row[0] for row in db.execute("SELECT path FROM resources"))
+            if any(item in tracked for item in paths):
+                now = time.time()
+                db.executemany("UPDATE resources SET last_used = ? WHERE path = ?",
+                               [(now, item) for item in paths if item in tracked])
+        new_sig = _ledger_file_sig(self.path)
+        if new_sig is not None:
+            _TRACKED_PATHS_CACHE[cache_key] = (new_sig, tracked)
 
     @staticmethod
     def begin_removal(connection, at: float, kind: str, path: str, session: str,
@@ -288,6 +300,24 @@ class Ledger:
     @staticmethod
     def set_state(connection, key: str, value) -> None:
         connection.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (key, json.dumps(value)))
+
+
+_TRACKED_PATHS_CACHE: dict[str, tuple[tuple[int, int, int, int], frozenset[str]]] = {}
+
+
+def _ledger_file_sig(db_path: Path) -> tuple[int, int, int, int] | None:
+    """Stat signature covering both the main DB and its WAL file so any write invalidates."""
+    try:
+        st = db_path.stat()
+    except OSError:
+        return None
+    wal_mtime = wal_size = 0
+    try:
+        wst = Path(f"{db_path}-wal").stat()
+        wal_mtime, wal_size = wst.st_mtime_ns, wst.st_size
+    except OSError:
+        pass
+    return (st.st_mtime_ns, st.st_size, wal_mtime, wal_size)
 
 
 def record_created(path: Path, kind: Kind, session: str, purpose: str, **details) -> None:

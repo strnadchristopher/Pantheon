@@ -62,6 +62,11 @@ gpui/
 A previously installed Electron build's sibling `Hermes-Fork\current`, releases and
 **Hermes** shortcut are independent and left untouched. Native updates never stop or replace a Hermes gateway.
 
+The window and the **Pantheon** Start menu shortcut share the AppUserModelID
+`ai.nous.hermes.gpui`, so a taskbar pin is the running window's button on every release.
+The app stamps a shortcut written by an older build the first time it starts. A pin made
+before that keeps its old identity: unpin it and pin **Pantheon** again once.
+
 ## Update and rollback
 
 The native app checks for updates at launch and prepares an available release in

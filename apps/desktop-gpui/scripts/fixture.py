@@ -32,6 +32,8 @@ if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
     from five_fixture import FiveLane
+if "GenUiRoundsLane" not in globals():
+    from genui_rounds_fixture import GenUiRoundsLane
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
 if "VoiceUxLane" not in globals():
@@ -157,6 +159,11 @@ class Fixture:
         self.cutover_polls = 0
         self.backend_job = None
         self.backend_updated = False
+        # PARITY_BACKEND_UNSTAGED: the release is only offered until Update backend downloads it.
+        self.backend_staged = os.environ.get("PARITY_BACKEND_UNSTAGED") != "1"
+        self.stage_polls = 0
+        # PARITY_BACKEND_BUSY=n: the first n restarts are refused while work runs.
+        self.backend_busy = int(os.environ.get("PARITY_BACKEND_BUSY") or 0)
         self.native_fixtures = Path(native_dir) if native_dir else None
         self.instance = os.environ.get("PARITY_NATIVE_INSTANCE", INSTANCE) if self.native_fixtures else INSTANCE
         self.native_board_path = Path(os.environ["PARITY_NATIVE_BOARD"]) if self.native_fixtures and os.environ.get("PARITY_NATIVE_BOARD") else None
@@ -193,6 +200,8 @@ class Fixture:
         self.seed_shell_lane(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.r5_seed(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
+        if os.environ.get("PARITY_SESSION_REF") == "1":
+            self.seed_session_links()
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
@@ -253,6 +262,8 @@ class Fixture:
         self.board = ProjectBoardLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
+        self.rounds = (GenUiRoundsLane(self, Path(quota_log))
+                       if quota_log and os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1" else None)
         self.voiceux = VoiceUxLane()
         # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
         self.five = FiveLane(self, Path(quota_log) if quota_log else None)
@@ -658,6 +669,23 @@ class Fixture:
         return sent
     # --- end round 5 lane ----------------------------------------------------
 
+    SESSION_LINKS = "fixture-session-links"
+
+    def seed_session_links(self):
+        """A reply citing stored chats: one past the first sidebar page (titled by
+        the stored listing), one in it, a missing one, another profile's, and one in code."""
+        if "synthetic-005" not in self.sessions:
+            return
+        self.sessions["synthetic-005"]["title"] = "Root-cause the Dec 15 gateway outage and harden rollback and cutover"
+        reply = ("Earlier work: @session:default/synthetic-005, then @session:default/synthetic-090. "
+                 "Again (@session:synthetic-005).\n\n"
+                 "Gone: @session:default/missing-404; elsewhere: @session:work/synthetic-006.\n\n"
+                 "Literal: `@session:default/synthetic-007`")
+        self.sessions[self.SESSION_LINKS] = {"title": "Session links", "messages": [
+            {"role": "user", "content": "Which chats covered the outage?"},
+            {"role": "assistant", "content": reply}],
+            "running": False, "seq": 0, "generation": 0, "prompts": []}
+
     def seed_history(self, count):
         """Synthetic stored chats for list geometry: short, long and unbroken titles."""
         for index in range(1, min(count, 400) + 1):
@@ -687,6 +715,12 @@ class Fixture:
                 {"function": {"name": "deliverable", "arguments": {"id": "checks", "label": "Build checks", "value": 42, "unit": "passed", "status": "done"}}}]},
             {"role": "tool", "name": "export", "content": "MEDIA:/synthetic/home/release-notes.md"}])
 
+        if os.environ.get("PARITY_ARTIFACT_MEDIA"):
+            session["messages"].extend([
+                {"role": "assistant", "content": "MEDIA:/synthetic/home/photo.png"},
+                {"role": "assistant", "content": "MEDIA:/synthetic/home/Pantheon.mp4"},
+            ])
+
     def rightbar_get(self, route, params):
         if route == "/api/git/status":
             return {"branch": "polish/right-sidebar", "defaultBranch": "main",
@@ -711,6 +745,10 @@ class Fixture:
         if route == "/api/fs/read-data-url":
             if self.native_fixtures is None:
                 raise ValueError("image_fixture_unavailable")
+            if params.get("path") == "/synthetic/home/Pantheon.mp4" and os.environ.get("PARITY_ARTIFACT_MEDIA"):
+                directory = Path(os.environ["PARITY_ARTIFACT_MEDIA"])
+                key = "thumb" if params.get("preview") == "thumb" else int(params["second"])
+                return json.loads((directory / f"{key}.json").read_text())
             photo = self.native_fixtures / "photo.png"
             return {"dataUrl": "data:image/png;base64," + base64.b64encode(photo.read_bytes()).decode()}
         if route == "/api/fs/read-text":
@@ -955,6 +993,8 @@ class Fixture:
             if self.session_canvas and path in {f"/blocks/{CANVAS_BOARD_ID}", f"/blocks/{CANVAS_BOARD_ID}/state"}:
                 return self.session_canvas_board(path)
             board = path.removeprefix("/blocks/").removesuffix("/state")
+            if self.rounds and (read := self.rounds.read(path)) is not None:
+                return read
             if self.pane_paste and board in PANE_BOARDS:
                 return {"state": {}} if path.endswith("/state") else PANE_BOARDS[board]
             staged = self.genui_acceptance_reply(route)
@@ -1497,34 +1537,49 @@ class Fixture:
         if route == "/api/cron/jobs":
             return self.routines
         if route == "/api/hermes/fork-runtime/check":
-            if log := os.environ.get("PARITY_REFRESH_LOG"):
-                with Path(log).open("a", encoding="utf-8") as stream:
-                    print(params["channel"], file=stream)
-            channel = params["channel"]
-            if channel not in {"beta", "stable"}:
-                raise ValueError("invalid channel")
-            build = "b" * 40 if channel == "beta" else "20261211.0715-" + "b" * 12
-            job = self.backend_job
-            if job is not None and job["state"] == "running":
-                self.cutover_polls += 1
-                if self.cutover_polls > 2:
-                    if self.cutovers == 1:
-                        job.update(state="failed", error="The updated backend did not start correctly, "
-                                   "so the previous version was restored.",
-                                   log=["systemctl --user start hermes-gateway.service hermes-dashboard.service",
-                                        "Verify: hermes-gateway.service is not running the selected build",
-                                        "The new services did not verify. Restoring the previous ones."])
-                    else:
-                        job["state"] = "done"
-                        self.backend_updated = True
-            if self.backend_updated:
-                return {"current": build, "selected_commit": "b" * 40, "running_commit": "b" * 40,
-                        "running_version": "0.15.0", "available": None, "handoff_required": False,
-                        "message": "The running backend matches the Pantheon release.", "job": job}
-            return {"current": build, "selected_commit": "b" * 40, "running_commit": "a" * 40,
-                    "running_version": "0.14.2", "available": None, "handoff_required": True,
-                    "message": "The release is selected.", "job": job}
+            return self.backend_check(params)
         raise ValueError("unsupported_request")
+
+    def backend_check(self, params):
+        """The backend release check: offered, staging through its phases, selected, cut over."""
+        if log := os.environ.get("PARITY_REFRESH_LOG"):
+            with Path(log).open("a", encoding="utf-8") as stream:
+                print(params["channel"], file=stream)
+        channel = params["channel"]
+        if channel not in {"beta", "stable"}:
+            raise ValueError("invalid channel")
+        build = "b" * 40 if channel == "beta" else "20261211.0715-" + "b" * 12
+        job = self.backend_job
+        if job is not None and job["state"] == "running" and job["action"] == "stage":
+            self.stage_polls += 1
+            if self.stage_polls == 2:
+                job["phase"] = "installing"
+            elif self.stage_polls > 3:
+                job["state"] = "done"
+                self.backend_staged = True
+        elif job is not None and job["state"] == "running":
+            self.cutover_polls += 1
+            if self.cutover_polls > 2:
+                if self.cutovers == 1:
+                    job.update(state="failed", error="The updated backend did not start correctly, "
+                               "so the previous version was restored.",
+                               log=["systemctl --user start hermes-gateway.service hermes-dashboard.service",
+                                    "Verify: hermes-gateway.service is not running the selected build",
+                                    "The new services did not verify. Restoring the previous ones."])
+                else:
+                    job["state"] = "done"
+                    self.backend_updated = True
+        if self.backend_updated:
+            return {"current": build, "selected_commit": "b" * 40, "running_commit": "b" * 40,
+                    "running_version": "0.15.0", "available": None, "handoff_required": False,
+                    "message": "The running backend matches the Pantheon release.", "job": job}
+        if not self.backend_staged:
+            return {"current": None, "selected_commit": None, "running_commit": "a" * 40,
+                    "running_version": "0.14.2", "available": build, "commit": "b" * 40,
+                    "handoff_required": False, "message": "A release is available.", "job": job}
+        return {"current": build, "selected_commit": "b" * 40, "running_commit": "a" * 40,
+                "running_version": "0.14.2", "available": None, "handoff_required": True,
+                "message": "The release is selected.", "job": job}
 
     def routine_snapshot(self, action=None):
         # Only the explicit routines journey supplies this synthetic profile.
@@ -1573,7 +1628,22 @@ class Fixture:
             return {"ok": True, "transcript": "Synthetic dictated text"}
         if route.startswith("/api/git/"):
             return self.rightbar_post(route, params)
+        if route == "/api/hermes/fork-runtime/stage":
+            build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
+            if params["build"] != build:
+                return {"ok": False, "moved": True, "build": build, "message": "Checking again."}
+            if self.backend_staged:
+                return {"ok": True, "build": build}
+            if self.backend_job is None or self.backend_job["state"] != "running":
+                self.stage_polls = 0
+                self.backend_job = {"action": "stage", "build": build, "state": "running",
+                                    "phase": "downloading"}
+            return {"ok": True, "build": build}
         if route == "/api/hermes/fork-runtime/update":
+            if self.backend_busy > 0:
+                self.backend_busy -= 1
+                return {"ok": False, "waiting": True, "message": "Waiting for active work to finish",
+                        "active": ["Refactor the sidebar (agent turn)", "Nightly digest (cron)"]}
             if self.backend_updated:
                 return {"ok": False, "message": "The backend is already up to date."}
             build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
@@ -1640,7 +1710,7 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text):
+        if (self.rounds and self.rounds.submit(sid, text)) or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text):
             pass
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
@@ -1820,6 +1890,8 @@ def dispatch(fixture, request):
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     activity_tick(fixture)
     fixture.goal.tick()
+    if fixture.rounds:
+        fixture.rounds.tick()
     try:
         if "native_plugin" in request:
             reply["result"] = fixture.native_plugin(request["native_plugin"])

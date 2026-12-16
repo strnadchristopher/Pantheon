@@ -88,6 +88,11 @@ LAUNCHD_STOP_CLEANUP_RESERVE_S = 10.0
 # stack dump + os._exit actually land. The dump is normally sub-second; the
 # margin covers a slow disk, not a stderr pipe nobody reads (that blocks it).
 LAUNCHD_WATCHDOG_DUMP_MARGIN_S = 2.0
+# systemd's ``TimeoutStopSec`` timer starts at SIGTERM, but asyncio only runs our handler when the
+# loop next turns — measured 10-12s late on a loaded host (loadavg 30). The watchdog arms from the
+# handler, so its leash must leave that lag plus the dump inside the budget or SIGKILL wins with no
+# stack dump (the 2026-12-15 Noah outage: 60s drain + 60s grace = 120s leash vs a 90s budget).
+SYSTEMD_WATCHDOG_DUMP_MARGIN_S = 15.0
 
 _LAUNCHD_EXIT_TIMEOUT_RE = re.compile(r"^\s*exit timeout\s*=\s*(\d+)\s*$", re.MULTILINE)
 
@@ -196,12 +201,20 @@ def resolve_launchd_capped_drain(
     return min(drain, max(budget - _seconds(cleanup_reserve_s), 0.0))
 
 
+def _stop_budget_margins(runner: object) -> tuple[float, float]:
+    """(drain cleanup reserve, watchdog dump margin) for the supervisor that times this stop."""
+    if getattr(runner, "_stop_budget_supervisor", None) == "systemd":
+        return SYSTEMD_STOP_HEADROOM_S, SYSTEMD_WATCHDOG_DUMP_MARGIN_S
+    return LAUNCHD_STOP_CLEANUP_RESERVE_S, LAUNCHD_WATCHDOG_DUMP_MARGIN_S
+
+
 def effective_stop_drain_timeout(runner: object) -> float:
     """Drain budget for the stop in progress on ``runner``.
 
-    Signal-driven stops under launchd are timed by launchd's live
-    ``ExitTimeOut`` (``runner._launchd_exit_timeout_s``, set at boot);
-    everything else — in-band SIGUSR1 restart after the turn, ``--replace``
+    Signal-driven stops under a supervisor with a live stop budget — launchd's
+    ``ExitTimeOut`` or systemd's ``TimeoutStopSec`` (``runner._launchd_exit_timeout_s``,
+    set at boot; ``runner._stop_budget_supervisor`` names which) — are capped to
+    fit it; everything else — in-band SIGUSR1 restart after the turn, ``--replace``
     takeover, tests — keeps the configured drain. Duck-typed and
     getattr-guarded on purpose: shutdown-path tests drive ``_stop_impl``
     from bare doubles that are not ``GatewayRunner`` instances.
@@ -209,7 +222,9 @@ def effective_stop_drain_timeout(runner: object) -> float:
     drain = getattr(runner, "_restart_drain_timeout", DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT)
     if not getattr(runner, "_stop_requested_by_signal", False):
         return drain
-    return resolve_launchd_capped_drain(drain, getattr(runner, "_launchd_exit_timeout_s", None))
+    reserve, _ = _stop_budget_margins(runner)
+    return resolve_launchd_capped_drain(drain, getattr(runner, "_launchd_exit_timeout_s", None),
+                                        cleanup_reserve_s=reserve)
 
 
 def effective_stop_watchdog_delay(runner: object, watchdog_delay: float) -> float:
@@ -226,9 +241,88 @@ def effective_stop_watchdog_delay(runner: object, watchdog_delay: float) -> floa
     leash = _seconds(watchdog_delay)
     if not getattr(runner, "_stop_requested_by_signal", False):
         return leash
+    _, margin = _stop_budget_margins(runner)
     return resolve_launchd_capped_drain(
-        leash, getattr(runner, "_launchd_exit_timeout_s", None), cleanup_reserve_s=LAUNCHD_WATCHDOG_DUMP_MARGIN_S,
+        leash, getattr(runner, "_launchd_exit_timeout_s", None), cleanup_reserve_s=margin,
     )
+
+
+_SYSTEMD_TIMESPAN_UNITS = {
+    "us": 1e-6, "usec": 1e-6, "ms": 1e-3, "msec": 1e-3, "s": 1.0, "sec": 1.0, "second": 1.0, "seconds": 1.0,
+    "m": 60.0, "min": 60.0, "minute": 60.0, "minutes": 60.0, "h": 3600.0, "hr": 3600.0, "hour": 3600.0,
+    "hours": 3600.0,
+}
+_SYSTEMD_TIMESPAN_RE = re.compile(r"(\d+(?:\.\d+)?)\s*([a-z]+)")
+
+
+def parse_systemd_timespan(text: object) -> float | None:
+    """Seconds in a ``systemctl show`` timespan (``1min 30s``, ``90s``, ``500ms``); None for ``infinity``/garbage."""
+    raw = str(text or "").strip().lower()
+    if not raw or raw == "infinity":
+        return None
+    if raw.isdigit():  # bare number = seconds (unit-file syntax)
+        return float(raw)
+    total, consumed = 0.0, 0
+    for match in _SYSTEMD_TIMESPAN_RE.finditer(raw):
+        unit = _SYSTEMD_TIMESPAN_UNITS.get(match.group(2))
+        if unit is None:
+            return None
+        total += float(match.group(1)) * unit
+        consumed += len(match.group(0))
+    if consumed == 0 or consumed < len(raw.replace(" ", "")):
+        return None
+    return total if total > 0 else None
+
+
+def systemd_service_unit(environ: Mapping[str, str] | None = None,
+                         cgroup_text: str | None = None) -> tuple[str, bool] | None:
+    """``(unit, user_manager)`` for the systemd service running this process, or None when not systemd-run.
+
+    systemd sets ``INVOCATION_ID`` for every service process; the unit name is the last ``.service``
+    component of the cgroup path, and ``user@<uid>.service`` above it means the user manager owns it.
+    """
+    env = os.environ if environ is None else environ
+    if not env.get("INVOCATION_ID"):
+        return None
+    if cgroup_text is None:
+        try:
+            with open("/proc/self/cgroup", encoding="utf-8") as handle:
+                cgroup_text = handle.read()
+        except OSError:
+            return None
+    for line in cgroup_text.splitlines():
+        path = line.rsplit(":", 1)[-1]
+        parts = [part for part in path.split("/") if part]
+        services = [part for part in parts if part.endswith(".service")]
+        if services:
+            unit = services[-1]
+            user = any(part.startswith("user@") and part.endswith(".service") for part in parts[:-1])
+            return unit, user
+    return None
+
+
+def read_systemd_timeout_stop_s(
+    *,
+    environ: Mapping[str, str] | None = None,
+    cgroup_text: str | None = None,
+    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    platform: str = sys.platform,
+) -> float | None:
+    """Live ``TimeoutStopSec`` systemd enforces for this gateway's unit; None (fail-open) when unknown."""
+    if not platform.startswith("linux"):
+        return None
+    found = systemd_service_unit(environ, cgroup_text)
+    if found is None:
+        return None
+    unit, user = found
+    try:
+        proc = run(["systemctl", *(["--user"] if user else []), "show", "-p", "TimeoutStopUSec", "--value", unit],
+                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return parse_systemd_timespan(proc.stdout)
 
 
 _TRUTHY = {"1", "true", "yes", "on"}

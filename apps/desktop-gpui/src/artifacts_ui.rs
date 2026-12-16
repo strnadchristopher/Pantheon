@@ -32,26 +32,71 @@ impl Workspace {
                 )
             })
             .children(items.into_iter().enumerate().map(|(index, item)| {
+                let source = media::thumb_source(&item.output);
+                let video = matches!(source, Some(ThumbSource::Gateway { video: true, .. }));
                 let kind = match &item.output {
                     Output::Image(_) => "Image",
                     Output::Code { .. } => "Code",
                     Output::Metric(_) => "Metric",
+                    Output::File(_) if video => "Video",
                     Output::File(_) => "File",
                 };
-                let glyph = if kind == "Image" {
-                    "circle-square"
-                } else if kind == "Metric" {
-                    "chart"
-                } else {
-                    "file"
+                let glyph = match kind {
+                    "Image" => "image",
+                    "Metric" => "chart",
+                    _ => "file",
                 };
+                let thumb = source.and_then(|source| {
+                    data?
+                        .thumbs
+                        .ready(&media::thumb_key(source.path()))
+                        .cloned()
+                });
                 let selected = data.and_then(|d| d.selected.as_deref()) == Some(item.id.as_str());
+                let portal_icons = self.portal_icons;
+                // A fixed 48px tile whether or not (or however) the thumbnail loads.
+                let tile = div()
+                    .relative()
+                    .size(px(48.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(palette.ink.opacity(0.05))
+                    .child(match thumb {
+                        Some(image) => img(image)
+                            .size(px(48.))
+                            .object_fit(ObjectFit::Cover)
+                            .rounded(px(8.))
+                            .with_fallback(move || {
+                                theme::icon(glyph, "", palette.muted, 20., portal_icons)
+                            })
+                            .into_any_element(),
+                        None => theme::icon(glyph, "", palette.muted, 20., self.portal_icons),
+                    })
+                    .when(video, |tile| {
+                        tile.child(
+                            div()
+                                .absolute()
+                                .right(px(4.))
+                                .bottom(px(4.))
+                                .size(px(18.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(black().opacity(0.62))
+                                .child(play_glyph(white(), 10.)),
+                        )
+                    });
                 row()
                     .id(("rightbar-item", index))
                     .w_full()
                     .min_h(px(68.))
                     .px(px(10.))
-                    .py(px(12.))
+                    .py(px(10.))
                     .gap(px(12.))
                     .rounded(px(9.))
                     .cursor_pointer()
@@ -63,13 +108,7 @@ impl Workspace {
                         format!("rightbar-item-{index}"),
                         None,
                     ))
-                    .child(theme::icon(
-                        glyph,
-                        "",
-                        palette.muted,
-                        20.,
-                        self.portal_icons,
-                    ))
+                    .child(tile)
                     .child(
                         column()
                             .flex_1()
@@ -82,8 +121,10 @@ impl Workspace {
                             )
                             .child(
                                 muted(
-                                    if kind == "Image" && item.meta.starts_with("File") {
-                                        "Image · in this chat".into()
+                                    if matches!(kind, "Image" | "Video")
+                                        && item.meta.starts_with("File")
+                                    {
+                                        format!("{kind} · in this chat")
                                     } else {
                                         item.meta.clone()
                                     },
@@ -110,7 +151,8 @@ impl Workspace {
             Preview::Text { title, .. }
             | Preview::Image { title, .. }
             | Preview::Metric { title, .. }
-            | Preview::File { title, .. } => title,
+            | Preview::File { title, .. }
+            | Preview::Video { title, .. } => title,
         };
         let mut heading = row()
             .px(px(20.))
@@ -193,7 +235,12 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .when_some(note.clone(), |c, n| {
-                        c.child(muted(n, palette).px(px(20.)).pb(px(8.)).text_size(crate::theme::scaled(11.)))
+                        c.child(
+                            muted(n, palette)
+                                .px(px(20.))
+                                .pb(px(8.))
+                                .text_size(crate::theme::scaled(11.)),
+                        )
                     })
                     .child(
                         uniform_list(
@@ -295,6 +342,7 @@ impl Workspace {
                     .rounded(px(8.)),
                 )
                 .into_any_element(),
+            Preview::Video { thumb, .. } => self.right_video(thumb, palette, cx),
             Preview::Metric { value, .. } => div()
                 .p(px(20.))
                 .font_family("JetBrains Mono")
@@ -347,6 +395,149 @@ impl Workspace {
             .child(body)
             .into_any_element()
     }
+    /// The inline player: the frame (or poster) on a 16:9 screen, one
+    /// Play/Pause/Replay control and the elapsed clock. Never the file's bytes.
+    fn right_video(&self, thumb: &str, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let panel = self.right_sidebar.panels.get(&self.active);
+        let video = panel.and_then(|p| p.video.as_ref());
+        let status = video.map_or(media::Status::Idle, |v| v.status().clone());
+        let frame = video.and_then(|v| v.frame()).cloned();
+        let poster = panel.and_then(|p| p.thumbs.ready(thumb)).cloned();
+        let elapsed = media::clock(video.map_or(0, |v| v.elapsed_ms()));
+        let active = matches!(status, media::Status::Playing | media::Status::Buffering);
+        let (label, control) = match &status {
+            media::Status::Playing | media::Status::Buffering => ("Pause", "rightbar-video-pause"),
+            media::Status::Ended => ("Replay", "rightbar-video-play"),
+            media::Status::Failed(_) => ("Retry", "rightbar-video-play"),
+            media::Status::Idle | media::Status::Paused => ("Play", "rightbar-video-play"),
+        };
+        let failed = matches!(status, media::Status::Failed(_));
+        let note = match status {
+            media::Status::Buffering => Some("Loading…".to_owned()),
+            media::Status::Ended => Some("Ended".to_owned()),
+            media::Status::Failed(reason) => Some(reason),
+            _ => None,
+        };
+        let no_sound = self
+            .right_sidebar
+            .speaker
+            .as_ref()
+            .and_then(|speaker| speaker.error());
+        let picture = match (frame, poster) {
+            (Some(frame), _) => img(frame)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            (None, Some(poster)) => img(poster)
+                .size_full()
+                .object_fit(ObjectFit::Contain)
+                .into_any_element(),
+            (None, None) => theme::icon("file", "", white().opacity(0.5), 24., self.portal_icons),
+        };
+        let mut screen = div()
+            .id("rightbar-video-screen")
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(8.))
+            .overflow_hidden()
+            .bg(black())
+            .cursor_pointer()
+            .children(probe::region(&self.probe, "rightbar-video", None))
+            .when(video.is_some_and(|v| v.elapsed_ms() >= 1000), |screen| {
+                screen.children(probe::region(&self.probe, "rightbar-video-advanced", None))
+            })
+            .child(picture)
+            .when(!active, |screen| {
+                screen.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(44.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .bg(black().opacity(0.55))
+                                .child(play_glyph(white(), 22.)),
+                        ),
+                )
+            })
+            .on_click(cx.listener(|app, _, window, cx| app.toggle_right_video(window, cx)));
+        screen.style().aspect_ratio = Some(16. / 9.);
+        column()
+            .id("rightbar-video-preview")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(20.))
+            .gap(px(10.))
+            .child(screen)
+            .child(
+                row()
+                    .gap(px(10.))
+                    .child(
+                        button(control, label, palette)
+                            .text_size(crate::theme::scaled(12.))
+                            .children(probe::region(&self.probe, control, None))
+                            .on_click(
+                                cx.listener(|app, _, window, cx| {
+                                    app.toggle_right_video(window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_family("JetBrains Mono")
+                            .text_size(crate::theme::scaled(12.))
+                            .text_color(palette.muted)
+                            .child(elapsed),
+                    )
+                    .children(note.map(|note| {
+                        muted(note, palette)
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(crate::theme::scaled(12.))
+                            .line_clamp(2)
+                            .when(failed, |note| note.text_color(palette.error))
+                    })),
+            )
+            .children(no_sound.map(|reason| {
+                muted(format!("Playing without sound · {reason}"), palette)
+                    .text_size(crate::theme::scaled(11.))
+            }))
+            .into_any_element()
+    }
+}
+
+/// A filled play triangle (the icon set has none), drawn to fill its box.
+fn play_glyph(color: Hsla, size: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let (x, y) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let mut path = PathBuilder::fill();
+            path.move_to(point(px(x + w * 0.28), px(y + h * 0.18)));
+            path.line_to(point(px(x + w * 0.84), px(y + h * 0.5)));
+            path.line_to(point(px(x + w * 0.28), px(y + h * 0.82)));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .size(px(size))
 }
 
 pub(super) fn text_preview(

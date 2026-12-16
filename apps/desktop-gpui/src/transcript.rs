@@ -358,6 +358,15 @@ fn recap(summary: &str) -> Option<String> {
     (!cut && sentence.chars().count() <= RECAP_MAX).then(|| sentence.to_owned())
 }
 
+/// The second line of an active Oracle dispatch's card: what the Thrall is
+/// doing, in words. Only `started` and `blocked` cards are shown.
+pub fn thrall_status(phase: &str) -> &'static str {
+    match phase {
+        "blocked" => "Thrall · Needs you",
+        _ => "Thrall · Working",
+    }
+}
+
 pub fn active_home_tasks(messages: &[Message]) -> Vec<HomeTask<'_>> {
     let mut seen = std::collections::HashSet::new();
     let mut active: Vec<_> = messages
@@ -933,6 +942,8 @@ mod tests {
         outcome.display_metadata["home_task"]["phase"] = "finished".into();
         rows.push(outcome);
         assert!(active_home_tasks(&rows).is_empty());
+        assert_eq!(thrall_status("started"), "Thrall · Working");
+        assert_eq!(thrall_status("blocked"), "Thrall · Needs you");
         assert!(home_activity_noise("reasoning.delta"));
         assert!(!home_activity_noise("approval.request"));
         assert!(!home_activity_noise("message.complete"));

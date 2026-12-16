@@ -282,4 +282,22 @@ def journey(window, out, log):
     need(lambda f: "system-note" in f["anchors"] and
          len([c for c in calls(log, "command.dispatch") if c["params"].get("name") == "restart"]) == dispatched + 1,
          "Restart now did not send one restart request for the connected chat")
+    # Force restart: asks first, names what it interrupts, Cancel sends nothing, confirm sends --force once.
+    def forced():
+        return [c for c in calls(log, "command.dispatch")
+                if c["params"].get("name") == "restart" and c["params"].get("arg") == "--force"]
+    into_sheet("system-force-restart")
+    window.click("system-force-restart")
+    need(lambda f: "system-force-restart-confirm" in f["anchors"] and "system-force-restart-cancel" in f["anchors"]
+         and "system-force-restart-affected" in f["anchors"], "Force restart did not ask first or name the affected work")
+    into_sheet("system-force-restart-affected")
+    shot("system-force", park=False)
+    window.click("system-force-restart-cancel")
+    need(lambda f: "system-force-restart-confirm" not in f["anchors"], "Cancel did not take the force question back")
+    time.sleep(0.3)
+    require(not forced(), "an unconfirmed force restart reached the gateway")
+    window.click("system-force-restart")
+    into_sheet("system-force-restart-confirm")
+    window.click("system-force-restart-confirm")
+    need(lambda f: len(forced()) == 1, "Force restart now did not send one --force request")
     window.ids.key("Escape")

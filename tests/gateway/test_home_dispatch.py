@@ -279,8 +279,14 @@ def test_recap_is_a_whole_plain_line_or_nothing(response, expected):
     assert dispatch.recap(response) == expected
 
 
-@pytest.mark.parametrize('status, outcome', [(None, 'not_started'), ('unknown', 'unconfirmed')])
-def test_unsettled_tasks_report_a_non_success_outcome(status, outcome):
-    row = None if status is None else SimpleNamespace(status=status)
-    phase, text, details = dispatch._notice(None, 'sid', {'phase': 'started'}, row, {})
-    assert phase == 'finished' and details == {'outcome': outcome} and 'completed' not in text
+def test_a_task_that_never_started_reports_a_non_success_outcome():
+    phase, text, details = dispatch._notice(None, 'sid', {'phase': 'started'}, None, {})
+    assert phase == 'finished' and details == {'outcome': 'not_started'} and 'completed' not in text
+
+
+def test_an_unrecorded_action_asks_once_and_keeps_supervising():
+    task = {'phase': 'started'}
+    row = SimpleNamespace(status='unknown', admission_id='adm-1')
+    phase, text, details = dispatch._notice(None, 'sid', task, row, {})
+    assert phase == 'blocked' and details == {} and 'completed' not in text
+    assert dispatch._notice(None, 'sid', task, row, {}) is None

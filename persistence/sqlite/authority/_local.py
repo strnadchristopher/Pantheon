@@ -8,6 +8,7 @@ prefixes are imported from it where each function uses them; the hand-off bodies
 ``hand_off_conversations``) are the gateway family's.
 """
 
+import copy
 import json
 import time
 
@@ -154,16 +155,39 @@ def binding_record(receipt):
         raise AuthorityRefusal('storage_unavailable') from exc
 
 
+def local_receipts_batch(holder, session_ids):
+    """Fetch creation receipts for *session_ids* in one SQLite read; invalid or missing rows are omitted."""
+    from ..conversation._store.local import POLICY_PREFIX
+    from ..conversation._store.sql_common import _id_chunks, _placeholders
+    ids = list(dict.fromkeys(sid for sid in session_ids if sid))
+    if not ids:
+        return {}
+    out = {}
+    prefix_len = len(POLICY_PREFIX)
+    with holder._read_ctx() as conn:
+        for chunk in _id_chunks(ids):
+            keys = [POLICY_PREFIX + sid for sid in chunk]
+            marks = _placeholders(keys)
+            for key, raw in conn.execute(f'SELECT key, value FROM state_meta WHERE key IN ({marks})', tuple(keys)):
+                try:
+                    value = json.loads(raw)
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(value, dict):
+                    out[key[prefix_len:]] = value
+    return out
+
+
 def receipt_of(binding):
     """The receipt dict a ``SessionBinding`` was read from (``lineage`` present unless it is the default)."""
     receipt = {'profile_id': binding.profile_id, 'principal_id': binding.principal_id,
                'request_id': binding.request_id, 'session_id': binding.session_id, 'route': binding.route,
-               'entry': dict(binding.entry), 'policy': dict(binding.policy)}
+               'entry': copy.deepcopy(binding.entry), 'policy': copy.deepcopy(binding.policy)}
     if binding.legacy_session_id is not None:
         receipt['legacy_session_id'] = binding.legacy_session_id
     if binding.lineage != (binding.session_id,):
         receipt['lineage'] = list(binding.lineage)
-    return json.loads(json.dumps(receipt))
+    return receipt
 
 
 def legacy_adoption_scan(holder, owner):

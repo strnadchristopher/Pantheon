@@ -263,7 +263,9 @@ UPDATED = ("Updated the same live board {addr} to v{version} — the tag below i
 # The same sentence in the short-menu schema (#42): the menu names the blocks, the living words ride in the
 # parameters — target and links — where the schema can carry them in full.
 LIVING_MENU = ("\n\nBoards live: the id in a board's tag is its address, so a board you drew earlier can be updated "
-               "in place (target) or connected to (links) instead of redrawn. See target and links.")
+               "in place (target) or connected to (links) instead of redrawn. Update in place only when the user "
+               "asks to change THAT board; a new round of options or suggestions is a new board. See target and "
+               "links.")
 
 
 def show_blocks(params: dict, **kwargs) -> str:
@@ -333,7 +335,9 @@ def schema(guide: str = "full") -> dict:
             "Paste the returned tag on its own line exactly as returned. "
             "Use only numbers and image URLs a tool returned. "
             "Boards live: the id in a board's tag is its address, so a board you drew earlier can be updated in "
-            "place (target) or connected to (links) instead of redrawn. See target and links.\n\n" + describe()
+            "place (target) or connected to (links) instead of redrawn. Update in place only when the user asks to "
+            "change THAT board; a new round of options or suggestions is a new board. See target and links.\n\n"
+            + describe()
         )
     return {
         "name": "show_blocks",
@@ -354,8 +358,11 @@ def schema(guide: str = "full") -> dict:
                     "extend or tighten THAT board (\"add NVDA\", \"make it compact\", \"update the numbers\"): the "
                     "board updates in place at the same address, keeps a bounded version history (recent archived "
                     "versions stay retrievable; past the store's cap the oldest drop), and the reply pastes its "
-                    "same tag — not a new board. Leave it out for anything "
-                    "new; a wrong address is refused, never silently redrawn fresh. Most turns need no target.",
+                    "same tag — not a new board. Every reply showing that tag shows the new version, so the old "
+                    "content is gone from earlier replies. Leave it out for anything new — including another round "
+                    "of options, different suggestions or alternatives (\"give me different ones\", \"more like "
+                    "this\"): draw a new board so the earlier round stays readable. A wrong address is refused, "
+                    "never silently redrawn fresh. Most turns need no target.",
                 },
                 "links": {
                     "type": "array",

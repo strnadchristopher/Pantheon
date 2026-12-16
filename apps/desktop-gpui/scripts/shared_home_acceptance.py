@@ -76,6 +76,8 @@ def task_notice_cards(window, out):
 
 
 def journey(window, out, log):
+    label = window.wait(lambda f: 'home-row-label' in f['anchors'], 'Oracle sidebar row did not paint')
+    require(label['anchors']['home-row-label']['text'] == {'label': 'Oracle'}, 'sidebar row is not named Oracle')
     window.click('noah-home')
     window.state(home=True, session=FORMER_HOME)
     window.click('draft')
@@ -147,22 +149,38 @@ def journey(window, out, log):
     quiet(live)
     log.with_name('home-dispatch.release').touch()
     window.click('noah-home')
-    active = window.wait(lambda f: not f['state']['running'] and f'session-card/{HOME_TASK}' in f['anchors'],
-                         'Home did not display the independently running session')
+    active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['thralls'] == 1
+                         and f'activity-subagent-count/{canonical_key}' in f['anchors'],
+                         'Oracle did not count the independently running Thrall')
     quiet(active)
+    require(not any(k.startswith('session-card') for k in active['anchors']),
+            'Thrall tabs still dock above the composer')
+    count = active['anchors'][f'activity-subagent-count/{canonical_key}']['text']['label']
+    require(count == '1 active Thrall', f'wrong Thrall count: {count!r}')
+    composer_top = apply_rect(active['anchors']['composer-input-surface'])
     window.png(out / 'shared-home-active-task.png')
     window.click('draft')
     window.ids.type_ascii('I can keep writing in Home.')
     window.state(draft='I can keep writing in Home.', running=False)
+    window.click(f'session-activity/{canonical_key}')
+    roster = window.wait(lambda f: f'session-card/{HOME_TASK}' in f['anchors'], 'Thralls roster did not list the task')
+    card = roster['anchors'][f'session-card/{HOME_TASK}']['text']['action']
+    require(card == 'Thrall · Working', f'dispatched row is not a working Thrall: {card!r}')
+    require(f'activity-stop-subagent-{HOME_TASK}' not in roster['anchors'],
+            'an independent session offered a worker Stop')
+    window.png(out / 'shared-home-thralls-roster.png')
     window.click(f'session-card/{HOME_TASK}')
     child = window.state(home=False, session=HOME_TASK, running=True)
     require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
     log.with_name('home-task.release').touch()
     window.click('noah-home')
     finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
-                           and f'session-card/{HOME_TASK}' not in f['anchors'],
-                           'Home did not replace the active card with an outcome')
+                           and f['state']['activityStack']['thralls'] == 0
+                           and f'activity-subagent-count/{canonical_key}' not in f['anchors'],
+                           'Oracle did not settle the Thrall count after the outcome')
     quiet(finished)
+    require(apply_rect(finished['anchors']['composer-input-surface']) == composer_top,
+            'the composer moved when the Thrall finished')
     require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
     window.png(out / 'shared-home-task-outcome.png')
@@ -179,4 +197,4 @@ def journey(window, out, log):
     saved = log.with_name('prompt-cap-saved.txt')
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
-    print('Shared Home attention, quiet transcript, and task navigation passed', flush=True)
+    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, Thrall count and roster)', flush=True)

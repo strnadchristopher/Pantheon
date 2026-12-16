@@ -61,6 +61,8 @@ mod routine_detail_ui;
 mod routine_hub;
 #[path = "routines_ui.rs"]
 mod routines_ui;
+#[path = "session_links.rs"]
+pub(crate) mod session_links;
 #[path = "shell_state.rs"]
 pub(crate) mod shell_state;
 #[path = "slash_ui.rs"]
@@ -777,18 +779,7 @@ impl Tile {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden")
             || transcript_live::has_reasoning(&message);
-        for mut artifact in
-            hermes_desktop_gpui::right_sidebar::collect_artifacts(std::slice::from_ref(&message))
-        {
-            if artifact.id.starts_with("code:") {
-                artifact.id = format!("live:{msg_ix}:{}", artifact.id);
-            }
-            if let Some(existing) = self.artifacts.iter_mut().find(|a| a.id == artifact.id) {
-                *existing = artifact;
-            } else if self.artifacts.len() < 200 {
-                self.artifacts.push(artifact);
-            }
-        }
+        hermes_desktop_gpui::right_sidebar::merge_live_artifacts(&mut self.artifacts, &message);
         self.messages.push(message);
         self.parsed_messages.push(OnceCell::new());
         if visible {
@@ -976,6 +967,8 @@ impl Tile {
 
 enum Operation {
     StatusStack(status_stack_state::Request),
+    /// Resolves one session id behind `@session:` transcript references to a title.
+    SessionLink(String),
     ChildSession(child_session::Request),
     RightSidebar(right_sidebar::Pending),
     TranscriptImage {
@@ -1023,6 +1016,7 @@ enum Operation {
     OpenUpdates(u64),
     BackendCheck,
     BackendApply,
+    BackendStage,
     PluginCatalog,
     PluginInstallCreate(String),
     PluginInstallSubmit(String),
@@ -1252,6 +1246,7 @@ pub struct Workspace {
     /// `setup.status` answered before `runtime.describe` was accepted (the pipelined handshake).
     pending_setup: Option<Readiness>,
     pub identity: Option<Identity>,
+    preconnect: Option<Result<(Gateway, async_channel::Receiver<Incoming>), String>>,
     gateway: Option<Gateway>,
     runtime: Option<Runtime>,
     connection: u64,
@@ -1274,6 +1269,7 @@ impl Workspace {
         probe: Option<crate::probe::Probe>,
         portal_art: bool,
         highlight_worker: Option<std::path::PathBuf>,
+        preconnect: Option<Result<(Gateway, async_channel::Receiver<Incoming>), String>>,
         cx: &mut Context<Self>,
     ) -> Self {
         let highlighting = Some({
@@ -1336,7 +1332,8 @@ impl Workspace {
             composer_approval_focus: cx.focus_handle(),
             chrome_choice_focus: std::array::from_fn(|_| cx.focus_handle()),
             chrome_menu_anchor: Rc::default(),
-            new_chat_focus: cx.focus_handle(),
+            // A tracked handle replaces the button's own, so it must be a Tab stop itself.
+            new_chat_focus: cx.focus_handle().tab_stop(true),
             notifications_focus: cx.focus_handle(),
             tiling_menu_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
@@ -1429,6 +1426,7 @@ impl Workspace {
             pending_setup: None,
             identity: None,
             native: plugin_ui::Native::default(),
+            preconnect,
             gateway: None,
             runtime: None,
             connection: 0,
@@ -1475,6 +1473,9 @@ The quick brown fox jumps over the lazy dog.
             app.disconnected("Machines configuration could not be loaded".into(), cx);
         }
         app.watch_release_status(cx);
+        cx.default_global::<session_links::SessionLinks>();
+        cx.observe_global::<session_links::SessionLinks>(|app, cx| app.resolve_session_links(cx))
+            .detach();
         app
     }
 
@@ -1570,7 +1571,15 @@ The quick brown fox jumps over the lazy dog.
                 return;
             }
         };
-        match Gateway::launch(&self.launch) {
+        let launched = if self.launch.remote.is_none() {
+            self.preconnect
+                .take()
+                .unwrap_or_else(|| Gateway::launch(&self.launch))
+        } else {
+            self.preconnect = None;
+            Gateway::launch(&self.launch)
+        };
+        match launched {
             Ok((gateway, frames)) => {
                 self.gateway = Some(gateway);
                 self.poll_activity(generation, cx);
@@ -1958,9 +1967,11 @@ The quick brown fox jumps over the lazy dog.
                 if !matches!(
                     operation,
                     Operation::StatusStack(_)
+                        | Operation::SessionLink(_)
                         | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
+                        | Operation::BackendStage
                         | Operation::PluginCatalog
                         | Operation::PluginInstallCreate(_)
                         | Operation::PluginInstallSubmit(_)
@@ -2014,10 +2025,9 @@ The quick brown fox jumps over the lazy dog.
                     return;
                 }
                 self.identity = Some(identity);
-                self.bind_native(cx);
-                // The handshake goes out at once rather than one round trip at a time: the gateway
-                // answers these three on its serial lane, in this order, and a refused step
-                // disconnects before a later answer is used (`pending_setup`).
+                // The handshake goes out first so the sidebar paints immediately; native plugin
+                // inventory (`plugins.manage`) starts in `setup_ready` after `session.list` so it
+                // never head-of-line blocks cold start on the gateway's serial RPC lane.
                 self.call(
                     Operation::Capabilities,
                     Capabilities {
@@ -2070,6 +2080,7 @@ The quick brown fox jumps over the lazy dog.
         match operation {
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::ChildSession(request) => self.finish_child_session(request, reply, cx),
+            Operation::SessionLink(id) => self.finish_session_link(id, reply, cx),
             Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
                 if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {
@@ -2168,6 +2179,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
             Operation::BackendCheck => self.finish_backend_check(reply, cx),
             Operation::BackendApply => self.finish_backend_apply(reply, cx),
+            Operation::BackendStage => self.finish_backend_stage(reply, cx),
             Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
             Operation::PluginInstallCreate(name) => {
                 self.finish_plugin_install_create(name, reply, cx)
@@ -2480,9 +2492,7 @@ The quick brown fox jumps over the lazy dog.
                 self.models.bind_scope(catalog_owner);
                 self.restore_workspace_state(cx);
                 self.runtime = Some(runtime);
-                self.reconnect_routines(cx);
-                self.pantheon_connected(cx);
-                self.refresh_upstream(cx);
+                self.mark_pantheon_supported();
                 if let Some(status) = self.pending_setup.take() {
                     self.setup_ready(status, cx);
                 } else if !self
@@ -2503,6 +2513,13 @@ The quick brown fox jumps over the lazy dog.
         if !self.configured {
             self.transition_boot(Boot::Setup);
         }
+        // Sidebar rows go out first on the serial RPC lane so cold start reaches interactive
+        // before slower background inventory calls (`projects.*`, `upstream.status`,
+        // `profiles.list`, `plugins.manage`).
+        self.refresh_list(false, cx);
+        self.reconnect_routines(cx);
+        self.pantheon_connected(cx);
+        self.refresh_upstream(cx);
         self.call(
             Operation::LandingProfile,
             Profiles {
@@ -2510,7 +2527,7 @@ The quick brown fox jumps over the lazy dog.
             },
             cx,
         );
-        self.refresh_list(false, cx);
+        self.bind_native(cx);
         self.refresh_inbox(cx);
         self.check_backend_update(false, cx);
         if self.configured {

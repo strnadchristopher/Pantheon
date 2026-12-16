@@ -42,7 +42,7 @@ impl Workspace {
         let title = task.title.clone();
         let open = button(
             SharedString::from(format!("task-notice-open-{msg_ix}")),
-            "Open session",
+            "Open Thrall",
             palette,
         )
         .h(px(26.))

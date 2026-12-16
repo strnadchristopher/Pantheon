@@ -96,7 +96,7 @@ impl Workspace {
         if !tile.live_activity.subagents.contains_key(id) {
             return;
         }
-        let draft = cx.new(|cx| Editor::new(cx, "Message subagent", true));
+        let draft = cx.new(|cx| Editor::new(cx, "Message Thrall", true));
         draft.read(cx).focus.focus(window);
         tile.child_session = Some(View {
             owner: parent.session_id.clone(),
@@ -175,7 +175,7 @@ impl Workspace {
         {
             view.reading = accepted;
             if !accepted {
-                view.error = Some("Could not read the subagent transcript");
+                view.error = Some("Could not read the Thrall transcript");
             }
         }
     }
@@ -257,7 +257,7 @@ impl Workspace {
                 }
                 Ok(receipt) if receipt.subagent_id == view.id && receipt.status == "rejected" => {
                     view.blocked = true;
-                    "Subagent stopped accepting messages"
+                    "Thrall stopped accepting messages"
                 }
                 _ => "Steering outcome unknown",
             });
@@ -275,9 +275,9 @@ impl Workspace {
                 view.running = page.running;
                 if !page.available {
                     view.error = Some(if page.running {
-                        "Waiting for the subagent transcript…"
+                        "Waiting for the Thrall transcript…"
                     } else {
-                        "Subagent transcript unavailable"
+                        "Thrall transcript unavailable"
                     });
                     view.caught_up = !page.running;
                 } else {
@@ -303,7 +303,7 @@ impl Workspace {
                 }
             }
             _ => {
-                view.error = Some("Could not read the subagent transcript");
+                view.error = Some("Could not read the Thrall transcript");
                 // A cursor rejected after a reconnect or lineage change can be rebuilt on the next poll.
                 view.cursor = None;
             }
@@ -328,9 +328,9 @@ impl Workspace {
         } else if view.reading && view.session.is_none() {
             "Opening transcript…"
         } else if view.running {
-            "Live subagent"
+            "Live Thrall"
         } else {
-            "Subagent ended"
+            "Thrall ended"
         };
         column()
             .size_full()

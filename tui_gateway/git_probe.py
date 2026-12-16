@@ -59,15 +59,16 @@ def _find_git_dir(cwd: str) -> str | None:
 
 def _head_branch(cwd: str) -> str | None:
     """The checked-out branch read from ``HEAD`` without spawning ``git``, or ``None`` when only ``git`` can
-    answer exactly what it would: no repository found, a detached HEAD (git's short hash length depends on
-    the repository), a reftable repository's placeholder HEAD, or a repository this user does not own (git
-    refuses those)."""
-    if not cwd or not os.path.isdir(cwd) or any(
-            key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")):
+    answer exactly what it would: a detached HEAD (git's short hash length depends on the repository),
+    a reftable repository's placeholder HEAD, or a repository this user does not own (git refuses those).
+    Returns ``""`` directly when no ``.git`` ancestor exists and no git-dir override env var is set."""
+    if not cwd or not os.path.isdir(cwd):
+        return ""
+    if any(key in os.environ for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM")):
         return None
     git_dir = _find_git_dir(cwd)
     if git_dir is None:
-        return None
+        return ""
     try:
         if os.stat(git_dir).st_uid != os.getuid():
             return None

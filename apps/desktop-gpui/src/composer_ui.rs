@@ -195,8 +195,7 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
-        let progress = self.turn_progress(tile);
-        let cards = self.session_cards(tile, palette, cx);
+        let active = self.turn_active(tile);
         column()
             .relative()
             .w_full()
@@ -368,8 +367,8 @@ impl Workspace {
                     ),
             )
             .child(
-                // Home task cards sit flush against the input's top edge.
-                column().w_full().children(cards).child(
+                // The textbox is just a textbox: Thralls live in the activity roster.
+                column().w_full().child(
                     column()
                         .w_full()
                         .relative()
@@ -409,11 +408,11 @@ impl Workspace {
                                 .bg(palette.brand_ink.opacity(0.08))
                                 .border_color(palette.brand_ink.opacity(0.7))
                         })
-                        .children(progress.map(|progress| {
-                            crate::workspace::praxis_ui::progress_meter(
-                                key, progress, palette, &probe,
-                            )
-                        }))
+                        .when(active, |card| {
+                            card.child(crate::workspace::praxis_ui::activity_edge(
+                                key, palette, &probe,
+                            ))
+                        })
                         .children(probe::region(&probe, "composer-input-surface", None))
                         .px(px(if !landing && self.tight_composer {
                             12.

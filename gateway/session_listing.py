@@ -87,12 +87,13 @@ def _native_reader(authority, actor):
             and {'session:read', 'session:create'} <= actor.capabilities)
 
 
-def legacy_readable(authority, actor, sid):
+def legacy_readable(authority, actor, sid, *, known_row=None):
     """Whether this picker lists old local row *sid* (unadopted: no receipt, no route) to *actor*, so a
     read of it may show it without adopting it (``gateway/session_stored_reads.py``)."""
     from gateway.session_local_migration import legacy_row
     store = authority_persistence(authority)
-    row = store.sessions.get(sid)
+    row = (known_row if known_row is not None and getattr(known_row, 'session_id', None) == sid
+           else store.sessions.get(sid))
     if actor.profile_id != authority.profile_id or row is None or not _native_reader(authority, actor):
         return False
     rule = owner_rule()
@@ -104,6 +105,33 @@ def legacy_readable(authority, actor, sid):
         if exc.reason not in {'not_found', 'permission_denied'}:
             raise
         return False
+
+
+def _prefetch_batch_bindings(authority, store, rows, rule, legacy_row):
+    """Fetch stored creation receipts for non-live local candidates in *rows* in one SQLite query."""
+    batch_fn = getattr(store.bindings, 'receipts_batch', None)
+    if not callable(batch_fn) or not rows:
+        return None, ()
+    owners = [
+        entry.session.chat_id for entry in rows
+        if entry.session.chat_id and entry.session.chat_id not in authority.sessions
+        and entry.session.end_reason != 'compression'
+        and (entry.session.source in _LOCAL_SOURCES or client_history_row(legacy_row(entry.session), rule))
+    ]
+    if not owners:
+        return None, ()
+    return batch_fn(owners), set(owners)
+
+
+def _picker_cursor_binding(workspace, query, include_hidden, chats_only, picker, archived):
+    if archived not in {'exclude', 'only', 'include'}:
+        raise AuthorityRefusal('invalid_params', field='archived')
+    return (
+        workspace, query, include_hidden,
+        *(('chats_only',) if chats_only else ()),
+        *(('picker',) if picker else ()),
+        *(('archived', archived) if archived != 'exclude' else ()),
+    )
 
 
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
@@ -124,14 +152,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     """
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
-    if archived not in {'exclude', 'only', 'include'}:
-        raise AuthorityRefusal('invalid_params', field='archived')
-    binding = (
-        workspace, query, include_hidden,
-        *(('chats_only',) if chats_only else ()),
-        *(('picker',) if picker else ()),
-        *(('archived', archived) if archived != 'exclude' else ()),
-    )
+    binding = _picker_cursor_binding(workspace, query, include_hidden, chats_only, picker, archived)
     offset = _decode_cursor(cursor, binding) if cursor is not None else 0
     if not _native_reader(authority, actor):
         return {'sessions': [], 'scope': 'stored', 'next_cursor': None}
@@ -152,6 +173,9 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
         search_message_content=True,
     )
     sessions, seen, sources, exhausted = [], set(), [], False  # sources: (first row, current segment, listed row)
+    # One cheap existence check up front avoids N per-row admissions queries when no turn is queued.
+    has_pending_fn = getattr(store.admissions, 'has_pending', None)
+    has_any_pending = has_pending_fn() if callable(has_pending_fn) else True
     # A search cursor must signal another readable hit. Otherwise a trailing unauthorized
     # match would turn the presence of next_cursor into a signal about that chat.
     page_limit = limit + int(query is not None)
@@ -159,6 +183,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     while len(sessions) < page_limit:
         rows = store.sessions.list_sessions(listing, SessionWindow(limit=_BATCH, offset=offset), compact_rows=True)
         end = offset + len(rows)
+        prefetched_bindings, prefetched_owners = _prefetch_batch_bindings(authority, store, rows, rule, legacy_row)
         for entry in rows:
             if len(sessions) == limit:
                 next_offset = offset
@@ -167,8 +192,12 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
             local = row.source in _LOCAL_SOURCES or client_history_row(legacy_row(row), rule)
             if not local and _messaging_platform(row.source) is None:
                 continue  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes
-            sid = store.lineage.tip(row.session_id)
-            tip = store.sessions.get(sid)
+            # Only a row ended by compression can have a continuation child (_CHAIN_STEP_SQL).
+            if row.end_reason == 'compression':
+                sid = store.lineage.tip(row.session_id)
+                tip = store.sessions.get(sid) if sid != row.session_id else row
+            else:
+                sid, tip = row.session_id, row
             if tip is None:
                 continue
             if not local:
@@ -183,7 +212,9 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                 if len(sessions) == page_limit:
                     break
                 continue
-            closed = _closed_local_session(authority, actor, row, tip, include_open=picker)
+            closed = _closed_local_session(
+                authority, actor, row, tip, include_open=picker, has_any_pending=has_any_pending,
+                prefetched_bindings=prefetched_bindings, prefetched_owners=prefetched_owners)
             if closed is not None:
                 if closed['id'] not in seen:
                     seen.add(closed['id'])
@@ -192,7 +223,7 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                 if len(sessions) == page_limit:
                     break
                 continue
-            if not legacy_readable(authority, actor, sid):
+            if not legacy_readable(authority, actor, sid, known_row=tip):
                 continue
             sessions.append(_picker_row(row.session_id, row, tip, sid))
             sources.append((entry.lineage_root_id or row.session_id, sid, entry))
@@ -212,7 +243,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
             'next_cursor': None if exhausted else _encode_cursor(offset, binding)}
 
 
-def _closed_local_session(authority, actor, row, tip, *, include_open=False):
+def _closed_local_session(authority, actor, row, tip, *, include_open=False, has_any_pending=True,
+                          prefetched_bindings=None, prefetched_owners=()):
     """A canonical local session (created here, or adopted from main) its last viewer closed: main's
     picker listed it as resumable. None for anything else, including a session another principal owns.
     *include_open*: also one still open (viewed, or running a turn), as the actor may read it."""
@@ -222,25 +254,40 @@ def _closed_local_session(authority, actor, row, tip, *, include_open=False):
     live = authority.sessions.get(owner) if owner else None
     running = False
     if live is None:
-        if not owner or not _stored_closed(authority, actor, owner, require_ended=not include_open):
+        if not owner or not _stored_closed(
+            authority, actor, owner, require_ended=not include_open,
+            known_row=tip, has_any_pending=has_any_pending,
+            prefetched_bindings=prefetched_bindings, prefetched_owners=prefetched_owners,
+        ):
             return None
     else:
+        ref = SessionRef(authority.profile_id, owner)
         try:
-            handle = authority._handle(SessionRef(authority.profile_id, owner))
-            authority.authorize(actor, handle.ref, 'session:read')
+            authority.authorize(actor, ref, 'session:read')
+            if include_open:
+                # When include_open=True, closed_and_unviewed never rejects the row and can only
+                # be True when execution_state == 'idle', so running == (execution_state != 'idle').
+                if not has_any_pending and not getattr(live, 'settling', None):
+                    if tip.session_id != owner and authority_persistence(authority).sessions.get(owner) is None:
+                        return None
+                    running = False
+                else:
+                    handle = authority._handle(ref)
+                    running = handle.execution_state != 'idle'
+            else:
+                handle = authority._handle(ref)
+                if not closed_and_unviewed(authority, owner, handle):
+                    return None
         except AuthorityRefusal:
             return None
-        if not closed_and_unviewed(authority, owner, handle):
-            if not include_open:
-                return None
-            running = handle.execution_state != 'idle'
     return {'id': owner, 'session_id': owner, 'resolved_id': owner, 'title': tip.title or row.title or '',
             'source': tip.source, 'started_at': row.started_at,
             'message_count': row.message_count, 'model': tip.model,
             'archived': bool(row.archived or tip.archived), 'running': running}
 
 
-def _stored_closed(authority, actor, owner, *, require_ended=True):
+def _stored_closed(authority, actor, owner, *, require_ended=True, known_row=None, has_any_pending=True,
+                   prefetched_bindings=None, prefetched_owners=()):
     """Boot leaves an ended session unrestored and a listing never restores one (a worker thread): judge
     its stored receipt as ``authorize`` and ``closed_and_unviewed`` would after a restore. No viewer.
     The stored receipt is judged by the checks a restore runs on it (``restorable_receipt``); the
@@ -249,11 +296,17 @@ def _stored_closed(authority, actor, owner, *, require_ended=True):
     if actor.profile_id != authority.profile_id or 'session:read' not in actor.capabilities:
         return False
     store = authority_persistence(authority)
+    known_binding = None
+    if prefetched_bindings is not None and owner in prefetched_owners:
+        known_binding = prefetched_bindings.get(owner)
+        if known_binding is None:
+            return False
     try:
-        receipt, entry = restorable_receipt(authority, owner)
-        row = store.sessions.get(entry.session_id)
+        receipt, entry = restorable_receipt(authority, owner, known_row=known_row, known_binding=known_binding)
+        row = (known_row if known_row is not None and getattr(known_row, 'session_id', None) == entry.session_id
+               else store.sessions.get(entry.session_id))
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)
             and row is not None and (row.ended_at is not None or not require_ended)
-            and not store.admissions.list(session_id=owner))
+            and (not has_any_pending or not store.admissions.list(session_id=owner)))
