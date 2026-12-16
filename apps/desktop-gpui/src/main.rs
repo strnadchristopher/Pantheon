@@ -28,6 +28,7 @@ mod status_stack_ui;
 mod system_tray;
 mod task_notice_ui;
 mod theme;
+mod thralls_ui;
 mod tiling_ui;
 mod transcript_media;
 mod transcript_selection;

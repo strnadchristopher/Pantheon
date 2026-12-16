@@ -147,6 +147,7 @@ src/system_tray.rs logic
 src/system_ui.rs PARITY_REVIVE_ONLY=1
 src/task_notice_ui.rs PARITY_PRAXIS_VOICE=1,PARITY_HOME_ONLY=1
 src/theme.rs full
+src/thralls_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/tiling.rs logic
 src/tiling_ui.rs PARITY_R5_ONLY=1
 src/transcript.rs logic
