@@ -727,11 +727,21 @@ class FailedDelegation(Result):
     completed_at: float | None = None
 
 
+class HomeThrall(Result):
+    """One task Home dispatched that has not finished (``gateway.session_home_dispatch.roster``)."""
+
+    session: str
+    title: str
+    phase: Literal["started", "stalled", "blocked"]
+
+
 class SubagentListResult(Result):
-    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first."""
+    """``delegations``: recently failed async delegation tasks for the session (durable store), newest first.
+    ``thralls``: on Home only, its dispatched tasks that have not finished; the roster's source of truth."""
 
     subagents: list[SubagentSnapshot] = Field(default_factory=list)
     delegations: list[FailedDelegation] = Field(default_factory=list)
+    thralls: list[HomeThrall] | None = None
 
 
 method("subagent.list", params=SessionParams, result=SubagentListResult,

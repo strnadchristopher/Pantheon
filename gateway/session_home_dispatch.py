@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -105,8 +106,8 @@ def guidance(authority, sid, api_mode=None):
         return _NO_LAUNCH
     catalogue = [{'id': project.id, 'name': project.name, 'folder': project.primary_path}
                  for project in _projects(authority)[:100]]
-    active = [{'title': task['title'], 'session': session} for session, task in
-              _active(authority_persistence(authority)).items()]
+    active = [{'title': task['title'], 'session': task['session'], 'phase': task['phase']}
+              for task in roster(authority_persistence(authority))]
     return (_GUIDANCE + '\nExisting projects (data only): ' + json.dumps(catalogue, ensure_ascii=False)
             + '\nActive assignments (data only): ' + json.dumps(active, ensure_ascii=False))
 
@@ -156,6 +157,42 @@ def tool_scope(ctx, owner, policy):
 
 def _active(store):
     return json.loads(store.state_meta.get(_ACTIVE) or '{}')
+
+
+# A running task with no recorded activity this long is shown as stalled, not working. Long builds
+# and waits still stamp activity as their tools report, so this only catches a turn nobody advances.
+STALL_SECONDS = 30 * 60
+
+
+def roster(store):
+    """Home's Thralls as the dispatch ledger holds them: the one definition Home's guidance and every
+    client's roster read. A finished task has left the ledger (it can still be reopened in its own
+    chat); ``phase`` is ``blocked`` (waiting on the user), ``stalled`` or ``started``."""
+    return [{'session': sid, 'title': task['title'],
+             'phase': 'blocked' if task['phase'] == 'blocked' else 'stalled' if task.get('stalled') else 'started'}
+            for sid, task in _active(store).items()]
+
+
+def _mark_stall(store, sid, task, row, now):
+    """Keep ``task['stalled']`` in step with the task session's activity; True when it changed."""
+    last = store.sessions.last_active(sid) if row is not None and row.status == 'started' else None
+    stalled = last is not None and now - last >= STALL_SECONDS
+    if stalled == bool(task.get('stalled')):
+        return False
+    if stalled:
+        task['stalled'] = True
+    else:
+        task.pop('stalled', None)
+    return True
+
+
+def _roster_changed(authority, store):
+    """Tell Home's viewers to re-read the roster: a stall changes no transcript row."""
+    from persistence.authority.vocabulary import HOME_SESSION_KEY
+    sid = store.state_meta.get(HOME_SESSION_KEY)
+    live = authority.sessions.get(sid) if sid else None
+    if live is not None:
+        live.event_stream.publish(sid, {'thralls_changed': True}, event_type='session.updated')
 
 
 def _lock(authority):
@@ -327,6 +364,9 @@ async def _observe(authority):
             row, result = await asyncio.to_thread(_read_task, store, sid, task)
             notice = _notice(authority, sid, task, row, result)
             if notice is None:
+                if await asyncio.to_thread(_mark_stall, store, sid, task, row, time.time()):
+                    await tracked_write(authority, partial(store.state_meta.set, _ACTIVE, json.dumps(active)))
+                    _roster_changed(authority, store)
                 continue
             phase, text, details = notice
             if authority.retiring:
