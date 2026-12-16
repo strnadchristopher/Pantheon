@@ -2,6 +2,19 @@
 
 Opt-in native client for local and remote canonical Hermes gateways, pinned to GPUI 0.2.2. The native worktree uses the supplied `Cargo.lock`.
 
+## Iterate on a change (agents start here)
+
+Work in a fresh worktree cut from `origin/beta`. Hosts without the GUI libraries (Noah) never build GPUI locally: `scripts/lane` mirrors the worktree to the least-loaded build host in `scripts/build-hosts`.
+
+```sh
+apps/desktop-gpui/scripts/where "the words of the request"  # find the code first
+apps/desktop-gpui/scripts/lane verify --plan                 # which checks this diff needs
+apps/desktop-gpui/scripts/lane verify                        # run exactly those
+git push origin HEAD                                         # pre-push checks only the diff against its target
+```
+
+`lane verify` reads the diff since the branch's target and picks `check`, `test` and the `PARITY_*` journeys that reach each changed file from `scripts/journeys`. A new file under `src/` needs a row there, or verify exits 3. Exit 4 means every failing step also fails on beta (`lane red` lists them): the change didn't cause it, and it didn't prove the change either. A result only counts for the platform it ran on (`LANE_TARGET`). `lane check|test|accept PARITY_*=1` still run single steps. `scripts/archie.sh` remains for pinned Archie runs and packaging.
+
 ## Run on Archie
 
 From the repository root:
