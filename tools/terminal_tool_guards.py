@@ -704,7 +704,8 @@ _LOOP_OPENERS = {"while": True, "until": True, "for": False, "select": False}
 _BLOCKING_WAIT_ADVICE = (
     "To pass time, start the job with terminal(background=true, notify_on_complete=true) and end your turn: "
     "its exit arrives as a message. For a job that is already running, call process_manage wait once and "
-    "let the harness notify you; do not sleep or poll."
+    "let the harness notify you. To wait on something outside this machine (CI, a deploy, another host), "
+    "run the command that watches it as that background job. Do not sleep or poll."
 )
 
 
