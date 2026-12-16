@@ -1168,6 +1168,9 @@ impl Workspace {
             .then(|| view.card.pr.as_ref().map(|pr| pr.mergeable))
             .flatten();
         let merge_id = id.clone();
+        // To Do: Start sends the card to Triage without opening it (pending shows "Starting…").
+        let start = view.status == Status::Todo && view.pending.is_none();
+        let start_id = id.clone();
         let age = model::card_age(&view.card, model::now());
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
@@ -1380,6 +1383,32 @@ impl Workspace {
                                 ))
                             }
                         }),
+                )
+            })
+            .when(start, |card| {
+                card.child(
+                    row().pt(px(2.)).child(div().flex_1()).child({
+                        let control = button(SharedString::from(format!("board-card-start:{id}")), Action::Triage.label(), palette)
+                            .relative()
+                            .flex_none()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .children(probe::region(&self.probe, format!("board-card-start:{id}"), None));
+                        if empty {
+                            disabled(control).tooltip(tooltip("Write the task first", palette))
+                        } else {
+                            control
+                                .text_color(status_tone(Status::Triage, palette))
+                                .tooltip(tooltip("Send to Triage", palette))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    cx.stop_propagation();
+                                    app.board_act(start_id.clone(), Action::Triage, cx)
+                                }))
+                        }
+                    }),
                 )
             })
             .on_mouse_down(

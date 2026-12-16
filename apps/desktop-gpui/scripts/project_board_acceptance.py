@@ -454,6 +454,38 @@ def open_board_and_check_merge_confirmation(window, out, log):
     return baseline, frame
 
 
+def check_card_start(window, out, log):
+    """A To Do card's own Start sends it to Triage without opening it; the card is then removed."""
+    quick = "Tidy the changelog"
+    window.click("board-composer")
+    window.ids.type_ascii(quick)
+    window.wait(lambda f: board(f)["composer"]["text"] == quick, "the composer did not take the second task")
+    window.ids.key("Return")
+    frame = window.wait(lambda f: card(f, quick)[0] == "todo" and card(f, quick)[1] is not None
+                        and not card(f, quick)[1]["saving"], "the second task did not reach To Do")
+    quick_id = card(frame, quick)[1]["id"]
+    bring_into_view(window, f"board-card-start:{quick_id}")
+    window.wait(lambda f: visible(f, f"board-card-start:{quick_id}"), "the To Do card offers no Start of its own")
+    shot(window, out, "todo-card-start")
+    flag(log, "board-run-hold")
+    window.click(f"board-card-start:{quick_id}")
+    window.wait(lambda f: card(f, quick)[0] == "triage" and card(f, quick)[1]["pending"] is None,
+                "the card's Start did not put it in Triage")
+    require(board(window.read())["panel"] is None, "the card's Start opened the card")
+    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
+                and c["params"]["id"] == quick_id for c in calls(log)), "the card's Start sent no triage")
+    require(f"board-card-start:{quick_id}" not in window.read()["anchors"], "a Triage card still offers Start")
+    # Put the board back as the later steps expect it: stopped, then deleted.
+    bring_into_view(window, "board-column:todo")
+    drag(window, f"board-card:{quick}", "board-column:todo", "todo")
+    window.wait(lambda f: card(f, quick)[0] == "todo" and card(f, quick)[1]["pending"] is None,
+                "the started card did not return to To Do")
+    window.right_click(f"board-card:{quick}")
+    window.click("board-card-delete")
+    window.wait(lambda f: card(f, quick)[1] is None, "the second task is still on the board")
+    flag(log, "board-run-hold", False)
+
+
 def journey(window, out, log):
     baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
     # Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there.
@@ -489,6 +521,8 @@ def journey(window, out, log):
                 "the To Do text was not saved")
     shot(window, out, "todo-panel")
     close_panel(window)
+
+    check_card_start(window, out, log)
 
     # The composer: pick a model, type, Enter. The words become one new To Do
     # task (nothing runs); Start then sends it to Triage with that model.
