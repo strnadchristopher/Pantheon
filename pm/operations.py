@@ -216,6 +216,57 @@ def ensure_environment(
                               executable=executable)
 
 
+def _project_inputs(project: Path, extras: Sequence[str], groups: Sequence[str]) -> dict:
+    """What ``ensure_project_environment`` keys its generation on: the lock and manifest bytes."""
+    manifests = {}
+    for manifest in ("pyproject.toml", "uv.lock"):
+        try:
+            manifests[manifest] = hashlib.sha256((project / manifest).read_bytes()).hexdigest()
+        except FileNotFoundError as exc:
+            raise InstallError("venv", f"locked project environment needs {project / manifest}") from exc
+    return {"manifests": manifests, "extras": list(extras), "groups": list(groups)}
+
+
+def _pinned_inputs(inputs: dict) -> dict:
+    """``inputs`` plus the Python pin of the lockfile this process reads."""
+    from pm.lock import Lockfile
+    from pm import paths
+    from pm.store import current_target
+
+    lock = Lockfile(paths.lockfile_path())
+    target = current_target()
+    return {**inputs, "python": lock.version("python"), "target": target,
+            "artifacts": [item["sha256"] for item in lock.artifacts("python", target)]}
+
+
+def _generation_identity(pinned: dict, base_python: Path) -> str:
+    """The ``inputs`` value ``active.json`` records for a generation built from ``pinned``."""
+    from pm.filesystem import native
+
+    # The same pinned artifact can live in different stores. A venv's
+    # pyvenv.cfg keeps the original interpreter path, not just its version.
+    # The store spells its root extended-length on Windows; the identity must not.
+    return hashlib.sha256(json.dumps({**pinned, "interpreter": native(base_python)},
+                                     sort_keys=True).encode()).hexdigest()
+
+
+def _selected_base_python() -> Path | None:
+    from pm._uv import _toolchain  # noqa: TID251
+
+    tools = _toolchain(realize=False)
+    return tools[1].resolve() if tools is not None else None
+
+
+def project_environment_identity(project: Path, *, extras: Sequence[str], groups: Sequence[str]) -> str | None:
+    """The ``inputs`` ``ensure_project_environment`` would record for ``project`` right now, read
+    without acquiring tools or writing state; None while PM's toolchain is not staged."""
+    base_python = _selected_base_python()
+    if base_python is None:
+        return None
+    inputs = _project_inputs(Path(project).absolute(), sorted(set(extras)), sorted(set(groups)))
+    return _generation_identity(_pinned_inputs(inputs), base_python)
+
+
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
     root: Path | None = None, env: Mapping[str, str] | None = None,
@@ -231,20 +282,14 @@ def ensure_project_environment(
     root = _environment_root(name, root)
     project = Path(project).absolute()
     extras, groups = sorted(set(extras)), sorted(set(groups))
-    manifests = {}
-    for manifest in ("pyproject.toml", "uv.lock"):
-        try:
-            manifests[manifest] = hashlib.sha256((project / manifest).read_bytes()).hexdigest()
-        except FileNotFoundError as exc:
-            raise InstallError("venv", f"locked project environment needs {project / manifest}") from exc
+    inputs = _project_inputs(project, extras, groups)
 
     def build(generation: Path, base_python: Path) -> Path:
         return build_environment(source=project, out=generation / "venv", python=base_python,
                                  env=env, extras=extras, groups=groups, no_install_project=True,
                                  frozen=True, explicit=explicit, timeout=timeout)
 
-    return _ensure_generation(name, root, {"manifests": manifests, "extras": extras, "groups": groups},
-                              build, record={"extras": extras, "groups": groups}, explicit=explicit)
+    return _ensure_generation(name, root, inputs, build, record={"extras": extras, "groups": groups}, explicit=explicit)
 
 
 def _ensure_generation(
@@ -256,28 +301,16 @@ def _ensure_generation(
     Build at the final path: Windows launchers and scripts embed that path.
     The prior generation survives both successful replacement and failed builds.
     """
-    from pm.filesystem import lock_fd, native
+    from pm.filesystem import lock_fd
     from pm._uv import _toolchain  # noqa: TID251
     from pm.install import _refuse_lazy, lazy_installs_allowed
-    from pm.lock import Lockfile, _write
-    from pm import paths
-    from pm.store import current_target
+    from pm.lock import _write
 
-    lock = Lockfile(paths.lockfile_path())
-    target = current_target()
-    inputs = {**inputs, "python": lock.version("python"), "target": target,
-              "artifacts": [item["sha256"] for item in lock.artifacts("python", target)]}
-
-    def selected_python() -> Path | None:
-        tools = _toolchain(realize=False)
-        return tools[1].resolve() if tools is not None else None
+    inputs = _pinned_inputs(inputs)
+    selected_python = _selected_base_python
 
     def identity(base_python: Path) -> str:
-        # The same pinned artifact can live in different stores. A venv's
-        # pyvenv.cfg keeps the original interpreter path, not just its version.
-        # The store spells its root extended-length on Windows; the identity must not.
-        return hashlib.sha256(json.dumps({**inputs, "interpreter": native(base_python)},
-                                         sort_keys=True).encode()).hexdigest()
+        return _generation_identity(inputs, base_python)
 
     def current(base_python: Path | None) -> Path | None:
         if base_python is None:

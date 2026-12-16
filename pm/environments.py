@@ -772,6 +772,26 @@ def activation_environment(project_root: Path) -> dict[str, str]:
     return env
 
 
+def hook_environment(project_root: Path) -> dict[str, str] | None:
+    """The environment a git hook runs in when ``project_root``'s own install is not current:
+    PM's tools, the test environment of another install first on PATH (``pm.testenv.borrowed_hook_python``)
+    and only the checkout on PYTHONPATH. None when no install holds a matching one."""
+    from pm.install import env_for
+    from pm.registry import all_packages
+    from pm.testenv import borrowed_hook_python
+
+    python = borrowed_hook_python(project_root)
+    if python is None:
+        return None
+    env = env_for(*all_packages())
+    env.pop("PYTHONHOME", None)
+    env.pop("VIRTUAL_ENV", None)
+    env["PATH"] = os.pathsep.join([str(python.parent), env.get("PATH", os.environ.get("PATH", ""))])
+    env["PYTHONPATH"] = str(project_root.resolve())
+    env["__HERMES_TEST_PYTHON"] = str(python)
+    return env
+
+
 def _fish_quote(value: str) -> str:
     """Inside fish single quotes only backslash and the quote itself are special."""
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
@@ -808,8 +828,13 @@ def shell_exports(env: dict[str, str], dialect: str) -> str:
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Print the composed activation environment.")
     parser.add_argument("--format", choices=["json", *_SHELL_DIALECTS], default="json")
+    parser.add_argument("--hook", action="store_true",
+                        help="the environment a git hook borrows; exit 1 and print nothing when none matches")
     options = parser.parse_args(argv)
-    env = activation_environment(Path(__file__).resolve().parents[1])
+    root = Path(__file__).resolve().parents[1]
+    env = hook_environment(root) if options.hook else activation_environment(root)
+    if env is None:
+        raise SystemExit(1)
     print(json.dumps(env) if options.format == "json" else shell_exports(env, options.format))
 
 
