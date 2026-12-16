@@ -9,6 +9,7 @@ from weakref import WeakValueDictionary
 
 from pydantic import ValidationError
 
+from agent import title_generator
 from gateway import project_board_inspections, project_board_sessions as sessions
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
@@ -95,6 +96,8 @@ async def _handle(connection, name, ref, params):
         revision = request.revision if 'revision' in request.model_fields_set else None
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
+        if card['status'] == 'todo' and card['title'] == board.title(card['body']) and board.needs_title(card['body']):
+            _title_later(authority, card)
         return {'card': card}
     if isinstance(request, BoardDeleteParams):
         async with _lock(authority, (pid, request.id)):
@@ -105,6 +108,27 @@ async def _handle(connection, name, ref, params):
         # A disconnected caller cannot release the card lock while its GitHub write is in flight.
         return await asyncio.shield(track_mutation(authority, _locked_act(connection, request)))
     return await _locked_act(connection, request)
+
+
+def _title_later(authority, card):
+    """Name a To Do in the background; the board's next poll shows it."""
+    if not hasattr(authority, '_board_title_tasks'):
+        authority._board_title_tasks = set()
+    task = asyncio.create_task(_title_todo(authority, card))
+    authority._board_title_tasks.add(task)
+    task.add_done_callback(authority._board_title_tasks.discard)
+
+
+async def _title_todo(authority, card):
+    pid, cid, body = card['project_id'], card['id'], card['body']
+    try:
+        project = await asyncio.to_thread(_read, authority, board.project_name, pid)
+        async with async_owner_scope(authority):
+            name = await asyncio.to_thread(title_generator.generate_title, body, project=project)
+        if name and name.strip():
+            await asyncio.to_thread(_read, authority, board.name_todo, pid, cid, body, name.strip())
+    except Exception:
+        logger.debug('Project card title generation failed', exc_info=True)
 
 
 async def _locked_act(connection, request):
