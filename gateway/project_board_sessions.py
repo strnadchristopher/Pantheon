@@ -268,7 +268,10 @@ def _machinery(admission):
 
 def _silent(admission, result):
     """A completed turn that said nothing (housekeeping, or ``[SILENT]`` after a background
-    notification). A failed, interrupted or unsettled turn always counts."""
+    notification). A failed, interrupted or unsettled turn always counts. A ``cancelled`` input never
+    ran: it was withdrawn while queued, replaced, or folded into a later notification batch."""
+    if admission.status == 'terminal' and admission.outcome == 'cancelled':
+        return True
     if admission.status != 'terminal' or admission.outcome != 'completed' or result.get('failed') or result.get('error'):
         return False
     response = result.get('final_response')
@@ -415,6 +418,13 @@ def card_detail(text):
     return cleaned[:240] or None
 
 
+# What a card says for a turn that ended without a reply, instead of the bare ledger word.
+_UNFINISHED = {
+    'unknown': 'Stopped mid-turn (the backend restarted). Check the chat, then retry or mark done.',
+    'interrupted': 'Interrupted before it finished. Retry or mark done.',
+}
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
@@ -451,8 +461,8 @@ def session_projection(authority, row, link=None):
     if row['attempt'] and admission.seq <= row['prior_seq']:
         return cleared
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
-    summary = card_detail(result.get('error') or result.get('final_response')) or str(
-        admission.outcome or admission.status)[:240]
+    summary = card_detail(result.get('error') or result.get('final_response')) or _UNFINISHED.get(
+        admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
     if not successful:
         return dict(status='needs_you', detail=summary, **cleared)
     if declared:
@@ -466,7 +476,8 @@ def session_projection(authority, row, link=None):
 # A pull request the chat itself opened: the result of `gh pr create`, a POST to the pulls API, or a
 # GitHub tool that creates one. A URL in prose, the user's words or any other tool's output never links.
 _PR_URL = re.compile(r'https://github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([A-Za-z0-9._-]{1,100})/pull/(\d{1,9})\b')
-_GH_PR_CREATE = re.compile(r'\bgh\s+pr\s+create\b')
+# ``gh`` global flags may sit before the subcommand: ``gh -R owner/repo pr create``.
+_GH_PR_CREATE = re.compile(r'\bgh(?:\s+(?:-R|--repo)(?:\s+|=)\S+)*\s+pr\s+create\b')
 _GH_API_PULLS = re.compile(r'\bgh\s+api\b.*?\brepos/[^/\s"\']+/[^/\s"\']+/pulls(?![/\w])', re.DOTALL)
 _GH_API_WRITE = re.compile(r'(?:\s-X\s*|--method[\s=]+)POST\b|\s(?:-f|-F|--field|--raw-field|--input)\s', re.IGNORECASE)
 _CREATE_TOOL = re.compile(r'create_?pull_?request|pull_?request_?create|create_pr\b', re.IGNORECASE)
@@ -540,7 +551,7 @@ def _scan_opened_pull_requests(authority, row, config):
     with database(authority) as db:
         if opened is not None and not (row['pr'] and not project_pull_request.terminal_link(row['pr'])):
             try:
-                board.link_pull_request(db, row['project_id'], sid, opened)
+                board.link_pull_request(db, row['project_id'], sid, opened, accept_merged=True)
             except AuthorityRefusal as exc:
                 if exc.reason == 'github_unavailable':
                     return row  # not verified yet: the next refresh reads these rows again

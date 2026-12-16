@@ -48,7 +48,9 @@ def configure(db, pid, changes):
 BOARD_GUIDANCE = ('This chat is a project board task. When your turn ends its card waits in Needs You for the user: '
                   'results, research reports, review findings, proposals and questions stay there. Call '
                   'desktop_project complete only when the task is fully finished and verified and leaves nothing '
-                  'for the user to read, decide or approve.')
+                  'for the user to read, decide or approve. A pull request you open moves the card to PR Open, '
+                  'and to Done once merged. One opened other than by gh pr create, the GitHub pulls API or a GitHub '
+                  'tool needs desktop_project link_pr with its number.')
 
 
 def guidance(config, on_board=False):
@@ -151,12 +153,15 @@ def delete(db, actor, pid, cid):
         return True
 
 
-def link_pull_request(db, pid, sid, number):
+def link_pull_request(db, pid, sid, number, *, accept_merged=False):
+    """Link pull request *number* to the session's card. ``accept_merged`` is for a pull request
+    the chat itself opened: one merged before the board next looked still settles the card."""
     config = settings(db, pid)
     if not config['repo']:
         raise ValueError('Configure the project repository first')
     link, state = project_pull_request.inspect(config['repo'], number, config['base_branch'])
-    if state != 'OPEN' or (config['base_branch'] and link['base'] != config['base_branch']):
+    allowed = {'OPEN', 'MERGED'} if accept_merged else {'OPEN'}
+    if state not in allowed or (config['base_branch'] and link['base'] != config['base_branch']):
         raise ValueError('The pull request must be open against the project base branch')
 
     def current_link():

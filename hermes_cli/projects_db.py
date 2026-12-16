@@ -128,6 +128,10 @@ _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
 # chat was scanned for pull requests it opened (a messages row id). Legacy rows keep NULL: none yet.
 _CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"))
 _ACTIVE_META_KEY = "active_id"
+# Bumped when the board learns to recognise more ways a chat opens a pull request (``gh -R … pr
+# create``): cards with no link are rescanned once from their first message.
+_PR_SCAN_META_KEY = "pr_scan_version"
+_PR_SCAN_VERSION = "2"
 _DISCOVERY_POLICY_META_KEY = "repo_discovery_policy"
 
 
@@ -188,6 +192,11 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col, kind in _CARD_STATE_COLUMNS:
             if col not in card_cols:
                 _add_column_if_missing(conn, "project_cards", col, f"{col} {kind}")
+        if _get_meta(conn, _PR_SCAN_META_KEY) != _PR_SCAN_VERSION:
+            # The pull request matcher learned more forms: unlinked cards read their chats again.
+            with write_txn(conn):
+                conn.execute("UPDATE project_cards SET scan_mark = NULL WHERE pr IS NULL")
+                _upsert_meta_locked(conn, _PR_SCAN_META_KEY, _PR_SCAN_VERSION)
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
