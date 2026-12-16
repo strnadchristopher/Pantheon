@@ -93,7 +93,7 @@ Ask an agent to fix a crash and it might spend the next half hour reading code, 
 
 **Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open. Its engine settings, such as `voice.gpt_live.auth`, can be set with `hermes config set`.
 
-**Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it.
+**Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it. Press **Start** on a To Do card to send it straight to Triage, and untitled cards get a name from the title model.
 
 ![A release checklist and editable notes inside a Pantheon conversation, with the branch and changed files above the composer](assets/pantheon/launch-review.webp)
 
@@ -108,6 +108,8 @@ Long jobs leave things behind. **Janitor** checks whether a worktree is clean an
 ## An agent you can make your own
 
 **Make it readable.** One app-wide **Text size** (Small, Default, Large or Larger) scales the whole desktop.
+
+**Move fast.** Type `/` in the composer to pick a skill or command, and press **Ctrl+Shift+T** to reopen the chat you just closed.
 
 **Talk like me** learns writing preferences from words you typed. You can inspect the rules with `hermes talk-like-me view`, turn learning off in Settings or clear the rules with `hermes talk-like-me reset`.
 
@@ -129,7 +131,7 @@ Use **[this fork's Releases page](https://github.com/strnadchristopher/Pantheon/
 - **Windows x64:** download `install-gpui.ps1` from the release and run it with `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install-gpui.ps1`. The Start menu entry is **Pantheon**.
 - With the CLI installed, `hermes desktop` (or `hermes gui`) launches the installed desktop.
 
-**Updating:** Update App checks the channel first, so nothing downloads unless a newer release exists. It then walks the app and backend through **Downloading → Installing → Restart needed**. Details, file layout and update behavior: [native release notes](apps/desktop-gpui/packaging/README.md).
+**Updating:** Update App checks the channel first, so nothing downloads unless a newer release exists. It then walks the app and backend through **Downloading → Installing → Restart needed**. **Settings › Updates** shows the patch notes for each release. Details, file layout and update behavior: [native release notes](apps/desktop-gpui/packaging/README.md).
 
 **Rollback:** installs keep the previous build beside the current one (`previous` and `current` under the install root). If an update causes trouble, quit Pantheon and switch back: on Windows re-run the bootstrap with `-Rollback`; on Linux point the `current` symlink at the `previous` release. Do not delete your user data to roll back. Back up configuration and state before changing backend versions; keeping an old app binary is not a guarantee that every future data migration is reversible.
 
