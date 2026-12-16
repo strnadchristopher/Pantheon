@@ -72,7 +72,10 @@ fn short(command: &str) -> String {
     if flat.chars().count() <= SHORT_COMMAND {
         flat
     } else {
-        format!("{}…", flat.chars().take(SHORT_COMMAND - 1).collect::<String>())
+        format!(
+            "{}…",
+            flat.chars().take(SHORT_COMMAND - 1).collect::<String>()
+        )
     }
 }
 
@@ -84,7 +87,11 @@ fn parsed(value: &Value) -> Value {
 }
 
 fn is_terminal(name: &str) -> bool {
-    let short = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
+    let short = name
+        .rsplit("__")
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
     matches!(
         short.as_str(),
         "terminal" | "shell" | "bash" | "run_command" | "exec" | "execute_command"
@@ -165,7 +172,11 @@ fn outcome(message: &Message, command: &str) -> Outcome {
         return Outcome::Unrecorded;
     }
     if let Some(code) = code {
-        return if code == 0 { Outcome::Passed } else { Outcome::Failed(Some(code)) };
+        return if code == 0 {
+            Outcome::Passed
+        } else {
+            Outcome::Failed(Some(code))
+        };
     }
     if message.tool_status.as_deref() == Some("failed")
         || result_failed(message.content.as_ref(), &message.text())
@@ -185,7 +196,10 @@ fn output(message: &Message) -> String {
     if count <= OUTPUT_TAIL {
         text
     } else {
-        format!("…\n{}", text.chars().skip(count - OUTPUT_TAIL).collect::<String>())
+        format!(
+            "…\n{}",
+            text.chars().skip(count - OUTPUT_TAIL).collect::<String>()
+        )
     }
 }
 
@@ -212,7 +226,10 @@ fn scan(messages: &[Message]) -> (Vec<Check>, Vec<usize>) {
         if !is_terminal(&name) {
             continue;
         }
-        let command = args["command"].as_str().or(args["cmd"].as_str()).unwrap_or("");
+        let command = args["command"]
+            .as_str()
+            .or(args["cmd"].as_str())
+            .unwrap_or("");
         let kind = match activity_summary::command(command).live().as_str() {
             "Running tests" => CheckKind::Tests,
             "Building the project" => CheckKind::Build,
@@ -265,7 +282,10 @@ pub struct Proof {
 
 impl Proof {
     pub fn passed(&self) -> usize {
-        self.checks.iter().filter(|c| c.outcome == Outcome::Passed).count()
+        self.checks
+            .iter()
+            .filter(|c| c.outcome == Outcome::Passed)
+            .count()
     }
     pub fn failed(&self) -> usize {
         self.checks
@@ -286,7 +306,9 @@ impl Proof {
         let checks = match (self.passed(), self.failed(), self.checks.len()) {
             (_, _, 0) => "no checks ran".to_owned(),
             (_, failed, _) if failed > 0 => plural(failed, "check failed", "checks failed"),
-            (passed, _, total) if passed == total => plural(passed, "check passed", "checks passed"),
+            (passed, _, total) if passed == total => {
+                plural(passed, "check passed", "checks passed")
+            }
             (passed, _, total) => format!("{passed} of {total} checks passed"),
         };
         let flagged = match self.uncertain.len() {
@@ -305,7 +327,11 @@ impl Proof {
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
-    if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
+    if n == 1 {
+        format!("1 {one}")
+    } else {
+        format!("{n} {many}")
+    }
 }
 
 /// Failed tool rows that are not runs of a check (a check's earlier failed run is its history).
@@ -329,10 +355,13 @@ pub fn proof(messages: &[Message], running: bool, changes: Changes, todos: &[Tod
         uncertain.push("Work is still running, so this can change.".to_owned());
     }
     if changes == Changes::Unknown {
-        uncertain.push("This chat's folder hasn't been read, so its changes aren't shown.".to_owned());
+        uncertain
+            .push("This chat's folder hasn't been read, so its changes aren't shown.".to_owned());
     }
     if matches!(changes, Changes::Files(n) if n > 0) && checks.is_empty() {
-        uncertain.push("No tests or builds ran in this chat, so these changes are unchecked.".to_owned());
+        uncertain.push(
+            "No tests or builds ran in this chat, so these changes are unchecked.".to_owned(),
+        );
     }
     for check in &checks {
         match check.outcome {
@@ -343,10 +372,9 @@ pub fn proof(messages: &[Message], running: bool, changes: Changes, todos: &[Tod
             Outcome::Unrecorded => {
                 uncertain.push(format!("“{}” has no recorded result.", check.short()))
             }
-            Outcome::Running if !running => uncertain.push(format!(
-                "“{}” never reported finishing.",
-                check.short()
-            )),
+            Outcome::Running if !running => {
+                uncertain.push(format!("“{}” never reported finishing.", check.short()))
+            }
             _ => {}
         }
     }
@@ -414,16 +442,32 @@ mod tests {
         assert_eq!(found[0].command, "cargo test -p parser");
         assert_eq!((found[0].outcome, found[0].runs), (Outcome::Passed, 2));
         assert_eq!(found[0].status(), "Tests passed");
-        assert!(found[0].edited_after, "README.md was written after the passing run");
+        assert!(
+            found[0].edited_after,
+            "README.md was written after the passing run"
+        );
         assert_eq!(found[1].outcome, Outcome::Unrecorded);
         assert_eq!(found[1].status(), "Tests · no recorded result");
 
         let proof = proof(&messages, false, Changes::Files(2), &[]);
         assert_eq!(proof.passed(), 1);
-        assert!(proof.uncertain.iter().any(|line| line.contains("cargo test -p parser")
-            && line.contains("hasn't run since")));
-        assert!(proof.uncertain.iter().any(|line| line.contains("no recorded result")));
-        assert_eq!(proof.headline(), "2 files changed · 1 of 2 checks passed · 2 things to verify");
+        assert!(
+            proof
+                .uncertain
+                .iter()
+                .any(|line| line.contains("cargo test -p parser")
+                    && line.contains("hasn't run since"))
+        );
+        assert!(
+            proof
+                .uncertain
+                .iter()
+                .any(|line| line.contains("no recorded result"))
+        );
+        assert_eq!(
+            proof.headline(),
+            "2 files changed · 1 of 2 checks passed · 2 things to verify"
+        );
     }
 
     #[test]
@@ -457,7 +501,11 @@ mod tests {
             ]));
             let proof = proof(&messages, false, Changes::Files(1), &[]);
             assert_eq!(proof.checks.len(), 1, "{command}");
-            assert_eq!(proof.checks[0].status(), "Tests · no recorded result", "{command}");
+            assert_eq!(
+                proof.checks[0].status(),
+                "Tests · no recorded result",
+                "{command}"
+            );
             assert_eq!(proof.checks[0].output, "recorded output", "{command}");
             assert_eq!((proof.passed(), proof.failed()), (0, 0), "{command}");
         }
@@ -466,9 +514,17 @@ mod tests {
     #[test]
     fn quoted_operators_and_redirections_keep_the_check_verdict() {
         let messages = rows(json!([
-            call("a", "terminal", json!({"command": "cd 'test dir' && pytest -k 'x|y' 2>&1"})),
+            call(
+                "a",
+                "terminal",
+                json!({"command": "cd 'test dir' && pytest -k 'x|y' 2>&1"})
+            ),
             result("a", json!({"exit_code": 0})),
-            call("b", "terminal", json!({"command": "pytest -k \"x;y\" > results.log"})),
+            call(
+                "b",
+                "terminal",
+                json!({"command": "pytest -k \"x;y\" > results.log"})
+            ),
             result("b", json!({"exit_code": 1})),
         ]));
         let found = checks(&messages);
@@ -480,15 +536,22 @@ mod tests {
     #[test]
     fn unchecked_changes_unknown_folders_running_work_and_open_steps_are_stated() {
         let todos: Vec<Todo> = serde_json::from_value(json!([
-            {"content": "a", "status": "completed"}, {"content": "b", "status": "pending"}])).unwrap();
+            {"content": "a", "status": "completed"}, {"content": "b", "status": "pending"}]))
+        .unwrap();
         let proof = proof(&[], true, Changes::Files(3), &todos);
-        assert_eq!(proof.uncertain, [
-            "Work is still running, so this can change.",
-            "No tests or builds ran in this chat, so these changes are unchecked.",
-            "1 planned step isn't marked done.",
-        ]);
+        assert_eq!(
+            proof.uncertain,
+            [
+                "Work is still running, so this can change.",
+                "No tests or builds ran in this chat, so these changes are unchecked.",
+                "1 planned step isn't marked done.",
+            ]
+        );
         let unknown = super::proof(&[], false, Changes::Unknown, &[]);
-        assert_eq!(unknown.headline(), "Changes not read · no checks ran · 1 thing to verify");
+        assert_eq!(
+            unknown.headline(),
+            "Changes not read · no checks ran · 1 thing to verify"
+        );
         let clean = super::proof(&[], false, Changes::NoFolder, &[]);
         assert_eq!(clean.headline(), "No checks ran");
         assert!(clean.uncertain.is_empty());

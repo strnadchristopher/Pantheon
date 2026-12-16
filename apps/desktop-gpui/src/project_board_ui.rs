@@ -111,7 +111,12 @@ pub(crate) fn status_tone(status: Status, palette: Palette) -> Hsla {
         Status::Triage => hsla(42. / 360., 0.70, if palette.dark { 0.60 } else { 0.45 }, 1.),
         Status::Running => palette.brand_ink,
         Status::NeedsYou => hsla(22. / 360., 0.80, if palette.dark { 0.62 } else { 0.50 }, 1.),
-        Status::PrOpen => hsla(268. / 360., 0.55, if palette.dark { 0.70 } else { 0.55 }, 1.),
+        Status::PrOpen => hsla(
+            268. / 360.,
+            0.55,
+            if palette.dark { 0.70 } else { 0.55 },
+            1.,
+        ),
         Status::Done => palette.online,
     }
 }
@@ -383,7 +388,9 @@ impl Workspace {
                         .children(self.board_error(palette, cx))
                         .child(self.board_body(palette, width, cx))
                         .children(self.board_composer(palette, cx))
-                        .when(boards.picker, |board| board.child(super::project_picker::board_picker_scrim(palette))),
+                        .when(boards.picker, |board| {
+                            board.child(super::project_picker::board_picker_scrim(palette))
+                        }),
                 )
                 .into_any_element(),
         )
@@ -617,8 +624,10 @@ impl Workspace {
             .track_scroll(&self.boards.scroll)
             .children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
                 // Done's lane also holds open pull requests, first: they still have a step.
-                let mut cards: Vec<&CardView> =
-                    views.iter().filter(|view| view.status.lane() == *status).collect();
+                let mut cards: Vec<&CardView> = views
+                    .iter()
+                    .filter(|view| view.status.lane() == *status)
+                    .collect();
                 cards.sort_by_key(|view| view.status != Status::PrOpen);
                 self.board_column(index, *status, &cards, loaded, width, palette, cx)
             }))
@@ -713,24 +722,29 @@ impl Workspace {
                         header.child(div().flex_1())
                     })
                     // Every open pull request that GitHub says can merge, after one confirmation.
-                    .when(status == Status::Done && mergeable > 0 && self.boards.can_begin_merge_all(), |header| {
-                        header.child(
-                            button("board-merge-all", "", palette)
-                                .relative()
-                                .h(px(24.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .text_size(px(12.))
-                                .text_color(status_tone(Status::PrOpen, palette))
-                                .children(probe::region(&self.probe, "board-merge-all", None))
-                                .tooltip(tooltip(
-                                    "Review and merge every open pull request that can merge",
-                                    palette,
-                                ))
-                                .child("Merge all…")
-                                .on_click(cx.listener(|app, _, _, cx| app.begin_merge_all(cx))),
-                        )
-                    })
+                    .when(
+                        status == Status::Done
+                            && mergeable > 0
+                            && self.boards.can_begin_merge_all(),
+                        |header| {
+                            header.child(
+                                button("board-merge-all", "", palette)
+                                    .relative()
+                                    .h(px(24.))
+                                    .px(px(8.))
+                                    .rounded(px(6.))
+                                    .text_size(px(12.))
+                                    .text_color(status_tone(Status::PrOpen, palette))
+                                    .children(probe::region(&self.probe, "board-merge-all", None))
+                                    .tooltip(tooltip(
+                                        "Review and merge every open pull request that can merge",
+                                        palette,
+                                    ))
+                                    .child("Merge all…")
+                                    .on_click(cx.listener(|app, _, _, cx| app.begin_merge_all(cx))),
+                            )
+                        },
+                    )
                     // Done work piles up: one press clears it (chats are kept).
                     .when(status == Status::Done && !cards.is_empty(), |header| {
                         header.child(
@@ -813,9 +827,12 @@ impl Workspace {
                         }),
                 )
                 .children(all.queue.iter().map(|(id, _, head, base)| {
-                    let pr = board.and_then(|board| board.card(id)).and_then(|card| card.pr.as_ref());
+                    let pr = board
+                        .and_then(|board| board.card(id))
+                        .and_then(|card| card.pr.as_ref());
                     let short: String = head.chars().take(7).collect();
-                    let name = pr.map_or_else(|| id.clone(), |pr| format!("{} #{}", pr.repo, pr.number));
+                    let name =
+                        pr.map_or_else(|| id.clone(), |pr| format!("{} #{}", pr.repo, pr.number));
                     div()
                         .font_family("JetBrains Mono")
                         .text_size(px(11.))
@@ -827,7 +844,11 @@ impl Workspace {
                     block.child(line(
                         format!(
                             "{} not mergeable yet and left out.",
-                            if all.skipped == 1 { "1 is".to_owned() } else { format!("{} are", all.skipped) }
+                            if all.skipped == 1 {
+                                "1 is".to_owned()
+                            } else {
+                                format!("{} are", all.skipped)
+                            }
                         ),
                         palette.muted,
                     ))
@@ -841,12 +862,20 @@ impl Workspace {
                         .gap(px(8.))
                         .child(
                             primary("board-merge-all-confirm", "Merge all", palette)
-                                .children(probe::region(&self.probe, "board-merge-all-confirm", None))
+                                .children(probe::region(
+                                    &self.probe,
+                                    "board-merge-all-confirm",
+                                    None,
+                                ))
                                 .on_click(cx.listener(|app, _, _, cx| app.confirm_merge_all(cx))),
                         )
                         .child(
                             secondary("board-merge-all-cancel", "Cancel", palette)
-                                .children(probe::region(&self.probe, "board-merge-all-cancel", None))
+                                .children(probe::region(
+                                    &self.probe,
+                                    "board-merge-all-cancel",
+                                    None,
+                                ))
                                 .on_click(cx.listener(|app, _, _, cx| app.cancel_merge_all(cx))),
                         ),
                 );
@@ -856,7 +885,10 @@ impl Workspace {
         match &all.stopped {
             None => {
                 block = block
-                    .child(line(format!("Merging… {} of {total}", all.merged + 1), palette.ink))
+                    .child(line(
+                        format!("Merging… {} of {total}", all.merged + 1),
+                        palette.ink,
+                    ))
                     .child(
                         secondary("board-merge-all-stop", "Stop after this one", palette)
                             .h(px(28.))
@@ -870,23 +902,23 @@ impl Workspace {
                 } else {
                     format!("Merged {} pull requests.", all.merged)
                 };
-                block = block
-                    .child(line(merged, palette.ink))
-                    .when(!reason.is_empty(), |block| {
-                        block.child(
-                            line(reason.clone(), palette.error)
-                                .children(probe::region(&self.probe, "board-merge-all-stopped", None)),
-                        )
-                    })
-                    .child(
-                        secondary("board-merge-all-done", "OK", palette)
-                            .h(px(28.))
-                            .children(probe::region(&self.probe, "board-merge-all-done", None))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.boards.merge_all = None;
-                                cx.notify();
-                            })),
-                    );
+                block =
+                    block
+                        .child(line(merged, palette.ink))
+                        .when(!reason.is_empty(), |block| {
+                            block.child(line(reason.clone(), palette.error).children(
+                                probe::region(&self.probe, "board-merge-all-stopped", None),
+                            ))
+                        })
+                        .child(
+                            secondary("board-merge-all-done", "OK", palette)
+                                .h(px(28.))
+                                .children(probe::region(&self.probe, "board-merge-all-done", None))
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    app.boards.merge_all = None;
+                                    cx.notify();
+                                })),
+                        );
             }
         }
         Some(block.into_any_element())
@@ -932,11 +964,17 @@ impl Workspace {
         let send = icon_button("board-composer-send", "arrow-up", palette)
             .children(probe::region(&self.probe, "board-composer-send", None))
             .tooltip(tooltip_with(
-                if reading { "Reading files…" } else { "Add to To Do" },
+                if reading {
+                    "Reading files…"
+                } else {
+                    "Add to To Do"
+                },
                 Some("Enter"),
                 palette,
             ))
-            .when(empty || !ready || reading, |send| send.opacity(0.45).cursor_default())
+            .when(empty || !ready || reading, |send| {
+                send.opacity(0.45).cursor_default()
+            })
             .on_click(cx.listener(|app, _, _, cx| app.submit_board_composer(cx)));
         let attach = icon_button("board-composer-attach", "plus", palette)
             .children(probe::region(&self.probe, "board-composer-attach", None))
@@ -1158,7 +1196,10 @@ impl Workspace {
                 n => format!("{n} attachments"),
             };
             Some((
-                view.card.model.as_ref().map_or(files.clone(), |model| format!("{model} · {files}")),
+                view.card
+                    .model
+                    .as_ref()
+                    .map_or(files.clone(), |model| format!("{model} · {files}")),
                 palette.muted,
             ))
         } else {
@@ -1339,7 +1380,11 @@ impl Workspace {
                         .text_ellipsis()
                         .font_family("JetBrains Mono")
                         .text_color(palette.ink.opacity(0.7))
-                        .children(probe::region(&self.probe, format!("board-card-step:{id}"), None))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("board-card-step:{id}"),
+                            None,
+                        ))
                         .child(step),
                 )
             }))
@@ -1362,19 +1407,29 @@ impl Workspace {
                         )
                         .child(div().flex_1())
                         .child({
-                            let control = button(SharedString::from(format!("board-card-merge:{id}")), "Merge…", palette)
-                                .relative()
-                                .flex_none()
-                                .h(px(24.))
-                                .px(px(8.))
-                                .rounded(px(6.))
-                                .text_size(px(12.))
-                                .children(probe::region(&self.probe, format!("board-card-merge:{id}"), None));
+                            let control = button(
+                                SharedString::from(format!("board-card-merge:{id}")),
+                                "Merge…",
+                                palette,
+                            )
+                            .relative()
+                            .flex_none()
+                            .h(px(24.))
+                            .px(px(8.))
+                            .rounded(px(6.))
+                            .text_size(px(12.))
+                            .children(probe::region(
+                                &self.probe,
+                                format!("board-card-merge:{id}"),
+                                None,
+                            ));
                             if mergeable {
                                 control
                                     .text_color(status_tone(Status::PrOpen, palette))
                                     .tooltip(tooltip("Review and merge this pull request", palette))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
                                     .on_click(cx.listener(move |app, _, window, cx| {
                                         cx.stop_propagation();
                                         app.merge_from_card(merge_id.clone(), window, cx)
@@ -1394,30 +1449,36 @@ impl Workspace {
                 )
             })
             .when(start, |card| {
-                card.child(
-                    row().pt(px(2.)).child(div().flex_1()).child({
-                        let control = button(SharedString::from(format!("board-card-start:{id}")), Action::Triage.label(), palette)
-                            .relative()
-                            .flex_none()
-                            .h(px(24.))
-                            .px(px(8.))
-                            .rounded(px(6.))
-                            .text_size(px(12.))
-                            .children(probe::region(&self.probe, format!("board-card-start:{id}"), None));
-                        if empty {
-                            disabled(control).tooltip(tooltip("Write the task first", palette))
-                        } else {
-                            control
-                                .text_color(status_tone(Status::Triage, palette))
-                                .tooltip(tooltip("Send to Triage", palette))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    cx.stop_propagation();
-                                    app.board_act(start_id.clone(), Action::Triage, cx)
-                                }))
-                        }
-                    }),
-                )
+                card.child(row().pt(px(2.)).child(div().flex_1()).child({
+                    let control = button(
+                        SharedString::from(format!("board-card-start:{id}")),
+                        Action::Triage.label(),
+                        palette,
+                    )
+                    .relative()
+                    .flex_none()
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("board-card-start:{id}"),
+                        None,
+                    ));
+                    if empty {
+                        disabled(control).tooltip(tooltip("Write the task first", palette))
+                    } else {
+                        control
+                            .text_color(status_tone(Status::Triage, palette))
+                            .tooltip(tooltip("Send to Triage", palette))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                cx.stop_propagation();
+                                app.board_act(start_id.clone(), Action::Triage, cx)
+                            }))
+                    }
+                }))
             })
             .on_mouse_down(
                 MouseButton::Left,
@@ -1455,14 +1516,23 @@ impl Workspace {
 
     /// A card's right-click menu (drawn at the window's root, over everything):
     /// Delete task on To Do, Mark done on Needs You.
-    pub(crate) fn board_card_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn board_card_menu(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.boards.card_menu.as_ref()?;
         let focus = self.boards.card_menu_focus.clone()?;
         let id = menu.card.clone();
         let (key_id, click_id) = (id.clone(), id.clone());
         let complete = menu.complete;
         let (row_id, glyph, label, ink) = if complete {
-            ("board-card-complete", "check", Action::Complete.label(), palette.ink)
+            (
+                "board-card-complete",
+                "check",
+                Action::Complete.label(),
+                palette.ink,
+            )
         } else {
             ("board-card-delete", "cross", "Delete task", palette.error)
         };
@@ -1652,7 +1722,10 @@ impl Workspace {
         .join(" · ");
         // In Progress shows its latest step where a finished card shows its result.
         let detail = if view.status == Status::Running {
-            view.card.activity.clone().filter(|step| !step.trim().is_empty())
+            view.card
+                .activity
+                .clone()
+                .filter(|step| !step.trim().is_empty())
         } else {
             view.card
                 .detail

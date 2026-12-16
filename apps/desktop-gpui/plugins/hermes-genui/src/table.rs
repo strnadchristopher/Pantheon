@@ -60,7 +60,9 @@ fn numeric(col: &Value, rows: &[Value], i: usize) -> bool {
 /// What a cell shows: grouped digits. `words` stays the wire text sent to the agent.
 fn display(v: &Value, col: &Value) -> String {
     let raw = if v.is_object() {
-        v.get("text").or_else(|| v.get("value")).unwrap_or(&Value::Null)
+        v.get("text")
+            .or_else(|| v.get("value"))
+            .unwrap_or(&Value::Null)
     } else {
         v
     };
@@ -232,7 +234,15 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             } else if let Some(url) = v["url"].as_str() {
                 external(&key, label, url)
             } else {
-                Node::new(key, if numeric(c, rows, j) { Kind::Num } else { Kind::Cell }, label)
+                Node::new(
+                    key,
+                    if numeric(c, rows, j) {
+                        Kind::Num
+                    } else {
+                        Kind::Cell
+                    },
+                    label,
+                )
             });
         }
         grid.children.push(line);
@@ -275,7 +285,9 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             };
             totals.children.push(Node::new(
                 format!("{path}/aggregate{i}"),
-                Kind::Badge { tone: String::new() },
+                Kind::Badge {
+                    tone: String::new(),
+                },
                 format!(
                     "{}: {}",
                     word(a, &["label", "op"]),
@@ -289,7 +301,8 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         root.children.push(totals);
     }
     if structured && pages > 1 {
-        root.children.push(page_controls(path, &page_key, page, pages));
+        root.children
+            .push(page_controls(path, &page_key, page, pages));
     }
     if b["interactive"] == true && !ticks.is_empty() {
         root.children.push(Node::button(

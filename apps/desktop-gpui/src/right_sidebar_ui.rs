@@ -692,7 +692,12 @@ impl Workspace {
             Read::Video { token, second } => {
                 return self.right_video_response(pending.key, token, second, reply, cx);
             }
-            Read::Status | Read::Review | Read::Diff(_) | Read::Text(_) | Read::Image(_) | Read::Mutation => {}
+            Read::Status
+            | Read::Review
+            | Read::Diff(_)
+            | Read::Text(_)
+            | Read::Image(_)
+            | Read::Mutation => {}
         }
         let Some(panel) = self.right_sidebar.panels.get_mut(&pending.key) else {
             return;
@@ -702,7 +707,12 @@ impl Workspace {
         }
         let preview_id = match &pending.read {
             Read::Diff(id) | Read::Text(id) | Read::Image(id) => Some(id),
-            Read::Status | Read::Review | Read::Thumb { .. } | Read::Video { .. } | Read::Mutation | Read::Quota => None,
+            Read::Status
+            | Read::Review
+            | Read::Thumb { .. }
+            | Read::Video { .. }
+            | Read::Mutation
+            | Read::Quota => None,
         };
         if preview_id.is_some_and(|id| panel.selected.as_ref() != Some(id)) {
             return;

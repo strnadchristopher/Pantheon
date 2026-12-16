@@ -234,7 +234,10 @@ impl Workspace {
                             .gap(px(8.))
                             .px(px(4.))
                             .child(div().size(px(5.)).rounded_full().bg(palette.muted))
-                            .child(muted(self.machine_status(), palette).text_size(crate::theme::scaled(12.))),
+                            .child(
+                                muted(self.machine_status(), palette)
+                                    .text_size(crate::theme::scaled(12.)),
+                            ),
                     )
                 })
                 .children(self.home_sidebar(palette, cx))

@@ -389,7 +389,41 @@ impl Workspace {
         let check = match node.kind {
             Kind::Check(true) => Some("checkbox-checked"),
             Kind::Check(false) => Some("checkbox"),
-            Kind::Column | Kind::Row | Kind::Heading | Kind::Text | Kind::Json | Kind::Muted | Kind::Callout | Kind::Divider | Kind::Metric | Kind::Button | Kind::Check(_) | Kind::Swatch { .. } | Kind::Input { .. } | Kind::Image { .. } | Kind::Progress { .. } | Kind::Chart { .. } | Kind::TableRow | Kind::Cell | Kind::Error | Kind::Title | Kind::Label | Kind::Group | Kind::Card | Kind::TableHead | Kind::Num | Kind::Ghost | Kind::Badge { .. } | Kind::Note { .. } | Kind::Stat { .. } | Kind::Item { .. } | Kind::Meter { .. } | Kind::Streak { .. } | Kind::Week { .. } | Kind::Heat { .. } | Kind::Weather { .. } => None,
+            Kind::Column
+            | Kind::Row
+            | Kind::Heading
+            | Kind::Text
+            | Kind::Json
+            | Kind::Muted
+            | Kind::Callout
+            | Kind::Divider
+            | Kind::Metric
+            | Kind::Button
+            | Kind::Check(_)
+            | Kind::Swatch { .. }
+            | Kind::Input { .. }
+            | Kind::Image { .. }
+            | Kind::Progress { .. }
+            | Kind::Chart { .. }
+            | Kind::TableRow
+            | Kind::Cell
+            | Kind::Error
+            | Kind::Title
+            | Kind::Label
+            | Kind::Group
+            | Kind::Card
+            | Kind::TableHead
+            | Kind::Num
+            | Kind::Ghost
+            | Kind::Badge { .. }
+            | Kind::Note { .. }
+            | Kind::Stat { .. }
+            | Kind::Item { .. }
+            | Kind::Meter { .. }
+            | Kind::Streak { .. }
+            | Kind::Week { .. }
+            | Kind::Heat { .. }
+            | Kind::Weather { .. } => None,
         };
         let label = node.text.clone();
         let action = node.action.clone().unwrap();
@@ -412,7 +446,40 @@ impl Workspace {
                 .iter()
                 .filter_map(|n| match &n.kind {
                     Kind::Badge { tone } => Some(widgets::badge(&n.text, tone, palette)),
-                    Kind::Column | Kind::Row | Kind::Heading | Kind::Text | Kind::Json | Kind::Muted | Kind::Callout | Kind::Divider | Kind::Metric | Kind::Button | Kind::Check(_) | Kind::Swatch { .. } | Kind::Input { .. } | Kind::Image { .. } | Kind::Progress { .. } | Kind::Chart { .. } | Kind::TableRow | Kind::Cell | Kind::Error | Kind::Title | Kind::Label | Kind::Group | Kind::Card | Kind::TableHead | Kind::Num | Kind::Ghost | Kind::Note { .. } | Kind::Stat { .. } | Kind::Item { .. } | Kind::Meter { .. } | Kind::Streak { .. } | Kind::Week { .. } | Kind::Heat { .. } | Kind::Weather { .. } => None,
+                    Kind::Column
+                    | Kind::Row
+                    | Kind::Heading
+                    | Kind::Text
+                    | Kind::Json
+                    | Kind::Muted
+                    | Kind::Callout
+                    | Kind::Divider
+                    | Kind::Metric
+                    | Kind::Button
+                    | Kind::Check(_)
+                    | Kind::Swatch { .. }
+                    | Kind::Input { .. }
+                    | Kind::Image { .. }
+                    | Kind::Progress { .. }
+                    | Kind::Chart { .. }
+                    | Kind::TableRow
+                    | Kind::Cell
+                    | Kind::Error
+                    | Kind::Title
+                    | Kind::Label
+                    | Kind::Group
+                    | Kind::Card
+                    | Kind::TableHead
+                    | Kind::Num
+                    | Kind::Ghost
+                    | Kind::Note { .. }
+                    | Kind::Stat { .. }
+                    | Kind::Item { .. }
+                    | Kind::Meter { .. }
+                    | Kind::Streak { .. }
+                    | Kind::Week { .. }
+                    | Kind::Heat { .. }
+                    | Kind::Weather { .. } => None,
                 })
                 .collect()
         } else {
@@ -659,7 +726,35 @@ fn native_base(kind: &Kind, palette: Palette) -> Div {
         Kind::Column => column().gap(px(14.)).w_full(),
         Kind::Group => column().w_full(),
         Kind::Card => widgets::card(palette).overflow_hidden(),
-        Kind::Heading | Kind::Text | Kind::Json | Kind::Muted | Kind::Callout | Kind::Divider | Kind::Metric | Kind::Button | Kind::Check(_) | Kind::Swatch { .. } | Kind::Input { .. } | Kind::Image { .. } | Kind::Progress { .. } | Kind::Chart { .. } | Kind::Cell | Kind::Error | Kind::Title | Kind::Label | Kind::Num | Kind::Ghost | Kind::Badge { .. } | Kind::Note { .. } | Kind::Stat { .. } | Kind::Item { .. } | Kind::Meter { .. } | Kind::Streak { .. } | Kind::Week { .. } | Kind::Heat { .. } | Kind::Weather { .. } => column().gap(px(4.)).min_w_0(),
+        Kind::Heading
+        | Kind::Text
+        | Kind::Json
+        | Kind::Muted
+        | Kind::Callout
+        | Kind::Divider
+        | Kind::Metric
+        | Kind::Button
+        | Kind::Check(_)
+        | Kind::Swatch { .. }
+        | Kind::Input { .. }
+        | Kind::Image { .. }
+        | Kind::Progress { .. }
+        | Kind::Chart { .. }
+        | Kind::Cell
+        | Kind::Error
+        | Kind::Title
+        | Kind::Label
+        | Kind::Num
+        | Kind::Ghost
+        | Kind::Badge { .. }
+        | Kind::Note { .. }
+        | Kind::Stat { .. }
+        | Kind::Item { .. }
+        | Kind::Meter { .. }
+        | Kind::Streak { .. }
+        | Kind::Week { .. }
+        | Kind::Heat { .. }
+        | Kind::Weather { .. } => column().gap(px(4.)).min_w_0(),
     }
 }
 

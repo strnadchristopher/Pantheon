@@ -244,7 +244,38 @@ impl Workspace {
                 Some(plugins::Action::new("host-open-surface", json!(surface)))
             }
             Kind::Muted => None,
-            Kind::Column | Kind::Row | Kind::Heading | Kind::Text | Kind::Json | Kind::Callout | Kind::Divider | Kind::Metric | Kind::Check(_) | Kind::Swatch { .. } | Kind::Input { .. } | Kind::Image { .. } | Kind::Progress { .. } | Kind::Chart { .. } | Kind::TableRow | Kind::Cell | Kind::Title | Kind::Label | Kind::Group | Kind::Card | Kind::TableHead | Kind::Num | Kind::Ghost | Kind::Badge { .. } | Kind::Note { .. } | Kind::Stat { .. } | Kind::Item { .. } | Kind::Meter { .. } | Kind::Streak { .. } | Kind::Week { .. } | Kind::Heat { .. } | Kind::Weather { .. } => return None,
+            Kind::Column
+            | Kind::Row
+            | Kind::Heading
+            | Kind::Text
+            | Kind::Json
+            | Kind::Callout
+            | Kind::Divider
+            | Kind::Metric
+            | Kind::Check(_)
+            | Kind::Swatch { .. }
+            | Kind::Input { .. }
+            | Kind::Image { .. }
+            | Kind::Progress { .. }
+            | Kind::Chart { .. }
+            | Kind::TableRow
+            | Kind::Cell
+            | Kind::Title
+            | Kind::Label
+            | Kind::Group
+            | Kind::Card
+            | Kind::TableHead
+            | Kind::Num
+            | Kind::Ghost
+            | Kind::Badge { .. }
+            | Kind::Note { .. }
+            | Kind::Stat { .. }
+            | Kind::Item { .. }
+            | Kind::Meter { .. }
+            | Kind::Streak { .. }
+            | Kind::Week { .. }
+            | Kind::Heat { .. }
+            | Kind::Weather { .. } => return None,
         };
         let text = if node.kind == Kind::Error {
             format!(
@@ -263,7 +294,39 @@ impl Workspace {
             .text_color(match node.kind {
                 Kind::Error => palette.brand_ink,
                 Kind::Muted => palette.muted,
-                Kind::Column | Kind::Row | Kind::Heading | Kind::Text | Kind::Json | Kind::Callout | Kind::Divider | Kind::Metric | Kind::Button | Kind::Check(_) | Kind::Swatch { .. } | Kind::Input { .. } | Kind::Image { .. } | Kind::Progress { .. } | Kind::Chart { .. } | Kind::TableRow | Kind::Cell | Kind::Title | Kind::Label | Kind::Group | Kind::Card | Kind::TableHead | Kind::Num | Kind::Ghost | Kind::Badge { .. } | Kind::Note { .. } | Kind::Stat { .. } | Kind::Item { .. } | Kind::Meter { .. } | Kind::Streak { .. } | Kind::Week { .. } | Kind::Heat { .. } | Kind::Weather { .. } => palette.ink,
+                Kind::Column
+                | Kind::Row
+                | Kind::Heading
+                | Kind::Text
+                | Kind::Json
+                | Kind::Callout
+                | Kind::Divider
+                | Kind::Metric
+                | Kind::Button
+                | Kind::Check(_)
+                | Kind::Swatch { .. }
+                | Kind::Input { .. }
+                | Kind::Image { .. }
+                | Kind::Progress { .. }
+                | Kind::Chart { .. }
+                | Kind::TableRow
+                | Kind::Cell
+                | Kind::Title
+                | Kind::Label
+                | Kind::Group
+                | Kind::Card
+                | Kind::TableHead
+                | Kind::Num
+                | Kind::Ghost
+                | Kind::Badge { .. }
+                | Kind::Note { .. }
+                | Kind::Stat { .. }
+                | Kind::Item { .. }
+                | Kind::Meter { .. }
+                | Kind::Streak { .. }
+                | Kind::Week { .. }
+                | Kind::Heat { .. }
+                | Kind::Weather { .. } => palette.ink,
             })
             .children(
                 node.icon
@@ -1152,13 +1215,17 @@ impl Workspace {
                         .border_b_1()
                         .border_color(palette.line.opacity(0.55))
                         .child(
-                            div().min_w_0().truncate().text_size(crate::theme::scaled(13.)).child(
-                                self.native
-                                    .host
-                                    .plugin(&key.plugin)
-                                    .map(|p| p.name().to_owned())
-                                    .unwrap_or_else(|| "Plugin".to_owned()),
-                            ),
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(crate::theme::scaled(13.))
+                                .child(
+                                    self.native
+                                        .host
+                                        .plugin(&key.plugin)
+                                        .map(|p| p.name().to_owned())
+                                        .unwrap_or_else(|| "Plugin".to_owned()),
+                                ),
                         )
                         .child(
                             button("native-pane-close", "", palette)

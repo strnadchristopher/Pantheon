@@ -14,7 +14,12 @@ use hermes_desktop_gpui::{
 impl Workspace {
     /// `message.start` and `message.complete` for tile `key`: forget the old guess, and after a
     /// reply that settled normally ask once for the next one.
-    pub(super) fn next_prompt_turn_edge(&mut self, key: u64, event: &Event, cx: &mut Context<Self>) {
+    pub(super) fn next_prompt_turn_edge(
+        &mut self,
+        key: u64,
+        event: &Event,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
@@ -29,7 +34,10 @@ impl Workspace {
                 editor.set_ghost(None, cx);
             }
         });
-        if event.kind != "message.complete" || !self.ui_settings.suggest_next || self.boot != Boot::Ready {
+        if event.kind != "message.complete"
+            || !self.ui_settings.suggest_next
+            || self.boot != Boot::Ready
+        {
             return;
         }
         let settled = event.text("status") == Some("complete")
@@ -43,7 +51,8 @@ impl Workspace {
         else {
             return;
         };
-        if !settled || !draft.read(cx).text.is_empty() || !self.next_prompts.begin(&session, &after) {
+        if !settled || !draft.read(cx).text.is_empty() || !self.next_prompts.begin(&session, &after)
+        {
             return;
         }
         if !self.call(
@@ -61,7 +70,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn finish_next_prompt(&mut self, session: String, after: String, reply: Reply, cx: &mut Context<Self>) {
+    pub(super) fn finish_next_prompt(
+        &mut self,
+        session: String,
+        after: String,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
         let answer = match reply.decode::<SuggestNext>() {
             Ok(answer) => answer,
             Err(reason) => {
@@ -69,7 +84,11 @@ impl Workspace {
                 return;
             }
         };
-        let answer = Suggestion { session_id: session.clone(), after, ..answer };
+        let answer = Suggestion {
+            session_id: session.clone(),
+            after,
+            ..answer
+        };
         let Some(text) = self.next_prompts.finish(&answer).map(str::to_owned) else {
             return;
         };
@@ -77,11 +96,11 @@ impl Workspace {
     }
 
     fn paint_next_prompt(&mut self, session: &str, text: String, cx: &mut Context<Self>) {
-        let Some(tile) = self
-            .tabs
-            .iter()
-            .find(|tile| tile.session.as_ref().is_some_and(|s| s.session_id == session))
-        else {
+        let Some(tile) = self.tabs.iter().find(|tile| {
+            tile.session
+                .as_ref()
+                .is_some_and(|s| s.session_id == session)
+        }) else {
             return;
         };
         // A turn that started, a draft that was typed or a microphone that opened since the

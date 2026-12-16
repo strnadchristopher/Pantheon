@@ -1,5 +1,5 @@
 name: Pantheon stable release
-# Beta is the fork's branch tip. Only main produces versioned releases.
+# Only main produces versioned releases. Every beta push publishes via beta-release.yml.
 on:
   schedule:
     - cron: '0 9 * * *' # 03:00 America/Chicago (CST)

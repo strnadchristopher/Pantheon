@@ -37,7 +37,9 @@ mod unix_impl {
         gateway::{Incoming, Reply, ReplyHint, decode_with_hints},
         remote::{
             auth::Failure,
-            transport::{DeflateStreamCodec, plugin_frame, plugin_route, workflow_route, ws_request},
+            transport::{
+                DeflateStreamCodec, plugin_frame, plugin_route, workflow_route, ws_request,
+            },
         },
         wire::Identity,
     };
@@ -208,9 +210,7 @@ mod unix_impl {
             .open(&pointer)
             .ok()?;
         let meta = file.metadata().ok()?;
-        if !meta.file_type().is_file()
-            || meta.uid() != current_uid()
-            || (meta.mode() & 0o077) != 0
+        if !meta.file_type().is_file() || meta.uid() != current_uid() || (meta.mode() & 0o077) != 0
         {
             return None;
         }
@@ -221,7 +221,8 @@ mod unix_impl {
         }
         let target_str = std::str::from_utf8(&buf).ok()?.trim();
         let target = PathBuf::from(target_str);
-        if !target.is_absolute() || target.file_name().and_then(|s| s.to_str()) != Some("control.sock")
+        if !target.is_absolute()
+            || target.file_name().and_then(|s| s.to_str()) != Some("control.sock")
         {
             return None;
         }
@@ -317,7 +318,10 @@ mod unix_impl {
             return None;
         }
         let sock_path = resolve_socket_path(&home)?;
-        let result = control_query(&sock_path, b"{\"protocol\":1,\"verb\":\"identify\",\"id\":1}\n")?;
+        let result = control_query(
+            &sock_path,
+            b"{\"protocol\":1,\"verb\":\"identify\",\"id\":1}\n",
+        )?;
         if result.get("runtime_protocol").and_then(Value::as_i64) != Some(1) {
             return None;
         }
@@ -584,7 +588,10 @@ mod unix_impl {
                 .map_err(|_| "Gateway disconnected".to_owned())?;
         }
 
-        let deliver_boot = |id: u64, raw: &Value, hints: &Mutex<HashMap<u64, ReplyHint>>| -> Result<Option<Incoming>, String> {
+        let deliver_boot = |id: u64,
+                            raw: &Value,
+                            hints: &Mutex<HashMap<u64, ReplyHint>>|
+         -> Result<Option<Incoming>, String> {
             let mut framed = raw.clone();
             if let Some(obj) = framed.as_object_mut() {
                 obj.insert("id".to_owned(), json!(id));
@@ -595,8 +602,9 @@ mod unix_impl {
         };
 
         let mut reads: JoinSet<(u64, Value)> = JoinSet::new();
-        let audio_streams: Arc<Mutex<HashMap<u64, (Sender<Message>, tokio::task::JoinHandle<()>)>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let audio_streams: Arc<
+            Mutex<HashMap<u64, (Sender<Message>, tokio::task::JoinHandle<()>)>>,
+        > = Arc::new(Mutex::new(HashMap::new()));
         let audio_streams_reader = audio_streams.clone();
         let (audio_tx, audio_rx) = async_channel::bounded::<(Incoming, usize)>(256);
 
@@ -913,8 +921,8 @@ mod unix_impl {
             .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"));
         let raw = resp.bytes().await.map_err(|_| (Failure::Network, None))?;
         if !(200..300).contains(&status) {
-            let detail = (raw.len() <= 16 * 1024)
-                .then(|| String::from_utf8_lossy(&raw).into_owned());
+            let detail =
+                (raw.len() <= 16 * 1024).then(|| String::from_utf8_lossy(&raw).into_owned());
             return Err((Failure::Http(status), detail));
         }
         if raw.len() > FRAME_LIMIT {
@@ -952,7 +960,16 @@ mod unix_impl {
             .as_u64()
             .unwrap_or(30)
             .clamp(1, 180);
-        let reply = match local_http_request(&endpoint, &client, method, &path, body.as_ref(), timeout_secs).await {
+        let reply = match local_http_request(
+            &endpoint,
+            &client,
+            method,
+            &path,
+            body.as_ref(),
+            timeout_secs,
+        )
+        .await
+        {
             Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
             Err((error, _)) => {
                 let msg = match error {
@@ -969,7 +986,14 @@ mod unix_impl {
                     Failure::Http(405) => "plugin_route_unavailable",
                     Failure::Http(502) => "plugin_failed",
                     Failure::Http(504) => "plugin_timeout",
-                    Failure::SignInRequired | Failure::Network | Failure::Http(_) | Failure::ImageAccessDenied | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "gateway_read_failed",
+                    Failure::SignInRequired
+                    | Failure::Network
+                    | Failure::Http(_)
+                    | Failure::ImageAccessDenied
+                    | Failure::InvalidResponse
+                    | Failure::CredentialStore
+                    | Failure::LoginTimeout
+                    | Failure::InvalidCallback => "gateway_read_failed",
                 };
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":msg}})
             }
@@ -989,16 +1013,15 @@ mod unix_impl {
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"unsupported_request"}}),
             );
         };
-        let reply = match local_http_request(&endpoint, &client, method, &path, body.as_ref(), 12).await {
+        let reply = match local_http_request(&endpoint, &client, method, &path, body.as_ref(), 12)
+            .await
+        {
             Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
             Err((Failure::Http(code), detail))
                 if frame["http_post"] == "/api/audio/transcribe"
                     && matches!(code, 400 | 413 | 422) =>
             {
-                if let Some(detail) = detail
-                    .as_deref()
-                    .and_then(crate::dictation::refusal_reason)
-                {
+                if let Some(detail) = detail.as_deref().and_then(crate::dictation::refusal_reason) {
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"transcription_failed","data":{"detail":detail}}})
                 } else {
                     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":format!("http_{code}")}})
@@ -1111,10 +1134,11 @@ mod unix_impl {
         audio_tx: Sender<(Incoming, usize)>,
     ) {
         let ep_for_ticket = endpoint.clone();
-        let ticket = tokio::task::spawn_blocking(move || mint_ticket(&ep_for_ticket, "interactive"))
-            .await
-            .ok()
-            .flatten();
+        let ticket =
+            tokio::task::spawn_blocking(move || mint_ticket(&ep_for_ticket, "interactive"))
+                .await
+                .ok()
+                .flatten();
         let Some(ticket) = ticket else {
             let v = json!({"audio_in":"closed","stream":stream_id,"reason":"ticket_unavailable"});
             if let Some(a) = crate::voice::parse(&v) {
@@ -1145,8 +1169,11 @@ mod unix_impl {
         let cfg = WebSocketConfig::default()
             .max_message_size(Some(AUDIO_FRAME_LIMIT))
             .max_frame_size(Some(AUDIO_FRAME_LIMIT));
-        let Ok(Ok((mut ws, resp))) =
-            timeout(Duration::from_secs(5), connect_async_with_config(req, Some(cfg), false)).await
+        let Ok(Ok((mut ws, resp))) = timeout(
+            Duration::from_secs(5),
+            connect_async_with_config(req, Some(cfg), false),
+        )
+        .await
         else {
             let v = json!({"audio_in":"closed","stream":stream_id,"reason":"stream_failed"});
             if let Some(a) = crate::voice::parse(&v) {

@@ -56,7 +56,10 @@ impl Workspace {
             }
         }
         for row in self.rows.iter().filter(|row| row.running) {
-            if !affected.iter().any(|item| item.session_id == row.session_id) {
+            if !affected
+                .iter()
+                .any(|item| item.session_id == row.session_id)
+            {
                 affected.push(Affected {
                     session_id: row.session_id.clone(),
                     title: row.title.clone(),
@@ -82,7 +85,11 @@ impl Workspace {
         };
         let sent = self.call(
             Operation::RestartHermes,
-            DispatchSkill::new("restart", if force { "--force" } else { "" }, Some(session_id)),
+            DispatchSkill::new(
+                "restart",
+                if force { "--force" } else { "" },
+                Some(session_id),
+            ),
             cx,
         );
         self.system.pending_restart = sent;
@@ -99,7 +106,10 @@ impl Workspace {
     pub(super) fn finish_restart_hermes(&mut self, reply: Reply, cx: &mut Context<Self>) {
         self.system.pending_restart = false;
         self.system.note = Some(match reply.decode::<DispatchSkill>() {
-            Ok(value) => value["output"].as_str().unwrap_or("Restart requested.").to_owned(),
+            Ok(value) => value["output"]
+                .as_str()
+                .unwrap_or("Restart requested.")
+                .to_owned(),
             Err(reason) => format!("Restart request failed. {reason}"),
         });
         cx.notify();
@@ -119,27 +129,41 @@ impl Workspace {
                 .py(px(4.))
                 .gap(px(12.))
                 .text_size(px(13.))
-                .child(div().w(px(120.)).flex_none().text_color(palette.muted).child(label))
-                .child(div().flex_1().min_w_0().truncate().text_color(palette.ink).child(value))
+                .child(
+                    div()
+                        .w(px(120.))
+                        .flex_none()
+                        .text_color(palette.muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(palette.ink)
+                        .child(value),
+                )
                 .into_any_element()
         };
         rows.push(crate::shell_widgets::section("Health", palette).into_any_element());
-        rows.push(
-            line(
-                "Connection",
-                if connected {
-                    "Connected".to_owned()
-                } else {
-                    self.machine_status().to_owned()
-                },
-            ),
-        );
+        rows.push(line(
+            "Connection",
+            if connected {
+                "Connected".to_owned()
+            } else {
+                self.machine_status().to_owned()
+            },
+        ));
         rows.push(line("Machine", machine));
         if let Some(identity) = &self.identity {
             rows.push(line("Profile", identity.profile_id.clone()));
         }
         if let Some(runtime) = &self.runtime {
-            rows.push(line("Capabilities", format!("{} reported", runtime.capabilities.len())));
+            rows.push(line(
+                "Capabilities",
+                format!("{} reported", runtime.capabilities.len()),
+            ));
         }
         rows.push(line(
             "Errors",
@@ -177,7 +201,9 @@ impl Workspace {
                         .when(!local, |b| b.opacity(0.45).cursor_default())
                         .children(probe::region(&self.probe, "system-open-logs", None))
                         .when(local, |b| {
-                            b.on_click(cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)))
+                            b.on_click(
+                                cx.listener(|app, _, _, cx| app.open_recovery_path(true, cx)),
+                            )
                         }),
                 )
                 .into_any_element(),
@@ -237,7 +263,11 @@ impl Workspace {
                         .text_size(px(13.))
                         .bg(palette.error.opacity(0.14))
                         .text_color(palette.error)
-                        .children(probe::region(&self.probe, "system-force-restart-confirm", None))
+                        .children(probe::region(
+                            &self.probe,
+                            "system-force-restart-confirm",
+                            None,
+                        ))
                         .on_click(cx.listener(|app, _, _, cx| app.restart_hermes(true, cx))),
                 )
                 .child(
@@ -245,7 +275,11 @@ impl Workspace {
                         .relative()
                         .h(px(30.))
                         .text_size(px(13.))
-                        .children(probe::region(&self.probe, "system-force-restart-cancel", None))
+                        .children(probe::region(
+                            &self.probe,
+                            "system-force-restart-cancel",
+                            None,
+                        ))
                         .on_click(cx.listener(|app, _, _, cx| {
                             app.system.confirm_force = false;
                             cx.notify();
@@ -275,38 +309,39 @@ impl Workspace {
                         })),
                 )
         } else {
-            actions.child(
-                button("system-restart", "Restart Hermes…", palette)
-                    .relative()
-                    .h(px(30.))
-                    .text_size(px(13.))
-                    .border_color(palette.line)
-                    .when(!can_restart, |b| b.opacity(0.45).cursor_default())
-                    .children(probe::region(&self.probe, "system-restart", None))
-                    .when(can_restart, |b| {
-                        b.on_click(cx.listener(|app, _, _, cx| {
-                            app.system.confirm_restart = true;
-                            app.system.note = None;
-                            cx.notify();
-                        }))
-                    }),
-            )
-            .child(
-                button("system-force-restart", "Force restart…", palette)
-                    .relative()
-                    .h(px(30.))
-                    .text_size(px(13.))
-                    .border_color(palette.line)
-                    .when(!can_restart, |b| b.opacity(0.45).cursor_default())
-                    .children(probe::region(&self.probe, "system-force-restart", None))
-                    .when(can_restart, |b| {
-                        b.on_click(cx.listener(|app, _, _, cx| {
-                            app.system.confirm_force = true;
-                            app.system.note = None;
-                            cx.notify();
-                        }))
-                    }),
-            )
+            actions
+                .child(
+                    button("system-restart", "Restart Hermes…", palette)
+                        .relative()
+                        .h(px(30.))
+                        .text_size(px(13.))
+                        .border_color(palette.line)
+                        .when(!can_restart, |b| b.opacity(0.45).cursor_default())
+                        .children(probe::region(&self.probe, "system-restart", None))
+                        .when(can_restart, |b| {
+                            b.on_click(cx.listener(|app, _, _, cx| {
+                                app.system.confirm_restart = true;
+                                app.system.note = None;
+                                cx.notify();
+                            }))
+                        }),
+                )
+                .child(
+                    button("system-force-restart", "Force restart…", palette)
+                        .relative()
+                        .h(px(30.))
+                        .text_size(px(13.))
+                        .border_color(palette.line)
+                        .when(!can_restart, |b| b.opacity(0.45).cursor_default())
+                        .children(probe::region(&self.probe, "system-force-restart", None))
+                        .when(can_restart, |b| {
+                            b.on_click(cx.listener(|app, _, _, cx| {
+                                app.system.confirm_force = true;
+                                app.system.note = None;
+                                cx.notify();
+                            }))
+                        }),
+                )
         };
         rows.push(actions.into_any_element());
         rows.push(
@@ -327,7 +362,11 @@ impl Workspace {
                             .relative()
                             .text_size(px(12.))
                             .text_color(palette.error)
-                            .children(probe::region(&self.probe, "system-force-restart-affected", None))
+                            .children(probe::region(
+                                &self.probe,
+                                "system-force-restart-affected",
+                                None,
+                            ))
                             .child(force_summary(&affected)),
                     )
                 })
@@ -390,7 +429,7 @@ pub(crate) fn force_summary(affected: &[Affected]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{force_summary, Affected};
+    use super::{Affected, force_summary};
 
     fn chat(title: &str, tool: Option<&str>, queued: usize) -> Affected {
         Affected {
@@ -404,7 +443,9 @@ mod tests {
     #[test]
     fn force_summary_names_each_running_chat_its_tool_and_queue() {
         let text = force_summary(&[chat("Build site", Some("terminal"), 2), chat(" ", None, 0)]);
-        assert!(text.starts_with("Stops 2 running chats: Build site (running terminal), 2 queued; Untitled chat."));
+        assert!(text.starts_with(
+            "Stops 2 running chats: Build site (running terminal), 2 queued; Untitled chat."
+        ));
         assert!(text.contains("picks up where it left off"));
     }
 

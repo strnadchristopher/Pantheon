@@ -1464,7 +1464,12 @@ mod pending_admission_tests {
             serde_json::to_value(steer(Some(VoiceAside::LIVE))).unwrap()["voice_aside"],
             json!({"spoken": true, "mode": "live"})
         );
-        assert!(serde_json::to_value(steer(None)).unwrap().get("voice_aside").is_none());
+        assert!(
+            serde_json::to_value(steer(None))
+                .unwrap()
+                .get("voice_aside")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1901,7 +1906,9 @@ mod updates_tests {
     fn group(extra: serde_json::Value) -> serde_json::Value {
         let mut base = json!({"id": "g", "title": "fix: x", "category": "recommended", "why": "w",
             "files": ["a.py"], "conflict": false, "state": "recommended", "reason": "", "pantheon_commit": null});
-        base.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        base.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
         base
     }
 
@@ -1924,18 +1931,50 @@ mod updates_tests {
         let head = status.head.as_deref();
         let facts = |i: usize| status.groups[i].facts(head);
         let fact = |text: &str, tone| (text.to_owned(), tone);
-        assert_eq!(facts(0), [fact("Applies cleanly to bbbbbbbbbb", FactTone::Good),
-                              fact("Checked against the current checkout", FactTone::Good)]);
-        assert_eq!(facts(1)[0], fact("Conflicts in overlap.txt", FactTone::Warn));
-        assert_eq!(facts(1)[1].1, FactTone::Warn, "checked against an older commit");
-        assert_eq!(facts(2), [fact("The scan didn't record which paths conflict", FactTone::Plain)],
-                   "an older ledger claims no readiness");
-        assert_eq!(facts(3), [fact("Review branch upstream/x", FactTone::Code),
-                              fact("Commit cccccccccc", FactTone::Code),
-                              fact("Focused tests passed", FactTone::Good),
-                              fact("bash scripts/run_tests.sh tests/a", FactTone::Code)]);
-        assert_eq!(facts(4), [fact("No matching test suite ran", FactTone::Warn)]);
-        assert_eq!(facts(5), [fact("Test results weren't recorded for this take", FactTone::Plain)]);
+        assert_eq!(
+            facts(0),
+            [
+                fact("Applies cleanly to bbbbbbbbbb", FactTone::Good),
+                fact("Checked against the current checkout", FactTone::Good)
+            ]
+        );
+        assert_eq!(
+            facts(1)[0],
+            fact("Conflicts in overlap.txt", FactTone::Warn)
+        );
+        assert_eq!(
+            facts(1)[1].1,
+            FactTone::Warn,
+            "checked against an older commit"
+        );
+        assert_eq!(
+            facts(2),
+            [fact(
+                "The scan didn't record which paths conflict",
+                FactTone::Plain
+            )],
+            "an older ledger claims no readiness"
+        );
+        assert_eq!(
+            facts(3),
+            [
+                fact("Review branch upstream/x", FactTone::Code),
+                fact("Commit cccccccccc", FactTone::Code),
+                fact("Focused tests passed", FactTone::Good),
+                fact("bash scripts/run_tests.sh tests/a", FactTone::Code)
+            ]
+        );
+        assert_eq!(
+            facts(4),
+            [fact("No matching test suite ran", FactTone::Warn)]
+        );
+        assert_eq!(
+            facts(5),
+            [fact(
+                "Test results weren't recorded for this take",
+                FactTone::Plain
+            )]
+        );
         assert!(status.groups[0].facts(None)[1].0.contains("unknown"));
 
         let older: <ReadUpstream as Method>::Reply =

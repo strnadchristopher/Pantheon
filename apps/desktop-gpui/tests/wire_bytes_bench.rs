@@ -398,10 +398,9 @@ impl ClientCache {
                 .collect();
             let rows: Vec<Message> =
                 serde_json::from_value(snap["messages"].clone()).unwrap_or_default();
-            updated.artifacts =
-                hermes_desktop_gpui::right_sidebar::collect_artifacts_with_display(
-                    &rows, &disp_msgs, 0,
-                );
+            updated.artifacts = hermes_desktop_gpui::right_sidebar::collect_artifacts_with_display(
+                &rows, &disp_msgs, 0,
+            );
             updated.todo_state = snap["todo_state"].clone();
         }
         self.transcripts.insert(sid.to_owned(), updated.clone());
@@ -483,7 +482,14 @@ fn call_raw<M: Method>(
                 meter.record_event(&ev);
                 events.push(ev);
             }
-            other @ Incoming::Connected(_) | other @ Incoming::Reply { .. } | other @ Incoming::ServerRequest { .. } | other @ Incoming::Disconnected(_) | other @ Incoming::SignInRequired | other @ Incoming::Audio(_) => panic!("unexpected gateway frame during {}: {other:?}", M::NAME),
+            other @ Incoming::Connected(_)
+            | other @ Incoming::Reply { .. }
+            | other @ Incoming::ServerRequest { .. }
+            | other @ Incoming::Disconnected(_)
+            | other @ Incoming::SignInRequired
+            | other @ Incoming::Audio(_) => {
+                panic!("unexpected gateway frame during {}: {other:?}", M::NAME)
+            }
         }
     }
 }
@@ -859,7 +865,11 @@ fn benchmark_gpui_wire_bytes_workflow() {
                 turn_events.push(ev);
             }
             Incoming::Reply { .. } => {}
-            other @ Incoming::Connected(_) | other @ Incoming::ServerRequest { .. } | other @ Incoming::Disconnected(_) | other @ Incoming::SignInRequired | other @ Incoming::Audio(_) => panic!("unexpected frame while streaming: {other:?}"),
+            other @ Incoming::Connected(_)
+            | other @ Incoming::ServerRequest { .. }
+            | other @ Incoming::Disconnected(_)
+            | other @ Incoming::SignInRequired
+            | other @ Incoming::Audio(_) => panic!("unexpected frame while streaming: {other:?}"),
         }
     }
     // workspace.rs on message.complete: resume the tile, refresh the list.

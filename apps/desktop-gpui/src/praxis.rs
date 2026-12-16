@@ -257,7 +257,10 @@ mod tests {
         let step = step_at(&messages, 2, true).unwrap();
         assert_eq!(step.state, State::Active);
         assert_eq!(step.line(), "Searching the web");
-        assert_eq!(step_at(&messages, 1, true).unwrap().line(), "Thought it through");
+        assert_eq!(
+            step_at(&messages, 1, true).unwrap().line(),
+            "Thought it through"
+        );
         // A finished chat never shows a step as active, even if stale.
         assert_eq!(step_at(&messages, 2, false).unwrap().state, State::Done);
         // An older turn of a running chat is settled too.
@@ -283,7 +286,10 @@ mod tests {
         let mut failed = tool("2", "read_file", "failed");
         failed.tool_args = Some(json!({"path": "/srv/app/.env"}));
         let messages = vec![user("a"), terminal, failed];
-        assert_eq!(step_at(&messages, 1, false).unwrap().line(), "Read the Home directory");
+        assert_eq!(
+            step_at(&messages, 1, false).unwrap().line(),
+            "Read the Home directory"
+        );
         assert_eq!(
             step_at(&messages, 2, false).unwrap().line(),
             "Couldn't read a private file"

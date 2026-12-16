@@ -188,7 +188,8 @@ impl Workspace {
                     .border_color(palette.line)
             })
             .when(!chosen && !busy, |item| {
-                item.cursor_pointer().hover(move |item| item.bg(palette.hover))
+                item.cursor_pointer()
+                    .hover(move |item| item.bg(palette.hover))
             })
             .when(crate::ui::keyboard_focus(), |item| {
                 item.focus(move |item| item.border_color(palette.ink.opacity(0.28)))
@@ -202,7 +203,11 @@ impl Workspace {
                 &self.probe,
                 format!(
                     "{}/{name}",
-                    if reason.is_none() { "stt-ready" } else { "stt-not-ready" }
+                    if reason.is_none() {
+                        "stt-ready"
+                    } else {
+                        "stt-not-ready"
+                    }
                 ),
                 None,
             ))
@@ -261,14 +266,9 @@ impl Workspace {
                     ),
             )
             // A fixed slot, so choosing never moves the text.
-            .child(
-                div()
-                    .flex_none()
-                    .size(px(16.))
-                    .when(chosen, |slot| {
-                        slot.child(crate::icons::icon("check", palette.ink, 16.))
-                    }),
-            )
+            .child(div().flex_none().size(px(16.)).when(chosen, |slot| {
+                slot.child(crate::icons::icon("check", palette.ink, 16.))
+            }))
             .when(!chosen && !busy, |item| {
                 item.on_click(cx.listener(move |app, _, _, cx| app.pick_stt(pick.clone(), cx)))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, _, cx| {

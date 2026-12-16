@@ -398,7 +398,13 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["contextMeter"], true);
         // `statusItems` holds only values every build knows.
-        assert!(saved["statusItems"].as_array().unwrap().iter().all(|v| v != "context"));
+        assert!(
+            saved["statusItems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v != "context")
+        );
         assert!(UiSettings::from_value(saved).context_meter);
     }
 
@@ -452,7 +458,11 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["textSize"], "larger");
         assert_eq!(UiSettings::from_value(value).text_size, TextSize::Larger);
-        assert!(TextSize::ALL.windows(2).all(|w| w[0].scale() < w[1].scale()));
+        assert!(
+            TextSize::ALL
+                .windows(2)
+                .all(|w| w[0].scale() < w[1].scale())
+        );
         assert_eq!(TextSize::Default.scale(), 1.0);
     }
 

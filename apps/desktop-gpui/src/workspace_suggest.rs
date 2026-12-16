@@ -78,12 +78,22 @@ impl Workspace {
             return;
         }
         self.prompt_history.begin_read();
-        if !self.call(Operation::PromptHistory(scope.clone()), ListPromptHistory {}, cx) {
-            self.prompt_history.finish_read(&scope, None, Instant::now());
+        if !self.call(
+            Operation::PromptHistory(scope.clone()),
+            ListPromptHistory {},
+            cx,
+        ) {
+            self.prompt_history
+                .finish_read(&scope, None, Instant::now());
         }
     }
 
-    pub(super) fn prompt_history_read(&mut self, scope: String, reply: Reply, cx: &mut Context<Self>) {
+    pub(super) fn prompt_history_read(
+        &mut self,
+        scope: String,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
         // An owner without the method (or a refused principal) leaves only this chat's prompts.
         let entries = reply
             .decode::<ListPromptHistory>()
@@ -105,11 +115,7 @@ impl Workspace {
         };
         self.prompt_history.bind(&scope);
         if let Some(text) = self.prompt_history.remember(text) {
-            self.call(
-                Operation::PromptHistoryAdd,
-                AddPromptHistory { text },
-                cx,
-            );
+            self.call(Operation::PromptHistoryAdd, AddPromptHistory { text }, cx);
         }
     }
 }

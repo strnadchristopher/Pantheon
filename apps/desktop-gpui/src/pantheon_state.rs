@@ -35,7 +35,9 @@ pub(crate) fn decode_project_page(reply: Reply) -> Result<ProjectPage, String> {
     match reply {
         Reply::Result(result) => serde_json::from_value(result)
             .map_err(|err| format!("Unexpected projects.list response: {err}")),
-        other @ Reply::HydratedSnapshot(_) | other @ Reply::Refused(_) => other.decode::<ListProjects>(),
+        other @ Reply::HydratedSnapshot(_) | other @ Reply::Refused(_) => {
+            other.decode::<ListProjects>()
+        }
     }
 }
 
@@ -2288,7 +2290,10 @@ mod tests {
 
     #[test]
     fn a_load_failure_shows_as_one_truncated_line() {
-        assert_eq!(one_line_reason("permission\n denied", 40), "permission denied");
+        assert_eq!(
+            one_line_reason("permission\n denied", 40),
+            "permission denied"
+        );
         let long = "x".repeat(100);
         let line = one_line_reason(&long, 20);
         assert_eq!(line.chars().count(), 20);

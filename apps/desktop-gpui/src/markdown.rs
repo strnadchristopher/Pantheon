@@ -499,7 +499,15 @@ mod tests {
             .iter()
             .filter_map(|b| match b {
                 MdBlock::Code { text, .. } => Some(text.as_str()),
-                MdBlock::Heading(..) | MdBlock::Paragraph(_) | MdBlock::Item { .. } | MdBlock::Quote(_) | MdBlock::TableRow { .. } | MdBlock::Image { .. } | MdBlock::Rule | MdBlock::NativeDirective { .. } | MdBlock::Media { .. } => None,
+                MdBlock::Heading(..)
+                | MdBlock::Paragraph(_)
+                | MdBlock::Item { .. }
+                | MdBlock::Quote(_)
+                | MdBlock::TableRow { .. }
+                | MdBlock::Image { .. }
+                | MdBlock::Rule
+                | MdBlock::NativeDirective { .. }
+                | MdBlock::Media { .. } => None,
             })
             .collect();
         assert!(code.iter().any(|t| t.contains("MEDIA:/fenced.png")));
@@ -553,7 +561,9 @@ mod tests {
             )
         };
         let text = |blocks: &[MdBlock]| {
-            blocks.iter().any(|b| matches!(b, MdBlock::Paragraph(p) if p.text.contains("::")))
+            blocks
+                .iter()
+                .any(|b| matches!(b, MdBlock::Paragraph(p) if p.text.contains("::")))
         };
         let done = parse_live("Updated.\n\n::blocks{id=\"3830a5e7\"}\n", false);
         assert!(board(&done) && !text(&done));

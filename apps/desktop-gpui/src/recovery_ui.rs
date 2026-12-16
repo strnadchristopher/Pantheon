@@ -95,7 +95,10 @@ impl Workspace {
             running: tile.running,
             // An acknowledged send stays in `optimistic` after it lands; only one in flight counts.
             sending: tile.submission.pending().is_some()
-                || tile.optimistic.as_ref().is_some_and(|send| send.in_flight())
+                || tile
+                    .optimistic
+                    .as_ref()
+                    .is_some_and(|send| send.in_flight())
                 || !tile.pending.is_empty()
                 || !tile.outbox.is_empty(),
             recovering: tile.submission.recovery().is_some(),
@@ -165,15 +168,26 @@ impl Workspace {
         let stalled = matches!(checkpoint.kind, Kind::Stalled(_));
         let leave = checkpoint.clone();
         let primary = if stalled {
-            button(("checkpoint-stop", key), if tile.interrupting { "Stopping…" } else { "Stop" }, palette)
-                .tooltip(tooltip("Stop this turn, then choose whether to resume it", palette))
-                .when(!tile.interrupting, |b| {
-                    b.on_click(cx.listener(move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.stop_stalled(key, cx);
-                        app.focus_draft(window, cx);
-                    }))
-                })
+            button(
+                ("checkpoint-stop", key),
+                if tile.interrupting {
+                    "Stopping…"
+                } else {
+                    "Stop"
+                },
+                palette,
+            )
+            .tooltip(tooltip(
+                "Stop this turn, then choose whether to resume it",
+                palette,
+            ))
+            .when(!tile.interrupting, |b| {
+                b.on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.stop_stalled(key, cx);
+                    app.focus_draft(window, cx);
+                }))
+            })
         } else {
             button(("checkpoint-resume", key), "Resume", palette)
                 .tooltip(tooltip(format!("Sends “{RESUME_TEXT}”"), palette))
@@ -190,7 +204,9 @@ impl Workspace {
                 .min_h(px(36.))
                 .px(px(6.))
                 .gap(px(10.))
-                .when(observed, |r| r.children(probe::region(&self.probe, "checkpoint", None)))
+                .when(observed, |r| {
+                    r.children(probe::region(&self.probe, "checkpoint", None))
+                })
                 .child(
                     div()
                         .w(px(14.))
@@ -209,7 +225,12 @@ impl Workspace {
                         .child(checkpoint.title()),
                 )
                 // On a narrow pane the detail gives way first; the choices stay whole.
-                .child(muted(checkpoint.detail(), palette).text_size(px(12.)).min_w_0().truncate())
+                .child(
+                    muted(checkpoint.detail(), palette)
+                        .text_size(px(12.))
+                        .min_w_0()
+                        .truncate(),
+                )
                 .child(
                     row()
                         .flex_none()
@@ -225,7 +246,11 @@ impl Workspace {
                                 .when(observed, |b| {
                                     b.children(probe::region(
                                         &self.probe,
-                                        if stalled { "checkpoint-stop" } else { "checkpoint-resume" },
+                                        if stalled {
+                                            "checkpoint-stop"
+                                        } else {
+                                            "checkpoint-resume"
+                                        },
                                         None,
                                     ))
                                 }),
@@ -238,8 +263,13 @@ impl Workspace {
                                 .rounded(px(6.))
                                 .text_size(px(12.))
                                 .text_color(palette.muted)
-                                .when(observed, |b| b.children(probe::region(&self.probe, "checkpoint-leave", None)))
-                                .tooltip(tooltip("Keep things as they are and hide this offer", palette))
+                                .when(observed, |b| {
+                                    b.children(probe::region(&self.probe, "checkpoint-leave", None))
+                                })
+                                .tooltip(tooltip(
+                                    "Keep things as they are and hide this offer",
+                                    palette,
+                                ))
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     cx.stop_propagation();
                                     app.leave_checkpoint(key, leave.clone(), cx);

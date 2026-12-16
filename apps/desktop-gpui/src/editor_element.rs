@@ -116,9 +116,7 @@ impl Element for EditorElement {
             editor.scroll + drag_delta,
             layout.height,
             bounds.size.height,
-            editor
-                .reveal_caret
-                .then(|| layout.position(editor.caret).y),
+            editor.reveal_caret.then(|| layout.position(editor.caret).y),
             caret_row.size.height.max(layout.line_height),
         );
         // Use one physical-pixel origin for glyphs, IME, selection and hit
@@ -169,7 +167,10 @@ impl Element for EditorElement {
             .rev()
             .find(|line| line.start <= caret)
             .map_or(editor.font_size(), |line| line.font_size);
-        let ghost_probe = editor.observation.as_ref().map(|(probe, _, _)| probe.clone());
+        let ghost_probe = editor
+            .observation
+            .as_ref()
+            .map(|(probe, _, _)| probe.clone());
         let mut ghost_painted = None;
         let observing = editor.observation.is_some();
         let shows_caret = (!observing || caret::observed_caret())
@@ -357,20 +358,22 @@ impl Element for EditorElement {
                 }
             }
             if let Some(ghost) = &ghost {
-                ghost_painted = paint_ghost(ghost, caret_rect, ghost_size, muted, bounds, window, cx)
-                    .map(|painted| {
-                        if let Some(probe) = &ghost_probe {
-                            probe.record(
-                                "composer-ghost".into(),
-                                painted,
-                                None,
-                                Some(serde_json::json!({
-                                    "text": ghost.text.as_ref(), "takeable": ghost.takeable,
-                                })),
-                            );
-                        }
-                        ghost.takeable
-                    });
+                ghost_painted = paint_ghost(
+                    ghost, caret_rect, ghost_size, muted, bounds, window, cx,
+                )
+                .map(|painted| {
+                    if let Some(probe) = &ghost_probe {
+                        probe.record(
+                            "composer-ghost".into(),
+                            painted,
+                            None,
+                            Some(serde_json::json!({
+                                "text": ghost.text.as_ref(), "takeable": ghost.takeable,
+                            })),
+                        );
+                    }
+                    ghost.takeable
+                });
             }
             if layout.height > bounds.size.height {
                 let thumb_height = (bounds.size.height

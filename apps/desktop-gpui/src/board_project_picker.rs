@@ -1,9 +1,9 @@
 //! The board's project picker: the menu under the header's project button,
 //! the scrim behind it, and what remembers that a press just closed it.
 use super::{
+    Workspace,
     board::{Boards, CLICK_AFTER_DROP},
     board_ui::{BOARD_PAD, HEADER},
-    Workspace,
 };
 use crate::{
     probe,

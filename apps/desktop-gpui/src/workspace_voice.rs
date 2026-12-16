@@ -141,7 +141,10 @@ impl Call {
     /// A correction or newer request replaced the request: a result handed to a gateway-queued
     /// engine and not yet heard is dropped there, and stays in the chat (say "repeat the result").
     fn drop_queued(&mut self) -> Option<Value> {
-        if !self.started || self.engine.unwrap_or_default().uses_gpt_live() || !self.replies.airing() {
+        if !self.started
+            || self.engine.unwrap_or_default().uses_gpt_live()
+            || !self.replies.airing()
+        {
             return None;
         }
         self.replies.interrupt(self.stream);
@@ -196,7 +199,10 @@ impl Workspace {
             // become a request row: their lines wait.
             let pending = call.conversation.pending.front().map(|item| item.heard_at);
             let judging = call.undelegated.map(|(_, since)| since);
-            (now, pending.or(judging).map(|since| now.duration_since(since)))
+            (
+                now,
+                pending.or(judging).map(|since| now.duration_since(since)),
+            )
         };
         let ready = call.captions.take_timed(at, pending);
         if ready.is_empty() {
@@ -236,11 +242,17 @@ impl Workspace {
         let user = message.display_metadata["speaker"].as_str() == Some("user");
         let text = message.text();
         let observed = probe.cloned().map(|probe| {
-            let body = serde_json::json!({"speaker": if user { "user" } else { "voice" }, "text": text});
+            let body =
+                serde_json::json!({"speaker": if user { "user" } else { "voice" }, "text": text});
             canvas(
                 |_, _, _| (),
                 move |bounds, _, _, _| {
-                    probe.record(format!("voice-spoken-line/{msg_ix}"), bounds, None, Some(body.clone()))
+                    probe.record(
+                        format!("voice-spoken-line/{msg_ix}"),
+                        bounds,
+                        None,
+                        Some(body.clone()),
+                    )
                 },
             )
             .absolute()
@@ -352,8 +364,11 @@ impl Workspace {
 
     /// What a call on `choice` bills, when it can carry a disclosed source (Grok).
     fn disclosed_billing(&self, choice: EngineChoice) -> Option<Billing> {
-        (choice == EngineChoice::Grok && self.voice_accounts_supported())
-            .then(|| self.voice_access.next("grok-live").unwrap_or(Billing::ApiKey))
+        (choice == EngineChoice::Grok && self.voice_accounts_supported()).then(|| {
+            self.voice_access
+                .next("grok-live")
+                .unwrap_or(Billing::ApiKey)
+        })
     }
 
     pub(super) fn voice_access_loaded(&mut self) {
@@ -808,7 +823,11 @@ impl Workspace {
             call.conversation
                 .superseded(delegation.offset, &call.speech)
         }) {
-            let late = call.conversation.pending.pop_front().expect("superseded delegation");
+            let late = call
+                .conversation
+                .pending
+                .pop_front()
+                .expect("superseded delegation");
             // The voice opened the hand-off it promised after its words were recovered: it is
             // that task, and its result answers this delegation.
             if let Some(task) = call.task.as_mut().filter(|task| task.recovered) {
@@ -1300,7 +1319,12 @@ impl Workspace {
                 })
                 .flatten()
                 .map_or_else(
-                    || ("The request finished. Review the result in the chat.".into(), false),
+                    || {
+                        (
+                            "The request finished. Review the result in the chat.".into(),
+                            false,
+                        )
+                    },
                     |text| (text, true),
                 ),
             Terminal::Stopped => ("The chat stopped the request.".into(), false),
