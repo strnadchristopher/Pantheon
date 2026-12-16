@@ -447,6 +447,27 @@ impl Workspace {
             .gap(px(8.))
             .border_b_1()
             .border_color(palette.hairline)
+            // The board covers the chat headers, and with them the only
+            // mouse path back to a closed sidebar: carry the same button.
+            .when(!self.classic && !self.shell.sidebar_docked, |header| {
+                header.child(
+                    icon_button("board-show-sidebar", "layout-sidebar-left", palette)
+                        .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
+                        .children(probe::region(&self.probe, "board-show-sidebar", None))
+                        .tooltip(tooltip_with(
+                            "Show sidebar",
+                            Some(if cfg!(target_os = "macos") {
+                                "⌘ D"
+                            } else {
+                                "Ctrl D"
+                            }),
+                            palette,
+                        ))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.show_sidebar_from_board(window, cx)
+                        })),
+                )
+            })
             .child(picker)
             .children(repo.filter(|_| width >= 600.).map(|repo| {
                 div()
