@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent import title_generator
 from gateway import project_board_sessions
 from gateway.session_controls import AuthorityConnection
 from hermes_cli import fork_subscriptions as subscriptions, project_board, project_pull_request, projects_db
@@ -27,6 +28,7 @@ def env(assist_environment, monkeypatch):
     monkeypatch.setattr(subscriptions, 'summary', lambda config, **kwargs: subscriptions.QuotaSummary(
         quota_snapshot(20, 40, max_used=10), subscriptions.bindings(config)))
     monkeypatch.setattr(subscriptions, '_cached_catalog', lambda *args, **kwargs: SimpleNamespace(verified_models=CATALOG))
+    monkeypatch.setattr(title_generator, 'generate_title', lambda *args, **kwargs: None)
     return assist_environment
 
 
@@ -45,6 +47,46 @@ def test_drafts_are_inert_and_compare_and_swap(env):
         stale = await env['owner'].dispatch(dict(id=2, method='projects.board.save',
             params={**params, 'body': 'Overwrite', 'revision': card['revision'] - 1}))
         assert stale['error']['data']['reason'] == 'revision_conflict'
+    run(go(), env)
+
+
+def test_untitled_to_do_gets_a_generated_title_without_fencing_out_edits(env, monkeypatch):
+    asked, release = [], threading.Event()
+
+    def generate(body, project=None, **kwargs):
+        asked.append((body, project))
+        release.wait(10)
+        return 'Launch party plan'
+    monkeypatch.setattr(title_generator, 'generate_title', generate)
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        # A heading or a short line already names the task; saved first, so a call for them would come first.
+        await rpc(env, 'projects.board.save', project_id=pid, id='short', body='Fix login')
+        await rpc(env, 'projects.board.save', project_id=pid, id='heading', body='# Party\nbook the room\nand cake')
+        body = 'we should probably plan the launch party for next friday\nbook the room'
+        card = (await rpc(env, 'projects.board.save', project_id=pid, id='todo', body=body))['card']
+        assert card['title'] == 'we should probably plan the launch party for next friday'
+        await async_wait_until(lambda: asked)
+        assert asked == [(body, 'Synthetic project')]
+        release.set()
+
+        async def titles():
+            return {c['id']: c for c in (await rpc(env, 'projects.board.list', project_id=pid))['cards']}
+
+        async def titled():
+            return (await titles())['todo']['title'] == 'Launch party plan'
+        await async_wait_until(titled, what='generated card title')
+        cards = await titles()
+        listed = cards['todo']
+        assert (cards['short']['title'], cards['heading']['title']) == ('Fix login', 'Party')
+        assert len(asked) == 1
+        # The title is derived: an edit fenced on the revision the person saw still lands.
+        assert listed['revision'] == card['revision']
+        edited = await rpc(env, 'projects.board.save', project_id=pid, id='todo', body='# Party\nbook it',
+                           revision=card['revision'])
+        assert edited['card']['title'] == 'Party'
     run(go(), env)
 
 
