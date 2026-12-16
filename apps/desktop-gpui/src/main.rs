@@ -269,6 +269,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A pin or shortcut aimed at an old `releases\<build>` would run stale code that update
+    // checks (relative to `current`) call up to date. Start the selected release instead.
+    if matches!(launch.mode, Mode::Attach { .. })
+        && hermes_desktop_gpui::native_update::redirect_stale_launch()
+    {
+        return ExitCode::SUCCESS;
+    }
     // Pin the installed build id while this release directory is certainly present: an
     // update that runs while the app is open may later prune it from disk.
     let _ = hermes_desktop_gpui::native_update::installed_build_id();
