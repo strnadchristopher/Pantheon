@@ -17,29 +17,35 @@ Pantheon compared with the previous release, both on the same hardware and workl
 
 | | Before | Pantheon | Change |
 |---|---:|---:|---:|
-| **Desktop ↔ gateway traffic** (TCP bytes, full benchmark workflow) | 3.06 MB | 124 KB | **−96%** |
-| Same traffic, transport compression off | 3.06 MB | 1.03 MB | **−66%** |
-| **Open a small chat** (22 messages, click → painted) | 256 ms | 59 ms | **−77%** |
-| Open a very large chat (1,800 messages) | 254 ms | 149 ms | **−42%** |
-| Reopen a very large chat, first paint | 247 ms | 18 ms | **−93%** |
-| Gateway `session.resume`, very large chat (warm) | 224 ms | 103 ms | **−54%** |
-| Cold start → sessions listed | 657 ms | 564 ms | −14% |
-| Agent notices a finished terminal command (Linux, median) | 407 ms | 307 ms | **−25%** |
+| **Desktop ↔ gateway traffic** (TCP bytes, full benchmark workflow) | 3.06 MB | 37.9 KB | **−98.8%** |
+| Same traffic, transport compression off | 3.06 MB | 420 KB | **−86.6%** |
+| **Open a small chat** (22 messages, click → painted) | 256 ms | 49 ms | **−81%** |
+| Open a very large chat (1,800 messages, click → painted) | 254 ms | 52 ms | **−80%** |
+| Reopen a very large chat (1,800 messages, click → settled) | 247 ms | 39 ms | **−84%** |
+| Gateway `session.resume`, very large chat (warm) | 224 ms | 32 ms | **−86%** |
+| Gateway `session.list` (64 chats, warm) | 39.2 ms | 10.9 ms | **−72%** |
+| **Cold start → sessions listed** | 657 ms | 118 ms | **−82%** |
+| **Cold first terminal call** (Linux, shipped Python) | 1,022 ms | 433 ms | **−58%** |
+| Warm short terminal command (Linux, median) | 19.3 ms | 7.2 ms | **−63%** |
+| Agent notices a finished terminal command (Linux, median) | 407 ms | 279 ms | **−31%** |
+| **4× delegated subagents in one turn** (200 ms work each) | 1,062 ms | 376 ms | **−65%** |
+| **Streaming read-only tool prefetch** (4× 250 ms tools, post-stream wait) | 270 ms | 112 ms | **−58%** |
+| Subagent spawn → first API request (cold, stubbed provider) | 28.0 ms | 19.6 ms | **−30%** |
 | Re-reading a 40 KB skill after a resume | 42.4 KB | 366 B | **−99%** |
 | Session-DB commits per 8-tool parallel batch | 8 | 1 | **−88%** |
 | Warm release CI run (median) | 281 s | 172 s | **−39%** |
 
-Scrolling, typing and tab switching already took a frame or less, so they're unchanged. Frame captures of seven surfaces were byte-identical before and after, which means the speed came without visual changes.
+Scrolling, typing and tab switching already took a frame or less, so they're unchanged. Frame captures of seven surfaces were byte-identical before and after (`0` differing pixels across all seven surfaces), which means the speed came without visual changes.
 
 ### Where the bytes went
 
 The desktop and gateway used to resend whole transcripts, full session lists and the CLI's tool inventory whenever a chat opened or reconnected. Now:
 
-- **Resumes send what the desktop shows.** Raw tool output is reduced to what the artifact panel reads. A benchmark check confirms each compact resume produces the same rows, artifacts and todo state as a full one.
-- **Unchanged lists aren't resent.** Session, project and model lists carry an ETag, so the gateway can answer "not modified" instead.
-- **The socket is compressed.** A stateful deflate stream runs over the WebSocket, and JSON HTTP replies are gzipped. Older clients still work, and the gateway can refuse compression with `dashboard.ws_wire_compression: false`.
+- **Resumes send compact wire v2 projections.** Transcript rows and artifact panels are encoded into compact tables (`compact-wire-v2`), cached on the gateway by fingerprint and spliced directly as pre-encoded JSON. A benchmark check confirms each compact resume produces the exact same rows, artifacts and todo state as a full one.
+- **Unchanged lists aren't resent.** Session, project, model and activity endpoints carry ETags or change tokens, so the gateway answers "not modified" when nothing changed.
+- **Remote sockets are compressed; loopback skips zlib.** Remote WebSockets run a stateful deflate stream (with gzipped JSON HTTP replies), while local desktop attaches connect natively from Rust over `gateway.sock` and uncompressed loopback WebSockets with `TCP_NODELAY` — cutting both cold start and large-chat resume latency. Older clients still work, and the gateway can refuse compression with `dashboard.ws_wire_compression: false`.
 
-The biggest phases were opening chats (940 KB → 32 KB), a streamed turn with a tool call (885 KB → 35 KB) and reconnecting three tabs (1.06 MB → 36 KB).
+The biggest wire phases were opening chats (940 KB → 9.0 KB), a streamed turn with a tool call (885 KB → 14.9 KB), 30 s idle polling (12.7 KB → 955 B) and reconnecting three tabs (1.06 MB → 6.1 KB).
 
 **Keep the evidence close.** Every tool call is one plain line in the transcript, like “Reading logs on archie”. Click it to see the command and its output right there. Thinking folds into one line, or turn on **Expand thinking** in Settings to read it in full. While a turn runs, the composer’s top edge shows its progress, and each subagent sits above the composer showing what it’s doing now. Click one to open its session.
 
@@ -49,8 +55,9 @@ Every tool call costs more than the command itself. The model reads its instruct
 
 - **A smaller standing prompt.** The default persona went from **8.5 KB to 4.4 KB**, and agent-facing docs from about **161 KB to 15 KB**. Skills load when they apply. Rules that a test can enforce live in tests, not in every conversation. Project instructions are sent when they change, not on every follow-up.
 - **No repeated skill loads after a resume.** A skill the model can still see comes back as a short stub instead of the full text.
-- **Quicker hand-back from the terminal.** On Linux the agent wakes as soon as a process exits instead of waiting for the next poll.
-- **One database commit per parallel batch**, not one per tool.
+- **Quicker hand-back from the terminal.** On Linux the agent wakes via `pidfd` (including a direct `SYS_pidfd_open` fallback on shipped Python 3.11 runtimes without `os.pidfd_open`) as soon as a process exits instead of waiting for the next poll.
+- **Parallel subagents and streaming read-only tool prefetch.** Multiple `delegate_task` calls in one turn execute concurrently instead of serially, and pure read-only tool calls (`read_file`, `search_files`, `session_search`, `skills_list`, `web_search`, `web_extract`) start executing while later tool calls in the same LLM response are still streaming (with a prefix-purity barrier before any mutating tool and fail-closed hook guards).
+- **Leaner hot paths and fewer database commits.** One database commit per parallel tool batch, single-transaction token/prompt writes, and zero-copy read-only config snapshots cut per-turn overhead across the agent loop and subagent spawn.
 
 We tested the prompt changes on nine tasks, twice each, using Claude Opus 5.5 with the same effort and tools. The tasks included debugging, reviewing code for planted bugs and making a Git commit.
 
@@ -67,8 +74,9 @@ Fewer tool calls mean fewer model round trips, and round trips are most of an ag
 ### How we measured
 
 - **Wire bytes:** the real desktop transport against a real gateway, through a byte-counting TCP proxy. The isolated home holds 120 chats plus archived and cron sessions. The six-phase workflow covers startup, paging, opening chats, a streamed turn, 30 s idle and reconnecting. "Before" runs the previous client and gateway from the same bench source: [`wire_bytes_bench.rs`](apps/desktop-gpui/tests/wire_bytes_bench.rs).
-- **Desktop timings:** the real client under headless Gamescope, input to painted frame, medians of 7 interleaved runs per build: [`kpi_bench.py`](apps/desktop-gpui/scripts/kpi_bench.py) and [`perf_bench.py`](apps/desktop-gpui/scripts/perf_bench.py).
-- **Terminal completion:** [`tools/bench_agent_speed`](tools/bench_agent_speed/README.md), including a forced-polling fallback.
+- **Desktop & gateway timings:** the real native Rust client under headless Gamescope, input to painted frame, medians of interleaved runs per build (`KPI_RUNS=5 KPI_SHOTS=1`): [`run-kpi-bench`](apps/desktop-gpui/scripts/run-kpi-bench), [`kpi_bench.py`](apps/desktop-gpui/scripts/kpi_bench.py) and [`perf_bench.py`](apps/desktop-gpui/scripts/perf_bench.py). The `session.list` row compares against the pre-batching gateway on the same hardware and fixture.
+- **Terminal completion:** [`tools/bench_agent_speed/terminal_latency.py`](tools/bench_agent_speed/terminal_latency.py) (`--rounds 8`), comparing Linux `pidfd` wakeup against `--force-poll` (the prior fallback on shipped Python 3.11).
+- **Subagent spawn, parallel delegation & streaming tool prefetch:** [`scripts/bench_subagent_spawn.py`](scripts/bench_subagent_spawn.py) (`--runs 10 --mode both`) for cold/warm spawn latency; 4× 200 ms synchronous `delegate_task` calls in a single turn for parallel delegation; and 4× 250 ms `read_file` calls streamed at 150 ms/call over loopback SSE (with built-in `post_tool_call` hooks active) for streaming read-only tool prefetch.
 - **CI:** real `fork-release.yml` runs on GitHub Actions; the baseline is the median of 8 warm runs.
 
 These are results on our fixtures and hardware, not a promise for every model, machine or task.
