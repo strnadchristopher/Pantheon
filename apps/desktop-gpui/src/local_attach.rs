@@ -461,14 +461,18 @@ mod unix_impl {
         incoming: Sender<Incoming>,
         hints: Arc<Mutex<HashMap<u64, ReplyHint>>>,
     ) -> Result<(), String> {
-        let ws_req = ws_request(&endpoint.api_origin, &ticket)
+        let mut ws_req = ws_request(&endpoint.api_origin, &ticket)
             .map_err(|_| "Invalid local gateway endpoint".to_owned())?;
+        // Local attach only speaks to loopback (127.0.0.1 / ::1) where memory-bandwidth
+        // copying beats zlib level-6 CPU (~30 ms on a 2 MB transcript resume). Remote
+        // transport (`remote/transport.rs`) keeps `deflate-stream` intact.
+        ws_req.headers_mut().remove(WIRE_COMPRESSION_HEADER);
         let config = WebSocketConfig::default()
             .max_message_size(Some(FRAME_LIMIT))
             .max_frame_size(Some(FRAME_LIMIT));
         let (mut socket, response) = timeout(
             Duration::from_secs(5),
-            connect_async_with_config(ws_req, Some(config), false),
+            connect_async_with_config(ws_req, Some(config), true),
         )
         .await
         .map_err(|_| "Local gateway connection timed out".to_owned())?
@@ -550,18 +554,35 @@ mod unix_impl {
             list_inflight: Some(true),
             ..Default::default()
         };
-        let boot_burst = format!(
-            "{}\n{}\n{}\n{}",
-            json!({"jsonrpc":"2.0","id":"gpui-boot-cap","method":"client.capabilities","params":{"desktop_local":true}}),
-            json!({"jsonrpc":"2.0","id":"gpui-boot-describe","method":"runtime.describe","params":{}}),
-            json!({"jsonrpc":"2.0","id":"gpui-boot-setup","method":"setup.status","params":{}}),
-            json!({"jsonrpc":"2.0","id":"gpui-boot-list","method":"session.list","params":{"scope":"stored","picker":true,"chats_only":true,"limit":80,"compact":true}}),
-        );
-        let msg = match codec.as_mut() {
-            Some(c) => Message::Binary(c.encode(&boot_burst).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-            None => Message::Text(boot_burst.into()),
-        };
-        socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
+        let boot_frames = [
+            json!({"jsonrpc":"2.0","id":"gpui-boot-cap","method":"client.capabilities","params":{"desktop_local":true}}).to_string(),
+            json!({"jsonrpc":"2.0","id":"gpui-boot-describe","method":"runtime.describe","params":{}}).to_string(),
+            json!({"jsonrpc":"2.0","id":"gpui-boot-setup","method":"setup.status","params":{}}).to_string(),
+            json!({"jsonrpc":"2.0","id":"gpui-boot-list","method":"session.list","params":{"scope":"stored","picker":true,"chats_only":true,"limit":80,"compact":true}}).to_string(),
+        ];
+        if let Some(c) = codec.as_mut() {
+            let boot_burst = boot_frames.join("\n");
+            let msg = Message::Binary(
+                c.encode(&boot_burst)
+                    .map_err(|_| "Invalid gateway frame".to_owned())?
+                    .into(),
+            );
+            socket
+                .send(msg)
+                .await
+                .map_err(|_| "Gateway disconnected".to_owned())?;
+        } else {
+            for frame in boot_frames {
+                socket
+                    .feed(Message::Text(frame.into()))
+                    .await
+                    .map_err(|_| "Gateway disconnected".to_owned())?;
+            }
+            socket
+                .flush()
+                .await
+                .map_err(|_| "Gateway disconnected".to_owned())?;
+        }
 
         let deliver_boot = |id: u64, raw: &Value, hints: &Mutex<HashMap<u64, ReplyHint>>| -> Result<Option<Incoming>, String> {
             let mut framed = raw.clone();

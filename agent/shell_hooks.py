@@ -198,9 +198,14 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
         specs, complete = _hook_specs(cfg)
         if specs is None or not cfg:
             return
+        home_key = _home_key()
+        if not specs and complete:
+            with _registered_lock:
+                has_registered = any(k[0] == home_key for k in _registered)
+            if not has_registered and not any(c[0] == home_key for c in _launch_consent):
+                return
         allowlist, readable = _read_allowlist()
         allowed = _approved_pairs(allowlist["approvals"])
-        home_key = _home_key()
         # A launch approval the allowlist now holds is the allowlist's to keep (or revoke).
         _launch_consent.difference_update({(home_key, *pair) for pair in allowed})
         allowed |= {(event, command) for home, event, command in _launch_consent if home == home_key}
