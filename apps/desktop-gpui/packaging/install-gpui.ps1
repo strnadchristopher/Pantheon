@@ -1,7 +1,7 @@
 # Per-user native Pantheon bootstrap. No administrator privileges or Python needed.
 [CmdletBinding()]
 param(
-    # Empty uses the Pantheon stable bootstrap feed.
+    # Empty uses the feed of the channel below (PANTHEON_CHANNEL, else this script's default).
     [string]$Feed = '',
     [string]$Root = (Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'),
     [string]$ManifestPath,
@@ -107,10 +107,13 @@ function Assert-GpuiInstallIdle([string]$InstallRoot) {
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if (!$Rollback -and $env:PANTHEON_CHANNEL -and $env:PANTHEON_CHANNEL -cne 'stable') {
-    throw 'Install the stable bootstrap, then choose Beta in Pantheon Settings.'
+# publish-release rewrites this default to beta in the copy it publishes on channel-beta.
+$Channel = if ($env:PANTHEON_CHANNEL) { $env:PANTHEON_CHANNEL } else { 'stable' } # default-channel
+if ($Channel -cne 'stable' -and $Channel -cne 'beta') { throw 'PANTHEON_CHANNEL must be stable or beta' }
+if (!$Feed) {
+    $Feed = if ($Channel -ceq 'beta') { 'https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json' }
+        else { 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
 }
-if (!$Feed) { $Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
 $Root = Get-GpuiFullPath ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root))
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
 $stage = Join-Path $Root ('.stage-' + [Guid]::NewGuid().ToString())

@@ -22,7 +22,7 @@ The profile's `upstream` block in `config.yaml` can specify `checkout`, `url`, a
 
 | Channel | Source | Apply |
 | --- | --- | --- |
-| **Beta** | Full commit SHA at `strnadchristopher/Pantheon:beta` | Build that commit locally from locked dependencies |
+| **Beta** | Every push to `strnadchristopher/Pantheon:beta`, built by `beta-release.yml` and published to the rolling `channel-beta` feed | Verify and install the published archive |
 | **Stable** | Versioned `fork-<buildId>` release from `main` | Verify and install the published archive, or build the tagged runtime |
 
 Desktop and backend channels are selectable independently. See the
