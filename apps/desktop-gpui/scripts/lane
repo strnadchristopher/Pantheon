@@ -43,18 +43,31 @@ load="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | tr -d 
 echo "$load $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 PROBE
 }
+# A machine that did not answer is not asked again for five minutes. An absent laptop cost
+# every run the whole connect timeout (4.0 s measured, against 0.06 s for the machine that
+# answers). `lane hosts` asks every machine, and so does a run that found none it could use.
+unanswered() { [ -n "$(find "$state/unanswered-$1" -mmin -5 2>/dev/null)" ]; }
 pick_host() {
   host="${LANE_HOST:-}"
-  local h t r best="" line
+  local h t r best="" line later=()
   [ -n "$host" ] && return 0
+  consider() { # host -> updates best; remembers whether the machine answered
+    r="$(probe "$1")"
+    if [ -z "$r" ]; then touch "$state/unanswered-$1"; return 0; fi
+    rm -f "$state/unanswered-$1"
+    line="$(awk -v h="$1" '{printf "%.3f %s %s %s\n", $1/$2, h, $1, $2}' <<<"$r")"
+    [ "${show:-}" = show ] && echo "  $line" | awk '{printf "  %-8s load %s on %s cpus (%.0f%% busy)\n", $2, $3, $4, $1*100}'
+    if [ -z "$best" ] || awk -v a="${line%% *}" -v b="${best%% *}" 'BEGIN{exit !(a<b)}'; then best="$line"; fi
+  }
+  local show="${1:-}"
   while read -r h t; do
     [ "$t" = "$target" ] || continue
-    r="$(probe "$h")"
-    [ -n "$r" ] || continue
-    line="$(awk -v h="$h" '{printf "%.3f %s %s %s\n", $1/$2, h, $1, $2}' <<<"$r")"
-    [ "${1:-}" = show ] && echo "  $line" | awk '{printf "  %-8s load %s on %s cpus (%.0f%% busy)\n", $2, $3, $4, $1*100}'
-    if [ -z "$best" ] || awk -v a="${line%% *}" -v b="${best%% *}" 'BEGIN{exit !(a<b)}'; then best="$line"; fi
+    if [ "$show" != show ] && unanswered "$h"; then later+=("$h"); continue; fi
+    consider "$h"
   done < <(grep -v '^#' "$scripts/build-hosts")
+  if [ -z "$best" ]; then
+    for h in ${later[@]+"${later[@]}"}; do consider "$h"; done
+  fi
   if [ -z "$best" ]; then
     echo "lane: no reachable machine builds $target. Machines are listed in apps/desktop-gpui/scripts/build-hosts." >&2
     exit 2
