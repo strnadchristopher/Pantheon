@@ -780,7 +780,7 @@ mod tests {
                     return (reply.decode::<M>(), events);
                 }
                 Incoming::Event(event, _) => events.push(event),
-                other => panic!("unexpected fixture frame: {other:?}"),
+                other @ Incoming::Connected(_) | other @ Incoming::ServerRequest { .. } | other @ Incoming::Disconnected(_) | other @ Incoming::SignInRequired | other @ Incoming::Audio(_) => panic!("unexpected fixture frame: {other:?}"),
             }
         }
     }

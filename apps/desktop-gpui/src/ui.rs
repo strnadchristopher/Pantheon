@@ -2320,7 +2320,7 @@ impl Workspace {
                     {
                         push(0, path)
                     }
-                    _ => {}
+                    MdBlock::Image { .. } | MdBlock::Rule | MdBlock::NativeDirective { .. } | MdBlock::Media { .. } => {}
                 }
             }
             join_selected(

@@ -499,7 +499,7 @@ mod tests {
             .iter()
             .filter_map(|b| match b {
                 MdBlock::Code { text, .. } => Some(text.as_str()),
-                _ => None,
+                MdBlock::Heading(..) | MdBlock::Paragraph(_) | MdBlock::Item { .. } | MdBlock::Quote(_) | MdBlock::TableRow { .. } | MdBlock::Image { .. } | MdBlock::Rule | MdBlock::NativeDirective { .. } | MdBlock::Media { .. } => None,
             })
             .collect();
         assert!(code.iter().any(|t| t.contains("MEDIA:/fenced.png")));

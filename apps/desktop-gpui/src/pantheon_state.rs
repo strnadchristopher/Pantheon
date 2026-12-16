@@ -35,7 +35,7 @@ pub(crate) fn decode_project_page(reply: Reply) -> Result<ProjectPage, String> {
     match reply {
         Reply::Result(result) => serde_json::from_value(result)
             .map_err(|err| format!("Unexpected projects.list response: {err}")),
-        other => other.decode::<ListProjects>(),
+        other @ Reply::HydratedSnapshot(_) | other @ Reply::Refused(_) => other.decode::<ListProjects>(),
     }
 }
 

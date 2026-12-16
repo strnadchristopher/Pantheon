@@ -406,7 +406,7 @@ pub(crate) fn backend_bar(view: &View, failed_at: Option<u8>) -> Option<Bar> {
             2 => bar(2, None, Some(2)),
             stage => bar(stage, None, Some(stage)),
         },
-        _ => None,
+        View::Checking | View::UpToDate(_) | View::Available(_) | View::Current(_) => None,
     }
 }
 
@@ -512,7 +512,7 @@ pub(crate) fn app_bar(view: &View, ready: bool, failed_at: Option<Phase>) -> Opt
             Phase::Downloading => bar(0, None, Some(0)),
             Phase::Installing => bar(1, None, Some(1)),
         },
-        _ => None,
+        View::Checking | View::UpToDate(_) | View::Available(_) | View::Updating | View::Current(_) => None,
     }
 }
 
@@ -586,7 +586,7 @@ impl Workspace {
             | View::Updating
             | View::Waiting => {}
             // Up to date, staged or failed: report again (a check never downloads).
-            _ => self.check_backend_update(true, cx),
+            View::UpToDate(_) | View::Ready(_) | View::Current(_) | View::Failed { .. } => self.check_backend_update(true, cx),
         }
         self.load_patch_notes(cx);
         cx.notify();
@@ -1089,7 +1089,7 @@ impl Workspace {
     ) -> AnyElement {
         let failure = match view {
             View::Failed { details, .. } if !details.is_empty() => Some(details.clone()),
-            _ => None,
+            View::Checking | View::UpToDate(_) | View::Available(_) | View::Downloading(_) | View::Installing(_) | View::Ready(_) | View::Waiting | View::Updating | View::Current(_) | View::Failed { .. } => None,
         };
         column()
             .gap(px(6.))
@@ -1391,7 +1391,7 @@ mod tests {
                 assert_eq!(details, ["did not verify", "systemctl --user start"]);
                 assert!(retry);
             }
-            other => panic!("expected a failure, got {other:?}"),
+            other @ View::Checking | other @ View::UpToDate(_) | other @ View::Available(_) | other @ View::Downloading(_) | other @ View::Installing(_) | other @ View::Ready(_) | other @ View::Waiting | other @ View::Updating | other @ View::Current(_) => panic!("expected a failure, got {other:?}"),
         }
 
         let stage_failed = status(serde_json::json!({

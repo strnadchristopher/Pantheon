@@ -138,7 +138,7 @@ fn rpc<M: Method>(
         match next(rx) {
             Incoming::Reply { id: got, reply } if got == id => return reply.decode::<M>().unwrap(),
             Incoming::Event(..) => {}
-            other => panic!("unexpected gateway frame: {other:?}"),
+            other @ Incoming::Connected(_) | other @ Incoming::Reply { .. } | other @ Incoming::ServerRequest { .. } | other @ Incoming::Disconnected(_) | other @ Incoming::SignInRequired | other @ Incoming::Audio(_) => panic!("unexpected gateway frame: {other:?}"),
         }
     }
 }
