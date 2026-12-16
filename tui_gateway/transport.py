@@ -168,6 +168,34 @@ class _FanoutPeer:
     generation: int = 0
 
 
+_COMPACT_INFO_OMIT = ("system_prompt", "tools", "skills", "mcp_servers")
+
+
+def _compact_event_frame(obj: dict) -> dict | None:
+    """Slim copy of *obj* for ``compact_events`` peers (GPUI clients that omit CLI banner
+    inventory and read ``message.complete.text`` without needing duplicate ``content``).
+    Returns None when *obj* needs no compacting."""
+    params = obj.get("params")
+    if not isinstance(params, dict):
+        return None
+    kind = params.get("type")
+    payload = params.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    if kind == "session.info" and any(k in payload for k in _COMPACT_INFO_OMIT):
+        slim_payload = {k: v for k, v in payload.items() if k not in _COMPACT_INFO_OMIT}
+        return {**obj, "params": {**params, "payload": slim_payload}}
+    if (
+        kind == "message.complete"
+        and "content" in payload
+        and "text" in payload
+        and payload["content"] == payload["text"]
+    ):
+        slim_payload = {k: v for k, v in payload.items() if k != "content"}
+        return {**obj, "params": {**params, "payload": slim_payload}}
+    return None
+
+
 class FanoutTransport:
     """Ordered, bounded session-event mailboxes; RPC replies remain request-local.
 
@@ -308,6 +336,20 @@ class FanoutTransport:
         except Exception:
             logger.debug("fanout overflow close failed; membership already dropped", exc_info=True)
 
+    def _encoded_for_peer(
+        self, peer: _FanoutPeer, obj: dict, encoded: str, size: int, compact_cache: list
+    ) -> tuple[str, int]:
+        if not getattr(peer.transport, "compact_events", False):
+            return encoded, size
+        if not compact_cache:
+            slim = _compact_event_frame(obj)
+            if slim is not None:
+                c_enc = serialize_frame(slim, "fanout", logger)
+                compact_cache.append((c_enc, len(c_enc.encode("utf-8", errors="surrogatepass"))))
+            else:
+                compact_cache.append(None)
+        return compact_cache[0] or (encoded, size)
+
     @accepts_encoded
     def write(self, obj: dict, *, overflow: Callable[[Transport], Optional[dict]] | None = None,
               encoded: str | None = None) -> bool:
@@ -320,13 +362,15 @@ class FanoutTransport:
         # guard as the single-peer transports: an unserializable frame reaches every peer as -32603.
         encoded = encoded or serialize_frame(obj, "fanout", logger)
         size = len(encoded.encode("utf-8", errors="surrogatepass"))
+        compact_cache: list = []
         overflowed: list[Transport] = []
         with self._lock:
             for peer in list(self._peers):
                 if not peer.attached:
                     continue
+                peer_encoded, peer_size = self._encoded_for_peer(peer, obj, encoded, size, compact_cache)
                 if (len(peer.pending) >= self._MAX_PENDING_FRAMES
-                        or peer.pending_bytes + size > self._MAX_PENDING_BYTES):
+                        or peer.pending_bytes + peer_size > self._MAX_PENDING_BYTES):
                     logger.warning("fanout subscriber backlog full; detaching peer")
                     self._remove(peer)
                     notice = overflow(peer.transport) if overflow is not None else None
@@ -341,8 +385,8 @@ class FanoutTransport:
                             threading.Thread(target=self._drain, args=(peer,),
                                              name="tui-fanout", daemon=True).start()
                     continue
-                peer.pending.append(encoded)
-                peer.pending_bytes += size
+                peer.pending.append(peer_encoded)
+                peer.pending_bytes += peer_size
                 if not peer.writing:
                     peer.writing = True
                     threading.Thread(target=self._drain, args=(peer,),

@@ -119,13 +119,20 @@ class ConnectionStats:
         # every transcript row) are never parsed here.
         if '"running"' not in message and '"message.start"' not in message and '"message.complete"' not in message:
             return
-        # Large replies (e.g. session.resume with 2,000 messages) carry `session_id` near the start
-        # and `running` near the tail; avoid a 10ms full json.loads just for disconnect stats.
+        # Large replies (e.g. session.resume with 2,000 messages + 20KB info block) carry
+        # `session_id` near the start and `running` before `info`; avoid a 12ms full json.loads
+        # just for disconnect stats.
         if len(message) > 16384 and '"method":"event"' not in message[:256]:
             head = message[:512]
-            tail = message[-4096:]
-            m_sid = re.search(r'"session_id"\s*:\s*"([^"]+)"', head) or re.search(r'"session_id"\s*:\s*"([^"]+)"', tail)
-            m_run = re.search(r'"running"\s*:\s*(true|false)', tail)
+            m_sid = re.search(r'"session_id"\s*:\s*"([^"]+)"', head)
+            run_idx = message.rfind('"running"')
+            m_run = (
+                re.match(r'"running"\s*:\s*(true|false)', message[run_idx : run_idx + 24])
+                if run_idx != -1
+                else None
+            )
+            if m_sid is None and run_idx != -1:
+                m_sid = re.search(r'"session_id"\s*:\s*"([^"]+)"', message[max(0, run_idx - 2048) : run_idx + 2048])
             if m_sid and m_run:
                 if m_run.group(1) == "true":
                     self.running.add(m_sid.group(1))
@@ -560,9 +567,10 @@ async def connect(start, output):
     if not local_target(url):
         output.send({"bridge": "error", "reason": "local_endpoint_required"})
         return
+    # Local-only bridge (enforced by local_target above): skip deflate-stream on loopback
+    # where raw TCP memcpy beats zlib level-6 CPU by ~30 ms on large transcript resumes.
     async with LocalOnly(url, subprotocols=protocols, proxy=None, open_timeout=5,
-                         close_timeout=1, max_size=FRAME_LIMIT, compression=None,
-                         additional_headers={_WIRE_COMPRESSION_HEADER: _WIRE_COMPRESSION_ALGO}) as ws:
+                         close_timeout=1, max_size=FRAME_LIMIT, compression=None) as ws:
         if ws.subprotocol != GATEWAY_WS_PROTOCOL:
             output.send({"bridge": "error", "reason": "protocol_mismatch"})
             return

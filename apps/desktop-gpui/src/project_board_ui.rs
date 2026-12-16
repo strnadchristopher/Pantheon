@@ -93,6 +93,23 @@ fn disabled(element: Stateful<Div>) -> Stateful<Div> {
     element.opacity(0.45).cursor_default()
 }
 
+/// Dims the board under the open project picker so its rows read over busy
+/// columns (and the wallpaper, in glass). gpui can't blur in-window content, so
+/// a darker veil does the job; it also eats presses, which close the menu.
+fn board_picker_scrim(palette: Palette) -> Deferred {
+    deferred(
+        div()
+            .id("board-picker-scrim")
+            .absolute()
+            .top(px(HEADER))
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .bg(black().opacity(if palette.dark { 0.5 } else { 0.28 }))
+            .occlude(),
+    )
+}
+
 /// Unread work: the sidebar's unread dot, in the accent.
 fn unread_dot(palette: Palette) -> Div {
     div()
@@ -382,7 +399,8 @@ impl Workspace {
                         .child(self.board_header(palette, width, cx))
                         .children(self.board_error(palette, cx))
                         .child(self.board_body(palette, width, cx))
-                        .children(self.board_composer(palette, cx)),
+                        .children(self.board_composer(palette, cx))
+                        .when(boards.picker, |board| board.child(board_picker_scrim(palette))),
                 )
                 .into_any_element(),
         )
@@ -447,6 +465,27 @@ impl Workspace {
             .gap(px(8.))
             .border_b_1()
             .border_color(palette.hairline)
+            // The board covers the chat headers, and with them the only
+            // mouse path back to a closed sidebar: carry the same button.
+            .when(!self.classic && !self.shell.sidebar_docked, |header| {
+                header.child(
+                    icon_button("board-show-sidebar", "layout-sidebar-left", palette)
+                        .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
+                        .children(probe::region(&self.probe, "board-show-sidebar", None))
+                        .tooltip(tooltip_with(
+                            "Show sidebar",
+                            Some(if cfg!(target_os = "macos") {
+                                "⌘ D"
+                            } else {
+                                "Ctrl D"
+                            }),
+                            palette,
+                        ))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.show_sidebar_from_board(window, cx)
+                        })),
+                )
+            })
             .child(picker)
             .children(repo.filter(|_| width >= 600.).map(|repo| {
                 div()
@@ -507,7 +546,9 @@ impl Workspace {
                     .on_click(cx.listener(|app, _, window, cx| app.close_board(window, cx))),
             )
             .when(self.boards.picker, |header| {
-                header.child(self.board_picker_menu(palette, cx))
+                // Deferred above the scrim: the columns and cards that follow the
+                // header in the tree would otherwise paint over the menu.
+                header.child(deferred(self.board_picker_menu(palette, cx)).with_priority(1))
             })
     }
 
@@ -526,6 +567,12 @@ impl Workspace {
             .bg(palette.elevated)
             .border_1()
             .border_color(palette.line)
+            .shadow(vec![BoxShadow {
+                color: black().opacity(if palette.dark { 0.45 } else { 0.18 }),
+                offset: point(px(0.), px(8.)),
+                blur_radius: px(24.),
+                spread_radius: px(0.),
+            }])
             .occlude()
             .children(probe::region(&self.probe, "board-picker-menu", None))
             .on_mouse_down_out(cx.listener(|app, _, _, cx| {

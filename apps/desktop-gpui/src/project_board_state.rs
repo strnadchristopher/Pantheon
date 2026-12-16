@@ -1551,6 +1551,14 @@ impl Workspace {
         self.merge_all_next(cx);
     }
 
+    /// The board header's Show sidebar: the sidebar slides back and the keys
+    /// stay on the board (the button goes with the click).
+    pub(crate) fn show_sidebar_from_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_sidebar(window, cx);
+        self.boards.focus_next = Some(FocusNext::Board);
+        cx.notify();
+    }
+
     pub(crate) fn cancel_merge_all(&mut self, cx: &mut Context<Self>) {
         // A merge already sent finishes; nothing after it goes.
         match &mut self.boards.merge_all {

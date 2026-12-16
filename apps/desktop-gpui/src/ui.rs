@@ -51,6 +51,7 @@ actions!(
         SaveWorkspace,
         CycleLayout,
         CloseChat,
+        ReopenClosed,
         Sidebar,
         RightSidebar,
         PaletteOpen,
@@ -107,6 +108,11 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-shift-down", MoveTileDown, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
+        KeyBinding::new(
+            &format!("{primary}-shift-t"),
+            ReopenClosed,
+            Some("Workspace"),
+        ),
         // Ctrl+D / Ctrl+Shift+D: the left and right sidebars. Ctrl+B stays Bold
         // in the editor, so a sidebar key never fights a formatting key.
         KeyBinding::new(&format!("{primary}-d"), Sidebar, Some("Workspace")),
@@ -332,8 +338,15 @@ impl Workspace {
             self.sidebar = !self.sidebar;
             // Focus inside the closing sidebar (say, the Settings gear after
             // Settings closed) would vanish with it and strand the shortcuts.
+            // The board keeps its own keys.
+            let on_board = self
+                .boards
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx));
             if !self.sidebar
                 && self.current_overlay().is_none()
+                && !on_board
                 && !self.tile().pane_focus.contains_focused(window, cx)
             {
                 self.focus_draft(window, cx);
@@ -1547,27 +1560,10 @@ impl Workspace {
                     };
                 }
                 if self.is_home(tile)
-                    && let Some(task) = transcript::HomeTask::from_notice(item)
+                    && let Some(task) = transcript::TaskNotice::from_message(item)
                 {
-                    let session = task.session.to_owned();
-                    let title = task.title.to_owned();
-                    let link = button(
-                        SharedString::from(format!("home-task-{msg_ix}-{}", session)),
-                        "Open Thrall",
-                        palette,
-                    )
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.open_stored(session.clone(), title.clone(), window, cx);
-                    }));
-                    return self.thread_row(
-                        column()
-                            .w_full()
-                            .gap(px(4.))
-                            .items_start()
-                            .child(muted(item.text(), palette))
-                            .child(link)
-                            .into_any_element(),
-                    );
+                    let card = self.task_notice_card(msg_ix, task, palette, cx);
+                    return self.thread_row(card);
                 }
                 // Thinking reads as its own row (open per the Expand thinking
                 // setting); each tool call as one quiet explanation line
@@ -3806,6 +3802,7 @@ impl Render for Workspace {
                     a.close_tile(a.active, w, cx);
                 }
             }))
+            .on_action(cx.listener(|a, _: &ReopenClosed, w, cx| a.reopen_closed(w, cx)))
             .on_action(cx.listener(|a, _: &Sidebar, w, cx| a.toggle_sidebar(w, cx)))
             .on_action(cx.listener(|a, _: &RightSidebar, _, cx| a.toggle_right_sidebar(cx)))
             .on_action(cx.listener(|a, _: &PaletteOpen, w, cx| a.show(Overlay::Palette, w, cx)))

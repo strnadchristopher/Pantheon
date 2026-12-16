@@ -61,6 +61,14 @@ case "$cmd" in
     bin="$CARGO_TARGET_DIR/release/hermes-desktop-gpui"
     out=$(mktemp -d "$HOME/.cache/gpui-mvp/accept-$lane.XXXXXX")
     mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp}
+    # Links the app opens are recorded, never handed to a real browser.
+    mkdir -m 700 "$out/bin"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/opened-urls"\n' "$out" > "$out/bin/xdg-open"
+    chmod 700 "$out/bin/xdg-open"; export PATH="$out/bin:$PATH"
+    # The isolated session bus would otherwise activate the host's portal, which GPUI asks first.
+    mkdir -p "$out/data/dbus-1/services"
+    printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' \
+      > "$out/data/dbus-1/services/org.freedesktop.portal.Desktop.service"
     unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
     export XDG_RUNTIME_DIR="$out/runtime" HOME="$out/home" XDG_CONFIG_HOME="$out/config" \
       XDG_CACHE_HOME="$out/cache" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" \

@@ -249,6 +249,11 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             omit_messages: false,
             display_only: false,
             include_inventory: None,
+            if_none_match: None,
+            after_message_count: None,
+            after_display_count: None,
+            prefix_etag: None,
+            compact_artifacts: false,
         },
     );
     let unchanged = rpc(
@@ -279,6 +284,11 @@ fn authenticated_remote_stream_survives_tcp_loss_with_single_admission() {
             omit_messages: false,
             display_only: false,
             include_inventory: None,
+            if_none_match: None,
+            after_message_count: None,
+            after_display_count: None,
+            prefix_etag: None,
+            compact_artifacts: false,
         },
     );
     assert_eq!(

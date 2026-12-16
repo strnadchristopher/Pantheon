@@ -486,8 +486,25 @@ def check_card_start(window, out, log):
     flag(log, "board-run-hold", False)
 
 
+def check_show_sidebar(window, out):
+    """The board covers the chat headers' Show sidebar button, so it carries its own."""
+    frame = window.read()
+    require("board-show-sidebar" not in frame["anchors"], "Show sidebar is offered while the sidebar is open")
+    window.ids.key("d", "Control_L")
+    window.wait(lambda f: board(f)["open"] and board(f)["settled"] and visible(f, "board-show-sidebar")
+                and apply_rect(f["anchors"]["project-board"])[0] < 1,
+                "the board did not offer Show sidebar once the sidebar closed")
+    shot(window, out, "sidebar-hidden")
+    window.click("board-show-sidebar")
+    window.wait(lambda f: board(f)["open"] and "board-show-sidebar" not in f["anchors"]
+                and apply_rect(f["anchors"]["project-board"])[0] > 100,
+                "Show sidebar on the board did not bring the sidebar back")
+    shot(window, out, "sidebar-shown")
+
+
 def journey(window, out, log):
     baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
+    check_show_sidebar(window, out)
     # Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there.
     for _ in range(16):
         window.ids.key("Tab")
@@ -571,6 +588,11 @@ def journey(window, out, log):
     # Change projects without leaking the task across boards.
     for label, pid in (("Finances", "p_fin"), (BOARD_TITLE, "p_gimme")):
         window.click("board-picker")
+        if label == "Finances":
+            # The open menu over its dim scrim: its rows must read above the columns.
+            window.wait(lambda f: board(f)["picker"] and visible(f, "board-project:Finances"),
+                        "the project picker did not open")
+            shot(window, out, "picker-open")
         window.click(f"board-project:{label}")
         frame = window.wait(lambda f: board(f)["project"] == pid and board(f)["loaded"]
                             and not board(f)["picker"], f"project picker did not switch to {label}")

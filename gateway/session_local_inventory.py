@@ -14,13 +14,14 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-import copy
 import dataclasses
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -65,19 +66,50 @@ def _policy_tools(policy, config):
     return enabled, [tool for tool in tools or [] if tool["function"]["name"] not in drops]
 
 
+_PROJECT_CACHE_MAX = 64
+_project_cache_lock = threading.Lock()
+_project_cache: collections.OrderedDict[tuple[str, str], tuple[tuple[Any, ...], dict | None]] = collections.OrderedDict()
+
+
+def _stat_pair(path: Path) -> tuple[int, int] | None:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
+def _project_db_stamp(path: Path) -> tuple[Any, ...]:
+    return (_stat_pair(path), _stat_pair(Path(f"{path}-wal")))
+
+
 def _project(cwd):
     """``tui_gateway/server.py::_project_info_for_cwd``: the named project owning *cwd*, or None."""
     if not str(cwd or "").strip():
         return None
     from hermes_cli import projects_db as pdb
+    db_path = pdb.projects_db_path()
+    stamp = _project_db_stamp(db_path)
+    cache_key = (str(db_path), str(cwd))
+    with _project_cache_lock:
+        hit = _project_cache.get(cache_key)
+        if hit is not None and hit[0] == stamp:
+            _project_cache.move_to_end(cache_key)
+            return dict(hit[1]) if hit[1] is not None else None
     try:
         with pdb.connect_closing() as conn:
             project = pdb.project_for_path(conn, cwd)
     except Exception:  # health: allow BLE001 -- main's resolver: an unreadable projects.db names no project
         logger.debug("failed to resolve project for cwd", exc_info=True)
         return None
-    return None if project is None else {
+    val = None if project is None else {
         "id": project.id, "slug": project.slug, "name": project.name, "primary_path": project.primary_path}
+    with _project_cache_lock:
+        _project_cache[cache_key] = (stamp, val)
+        _project_cache.move_to_end(cache_key)
+        while len(_project_cache) > _PROJECT_CACHE_MAX:
+            _project_cache.popitem(last=False)
+    return dict(val) if val is not None else None
 
 
 def _cli_startup_notices(enabled):
@@ -302,6 +334,21 @@ def session_inventory(authority, policy, agent, cwd):
     return info
 
 
+def _clone_inventory(val: dict) -> dict:
+    """Fast structural copy of a cached inventory dict so callers mutating nested dicts/lists
+    cannot poison the cache (avoids generic ``copy.deepcopy`` overhead on hot resume paths)."""
+    out = dict(val)
+    for k, v in val.items():
+        if isinstance(v, dict):
+            out[k] = {
+                ik: (list(iv) if isinstance(iv, list) else dict(iv) if isinstance(iv, dict) else iv)
+                for ik, iv in v.items()
+            }
+        elif isinstance(v, list):
+            out[k] = [dict(item) if isinstance(item, dict) else list(item) if isinstance(item, list) else item for item in v]
+    return out
+
+
 async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s: float = _FRESH_INVENTORY_TTL_S) -> tuple[dict, bool]:
     """Reuse banner/toolset inventory within *max_age_s* and coalesce concurrent builds (#165070).
 
@@ -320,7 +367,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
         cached_at, cached_val = entry
         if now - cached_at < max_age_s:
             cache.move_to_end(key)
-            return copy.deepcopy(cached_val), True
+            return _clone_inventory(cached_val), True
     loop = asyncio.get_running_loop()
     task = inflight.get(key)
     if task is not None and (task.get_loop() is not loop or task.done()):
@@ -334,7 +381,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
                 result = await asyncio.to_thread(session_inventory, authority, policy, agent, cwd)
                 post_key = _inventory_cache_key(authority, policy, agent, cwd)
                 if post_key == key or not schemas_loaded_before:
-                    cache[post_key] = (time.monotonic(), copy.deepcopy(result))
+                    cache[post_key] = (time.monotonic(), _clone_inventory(result))
                     cache.move_to_end(post_key)
                     while len(cache) > _INVENTORY_CACHE_MAX:
                         cache.popitem(last=False)
@@ -346,7 +393,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
         task = loop.create_task(_build())
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
-    return copy.deepcopy(await asyncio.shield(task)), False
+    return _clone_inventory(await asyncio.shield(task)), False
 
 
 async def snapshot_info(authority, ref, *, live_reconnect: bool = False, include_inventory: bool = True):

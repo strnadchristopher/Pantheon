@@ -67,7 +67,28 @@ def guidance(config, on_board=False):
 
 
 def title(body):
-    return (body.strip().splitlines() or ['Untitled'])[0][:120]
+    return (body.strip().splitlines() or ['Untitled'])[0].lstrip('#').strip()[:120] or 'Untitled'
+
+
+def needs_title(body):
+    """A To Do written as a request rather than a name: a heading or a short single line already names it."""
+    lines = [line.strip() for line in body.strip().splitlines() if line.strip()]
+    if not lines or lines[0].startswith('#'):
+        return False
+    return len(lines) > 1 or len(lines[0].split()) > 7 or len(lines[0]) > 60
+
+
+def project_name(db, pid):
+    row = db.execute('SELECT name FROM projects WHERE id=?', (pid,)).fetchone()
+    return row['name'] if row is not None else None
+
+
+def name_todo(db, pid, cid, body, name):
+    """Give a still-unchanged To Do its generated title. A title is derived, so the revision clients
+    fence their edits on stays put and an edit typed meanwhile is not refused."""
+    with write_txn(db):
+        return db.execute("UPDATE project_cards SET title=? WHERE project_id=? AND id=? AND status='todo' AND body=?",
+                          (name[:120], pid, cid, body)).rowcount == 1
 
 
 def card(row):
@@ -131,7 +152,8 @@ def save(db, actor, pid, cid, revision, body):
             require_revision(row, revision)
             if row['status'] != 'todo':
                 raise AuthorityRefusal('invalid_params', detail='Only To Do items can be edited')
-            row = update(db, row, body=body, title=title(body))
+            if row['body'] != body:
+                row = update(db, row, body=body, title=title(body))
         return card(row)
 
 

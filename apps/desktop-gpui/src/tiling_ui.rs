@@ -796,6 +796,7 @@ impl Workspace {
                 ("Toggle sidebar", "Ctrl+D"),
                 ("Toggle right sidebar", "Ctrl+Shift+D"),
                 ("New chat in a new tile", "Ctrl+Alt+Enter"),
+                ("Reopen closed chat", "Ctrl+Shift+T"),
                 ("Next layout", "Ctrl+Alt+Space"),
                 ("Flip orientation", "Ctrl+Alt+/"),
                 ("Toggle fullscreen tile", "Ctrl+Alt+F"),

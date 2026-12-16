@@ -85,6 +85,12 @@ class CanonicalResumeParams(ProfileParams):
     # Set false to omit CLI/Ink banner inventory (``system_prompt``, ``tools``, ``skills``, ``mcp_servers``)
     # from ``info`` for clients that only render session metadata.
     include_inventory: bool = True
+    # ``compact-wire-v2`` conditional & append-only delta resume fields.
+    if_none_match: str | None = None
+    after_message_count: int | None = None
+    after_display_count: int | None = None
+    prefix_etag: str | None = None
+    compact_artifacts: bool = False
 
 
 class CanonicalSessionHandle(Result):
@@ -210,6 +216,13 @@ class CanonicalSnapshot(Result):
     todo_state: TodoState | None = None
     # The owner's server→client requests still unanswered (``session_server_requests.open_requests``).
     open_requests: list[OpenRequestEntry] | None = None
+    # ``compact-wire-v2`` conditional & delta resume metadata.
+    transcript_etag: str | None = None
+    prefix_etag: str | None = None
+    not_modified: bool | None = None
+    delta: bool | None = None
+    base_message_count: int | None = None
+    base_display_count: int | None = None
 
 
 class CanonicalListParams(ProfileParams):
@@ -558,3 +571,24 @@ class SessionWorktreesResult(Result):
 canonical_method("session.worktrees", params=CanonicalSessionParams, result=SessionWorktreesResult,
                  doc="The git checkouts this conversation and its subagents ran commands or edited files in, one row per "
                      "(folder, lane); folders that no longer exist are omitted.")
+
+
+class CanonicalPollActivityParams(ProfileParams):
+    session_ids: list[str] = Field(default_factory=list)
+    git_paths: list[str] = Field(default_factory=list)
+    include_active_list: bool = True
+    current_session_id: str | None = None
+    if_none_match: str | None = None
+
+
+class CanonicalPollActivityResult(Result):
+    etag: str
+    not_modified: bool | None = None
+    sessions: dict[str, dict[str, JsonValue]] | None = None
+    git: dict[str, JsonValue] | None = None
+    active_sessions: list[dict[str, JsonValue]] | None = None
+
+
+canonical_method("session.poll_activity", params=CanonicalPollActivityParams, result=CanonicalPollActivityResult,
+                 doc="Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, "
+                     "processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match.")

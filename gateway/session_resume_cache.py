@@ -207,6 +207,60 @@ def project_resume_cached(
     return annotated, shown, todo_state, slim_msgs
 
 
+def project_resume_compact_cached(
+    authority: Any,
+    session_id: str,
+    history: Any,
+    *,
+    display_projection_wanted: bool,
+    display_only: bool,
+    compact_artifacts: bool = False,
+    want_etags: bool = False,
+    prepared: Any = None,
+) -> tuple[list, Optional[list], Any, Optional[list], Optional[list], Optional[str], Optional[str]]:
+    """Extended cached projection also memoizing compact-wire-v2 artifact rows and ETags
+    under the same ``PreparedRows.fingerprint`` fence."""
+    if prepared is None:
+        prepared = lookup_prepared_history(history)
+    annotated, shown, todo_state, slim_msgs = project_resume_cached(
+        authority,
+        session_id,
+        history,
+        display_projection_wanted=display_projection_wanted,
+        display_only=display_only and not compact_artifacts,
+        prepared=prepared,
+    )
+    if not want_etags and not compact_artifacts:
+        return annotated, shown, todo_state, slim_msgs, None, None, None
+
+    from gateway.session_wire_compact import compute_resume_compact_state
+
+    cache_dict = getattr(prepared, "projections", None) if prepared is not None else None
+    cache_lock = getattr(prepared, "lock", None) if prepared is not None else None
+    v2_key = ("v2", session_id, authority.profile_id, bool(display_projection_wanted), bool(compact_artifacts), id(annotated), id(shown))
+
+    if cache_dict is not None and cache_lock is not None:
+        with cache_lock:
+            hit = cache_dict.get(v2_key)
+        if hit is not None:
+            compact_msgs, cur_prefix, cur_etag = hit
+            return annotated, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag
+
+    compact_msgs, cur_prefix, cur_etag = compute_resume_compact_state(
+        annotated,
+        shown,
+        todo_state,
+        compact_artifacts=compact_artifacts,
+        display_only=display_only,
+    )
+    if cache_dict is not None and cache_lock is not None:
+        if compact_msgs is not None:
+            pre_encode_list(compact_msgs)
+        with cache_lock:
+            cache_dict[v2_key] = (compact_msgs, cur_prefix, cur_etag)
+    return annotated, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag
+
+
 def warm_projection(authority: Any, session_id: str, prepared: Any) -> None:
     """Background read-ahead helper: pre-merge, pre-project, and pre-encode a chat's resume
     transcript so the user's next click hits memory end-to-end."""
@@ -215,11 +269,13 @@ def warm_projection(authority: Any, session_id: str, prepared: Any) -> None:
     from gateway.session_local_recovery import merged_prepared_history
 
     merged = merged_prepared_history(prepared)
-    project_resume_cached(
+    project_resume_compact_cached(
         authority,
         session_id,
         merged,
         display_projection_wanted=True,
         display_only=True,
+        compact_artifacts=True,
+        want_etags=True,
         prepared=prepared,
     )

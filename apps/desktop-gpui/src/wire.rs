@@ -333,6 +333,7 @@ pub struct CleanupLastRun {
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
 pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
+pub const COMPACT_WIRE_V2_CAPABILITY: &str = "compact-wire-v2";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
 
@@ -407,6 +408,25 @@ method!(Resume, "session.resume", Snapshot, {
     pub display_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include_inventory: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_message_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_display_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix_etag: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact_artifacts: bool,
+});
+method!(PollActivity, "session.poll_activity", PollActivityReply, {
+    pub session_ids: Vec<String>,
+    pub git_paths: Vec<String>,
+    pub include_active_list: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub if_none_match: Option<String>,
 });
 method!(EventsSince, "session.events.since", Replay, {
     pub session_id: String,
@@ -1089,6 +1109,42 @@ pub struct Snapshot {
     #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
     pub info: SessionInfo,
+    #[serde(default)]
+    pub transcript_etag: Option<String>,
+    #[serde(default)]
+    pub prefix_etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
+    #[serde(default)]
+    pub delta: Option<bool>,
+    #[serde(default)]
+    pub base_message_count: Option<usize>,
+    #[serde(default)]
+    pub base_display_count: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct PollSessionEntry {
+    #[serde(default)]
+    pub subagents: Option<Vec<Value>>,
+    #[serde(default)]
+    pub processes: Option<Vec<crate::activity_state::Process>>,
+    #[serde(default)]
+    pub activity: Option<SessionActivity>,
+}
+
+#[derive(Deserialize)]
+pub struct PollActivityReply {
+    #[serde(default)]
+    pub etag: Option<String>,
+    #[serde(default)]
+    pub not_modified: Option<bool>,
+    #[serde(default)]
+    pub sessions: std::collections::BTreeMap<String, PollSessionEntry>,
+    #[serde(default)]
+    pub git: std::collections::BTreeMap<String, Option<crate::activity_state::GitStatus>>,
+    #[serde(default)]
+    pub active_sessions: Vec<ActiveSession>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1174,6 +1230,9 @@ pub struct Message {
     /// Round 5: the difference is a prompt enhancement (not only a project block).
     #[serde(default)]
     pub enhanced: Option<bool>,
+    /// `compact-wire-v2`: index into `display_messages` carrying this assistant row's text.
+    #[serde(default)]
+    pub display_ref: Option<usize>,
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -1280,6 +1339,7 @@ impl Message {
             thinking_started_at: None,
             original_text: None,
             enhanced: None,
+            display_ref: None,
         }
     }
 

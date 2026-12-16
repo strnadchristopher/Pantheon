@@ -210,3 +210,15 @@ def test_settings_accept_nous_for_gpt_live_only():
     assert cfg["voice"]["gpt_live"]["auth"] == "nous"
     with pytest.raises(AuthorityRefusal):
         _set_live_voice_auth(cfg, "voice.grok_live.auth", "nous")
+
+
+def test_the_chatgpt_call_never_carries_store(monkeypatch):
+    # The Codex call stalls (unanswered ICE, then "provider_error") when the session has ``store``.
+    monkeypatch.setattr(live_webrtc, "_live_section", lambda *_a: {})
+    native = {"model": "gpt-live-1.1", "store": False, "delegation": {"type": "client"}, "instructions": "x",
+              "audio": {"format": {"type": "audio/pcm", "rate": 24000}, "output": {"voice": "marin"}}, "input": []}
+    session = live_webrtc.chatgpt_session_config(native)
+
+    assert "store" not in session and "store" in native
+    assert session["model"] == live_webrtc.CHATGPT_LIVE_MODEL
+    assert session["delegation"] == {"type": "client"} and session["instructions"] == "x"

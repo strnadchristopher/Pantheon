@@ -1,6 +1,6 @@
 use crate::{
     markdown::{self, MdBlock},
-    right_sidebar::{Artifact, collect_artifacts},
+    right_sidebar::{Artifact, collect_artifacts_with_display},
     wire::{Event, Identity, Message, Method, Snapshot},
 };
 use async_channel::{Receiver, Sender};
@@ -100,6 +100,16 @@ pub struct HydratedSnapshot {
 
 impl HydratedSnapshot {
     pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
+        if snapshot.not_modified == Some(true) {
+            snapshot.messages = Vec::new();
+            snapshot.display_messages = None;
+            return Self {
+                snapshot,
+                messages: Vec::new(),
+                parsed_tail: Vec::new(),
+                artifacts: Vec::new(),
+            };
+        }
         // Older owners can send active and archived Home digests in either projection.
         let is_digest = |row: &Message| row.display_kind.as_deref() == Some("home_thread_boundary");
         let stored_count = snapshot.messages.len();
@@ -110,7 +120,14 @@ impl HydratedSnapshot {
         let digests_removed = stored_count - snapshot.messages.len();
         // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
-        let artifacts = collect_artifacts(&snapshot.messages);
+        let index_offset = if snapshot.delta == Some(true) {
+            snapshot.base_message_count.unwrap_or(0)
+        } else {
+            0
+        };
+        let display_slice = snapshot.display_messages.as_deref().unwrap_or(&[]);
+        let artifacts =
+            collect_artifacts_with_display(&snapshot.messages, display_slice, index_offset);
         // Preserve evidence of stored history before dropping its rows. An empty
         // display projection must not make a meaningful session replaceable.
         snapshot.message_count = Some(
@@ -866,6 +883,11 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
+                if_none_match: None,
+                after_message_count: None,
+                after_display_count: None,
+                prefix_etag: None,
+                compact_artifacts: false,
             },
         )
         .0
@@ -931,6 +953,11 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
+                if_none_match: None,
+                after_message_count: None,
+                after_display_count: None,
+                prefix_etag: None,
+                compact_artifacts: false,
             },
         )
         .0
@@ -1153,6 +1180,11 @@ mod tests {
                 omit_messages: false,
                 display_only: false,
                 include_inventory: None,
+                if_none_match: None,
+                after_message_count: None,
+                after_display_count: None,
+                prefix_etag: None,
+                compact_artifacts: false,
             },
         )
         .0

@@ -6,12 +6,14 @@ from functools import partial
 import hashlib
 import json
 import logging
+import re
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gateway.owner_identity import same_owner
-from gateway.project_board_sessions import create_task_chat, database, sync_membership
+from gateway.project_board_sessions import (card_detail, create_task_chat, database, opened_pull_requests,
+                                            sync_membership)
 from gateway.project_intent import match_existing
 from gateway.session_authorities import async_owner_scope, require_serving
 from gateway.session_contract import SessionActor, SessionRef, Submission
@@ -208,7 +210,9 @@ async def dispatch(authority, parent, row, generation, task):
             title = saved.title
         text = (f'Task assigned from Home\n\n{task.brief}\n\n'
                 f'Home conversation for reference if needed: @session:{parent.session_id}\n'
-                'Keep the final reply concise. Include the result, verification, and any blocker.')
+                'Keep the final reply concise. Open it with a one-line recap of the outcome in under '
+                '12 words, such as "Sidebar reordered, PR opened." Then include the result, '
+                'verification, and any blocker.')
         board_text = text
         _check_claim(authority, parent, row, generation)
         active = await asyncio.to_thread(_active, store)
@@ -237,15 +241,50 @@ def _read_task(store, sid, task):
     return row, ((settled.result or {}).get('result') or {}) if settled else {}
 
 
+_RECAP_MAX = 96
+_RECAP_LABEL = re.compile(r'^(?:recap|result|summary|outcome|status|done)\s*[:\-–—]\s*', re.IGNORECASE)
+_MARKUP = (
+    (re.compile(r'!?\[([^\]]*)\]\([^)]*\)'), r'\1'),  # links and images keep their text
+    (re.compile(r'https?://\S+'), ''),
+    (re.compile(r'(\*\*|__|\*|_|`|~~)(?=\S)(.+?)(?<=\S)\1'), r'\2'),
+    (re.compile(r'[*`]+'), ''),
+    (re.compile(r'^\s{0,3}(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)'), ''),
+)
+
+
+def _plain(line):
+    for pattern, replacement in _MARKUP:
+        line = pattern.sub(replacement, line)
+    return ' '.join(line.split()).strip(' -–—:;,')
+
+
+def recap(response):
+    """The worker's one-line recap (its reply opens with one), or its first whole sentence when
+    that is short. Never a sentence cut mid-way: a reply without one gives ``None``."""
+    text = card_detail(response) or ''
+    for raw in text.splitlines():
+        if not raw.strip() or raw.lstrip().startswith(('::', 'MEDIA:', '```', '~~~', '|', '<')):
+            continue
+        line = _RECAP_LABEL.sub('', _plain(raw))
+        if not line:
+            continue
+        sentences = (_RECAP_LABEL.sub('', part).rstrip('.') for part in re.split(r'(?<=[.!?])\s+(?=[A-Z0-9"“(])', line))
+        sentence = next((part for part in sentences if len(part.split()) >= 2), '')  # skips a bare "Done."
+        return sentence if 0 < len(sentence) <= _RECAP_MAX else None
+    return None
+
+
 def _notice(authority, sid, task, row, result):
+    """``(phase, text, details)``: the plain text Home and other clients read, and the structured
+    outcome a native card shows."""
     if row is None:
-        return 'finished', 'The task could not be started.'
+        return 'finished', 'The task could not be started.', {'outcome': 'not_started'}
     if result.get('waiting_backend'):
         if task.get('last_prompt') == 'waiting_backend':
             return None
         task['last_prompt'] = 'waiting_backend'
         return 'blocked', ('Hermes restarted and cannot run turns yet. '
-                           'The task continues on its own once it can.')
+                           'The task continues on its own once it can.'), {}
     if row.status == 'unknown':
         # Kept for review by boot recovery: an action (a command, a push) may have run and its
         # result was never recorded. Ask once; keep supervising so a resend or discard still reports.
@@ -253,22 +292,28 @@ def _notice(authority, sid, task, row, result):
             return None
         task['last_prompt'] = 'unknown:' + row.admission_id
         return 'blocked', ('Hermes stopped while the task was running an action whose result it '
-                           'could not record. Open it to check and choose whether to retry.')
+                           'could not record. Open it to check and choose whether to retry.'), {}
     if row.status == 'terminal':
         failed = row.outcome != 'completed' or result.get('failed')
         heading = 'Task needs attention.' if failed else 'Task completed.'
-        summary = ' '.join(str(result.get('final_response') or '').split())
+        response = str(result.get('final_response') or '')
+        summary = ' '.join(response.split())
         if len(summary) > 420:
             summary = summary[:419].rstrip() + '…'
-        return 'finished', f'{heading} {summary}'.strip()
+        details = {'outcome': 'attention' if failed else 'completed'}
+        if line := recap(response):
+            details['recap'] = line
+        if opened := opened_pull_requests(authority_persistence(authority), sid):
+            details['pr'] = opened[-1]
+        return 'finished', f'{heading} {summary}'.strip(), details
     if task['phase'] == 'new':
-        return 'started', 'Task started.'
+        return 'started', 'Task started.', {}
     live = authority.sessions.get(sid)
     if row.status == 'started' and live:
         prompt = live.controls.first_waiting(row.generation)
         if prompt and prompt['prompt_id'] != task.get('last_prompt'):
             task['last_prompt'] = prompt['prompt_id']
-            return 'blocked', 'The task needs your input. Open its session to respond.'
+            return 'blocked', 'The task needs your input. Open its session to respond.', {}
     return None
 
 
@@ -283,7 +328,7 @@ async def _observe(authority):
             notice = _notice(authority, sid, task, row, result)
             if notice is None:
                 continue
-            phase, text = notice
+            phase, text, details = notice
             if authority.retiring:
                 return False
             identity = f"{task['request_id']}:{phase}"
@@ -291,7 +336,7 @@ async def _observe(authority):
                 identity += ':' + hashlib.sha256(task['last_prompt'].encode()).hexdigest()[:24]
             if not await admit_attention(authority, {'execution_id': identity},
                                          f"{task['title']} — {text}",
-                                         task={'session': sid, 'title': task['title'], 'phase': phase}):
+                                         task={'session': sid, 'title': task['title'], 'phase': phase, **details}):
                 continue
             if phase == 'finished':
                 del active[sid]
