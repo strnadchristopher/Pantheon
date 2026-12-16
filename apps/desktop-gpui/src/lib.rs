@@ -10,6 +10,7 @@ pub mod windows_identity;
 pub mod wire;
 pub mod workflow_reads;
 
+pub mod closed_chats;
 pub mod drafts;
 pub mod error_log;
 pub mod tiling;

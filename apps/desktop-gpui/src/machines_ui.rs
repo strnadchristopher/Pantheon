@@ -282,6 +282,7 @@ impl Workspace {
         self.active = 1;
         self.next_tile = 1;
         self.parked_drafts.clear();
+        self.closed_chats.clear();
         self.workspaces.clear();
         self.workspace_names.clear();
         self.rows.clear();
