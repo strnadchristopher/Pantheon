@@ -289,28 +289,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         root.children.push(totals);
     }
     if structured && pages > 1 {
-        let mut navigation = Node::new(format!("{path}/pages"), Kind::Row, "");
-        if page > 1 {
-            navigation.children.push(Node::button(
-                format!("{path}/previous"),
-                "Previous page",
-                "select",
-                json!({"key":page_key,"value":page-1}),
-            ));
-        }
-        navigation.children.push(Node::text(
-            format!("{path}/page-label"),
-            format!("Page {page} of {pages}"),
-        ));
-        if page < pages {
-            navigation.children.push(Node::button(
-                format!("{path}/next"),
-                "Next page",
-                "select",
-                json!({"key":page_key,"value":page+1}),
-            ));
-        }
-        root.children.push(navigation);
+        root.children.push(page_controls(path, &page_key, page, pages));
     }
     if b["interactive"] == true && !ticks.is_empty() {
         root.children.push(Node::button(
@@ -321,6 +300,31 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         ));
     }
     root
+}
+/// The table's page control: "Previous page", the "Page N of M" label, "Next page".
+fn page_controls(path: &str, page_key: &str, page: usize, pages: usize) -> Node {
+    let mut navigation = Node::new(format!("{path}/pages"), Kind::Row, "");
+    if page > 1 {
+        navigation.children.push(Node::button(
+            format!("{path}/previous"),
+            "Previous page",
+            "select",
+            json!({"key":page_key,"value":page-1}),
+        ));
+    }
+    navigation.children.push(Node::text(
+        format!("{path}/page-label"),
+        format!("Page {page} of {pages}"),
+    ));
+    if page < pages {
+        navigation.children.push(Node::button(
+            format!("{path}/next"),
+            "Next page",
+            "select",
+            json!({"key":page_key,"value":page+1}),
+        ));
+    }
+    navigation
 }
 pub(super) fn send(view: &View, path: &str) -> Result<Vec<Effect>, String> {
     let b = find_block(&view.data["blocks"], path).ok_or("Table no longer exists")?;
