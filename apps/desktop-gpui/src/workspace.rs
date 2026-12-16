@@ -9,6 +9,8 @@ pub(crate) mod board;
 mod board_ui;
 #[path = "project_board_files.rs"]
 mod board_files;
+#[path = "board_project_picker.rs"]
+mod project_picker;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
 #[path = "child_session.rs"]

@@ -34,7 +34,7 @@ const FIELDS_AFTER: Duration = Duration::from_millis(700);
 /// A press that travels this far is a drag, not a click.
 const DRAG_SLOP: f32 = 4.;
 /// A click this soon after a drop belongs to the drop.
-const CLICK_AFTER_DROP: Duration = Duration::from_millis(300);
+pub(super) const CLICK_AFTER_DROP: Duration = Duration::from_millis(300);
 
 pub(crate) enum BoardOp {
     List {
@@ -179,7 +179,7 @@ pub(crate) struct Boards {
     panel_motion: Motion,
     pub panel_progress: f32,
     pub picker: bool,
-    picker_closed: Option<Instant>,
+    pub(super) project_picker: super::project_picker::ProjectPicker,
     listing: Option<String>,
     relist: bool,
     /// The To Do editor and the card it edits.
@@ -294,7 +294,7 @@ impl Boards {
             panel_motion: Motion::new(false),
             panel_progress: 0.,
             picker: false,
-            picker_closed: None,
+            project_picker: Default::default(),
             listing: None,
             relist: false,
             body: None,
@@ -358,19 +358,6 @@ impl Boards {
     pub(crate) fn current(&self) -> Option<(&str, &Board)> {
         let project = self.project.as_deref()?;
         Some((project, self.boards.get(project)?))
-    }
-
-    /// A press outside the project menu closed it.
-    pub(crate) fn close_picker(&mut self) {
-        if std::mem::take(&mut self.picker) {
-            self.picker_closed = Some(Instant::now());
-        }
-    }
-
-    /// The picker's own click that follows a press which just closed its menu.
-    pub(crate) fn picker_just_closed(&self) -> bool {
-        self.picker_closed
-            .is_some_and(|at| at.elapsed() < CLICK_AFTER_DROP)
     }
 
     /// A press outside the composer's model menu closed it.

@@ -11,10 +11,10 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::project_board::{self as model, Action, CardView, PrMode, Status};
 
-const HEADER: f32 = 52.;
+pub(super) const HEADER: f32 = 52.;
 const COLUMN_MIN: f32 = 196.;
 const COLUMN_GAP: f32 = 8.;
-const BOARD_PAD: f32 = 16.;
+pub(super) const BOARD_PAD: f32 = 16.;
 const PANEL_MIN: f32 = 400.;
 const PANEL_MAX: f32 = 560.;
 /// Below this the panel takes the whole board.
@@ -91,23 +91,6 @@ fn secondary(id: impl Into<ElementId>, label: &'static str, palette: Palette) ->
 
 fn disabled(element: Stateful<Div>) -> Stateful<Div> {
     element.opacity(0.45).cursor_default()
-}
-
-/// Dims the board under the open project picker so its rows read over busy
-/// columns (and the wallpaper, in glass). gpui can't blur in-window content, so
-/// a darker veil does the job; it also eats presses, which close the menu.
-fn board_picker_scrim(palette: Palette) -> Deferred {
-    deferred(
-        div()
-            .id("board-picker-scrim")
-            .absolute()
-            .top(px(HEADER))
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .bg(black().opacity(if palette.dark { 0.5 } else { 0.28 }))
-            .occlude(),
-    )
 }
 
 /// Unread work: the sidebar's unread dot, in the accent.
@@ -400,7 +383,7 @@ impl Workspace {
                         .children(self.board_error(palette, cx))
                         .child(self.board_body(palette, width, cx))
                         .children(self.board_composer(palette, cx))
-                        .when(boards.picker, |board| board.child(board_picker_scrim(palette))),
+                        .when(boards.picker, |board| board.child(super::project_picker::board_picker_scrim(palette))),
                 )
                 .into_any_element(),
         )
@@ -550,70 +533,6 @@ impl Workspace {
                 // header in the tree would otherwise paint over the menu.
                 header.child(deferred(self.board_picker_menu(palette, cx)).with_priority(1))
             })
-    }
-
-    fn board_picker_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let current = self.boards.project.clone();
-        column()
-            .id("board-picker-menu")
-            .absolute()
-            .top(px(HEADER - 6.))
-            .left(px(BOARD_PAD - 6.))
-            .w(px(280.))
-            .max_h(px(360.))
-            .overflow_y_scroll()
-            .py(px(4.))
-            .rounded(px(8.))
-            .bg(palette.elevated)
-            .border_1()
-            .border_color(palette.line)
-            .shadow(vec![BoxShadow {
-                color: black().opacity(if palette.dark { 0.45 } else { 0.18 }),
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(24.),
-                spread_radius: px(0.),
-            }])
-            .occlude()
-            .children(probe::region(&self.probe, "board-picker-menu", None))
-            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                app.boards.close_picker();
-                cx.notify();
-            }))
-            .children(
-                self.pantheon
-                    .projects
-                    .iter()
-                    .filter(|project| !project.id.starts_with("new-"))
-                    .enumerate()
-                    .map(|(index, project)| {
-                        let id = project.id.clone();
-                        let chosen = current.as_deref() == Some(project.id.as_str());
-                        button(("board-project", index), "", palette)
-                            .relative()
-                            .h(px(32.))
-                            .mx(px(4.))
-                            .px(px(8.))
-                            .gap(px(10.))
-                            .rounded(px(6.))
-                            .text_size(crate::theme::scaled(13.))
-                            .children(probe::region(
-                                &self.probe,
-                                format!("board-project:{}", project.name),
-                                None,
-                            ))
-                            .child(
-                                crate::ui::pantheon_ui::project_dot(&project.color, palette)
-                                    .size(px(8.)),
-                            )
-                            .child(row_title(project.name.clone()).text_color(palette.ink))
-                            .child(div().w(px(14.)).flex_none().when(chosen, |mark| {
-                                mark.child(crate::icons::icon("check", palette.ink, 14.))
-                            }))
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.open_board(id.clone(), window, cx)
-                            }))
-                    }),
-            )
     }
 
     fn board_error(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {

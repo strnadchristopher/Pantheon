@@ -19,6 +19,7 @@ src/activity_summary.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/artifact_media.rs logic
 src/artifacts_ui.rs PARITY_ARTIFACT_MEDIA=1,PARITY_RIGHTBAR_ONLY=1
+src/board_project_picker.rs PARITY_PROJECT_BOARD_ONLY=1
 src/boot_recovery.rs full
 src/brand.rs full
 src/busy_attachments.rs logic
