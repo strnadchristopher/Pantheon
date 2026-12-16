@@ -36,6 +36,11 @@ class _Agent(InterruptControlMixin):
         self._execution_thread_id = None
 
 
+# A minute of foreground work with a child process. Not a bare `sleep 60`: the terminal tool refuses a
+# foreground command that only passes time, and this test is about a command that is doing something.
+_LONG_COMMAND = "echo started; python3 -c 'import time; time.sleep(60)'; echo done"
+
+
 @pytest.mark.live_system_guard_bypass
 def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_path, monkeypatch):
     """Real signal delivery is required: the registry SIGTERMs the shell first, so its
@@ -51,7 +56,7 @@ def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_pat
         with agent._tool_worker_threads_lock:
             agent._tool_worker_threads.add(threading.current_thread().ident)
         t0 = time.monotonic()
-        res["result"] = json.loads(terminal_tool("echo started; sleep 60; echo done", task_id="yield-test", timeout=90))
+        res["result"] = json.loads(terminal_tool(_LONG_COMMAND, task_id="yield-test", timeout=90))
         res["elapsed"] = time.monotonic() - t0
 
     t = threading.Thread(target=worker, daemon=True)
@@ -72,7 +77,7 @@ def test_redirect_mid_command_yields_it_to_background_without_killing_it(tmp_pat
         assert process_registry.poll(r["session_id"])["status"] == "running"
         assert not interrupt_mod.consume_yield(t.ident)
         descendants = psutil.Process(r["pid"]).children(recursive=True)
-        assert descendants, "the yielded shell should still own its sleep child"
+        assert descendants, "the yielded shell should still own its child"
     finally:
         killed = process_registry.kill_process(r["session_id"])
     assert killed["status"] == "killed", killed

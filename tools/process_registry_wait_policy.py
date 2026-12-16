@@ -128,16 +128,18 @@ def _caller_receives_completion(session) -> bool:
     return ProcessRegistry._owns_event(evt, caller_key, None, False) and should_surface_notification(evt)
 
 
-def wait_is_bounded(session_id: str) -> bool:
-    """Whether a ``process_manage wait`` on this running process is cut to ``WAIT_BOUND_SECONDS``: the
-    feature is on and its completion will reach the caller (the same two predicates as promotion)."""
-    if not _enabled():
-        return False
-    from terminal_backends.process_registry import process_registry
-    session = process_registry.get(session_id)
+def completion_can_replace_a_wait() -> bool:
+    """Whether this caller can be handed a completion notice instead of holding its turn: the feature
+    is on and a notice can reach it. The foreground-sleep guard and the wait bound both ask this."""
+    return _enabled() and _can_deliver_completion()
+
+
+def wait_is_bounded(session) -> bool:
+    """Whether a ``process_manage wait`` on this process is cut to ``WAIT_BOUND_SECONDS``: it is still
+    running and its completion will reach the caller (the same predicates as promotion)."""
     if session is None or session.exited:
         return False
-    return _can_deliver_completion() and _caller_receives_completion(session)
+    return completion_can_replace_a_wait() and _caller_receives_completion(session)
 
 
 def bounded_wait_timeout(requested: int | None) -> int:

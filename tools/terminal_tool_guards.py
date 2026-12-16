@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+from tools.process_registry_wait_policy import completion_can_replace_a_wait
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -770,8 +771,7 @@ def blocking_wait_block(*, command: str, background: bool) -> Optional[str]:
     reason = _blocking_wait_reason(command)
     if reason is None:
         return None
-    from tools.process_registry_wait_policy import _can_deliver_completion, _enabled
-    if not _enabled() or not _can_deliver_completion():
+    if not completion_can_replace_a_wait():
         return None
     logger.info("Blocked foreground wait (command: %s)", _safe_command_preview(command, 100))
     return _blocked_json(f"Blocked: {reason}. {_BLOCKING_WAIT_ADVICE}", "blocked")
