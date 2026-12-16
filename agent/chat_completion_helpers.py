@@ -48,8 +48,7 @@ from session_rules.turns import flatten_message_text
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
-    normalize_finish_reason as _normalize_finish_reason, sanitize_outbound_kwargs, strip_images_for_rejecting_model,
-)
+    normalize_finish_reason as _normalize_finish_reason, sanitize_outbound_kwargs, strip_images_for_rejecting_model)
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
@@ -58,8 +57,8 @@ from agent.stream_single_writer import claim_stream_writer, stream_writer_is_cur
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
-
 from agent.model_request_budget import _build_codex_kwargs, _catalog_request_output
+from agent.tool_prefetch import AnthropicPrefetchTracker, begin_stream_prefetch, clear_tool_prefetch, feed_chat_prefetch
 
 logger = logging.getLogger(__name__)
 _OPENROUTER_PROVIDER_SORT_VALUES = {"throughput", "latency", "price"}
@@ -2975,6 +2974,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if self._attempt_request_client is not None:
                     self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
 
+        prefetch = begin_stream_prefetch(self.agent)
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
             is_progress = self._take_chunk(_diag, chunk, llamacpp)
             if self.agent._interrupt_requested:
@@ -3063,8 +3063,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if tool_calls_acc:
                     self._route_suppressed_text(delta_content)
                 elif (pending_text_parts or _provider_stream_text_may_be_sse(delta_content)
-                        # A shim cannot follow text already released to the display, so the
-                        # whole-content re-join runs only until the first emitted delta.
+                        # A shim cannot follow emitted text, so whole-content re-join runs only before first emit.
                         or (not self.deltas_were_sent["yes"] and router_timeout_shim_may_follow("".join(content_parts)))):
                     pending_text_parts.append(delta_content)
                     pending = "".join(pending_text_parts)
@@ -3081,9 +3080,9 @@ class _StreamingCall(StreamingWaitMonitor):
                     name = tool_calls.feed(tc_delta)
                     if name is not None:
                         self._emit_tool_started(name)
-                        # Lets the stub-builder warn if streaming dies before the args
-                        # complete instead of silently discarding the action.
+                        # Lets the stub-builder warn if streaming dies before the args complete.
                         self.result["partial_tool_names"].append(name)
+                feed_chat_prefetch(prefetch, tool_calls)
 
         if runaway:
             _close_half_read_stream("runaway_stream_close_failed")
@@ -3091,6 +3090,7 @@ class _StreamingCall(StreamingWaitMonitor):
         tool_calls.materialize()
         self._close_managed_stream()
         if self._stream_attempt_was_cancelled(stream_attempt_id):
+            clear_tool_prefetch(self.agent)
             raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded")
         if stream.final_response is not None:
             return self._adopt_final_response(stream.final_response)
@@ -3105,10 +3105,10 @@ class _StreamingCall(StreamingWaitMonitor):
         return response
 
     def _log_runaway_cut(self, channel: str) -> None:
+        clear_tool_prefetch(self.agent)
         logger.warning(
             "%sStream cut: the %s turned into a runaway repetition loop (model=%s, provider=%s).",
-            getattr(self.agent, "log_prefix", ""), channel, self.api_kwargs.get("model", "unknown"),
-            getattr(self.agent, "provider", "") or "unknown")
+            getattr(self.agent, "log_prefix", ""), channel, self.api_kwargs.get("model", "unknown"), getattr(self.agent, "provider", "") or "unknown")
 
     def _adopt_final_response(self, final_response):
         """Adapter returned a completed response for ``stream=True``: switch this
@@ -3305,12 +3305,14 @@ class _StreamingCall(StreamingWaitMonitor):
             on_stream_created=_anthropic_stream_created, on_chunk=accumulator.observe,
             accept_chunk=lambda _event: self._writer_still_current("Anthropic streaming"),
             metadata=_relay_stream_metadata(self.agent, "anthropic_messages"), defer_logical_completion=True))
+        prefetch_tracker = AnthropicPrefetchTracker(begin_stream_prefetch(self.agent))
         try:
             for event in stream:
                 saw_stream_event = True
                 self._count_chunk(_diag, event)
                 if self.agent._interrupt_requested:
                     break
+                prefetch_tracker.observe(event)
                 event_type = getattr(event, "type", None)
                 if event_type == "message_stop":
                     saw_message_stop = True
@@ -3322,8 +3324,6 @@ class _StreamingCall(StreamingWaitMonitor):
                         has_tool_use = True
                         if getattr(block, "name", None):
                             self._emit_tool_started(block.name)
-                            # Same as the chat_completions wire: a stream that dies inside the
-                            # tool args is retried (no tool has run yet) instead of stubbed.
                             self.result["partial_tool_names"].append(block.name)
                 elif event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
@@ -3343,13 +3343,10 @@ class _StreamingCall(StreamingWaitMonitor):
             raw_stream = _stream_context["stream"]
             if not self.agent._interrupt_requested and raw_stream is not None and not runaway:
                 if not saw_message_stop:
-                    raise EmptyStreamError(
-                        "Anthropic Messages stream ended before message_stop (possible upstream stream drop)."
-                        if saw_stream_event else
-                        "Provider returned an empty stream with no events (possible upstream error or malformed event stream).")
+                    raise EmptyStreamError("Anthropic Messages stream ended before message_stop (possible upstream stream drop)."
+                        if saw_stream_event else "Provider returned an empty stream with no events (possible upstream error or malformed event stream).")
                 base_final_message = raw_stream.get_final_message()
-                # The SDK snapshot keeps only stop_reason/stop_sequence from message_delta; the
-                # refusal's stop_details (category/explanation) survives only in our accumulator.
+                # SDK snapshot keeps only stop_reason/stop_sequence; refusal stop_details survive in our accumulator.
                 _stop_details = accumulator.finalize().get("stop_details")
                 if _stop_details is not None and getattr(base_final_message, "stop_details", None) is None:
                     base_final_message.stop_details = _stop_details
@@ -3362,6 +3359,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     manager.__exit__(None, None, None)
 
         if self.agent._interrupt_requested:
+            clear_tool_prefetch(self.agent)
             return None
         if runaway:
             self._log_runaway_cut(runaway)
