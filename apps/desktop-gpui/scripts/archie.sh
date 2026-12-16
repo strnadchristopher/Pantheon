@@ -90,6 +90,11 @@ case "$cmd" in
       -W 1600 -H 1200 -w 1600 -h 1200 -- /usr/bin/python3 "$runner" \
       "$src" "$bin" "$out" > "$out/runner.log" 2>&1 || rc=$?
     tail -30 "$out/runner.log"
+    # Gamescope exits 0 whatever its child did: the journey's own last line is the verdict.
+    if [ "$rc" = 0 ] && ! grep -q "acceptance passed" "$out/runner.log"; then
+      echo "archie.sh: the journey stopped before its end (no 'acceptance passed' line): the traceback above names the step. Log: $out/runner.log" >&2
+      rc=1
+    fi
     exit "$rc" ;;
   pytest)
     # The repo runner provisions its own isolated test env (cached on Archie after the first run).

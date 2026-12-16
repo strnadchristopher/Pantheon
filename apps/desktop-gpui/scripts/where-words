@@ -1,0 +1,17 @@
+# Words people use for a surface = the names the code uses for it. Read by `where`.
+# Add a line whenever a request's word found nothing: said = code words
+kanban = project board
+generative ui = genui plugin render
+gen ui = genui plugin render
+chatbox = composer
+chat box = composer
+message box = composer
+session = chat
+thread = chat
+left sidebar = sidebar
+dropdown = picker menu
+subagents = thrall activity
+tool use = activity
+thinking = activity reasoning
+update button = update panel release
+settings page = settings ui

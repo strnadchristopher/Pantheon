@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Find the code behind a request, in the words the request used.
+
+    where "the Kanban project picker dropdown is hard to read"
+    where --top 3 "Page 1 of x label wraps one character per line"
+
+Prints the best-matching functions as `path:line  name  (matched words)`, best first.
+Every word of the request is matched against identifiers, string literals, comments and
+file names; the words people say for a surface are mapped to the names the code uses
+by `where-words` beside this script (add a line there when a request used a word that
+missed).
+"""
+from __future__ import annotations
+
+import math
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+APP = Path(__file__).resolve().parent.parent
+STOP = set(
+    "a an and are as at be but by can do does for from go has have i if in into is it its just "
+    "like me my need needs no not now of on or our out right should so that the their them then "
+    "there these they this to up we what when where which will with you your because instead "
+    "also all any been being get got had here how lets make more most much one only over some "
+    "still such than those too very want was were while would".split()
+)
+ITEM = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?(?:fn|struct|enum|trait|const|static|type|mod)\s+(\w+)"
+    r"|^\s*impl(?:<[^>]*>)?\s+(?:[\w:<>, ]+\s+for\s+)?(\w+)"
+)
+
+
+def words(text: str) -> list[str]:
+    out = []
+    for raw in re.findall(r"[A-Za-z][A-Za-z0-9]+", text):
+        for part in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", raw) or [raw]:
+            w = part.lower()
+            if len(w) > 1 and w not in STOP:
+                out.append(stem(w))
+    return out
+
+
+def stem(w: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if len(w) > len(suffix) + 3 and w.endswith(suffix):
+            return w[: -len(suffix)]
+    return w
+
+
+def glossary() -> dict[str, list[str]]:
+    table: dict[str, list[str]] = {}
+    path = Path(__file__).with_name("where-words")
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#") and "=" in line:
+                said, means = line.split("=", 1)
+                for key in words(said):
+                    table.setdefault(key, []).extend(words(means))
+    return table
+
+
+def chunks(root: Path):
+    """(path, line, name, text) for every top-level-ish item of every Rust file."""
+    for path in sorted(root.rglob("*.rs")):
+        if "target" in path.parts:
+            continue
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        rel = path.relative_to(root)
+        start, name = 0, rel.stem
+        for i, line in enumerate(lines):
+            m = ITEM.match(line)
+            if m and (len(line) - len(line.lstrip())) <= 4 and i > start:
+                while i > start + 1 and lines[i - 1].lstrip().startswith(("///", "#[")):
+                    i -= 1  # an item's doc comment and attributes describe it, not the item above
+                yield rel, start + 1, name, "\n".join(lines[start:i])
+                start, name = i, m.group(1) or m.group(2)
+        yield rel, start + 1, name, "\n".join(lines[start:])
+
+
+def search(query: str, root: Path, top: int):
+    table = glossary()
+    asked = words(query)
+    terms = dict.fromkeys(asked, 1.0)  # saying a word five times does not make it five times as telling
+    for w in asked:
+        for extra in table.get(w, []):
+            terms[extra] = 2.0  # the code's own name for what was said
+    docs = []
+    df: Counter[str] = Counter()
+    for rel, line, name, text in chunks(root):
+        bag = Counter(words(text))
+        for literal in re.findall(r'"((?:[^"\\\n]|\\.)*)"', text):
+            for w in words(literal):
+                bag[w] += 2  # text on screen is what a request quotes
+        for w in words(name):
+            bag[w] += 4
+        for w in words(str(rel.with_suffix(""))):
+            bag[w] += 3
+        docs.append((rel, line, name, bag, sum(bag.values())))
+        df.update(bag.keys())
+    n = len(docs) or 1
+    avg = sum(d[4] for d in docs) / n
+    files: dict[Path, Counter[str]] = {}
+    for rel, _line, _name, bag, _size in docs:
+        files.setdefault(rel, Counter()).update(bag)
+    fdf: Counter[str] = Counter()
+    for bag in files.values():
+        fdf.update(bag.keys())
+    favg = sum(sum(b.values()) for b in files.values()) / (len(files) or 1)
+
+    def bm25(bag, size, count, freq, mean):
+        score, hit = 0.0, []
+        for w, weight in terms.items():
+            tf = bag.get(w, 0)
+            if tf:
+                idf = math.log(1 + (count - freq[w] + 0.5) / (freq[w] + 0.5))
+                score += weight * idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * size / mean))
+                hit.append(w)
+        return score * (1 + 0.15 * len(hit)), hit
+
+    # A request names a surface (the file) and a detail of it (the function): both must agree.
+    file_score = {rel: bm25(bag, sum(bag.values()), len(files), fdf, favg)[0] for rel, bag in files.items()}
+    scored = []
+    for rel, line, name, bag, size in docs:
+        score, hit = bm25(bag, size, n, df, avg)
+        if score:
+            is_test = rel.stem.endswith("_tests") or name.count("_") >= 4
+            scored.append(((score + file_score[rel]) * (0.5 if is_test else 1.0), rel, line, name, hit))
+    scored.sort(key=lambda s: -s[0])
+    seen, out = Counter(), []
+    for score, rel, line, name, hit in scored:
+        if seen[rel] >= 2:  # at most two functions per file, so three results span files
+            continue
+        seen[rel] += 1
+        out.append((score, rel, line, name, hit))
+        if len(out) == top:
+            break
+    return out
+
+
+def main(argv: list[str]) -> int:
+    top, root = 5, APP
+    args = argv[1:]
+    while args and args[0].startswith("--"):
+        flag = args.pop(0)
+        if flag == "--top":
+            top = int(args.pop(0))
+        elif flag == "--root":
+            root = Path(args.pop(0))
+        else:
+            print(__doc__)
+            return 0 if flag in ("--help", "-h") else 2
+    if not args:
+        print(__doc__)
+        return 2
+    results = search(" ".join(args), root, top)
+    if not results:
+        print("where: no word of the request appears in the code. Add the request's word to scripts/where-words.")
+        return 1
+    for _score, rel, line, name, hit in results:
+        print(f"{rel}:{line}  {name}  ({' '.join(hit)})")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

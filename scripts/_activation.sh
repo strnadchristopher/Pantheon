@@ -6,7 +6,7 @@
 #   hermes_compose_env REPO DIALECT print the composed environment, `sh` or `fish`
 #   hermes_apply_env SCRIPT         evaluate a composed `sh` script into this shell
 #   hermes_activation_current REPO  is the inherited environment still REPO's?
-#   hermes_ensure_env REPO          sync, compose and apply unless it is current
+#   hermes_ensure_env REPO          compose and apply, syncing first unless REPO's install is current
 #
 # pm records, beside the installed-state file named by __HERMES_ACTIVATED, one
 # stamp per dependency input carrying the exact mtime that input had when the
@@ -117,6 +117,14 @@ hermes_activation_current() {
 hermes_ensure_env() {
     local repo="$1" script
     hermes_activation_current "$repo" && return 0
+    # The inherited environment belongs to another checkout (an agent's terminal inherits the
+    # running Hermes's) or to none: that says nothing about REPO's own install. Read REPO's
+    # record and use it when its inputs are unchanged, so only a stale install pays for a sync.
+    if script="$(hermes_compose_env "$repo" sh 2>/dev/null)" &&
+        (hermes_apply_env "$script" && hermes_activation_current "$repo") 2>/dev/null; then
+        hermes_apply_env "$script"
+        return 0
+    fi
     hermes_sync "$repo" || {
         echo "setup failed" >&2
         return 1
