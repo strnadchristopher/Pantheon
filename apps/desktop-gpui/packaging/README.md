@@ -126,42 +126,37 @@ lane; installing a local backend is not a prerequisite for displaying the shell.
 
 ## Beta updates
 
-Choose **Beta** under **Settings → Release channel → Desktop app**. Pantheon checks
-the full SHA of `strnadchristopher/Pantheon:beta`. Checks read the ref and the
-installed identity. **Update app** fetches the same branch into an install-owned
-staging directory, verifies that its tip still matches the checked SHA, and runs
-`cargo build --locked --release`. If the tip moved, Pantheon checks again.
-Cargo downloads and build outputs are cached under `beta-cache` in the install root.
-**Restart to update** launches the selected build. The previous install is retained
-for rollback.
+Every push to `beta` runs [`beta-release.yml`](../../../.github/workflows/beta-release.yml):
+Linux and Windows release builds, their install rehearsals and the GPUI `cargo test`
+suite gate publication. The Python suite and `cargo fmt` only report on beta. A newer
+push cancels an older run, so a burst of merges publishes only the newest commit.
+`scripts/desktop-fork/publish-beta` uploads both archives and the beta-default
+installers to the rolling `channel-beta` prerelease, then replaces its feed:
 
-Before building, install Git and a current stable Rust toolchain with Cargo on PATH.
-On Linux, install the GPUI development libraries and build tools listed in
-[`fork-release.yml`](../../../.github/workflows/fork-release.yml). On Windows, install
-the x64 MSVC C++ build tools, CMake and the Windows SDK with `fxc.exe`. If the
-ordinary launcher cannot find MSVC, launch Pantheon from an x64 Developer PowerShell.
-Build errors include the path to `beta-cache/build.log`. A fetch or build failure
-leaves the current install and rollback target in place. Restart requires a successful
-build and install check.
-
-For a new machine, start with the verified stable GPUI bootstrap above. Older beta
-binaries that still poll `channel-beta`, or a stable bootstrap that predates branch
-updates, need a one-time migration using a **reviewed** Pantheon source checkout
-containing this updater. Build the headless updater with an external Cargo target
-directory, then use the resulting `release/examples/native_update_cli` or
-`native_update_cli.exe`:
-
-```sh
-cargo build --locked --release --no-default-features --target-dir /absolute/owned/build-cache \
-  --manifest-path apps/desktop-gpui/Cargo.toml --example native_update_cli
-native_update_cli beta-check
-native_update_cli beta-apply FULL_SHA_FROM_CHECK
+```
+https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json
 ```
 
-Quit the old app before running the migration and reopen Pantheon from its normal
-launcher. The result follows Beta by default unless a channel was explicitly saved in
-Settings. Select Stable to return to the versioned archive channel. The headless
-driver also provides `rollback`.
+Choose **Beta** under **Settings → Release channel → Desktop app**, or install with the
+beta bootstrap:
+
+```powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; iwr https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/install-gpui.ps1 -OutFile $env:TEMP\install-gpui.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\install-gpui.ps1
+```
+
+```sh
+curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/install-gpui.sh | bash
+```
+
+Beta offers the feed's build whenever its commit differs from the installed one, and
+verifies it with the same name, size and SHA-256 checks as stable. Every binary that
+reads `channel-beta` (including builds from before branch-tip updates) gets the new
+feed. A build from the short-lived branch-tip updater compiles the branch locally
+instead; reinstall it once with the beta bootstrap above.
+
+The branch-tip source build remains available to developers through
+`native_update_cli beta-source-check` and `beta-source-apply FULL_SHA`. It needs Git,
+a stable Rust toolchain and, on Windows, the MSVC build tools, CMake and `fxc.exe`.
 
 ### Updater verification
 

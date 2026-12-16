@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# Publish a beta build from beta-release.yml to the rolling `channel-beta` release.
+#   publish-beta <commit-sha> --artifacts DIR
+#
+# Beta clients and the beta installers read one fixed feed:
+#   releases/download/channel-beta/latest.json
+# The archives live on that same prerelease, named by build id. The feed is uploaded last,
+# so a client never sees a manifest whose archives are missing. The newest few builds stay
+# downloadable so a client that read the previous feed can still finish its download.
+set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+sha=${1:?commit sha}; shift
+artifacts=''
+while (($#)); do
+  case $1 in
+    --artifacts) artifacts=${2:?}; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "full commit sha required" >&2; exit 2; }
+[[ ${GITHUB_REF:-} == refs/heads/beta ]] || { echo "Beta builds publish only from refs/heads/beta" >&2; exit 2; }
+for gate in RELEASE_GPUI_TESTS RELEASE_PACKAGES; do
+  [[ ${!gate:-} == success ]] || { echo "$gate is '${!gate:-}', not success" >&2; exit 2; }
+done
+[[ -n $artifacts && -d $artifacts && $sha == "${GITHUB_SHA:-}" ]] ||
+  { echo "The beta workflow's verified native packages and commit are required" >&2; exit 2; }
+repo=$GITHUB_REPOSITORY
+tag=channel-beta
+keep=${HERMES_DESKTOP_BETA_KEEP:-3}
+: "${GH_TOKEN:?Beta workflow token is required}"
+
+head_sha() { gh api "repos/$repo/git/ref/heads/beta" --jq .object.sha; }
+moved() { [[ $(head_sha) != "$sha" ]] && echo "Skipping beta publish for $sha; beta has moved on."; }
+
+dir=$(mktemp -d)
+trap 'rm -rf -- "$dir"' EXIT
+find "$artifacts" -type f -exec cp -- {} "$dir/" \;
+moved && exit 0
+
+cd "$dir"
+native_linux=$(ls Hermes-gpui-*-linux-x64.tar.gz)
+build_id=${native_linux#Hermes-gpui-}; build_id=${build_id%-linux-x64.tar.gz}
+native_windows="Hermes-gpui-$build_id-win32-x64.zip"
+[[ -s $native_windows && $build_id == *"-${sha:0:12}" ]] ||
+  { echo "archive names do not match build $build_id for $sha" >&2; exit 1; }
+for required in install-gpui.ps1 install-gpui.sh; do
+  [[ -s $required ]] || { echo "missing required installer $required" >&2; exit 1; }
+done
+python3 "$script_dir/release_manifest.py" "$dir" "$sha" "$repo" --channel beta --tag "$tag"
+jq -e --arg c "$sha" '.commit == $c and .channel == "beta"
+  and .assets["linux-x64-gpui"].sha256 and .assets["win32-x64-gpui"].sha256
+  and .assets["linux-x64-gpui"].size > 0 and .assets["win32-x64-gpui"].size > 0' latest.json >/dev/null ||
+  { echo "latest.json lacks the beta linux-x64-gpui / win32-x64-gpui entries" >&2; exit 1; }
+
+# The copies published here install beta when PANTHEON_CHANNEL is unset.
+sed -i "s/'stable' } # default-channel/'beta' } # default-channel/" install-gpui.ps1
+sed -i 's/{PANTHEON_CHANNEL:-stable} # default-channel/{PANTHEON_CHANNEL:-beta} # default-channel/' install-gpui.sh
+grep -q "'beta' } # default-channel" install-gpui.ps1 && grep -q ':-beta} # default-channel' install-gpui.sh ||
+  { echo "could not set the beta installers' default channel" >&2; exit 1; }
+
+notes="Rolling Pantheon beta: every push to \`beta\` that builds and passes GPUI tests.
+
+Current build: $build_id ($sha)
+
+Windows (PowerShell):
+\`\`\`powershell
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; iwr https://github.com/$repo/releases/download/$tag/install-gpui.ps1 -OutFile \$env:TEMP\\install-gpui.ps1; powershell -NoProfile -ExecutionPolicy Bypass -File \$env:TEMP\\install-gpui.ps1
+\`\`\`
+Linux x64:
+\`\`\`sh
+curl -fsSL https://github.com/$repo/releases/download/$tag/install-gpui.sh | bash
+\`\`\`"
+if ! gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+  gh release create "$tag" -R "$repo" --prerelease --latest=false --target "$sha" \
+    --title "Pantheon beta channel" --notes "$notes"
+fi
+gh release upload "$tag" -R "$repo" --clobber "$native_linux" "$native_windows" install-gpui.ps1 install-gpui.sh
+moved && exit 0
+gh release upload "$tag" -R "$repo" --clobber latest.json
+gh release edit "$tag" -R "$repo" --prerelease --latest=false --notes "$notes" >/dev/null
+echo "Published beta $build_id ($sha) to $tag."
+
+# Keep the newest $keep builds' archives; older ones are never referenced by the feed.
+gh release view "$tag" -R "$repo" --json assets --jq '.assets[].name' |
+  sed -nE 's/^Hermes-gpui-([0-9]{8}\.[0-9]{4}-[0-9a-f]+)-(linux-x64\.tar\.gz|win32-x64\.zip)$/\1/p' |
+  sort -u | sort -r | tail -n +"$((keep + 1))" |
+  while IFS= read -r old; do
+    for suffix in linux-x64.tar.gz win32-x64.zip; do
+      gh release delete-asset "$tag" "Hermes-gpui-$old-$suffix" -R "$repo" --yes 2>/dev/null || true
+    done
+  done

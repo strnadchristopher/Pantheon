@@ -539,6 +539,32 @@ fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
 }
 
 #[test]
+fn beta_follows_the_prebuilt_feed_by_commit() {
+    assert_eq!(Channel::Beta.feed(), BETA_FEED);
+    let mut value = manifest();
+    value["channel"] = json!("beta");
+    let body = serde_json::to_vec(&value).unwrap();
+    let offer = |installed: Option<&str>| {
+        beta_offer(Release::parse(&body, Platform::Windows).unwrap(), installed)
+    };
+    // Source-built beta ids (beta-<sha>) and other commits are replaced by the archive.
+    let release = offer(Some(&"b".repeat(40))).unwrap();
+    assert_eq!(release.identity.build_id, BUILD);
+    assert!(release.asset.is_some());
+    assert!(offer(None).is_some());
+    assert!(offer(Some(COMMIT)).is_none());
+    // The served feed takes the same path the app does.
+    let url = serve(body.clone());
+    assert!(
+        check_beta_feed(&url, Platform::Linux, Some(COMMIT))
+            .unwrap()
+            .is_none()
+    );
+    let release = check_beta_feed(&url, Platform::Linux, Some(&"c".repeat(40))).unwrap();
+    assert_eq!(release.unwrap().identity.commit, COMMIT);
+}
+
+#[test]
 fn beta_git_discovery_requires_the_exact_branch_and_full_sha() {
     let sha = "a".repeat(40);
     let refs = format!("003d{sha} refs/heads/main\n003d{sha} refs/heads/beta\n0000");
