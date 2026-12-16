@@ -553,7 +553,11 @@ async fn run(
 
 /// REST requests use the same namespace boundary as Electron's pluginRest.
 /// No plugin-supplied origin, profile or arbitrary RPC/CLI method is accepted.
-pub(crate) fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
+pub(crate) fn plugin_frame(
+    frame: &Value,
+    profile: &str,
+    profile_id: &str,
+) -> Result<Option<Value>, Failure> {
     let request = &frame["native_plugin"];
     let route = &request["route"];
     let timeout = request
@@ -802,10 +806,15 @@ async fn workflow(
             Ok(value) => Ok((id, json!({"jsonrpc":"2.0","id":id,"result":value}))),
             Err((Failure::SignInRequired, _)) => Err(Failure::SignInRequired),
             Err((failure, detail)) => {
-                let error = match (failure, detail.as_deref().and_then(crate::dictation::refusal_reason)) {
+                let error = match (
+                    failure,
+                    detail.as_deref().and_then(crate::dictation::refusal_reason),
+                ) {
                     (Failure::Http(_), Some(detail)) => json!({"code":-32603,
                         "message":"transcription_failed","data":{"detail":detail}}),
-                    (Failure::Http(_), None) => json!({"code":-32603,"message":"gateway_http_failed"}),
+                    (Failure::Http(_), None) => {
+                        json!({"code":-32603,"message":"gateway_http_failed"})
+                    }
                     _ => json!({"code":-32603,"message":"gateway_read_failed"}),
                 };
                 Ok((id, json!({"jsonrpc":"2.0","id":id,"error":error})))
@@ -951,7 +960,14 @@ mod tests {
             "work",
         )
         .unwrap();
-        assert_eq!((method, path.as_str(), body), (reqwest::Method::GET, "/api/tools/toolsets/stt/config?profile=work", None));
+        assert_eq!(
+            (method, path.as_str(), body),
+            (
+                reqwest::Method::GET,
+                "/api/tools/toolsets/stt/config?profile=work",
+                None
+            )
+        );
         let (method, path, body) = workflow_route(
             &json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":"Gemini Transcribe 1"}}),
             "work",

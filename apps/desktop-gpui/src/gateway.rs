@@ -530,13 +530,17 @@ fn missing_session_is_distinct_from_a_transient_resume_failure() {
 fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
     let refused = serde_json::json!({"code": -32603, "message": "transcription_failed",
         "data": {"detail": "Groq rejected the API key.\nSet GROQ_API_KEY"}});
-    assert!(matches!(refused_from_error(&refused), Reply::Refused(reason)
-        if reason == "transcription_failed: Groq rejected the API key. Set GROQ_API_KEY"));
+    assert!(
+        matches!(refused_from_error(&refused), Reply::Refused(reason)
+        if reason == "transcription_failed: Groq rejected the API key. Set GROQ_API_KEY")
+    );
     let other = serde_json::json!({"code": -32603, "message": "http_400",
         "data": {"detail": "free text never crosses"}});
     assert!(matches!(refused_from_error(&other), Reply::Refused(reason) if reason == "http 400"));
     let empty = serde_json::json!({"code": -32603, "message": "transcription_failed", "data": {"detail": " "}});
-    assert!(matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed"));
+    assert!(
+        matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed")
+    );
 }
 
 #[cfg(test)]
@@ -574,7 +578,10 @@ fn refused_from_error(error: &Value) -> Reply {
             .as_str()
             .and_then(crate::dictation::refusal_reason)
     {
-        return Reply::Refused(format!("{}{detail}", crate::dictation::TRANSCRIPTION_FAILED));
+        return Reply::Refused(format!(
+            "{}{detail}",
+            crate::dictation::TRANSCRIPTION_FAILED
+        ));
     }
     Reply::Refused(
         reason_code(&error["message"])

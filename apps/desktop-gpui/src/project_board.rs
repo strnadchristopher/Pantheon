@@ -385,11 +385,18 @@ pub fn shown_detail(detail: &str) -> Option<String> {
             && text.is_char_boundary(marker.len())
             && text[..marker.len()].eq_ignore_ascii_case(marker)
         {
-            text = text[marker.len()..].trim_start_matches([':', '-', '–', '—', ' ']).trim();
+            text = text[marker.len()..]
+                .trim_start_matches([':', '-', '–', '—', ' '])
+                .trim();
         }
     }
     let upper = text.to_ascii_uppercase();
-    if text.is_empty() || matches!(upper.trim_end_matches('.'), "SILENT" | "NO_REPLY" | "NO REPLY") {
+    if text.is_empty()
+        || matches!(
+            upper.trim_end_matches('.'),
+            "SILENT" | "NO_REPLY" | "NO REPLY"
+        )
+    {
         return None;
     }
     Some(text.to_owned())
@@ -632,7 +639,8 @@ impl Board {
             .filter(|card| card.session_id.as_deref() == Some(session))
             .map(|card| card.id.clone())
             .collect();
-        ids.iter().fold(false, |any, id| self.unread.remove(id) || any)
+        ids.iter()
+            .fold(false, |any, id| self.unread.remove(id) || any)
     }
 
     /// Whether any card was last seen with the agent on it (worth a background read).
@@ -1368,20 +1376,41 @@ mod tests {
     #[test]
     fn a_silence_marker_never_shows_under_a_title() {
         assert_eq!(shown_detail("[SILENT]"), None);
-        assert_eq!(shown_detail("[Silent] nothing new this tick").as_deref(), Some("nothing new this tick"));
+        assert_eq!(
+            shown_detail("[Silent] nothing new this tick").as_deref(),
+            Some("nothing new this tick")
+        );
         assert_eq!(shown_detail("[SILENT]: quiet").as_deref(), Some("quiet"));
         assert_eq!(shown_detail("NO_REPLY"), None);
-        assert_eq!(shown_detail("  Opened PR #4 ").as_deref(), Some("Opened PR #4"));
-        assert_eq!(shown_detail("Ünïcode first").as_deref(), Some("Ünïcode first"));
+        assert_eq!(
+            shown_detail("  Opened PR #4 ").as_deref(),
+            Some("Opened PR #4")
+        );
+        assert_eq!(
+            shown_detail("Ünïcode first").as_deref(),
+            Some("Ünïcode first")
+        );
     }
 
     #[test]
     fn work_the_agent_finished_is_unread_until_opened() {
         let mut board = Board::default();
-        board.apply_list(vec![card("a", Status::Running, 1, "A"), card("b", Status::Todo, 1, "B")], 0);
+        board.apply_list(
+            vec![
+                card("a", Status::Running, 1, "A"),
+                card("b", Status::Todo, 1, "B"),
+            ],
+            0,
+        );
         assert_eq!(board.unread_count(), 0, "a first read is not news");
         assert!(board.in_flight());
-        board.apply_list(vec![card("a", Status::NeedsYou, 2, "A"), card("b", Status::Todo, 1, "B")], 0);
+        board.apply_list(
+            vec![
+                card("a", Status::NeedsYou, 2, "A"),
+                card("b", Status::Todo, 1, "B"),
+            ],
+            0,
+        );
         assert!(board.is_unread("a"));
         // Opening it reads it; a later read does not bring it back.
         assert!(board.mark_read("a"));
@@ -1405,7 +1434,10 @@ mod tests {
         board.apply_list(vec![running, other], 0);
         assert_eq!(board.unread_count(), 2);
         assert!(!board.mark_session_read("s-unknown"));
-        assert!(board.mark_session_read("s-a"), "the chat behind a card is the card");
+        assert!(
+            board.mark_session_read("s-a"),
+            "the chat behind a card is the card"
+        );
         assert!(!board.is_unread("a") && board.is_unread("b"));
         assert!(!board.mark_session_read("s-a"), "already read");
     }
@@ -1683,7 +1715,10 @@ mod tests {
     fn deleting_hides_a_to_do_card_until_the_gateway_answers() {
         let mut board = Board::default();
         board.apply_list(
-            vec![card("a", Status::Todo, 1, "A"), card("b", Status::Running, 1, "B")],
+            vec![
+                card("a", Status::Todo, 1, "A"),
+                card("b", Status::Running, 1, "B"),
+            ],
             0,
         );
         // Only To Do goes.
@@ -1694,7 +1729,13 @@ mod tests {
         assert_eq!(board.delete("a"), Delete::Busy);
         // Unsent words went with it; a read that crossed the delete keeps it hidden.
         assert!(board.dirty_ids().is_empty());
-        board.apply_list(vec![card("a", Status::Todo, 2, "A"), card("b", Status::Running, 1, "B")], 0);
+        board.apply_list(
+            vec![
+                card("a", Status::Todo, 2, "A"),
+                card("b", Status::Running, 1, "B"),
+            ],
+            0,
+        );
         assert_eq!(shown(&board), ["b"]);
         board.delete_done("a");
         board.apply_list(vec![card("b", Status::Running, 1, "B")], 0);

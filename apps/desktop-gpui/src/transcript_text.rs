@@ -265,7 +265,9 @@ impl TranscriptText {
 
     fn line_height(&self) -> Pixels {
         if let Some(size) = self.size {
-            return crate::theme::scaled((size * 1.35).max(hermes_desktop_gpui::landing::CHAT_LINE));
+            return crate::theme::scaled(
+                (size * 1.35).max(hermes_desktop_gpui::landing::CHAT_LINE),
+            );
         }
         crate::theme::scaled(if self.code {
             11.2 * 1.625

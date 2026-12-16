@@ -43,8 +43,7 @@ static NOT_WAITING: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\?|:\s*\S").expect("not waiting"));
 static GET_STRAIGHT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^ (?:this|that|it) (?:straight|right)\b").expect("get"));
-static NEXT_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^\s+(\w+)").expect("next word"));
+static NEXT_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+(\w+)").expect("next word"));
 
 fn next_word(rest: &str) -> Option<&str> {
     NEXT_WORD
@@ -60,9 +59,7 @@ pub fn promises_work(reply: &str) -> bool {
         .join(" ")
         .replace(['’', '‘'], "'")
         .to_lowercase();
-    if text.is_empty()
-        || text.split(' ').count() > PROMISE_MAX_WORDS
-        || NOT_WAITING.is_match(&text)
+    if text.is_empty() || text.split(' ').count() > PROMISE_MAX_WORDS || NOT_WAITING.is_match(&text)
     {
         return false;
     }

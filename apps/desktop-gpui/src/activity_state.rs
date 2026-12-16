@@ -283,7 +283,10 @@ impl Activity {
                 .total_cmp(&b.started_at.unwrap_or(f64::MAX))
                 .then_with(|| a.subagent_id.cmp(&b.subagent_id))
         });
-        let ids: BTreeSet<&str> = active.iter().map(|child| child.subagent_id.as_str()).collect();
+        let ids: BTreeSet<&str> = active
+            .iter()
+            .map(|child| child.subagent_id.as_str())
+            .collect();
         let mut out = Vec::with_capacity(active.len());
         let mut placed = BTreeSet::new();
         fn place<'a>(
@@ -297,7 +300,10 @@ impl Activity {
                 return;
             }
             out.push((child, level));
-            for sub in active.iter().filter(|sub| sub.parent_id == child.subagent_id) {
+            for sub in active
+                .iter()
+                .filter(|sub| sub.parent_id == child.subagent_id)
+            {
                 place(sub, level + 1, active, placed, out);
             }
         }
@@ -801,16 +807,22 @@ mod tests {
     #[test]
     fn continued_child_reopens_on_start_and_ignores_the_prior_runs_completion() {
         let mut state = Activity::default();
-        state.subagent_event("snapshot", &json!({
-            "subagent_id": "a", "child_session_id": "child", "status": "running",
-            "started_at": 10, "accepting_steer": true, "last_tool": "old_tool",
-        }));
+        state.subagent_event(
+            "snapshot",
+            &json!({
+                "subagent_id": "a", "child_session_id": "child", "status": "running",
+                "started_at": 10, "accepting_steer": true, "last_tool": "old_tool",
+            }),
+        );
         let finished = json!({"subagent_id": "a", "status": "completed", "started_at": 10});
         state.subagent_event("subagent.complete", &finished);
         for started_at in [10, 11] {
-            state.subagent_event("subagent.start", &json!({
-                "subagent_id": "a", "child_session_id": "child", "started_at": started_at,
-            }));
+            state.subagent_event(
+                "subagent.start",
+                &json!({
+                    "subagent_id": "a", "child_session_id": "child", "started_at": started_at,
+                }),
+            );
             assert_eq!(state.subagents["a"].active(), started_at == 11);
         }
         state.subagent_event("subagent.complete", &finished);
@@ -824,10 +836,12 @@ mod tests {
     #[test]
     fn only_the_current_roster_grants_steering() {
         let mut state = Activity::default();
-        let row = |accepting_steer| json!({
-            "subagent_id": "a", "status": "running", "started_at": 10,
-            "accepting_steer": accepting_steer,
-        });
+        let row = |accepting_steer| {
+            json!({
+                "subagent_id": "a", "status": "running", "started_at": 10,
+                "accepting_steer": accepting_steer,
+            })
+        };
         state.subagent_event("subagent.start", &row(Some(true)));
         assert_eq!(state.subagents["a"].accepting_steer, None);
         state.subagent_event("snapshot", &row(Some(true)));
@@ -1043,8 +1057,14 @@ mod tests {
                 &json!({"subagent_id": id, "parent_id": parent, "started_at": at, "goal": id}),
             );
         }
-        state.subagent_event("subagent.start", &json!({"subagent_id": "done", "started_at": 1.}));
-        state.subagent_event("subagent.complete", &json!({"subagent_id": "done", "status": "completed"}));
+        state.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id": "done", "started_at": 1.}),
+        );
+        state.subagent_event(
+            "subagent.complete",
+            &json!({"subagent_id": "done", "status": "completed"}),
+        );
         let tree: Vec<_> = state
             .thrall_tree()
             .into_iter()
@@ -1052,15 +1072,30 @@ mod tests {
             .collect();
         assert_eq!(
             tree,
-            [("root", 0), ("mid", 1), ("leaf", 2), ("orphan", 0), ("late", 0)]
+            [
+                ("root", 0),
+                ("mid", 1),
+                ("leaf", 2),
+                ("orphan", 0),
+                ("late", 0)
+            ]
         );
         // Later patches without a parent keep the nesting.
-        state.subagent_event("subagent.progress", &json!({"subagent_id": "mid", "text": "x"}));
+        state.subagent_event(
+            "subagent.progress",
+            &json!({"subagent_id": "mid", "text": "x"}),
+        );
         assert_eq!(state.subagents["mid"].parent_id, "root");
         // A cycle never hides a worker.
         let mut cyclic = Activity::default();
-        cyclic.subagent_event("subagent.start", &json!({"subagent_id": "a", "parent_id": "b"}));
-        cyclic.subagent_event("subagent.start", &json!({"subagent_id": "b", "parent_id": "a"}));
+        cyclic.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id": "a", "parent_id": "b"}),
+        );
+        cyclic.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id": "b", "parent_id": "a"}),
+        );
         assert_eq!(cyclic.thrall_tree().len(), 2);
     }
 

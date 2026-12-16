@@ -50,7 +50,11 @@ impl Summary {
     /// The kind of work in its present participle ("Editing", "Running"): what the step does,
     /// without its object.
     pub fn verb(&self) -> &'static str {
-        if self.label.is_some() { "Running" } else { self.verb }
+        if self.label.is_some() {
+            "Running"
+        } else {
+            self.verb
+        }
     }
 
     /// Present tense, for work in progress.
@@ -162,7 +166,11 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         }
         value => value,
     };
-    let short = name.rsplit("__").next().unwrap_or(name).to_ascii_lowercase();
+    let short = name
+        .rsplit("__")
+        .next()
+        .unwrap_or(name)
+        .to_ascii_lowercase();
     let path = || {
         ["path", "file_path", "file", "filename", "target_file"]
             .iter()
@@ -176,9 +184,12 @@ pub fn tool(name: &str, args: &Value) -> Summary {
     };
     let action = args["action"].as_str().unwrap_or("");
     match short.as_str() {
-        "terminal" | "shell" | "bash" | "run_command" | "exec" | "execute_command" => {
-            command(args["command"].as_str().or(args["cmd"].as_str()).unwrap_or(""))
-        }
+        "terminal" | "shell" | "bash" | "run_command" | "exec" | "execute_command" => command(
+            args["command"]
+                .as_str()
+                .or(args["cmd"].as_str())
+                .unwrap_or(""),
+        ),
         "read_file" | "view_file" | "open_file" | "cat" => {
             Summary::new("Reading", path().map_or("a file".into(), file))
         }
@@ -191,7 +202,9 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         "search_files" | "grep" | "find_files" | "glob" | "search" => {
             let files = args["target"].as_str() == Some("files");
             match (args["path"].as_str(), files) {
-                (Some(dir), true) => Summary::new("Looking for", format!("files in {}", folder(dir))),
+                (Some(dir), true) => {
+                    Summary::new("Looking for", format!("files in {}", folder(dir)))
+                }
                 (None, true) => Summary::new("Looking for", "files"),
                 (Some(dir), false) => Summary::new("Searching", folder(dir)),
                 (None, false) => Summary::new("Searching", "the project"),
@@ -243,7 +256,10 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         }
         "memory" | "memory_write" | "remember" => Summary::new("Updating", "memory"),
         "session_search" | "memory_search" | "recall" => Summary::new("Recalling", "past chats"),
-        "skill_view" => match args["name"].as_str().filter(|name| safe_name(name) && name.len() <= 40) {
+        "skill_view" => match args["name"]
+            .as_str()
+            .filter(|name| safe_name(name) && name.len() <= 40)
+        {
             Some(name) => Summary::new("Reading", format!("the {name} skill")),
             None => Summary::new("Reading", "a skill"),
         },
@@ -287,8 +303,14 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         "tool_describe" => Summary::new("Checking", "a tool"),
         "tool_call" => {
             // The bridge names the real tool: describe that one.
-            let call = args["calls"].as_array().and_then(|calls| calls.first()).unwrap_or(args);
-            match call["name"].as_str().filter(|inner| !inner.is_empty() && *inner != "tool_call") {
+            let call = args["calls"]
+                .as_array()
+                .and_then(|calls| calls.first())
+                .unwrap_or(args);
+            match call["name"]
+                .as_str()
+                .filter(|inner| !inner.is_empty() && *inner != "tool_call")
+            {
                 Some(inner) => tool(inner, &call["arguments"]),
                 None => Summary::new("Using", "a tool"),
             }
@@ -357,7 +379,10 @@ fn label(text: &str) -> Option<String> {
         Some(space) if space > LABEL_MAX / 2 => cut[..space].to_owned(),
         _ => cut,
     };
-    Some(format!("{}…", cut.trim_end_matches([' ', ',', '.', ':', ';', '-'])))
+    Some(format!(
+        "{}…",
+        cut.trim_end_matches([' ', ',', '.', ':', ';', '-'])
+    ))
 }
 
 /// The summary for a thinking step: never the reasoning itself.
@@ -449,9 +474,10 @@ pub fn command(raw: &str) -> Summary {
         }
         "dmesg" => Summary::new("Reading", "kernel logs"),
         "journalctl" => Summary::new("Reading", "logs"),
-        "sed" | "awk" if words.iter().any(|w| *w == "-i" || w.starts_with("-i")) => {
-            Summary::new("Editing", operands.last().map_or("a file".into(), |p| file(p)))
-        }
+        "sed" | "awk" if words.iter().any(|w| *w == "-i" || w.starts_with("-i")) => Summary::new(
+            "Editing",
+            operands.last().map_or("a file".into(), |p| file(p)),
+        ),
         "sed" | "awk" | "jq" | "yq" => Summary::new("Reading", "a file"),
         "grep" | "rg" | "ag" | "ack" | "egrep" | "fgrep" => {
             // The pattern is the first operand unless `-e`/`-f` gave it; a
@@ -473,26 +499,31 @@ pub fn command(raw: &str) -> Summary {
         ),
         "git" => git(&operands),
         "gh" => Summary::new("Checking", "GitHub"),
-        "cargo" | "npm" | "pnpm" | "yarn" | "bun" | "go" | "make" | "just" | "gradle"
-        | "mvn" | "dotnet" | "swift" | "xcodebuild" => build(program, &operands),
+        "cargo" | "npm" | "pnpm" | "yarn" | "bun" | "go" | "make" | "just" | "gradle" | "mvn"
+        | "dotnet" | "swift" | "xcodebuild" => build(program, &operands),
         "npx" | "bunx" | "pnpx" => match first_operand {
-            Some(tool) if tool.contains("test") || matches!(tool, "jest" | "vitest" | "playwright") => {
+            Some(tool)
+                if tool.contains("test") || matches!(tool, "jest" | "vitest" | "playwright") =>
+            {
                 Summary::new("Running", "tests")
             }
             _ => Summary::new("Running", "a script"),
         },
-        "pytest" | "jest" | "vitest" | "mocha" | "tox" | "nox" => {
-            Summary::new("Running", "tests")
-        }
+        "pytest" | "jest" | "vitest" | "mocha" | "tox" | "nox" => Summary::new("Running", "tests"),
         "pip" | "pip3" | "uv" | "poetry" | "apt" | "apt-get" | "brew" | "dnf" | "yum"
         | "pacman" | "gem" | "conda" | "apk" | "zypper" | "snap" | "flatpak" | "pipx" => {
             if words.iter().any(|w| *w == "pytest") {
                 Summary::new("Running", "tests")
-            } else if operands.iter().any(|w| matches!(*w, "install" | "add" | "sync"))
+            } else if operands
+                .iter()
+                .any(|w| matches!(*w, "install" | "add" | "sync"))
                 || (program == "pacman" && rest.iter().any(|w| *w == "-S" || w.starts_with("-Sy")))
             {
                 Summary::new("Installing", "packages")
-            } else if operands.iter().any(|w| matches!(*w, "remove" | "uninstall" | "purge")) {
+            } else if operands
+                .iter()
+                .any(|w| matches!(*w, "remove" | "uninstall" | "purge"))
+            {
                 Summary::new("Removing", "packages")
             } else if operands.iter().any(|w| matches!(*w, "upgrade" | "update")) {
                 Summary::new("Updating", "packages")
@@ -509,7 +540,10 @@ pub fn command(raw: &str) -> Summary {
                     .iter()
                     .any(|w| matches!(*w, "-o" | "-O" | "--output" | "--remote-name"));
             let sends = rest.iter().any(|w| {
-                matches!(*w, "-d" | "--data" | "--data-raw" | "--json" | "-F" | "--form" | "-T")
+                matches!(
+                    *w,
+                    "-d" | "--data" | "--data-raw" | "--json" | "-F" | "--form" | "-T"
+                )
             }) || rest
                 .windows(2)
                 .any(|pair| matches!(pair[0], "-X" | "--request") && pair[1] != "GET");
@@ -535,13 +569,15 @@ pub fn command(raw: &str) -> Summary {
         },
         "mkdir" => Summary::new("Creating", first_operand.map_or("a folder".into(), folder)),
         "touch" => Summary::new("Creating", first_operand.map_or("a file".into(), file)),
-        "rm" | "rmdir" | "unlink" => Summary::new("Removing", one_or_many(&operands, program == "rmdir")),
+        "rm" | "rmdir" | "unlink" => {
+            Summary::new("Removing", one_or_many(&operands, program == "rmdir"))
+        }
         "mv" => Summary::new("Moving", sources(&operands)),
         "cp" => Summary::new("Copying", sources(&operands)),
         "rsync" | "scp" => copy(&operands),
         "echo" | "printf" | "tee" => Summary::new("Writing", "output"),
-        "ps" | "top" | "htop" | "pgrep" | "lsof" | "ss" | "netstat" | "uptime" | "free"
-        | "df" | "du" | "nvidia-smi" | "lscpu" | "lsblk" | "sensors" => {
+        "ps" | "top" | "htop" | "pgrep" | "lsof" | "ss" | "netstat" | "uptime" | "free" | "df"
+        | "du" | "nvidia-smi" | "lscpu" | "lsblk" | "sensors" => {
             Summary::new("Checking", "the system")
         }
         "systemctl" | "service" | "launchctl" => service(program, &operands),
@@ -561,10 +597,12 @@ pub fn command(raw: &str) -> Summary {
         "chmod" | "chown" => Summary::new("Updating", "file permissions"),
         "tar" | "zip" | "unzip" | "gzip" | "gunzip" | "7z" => Summary::new("Copying", "an archive"),
         "diff" | "cmp" => Summary::new("Reviewing", "changes"),
-        "ping" | "traceroute" | "dig" | "nslookup" | "host" => match first_operand.and_then(host_name) {
-            Some(host) => Summary::new("Checking", format!("the connection to {host}")),
-            None => Summary::new("Checking", "the network"),
-        },
+        "ping" | "traceroute" | "dig" | "nslookup" | "host" => {
+            match first_operand.and_then(host_name) {
+                Some(host) => Summary::new("Checking", format!("the connection to {host}")),
+                None => Summary::new("Checking", "the network"),
+            }
+        }
         "tmux" | "screen" => Summary::new("Checking", "terminal sessions"),
         "crontab" => Summary::new("Checking", "scheduled jobs"),
         "hermes" => Summary::new("Using", "Hermes"),
@@ -580,23 +618,121 @@ pub fn command(raw: &str) -> Summary {
 fn takes_value(program: &str) -> &'static [&'static str] {
     match program {
         "head" | "tail" => &["-n", "-c", "--lines", "--bytes", "-s"],
-        "grep" | "egrep" | "fgrep" => &["-e", "-f", "-A", "-B", "-C", "-m", "--include", "--exclude", "--exclude-dir"],
-        "rg" => &["-e", "-f", "-g", "-t", "-T", "-A", "-B", "-C", "-m", "--glob", "--type", "--max-count", "-j", "--max-depth"],
-        "find" => &["-name", "-iname", "-type", "-maxdepth", "-mindepth", "-path", "-newer", "-mtime", "-size", "-exec", "-user"],
-        "ssh" | "mosh" => &["-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-e", "-m", "-O", "-S", "-W", "-w", "-E", "-B", "-Q", "--ssh", "--port"],
+        "grep" | "egrep" | "fgrep" => &[
+            "-e",
+            "-f",
+            "-A",
+            "-B",
+            "-C",
+            "-m",
+            "--include",
+            "--exclude",
+            "--exclude-dir",
+        ],
+        "rg" => &[
+            "-e",
+            "-f",
+            "-g",
+            "-t",
+            "-T",
+            "-A",
+            "-B",
+            "-C",
+            "-m",
+            "--glob",
+            "--type",
+            "--max-count",
+            "-j",
+            "--max-depth",
+        ],
+        "find" => &[
+            "-name",
+            "-iname",
+            "-type",
+            "-maxdepth",
+            "-mindepth",
+            "-path",
+            "-newer",
+            "-mtime",
+            "-size",
+            "-exec",
+            "-user",
+        ],
+        "ssh" | "mosh" => &[
+            "-p", "-i", "-l", "-o", "-F", "-J", "-L", "-R", "-D", "-b", "-c", "-e", "-m", "-O",
+            "-S", "-W", "-w", "-E", "-B", "-Q", "--ssh", "--port",
+        ],
         "scp" => &["-P", "-i", "-o", "-F", "-J", "-c", "-l", "-S"],
         "rsync" => &["-e", "--rsh", "--exclude", "--include", "--filter", "-f"],
-        "journalctl" => &["-u", "--unit", "-n", "--lines", "--since", "--until", "-p", "-t", "-b", "-o", "--output"],
-        "systemctl" => &["-H", "--host", "-M", "-t", "--type", "-p", "--property", "-n", "--lines"],
-        "docker" | "podman" => &["-f", "--file", "-H", "--host", "--context", "-p", "-e", "-v", "--name", "-w", "--tail", "--since", "-u"],
+        "journalctl" => &[
+            "-u", "--unit", "-n", "--lines", "--since", "--until", "-p", "-t", "-b", "-o",
+            "--output",
+        ],
+        "systemctl" => &[
+            "-H",
+            "--host",
+            "-M",
+            "-t",
+            "--type",
+            "-p",
+            "--property",
+            "-n",
+            "--lines",
+        ],
+        "docker" | "podman" => &[
+            "-f",
+            "--file",
+            "-H",
+            "--host",
+            "--context",
+            "-p",
+            "-e",
+            "-v",
+            "--name",
+            "-w",
+            "--tail",
+            "--since",
+            "-u",
+        ],
         "kubectl" => &["-n", "--namespace", "-l", "-o", "-c", "--context", "-f"],
-        "curl" => &["-o", "-H", "-X", "-d", "-u", "-A", "-e", "-F", "-T", "--data", "--header", "--request", "--output", "--user", "--json", "--data-raw", "--form", "-w", "-m", "--max-time"],
+        "curl" => &[
+            "-o",
+            "-H",
+            "-X",
+            "-d",
+            "-u",
+            "-A",
+            "-e",
+            "-F",
+            "-T",
+            "--data",
+            "--header",
+            "--request",
+            "--output",
+            "--user",
+            "--json",
+            "--data-raw",
+            "--form",
+            "-w",
+            "-m",
+            "--max-time",
+        ],
         "wget" => &["-O", "-o", "-P", "--output-document", "-U", "--header"],
         "cp" | "mv" => &["-t", "--target-directory", "-S", "--suffix"],
         "mkdir" => &["-m", "--mode"],
         "tar" => &["-C", "-f"],
         "git" => &["-C", "-c"],
-        "cargo" => &["-p", "--package", "--manifest-path", "-j", "--jobs", "--target", "--features", "--bin", "--test"],
+        "cargo" => &[
+            "-p",
+            "--package",
+            "--manifest-path",
+            "-j",
+            "--jobs",
+            "--target",
+            "--features",
+            "--bin",
+            "--test",
+        ],
         "npm" | "pnpm" | "yarn" => &["--prefix", "-C", "--filter", "-w", "--workspace"],
         "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "ping" => &["-c", "-i", "-W", "-w", "-s", "-t", "-I"],
@@ -655,7 +791,9 @@ fn host_name(host: &str) -> Option<String> {
     let ok = !host.is_empty()
         && host.len() <= 40
         && safe_name(host)
-        && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
     ok.then(|| host.to_ascii_lowercase())
 }
 
@@ -667,13 +805,17 @@ fn copy(operands: &[&str]) -> Summary {
     if let Some(host) = sources.iter().find_map(|s| remote_host(s)) {
         return Summary::new(
             "Copying",
-            host_name(host).map_or("files from another machine".into(), |h| format!("files from {h}")),
+            host_name(host).map_or("files from another machine".into(), |h| {
+                format!("files from {h}")
+            }),
         );
     }
     if let Some(host) = remote_host(destination) {
         return Summary::new(
             "Copying",
-            host_name(host).map_or("files to another machine".into(), |h| format!("files to {h}")),
+            host_name(host).map_or("files to another machine".into(), |h| {
+                format!("files to {h}")
+            }),
         );
     }
     Summary::new("Copying", sources_or_files(sources))
@@ -810,9 +952,28 @@ fn is_assignment(word: &str) -> bool {
 }
 
 const SECRET_HINTS: &[&str] = &[
-    "secret", "token", "password", "passwd", "credential", "apikey", "api_key", "private",
-    "id_rsa", "id_ed25519", ".pem", ".key", ".p12", ".pfx", ".env", "shadow", "keychain",
-    "cookie", "auth.json", ".netrc", ".pgpass", "oauth",
+    "secret",
+    "token",
+    "password",
+    "passwd",
+    "credential",
+    "apikey",
+    "api_key",
+    "private",
+    "id_rsa",
+    "id_ed25519",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".env",
+    "shadow",
+    "keychain",
+    "cookie",
+    "auth.json",
+    ".netrc",
+    ".pgpass",
+    "oauth",
 ];
 
 fn secret(name: &str) -> bool {
@@ -961,9 +1122,15 @@ mod tests {
         assert_eq!(s.live(), "Reading the Home directory");
         assert_eq!(s.settled(), "Read the Home directory");
         assert_eq!(s.failed(), "Couldn't read the Home directory");
-        assert_eq!(command("ls -la /home/someone/").live(), "Reading the Home directory");
+        assert_eq!(
+            command("ls -la /home/someone/").live(),
+            "Reading the Home directory"
+        );
         assert_eq!(command("ls").live(), "Reading the current folder");
-        assert_eq!(command("cd ~/Projects/app && ls").live(), "Reading the app folder");
+        assert_eq!(
+            command("cd ~/Projects/app && ls").live(),
+            "Reading the app folder"
+        );
     }
 
     #[test]
@@ -988,10 +1155,16 @@ mod tests {
             ("head -c 200 notes.md", "Reading notes.md"),
             ("rg -t rust 'fn main' src", "Searching the src folder"),
             ("grep -e TODO -r lib", "Searching the lib folder"),
-            ("journalctl -u hermes-gateway -n 200 --no-pager", "Reading logs"),
+            (
+                "journalctl -u hermes-gateway -n 200 --no-pager",
+                "Reading logs",
+            ),
             ("dmesg | tail", "Reading kernel logs"),
             ("systemctl restart nginx", "Restarting the nginx service"),
-            ("sudo systemctl status hermes-gateway.service", "Checking the hermes-gateway service"),
+            (
+                "sudo systemctl status hermes-gateway.service",
+                "Checking the hermes-gateway service",
+            ),
             ("systemctl --user daemon-reload", "Reloading services"),
             ("service postgresql stop", "Stopping the postgresql service"),
             ("docker ps -a", "Checking containers"),
@@ -999,8 +1172,14 @@ mod tests {
             ("docker compose up -d", "Starting containers"),
             ("docker build -t app .", "Building a container image"),
             ("kubectl logs pod/x -n prod", "Reading pod logs"),
-            ("wget https://example.org/file.tar.gz", "Downloading a file from example.org"),
-            ("curl -X POST -d @body.json https://api.example.com/v1", "Sending a request to api.example.com"),
+            (
+                "wget https://example.org/file.tar.gz",
+                "Downloading a file from example.org",
+            ),
+            (
+                "curl -X POST -d @body.json https://api.example.com/v1",
+                "Sending a request to api.example.com",
+            ),
             ("curl -sSL https://docs.rs/gpui", "Fetching docs.rs"),
             ("scripts/run_tests.sh tests/gateway", "Running tests"),
             ("uv run pytest tests/x.py", "Running tests"),
@@ -1027,16 +1206,34 @@ mod tests {
         let cases = [
             ("ssh archie journalctl -u x", "Reading logs on archie"),
             ("ssh christopher@archie", "Connecting to archie"),
-            ("ssh -p 2222 -i ~/.ssh/id_ed25519 deploy@noah 'tail -n 5 /var/log/syslog'", "Reading syslog on noah"),
-            ("ssh archie 'journalctl -u x | grep err'", "Reading logs on archie"),
+            (
+                "ssh -p 2222 -i ~/.ssh/id_ed25519 deploy@noah 'tail -n 5 /var/log/syslog'",
+                "Reading syslog on noah",
+            ),
+            (
+                "ssh archie 'journalctl -u x | grep err'",
+                "Reading logs on archie",
+            ),
             ("ssh -t archie", "Connecting to archie"),
-            ("ssh archie systemctl restart hermes", "Restarting the hermes service on archie"),
+            (
+                "ssh archie systemctl restart hermes",
+                "Restarting the hermes service on archie",
+            ),
             ("ssh archie weird-thing", "Running a command on archie"),
             ("mosh archie", "Connecting to archie"),
             ("scp build.tar.gz archie:/tmp/", "Copying files to archie"),
-            ("scp -P 2222 me@archie:/var/log/app.log .", "Copying files from archie"),
-            ("rsync -av -e ssh dist/ archie:/srv/app/", "Copying files to archie"),
-            ("rsync -av archie:backups/ ./restore/", "Copying files from archie"),
+            (
+                "scp -P 2222 me@archie:/var/log/app.log .",
+                "Copying files from archie",
+            ),
+            (
+                "rsync -av -e ssh dist/ archie:/srv/app/",
+                "Copying files to archie",
+            ),
+            (
+                "rsync -av archie:backups/ ./restore/",
+                "Copying files from archie",
+            ),
             ("rsync -a src/ dst/", "Copying the src folder"),
         ];
         for (raw, want) in cases {
@@ -1057,16 +1254,30 @@ mod tests {
                 assert!(!text.contains(leak), "{raw} -> {text}");
             }
         }
-        assert!(!command("ssh christopher@archie ls").live().contains("christopher"));
+        assert!(
+            !command("ssh christopher@archie ls")
+                .live()
+                .contains("christopher")
+        );
     }
 
     #[test]
     fn code_tools_use_their_own_comment_as_the_step_label() {
         let run = |code: &str| tool("execute_code", &json!({ "code": code }));
-        assert_eq!(run("# check disk usage\nimport shutil").live(), "Check disk usage");
-        assert_eq!(run("\n  // Count the open tabs\nreturn 1").settled(), "Count the open tabs");
         assert_eq!(
-            tool("browser_exec", &json!({"code": "# Read the pricing table\nawait page.x()"})).live(),
+            run("# check disk usage\nimport shutil").live(),
+            "Check disk usage"
+        );
+        assert_eq!(
+            run("\n  // Count the open tabs\nreturn 1").settled(),
+            "Count the open tabs"
+        );
+        assert_eq!(
+            tool(
+                "browser_exec",
+                &json!({"code": "# Read the pricing table\nawait page.x()"})
+            )
+            .live(),
             "Read the pricing table"
         );
         assert_eq!(run("# Read pricing").failed(), "Failed: Read pricing");
@@ -1084,7 +1295,10 @@ mod tests {
         ] {
             assert_eq!(run(code).live(), "Running code", "{code}");
         }
-        assert_eq!(tool("browser_exec", &json!({"code": "await x()"})).live(), "Using the browser");
+        assert_eq!(
+            tool("browser_exec", &json!({"code": "await x()"})).live(),
+            "Using the browser"
+        );
         let long = run(&format!("# {}", "word ".repeat(30)));
         assert!(long.live().chars().count() <= LABEL_MAX, "{}", long.live());
         assert!(long.live().ends_with('…'));
@@ -1094,28 +1308,96 @@ mod tests {
     #[test]
     fn shipped_tools_read_like_a_person_describing_them() {
         let cases = [
-            ("process_manage", json!({"action": "list"}), "Checking background tasks"),
-            ("process_manage", json!({"action": "kill", "session_id": "p1"}), "Stopping a background task"),
+            (
+                "process_manage",
+                json!({"action": "list"}),
+                "Checking background tasks",
+            ),
+            (
+                "process_manage",
+                json!({"action": "kill", "session_id": "p1"}),
+                "Stopping a background task",
+            ),
             ("todo_list", json!({"todos": []}), "Planning next steps"),
-            ("cronjob_manage", json!({"action": "create", "prompt": "x"}), "Scheduling a routine"),
-            ("cronjob_manage", json!({"action": "list"}), "Checking routines"),
-            ("skill_view", json!({"name": "github-pr"}), "Reading the github-pr skill"),
+            (
+                "cronjob_manage",
+                json!({"action": "create", "prompt": "x"}),
+                "Scheduling a routine",
+            ),
+            (
+                "cronjob_manage",
+                json!({"action": "list"}),
+                "Checking routines",
+            ),
+            (
+                "skill_view",
+                json!({"name": "github-pr"}),
+                "Reading the github-pr skill",
+            ),
             ("skill_manage", json!({"name": "x"}), "Updating skills"),
-            ("search_files", json!({"pattern": "secret", "target": "files", "path": "src"}), "Looking for files in the src folder"),
-            ("search_files", json!({"pattern": "my password"}), "Searching the project"),
+            (
+                "search_files",
+                json!({"pattern": "secret", "target": "files", "path": "src"}),
+                "Looking for files in the src folder",
+            ),
+            (
+                "search_files",
+                json!({"pattern": "my password"}),
+                "Searching the project",
+            ),
             ("read_terminal", json!({}), "Reading the terminal"),
-            ("computer_use", json!({"action": "screenshot"}), "Looking at the screen"),
-            ("computer_use", json!({"action": "left_click", "x": 1}), "Clicking on the screen"),
-            ("video_generate", json!({"prompt": "a cat"}), "Generating a video"),
-            ("delegate_task", json!({"goal": "do the private thing"}), "Handing off work to a Thrall"),
-            ("tool_call", json!({"name": "read_file", "arguments": {"path": "src/lib.rs"}}), "Reading lib.rs"),
-            ("tool_call", json!({"calls": [{"name": "web_search", "arguments": {"query": "q"}}]}), "Searching the web"),
+            (
+                "computer_use",
+                json!({"action": "screenshot"}),
+                "Looking at the screen",
+            ),
+            (
+                "computer_use",
+                json!({"action": "left_click", "x": 1}),
+                "Clicking on the screen",
+            ),
+            (
+                "video_generate",
+                json!({"prompt": "a cat"}),
+                "Generating a video",
+            ),
+            (
+                "delegate_task",
+                json!({"goal": "do the private thing"}),
+                "Handing off work to a Thrall",
+            ),
+            (
+                "tool_call",
+                json!({"name": "read_file", "arguments": {"path": "src/lib.rs"}}),
+                "Reading lib.rs",
+            ),
+            (
+                "tool_call",
+                json!({"calls": [{"name": "web_search", "arguments": {"query": "q"}}]}),
+                "Searching the web",
+            ),
             ("x_search", json!({"query": "private"}), "Searching X"),
             // Unknown and MCP tools: their name, and an object only when safe.
-            ("mcp__github__list_issues", json!({"query": "is:open bug"}), "Using list issues"),
-            ("mcp__files__stat", json!({"path": "/srv/app/Cargo.toml"}), "Using stat on Cargo.toml"),
-            ("mcp__web__get", json!({"url": "https://docs.rs/x?token=1"}), "Using get on docs.rs"),
-            ("mcp__files__stat", json!({"path": "/srv/app/.env"}), "Using stat on a private file"),
+            (
+                "mcp__github__list_issues",
+                json!({"query": "is:open bug"}),
+                "Using list issues",
+            ),
+            (
+                "mcp__files__stat",
+                json!({"path": "/srv/app/Cargo.toml"}),
+                "Using stat on Cargo.toml",
+            ),
+            (
+                "mcp__web__get",
+                json!({"url": "https://docs.rs/x?token=1"}),
+                "Using get on docs.rs",
+            ),
+            (
+                "mcp__files__stat",
+                json!({"path": "/srv/app/.env"}),
+                "Using stat on a private file",
+            ),
             ("mcp__x__api_key_reader", json!({}), "Using a tool"),
         ];
         for (name, args, want) in cases {
@@ -1141,7 +1423,10 @@ mod tests {
             command("curl -s https://user:pw@api.example.com/v1/x?token=abc").live(),
             "Fetching api.example.com"
         );
-        assert_eq!(command("cat ~/.ssh/id_rsa").live(), "Reading a private file");
+        assert_eq!(
+            command("cat ~/.ssh/id_rsa").live(),
+            "Reading a private file"
+        );
         assert_eq!(place("/etc/shadow"), "a private file");
         assert_eq!(folder("src/"), "the src folder");
         assert_eq!(file("Makefile"), "Makefile");
@@ -1158,7 +1443,11 @@ mod tests {
             "Reading main.rs"
         );
         assert_eq!(
-            tool("mcp__hermes__web_search", &json!({"query": "my bank password"})).live(),
+            tool(
+                "mcp__hermes__web_search",
+                &json!({"query": "my bank password"})
+            )
+            .live(),
             "Searching the web"
         );
         assert_eq!(
@@ -1166,14 +1455,21 @@ mod tests {
             "Read the Home directory"
         );
         assert_eq!(
-            tool("web_extract", &json!({"urls": ["https://www.docs.rs/gpui?q=1"]})).live(),
+            tool(
+                "web_extract",
+                &json!({"urls": ["https://www.docs.rs/gpui?q=1"]})
+            )
+            .live(),
             "Reading docs.rs"
         );
         assert_eq!(
             tool("patch", &json!({"path": "config/.env.local"})).live(),
             "Editing a private file"
         );
-        assert_eq!(tool("frobnicate_widgets", &Value::Null).live(), "Using frobnicate widgets");
+        assert_eq!(
+            tool("frobnicate_widgets", &Value::Null).live(),
+            "Using frobnicate widgets"
+        );
         assert_eq!(thinking().live(), "Thinking");
         assert_eq!(thinking().settled(), "Thought it through");
     }

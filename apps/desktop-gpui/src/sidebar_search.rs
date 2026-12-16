@@ -67,7 +67,11 @@ impl Workspace {
     }
 
     /// The field, under New chat and directly above Home and Projects.
-    pub(crate) fn sidebar_search_field(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn sidebar_search_field(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         crate::ui::tint_editor(&self.sidebar_search, palette, cx);
         let searching = self.sidebar_searching();
         row()
@@ -99,7 +103,9 @@ impl Workspace {
                         .children(probe::region(&self.probe, "sidebar-search-clear", None))
                         .child(crate::icons::icon("close", palette.muted, 12.))
                         .tooltip(tooltip_with("Clear search", Some("Esc"), palette))
-                        .on_click(cx.listener(|app, _, window, cx| app.clear_sidebar_search(window, cx))),
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.clear_sidebar_search(window, cx)),
+                        ),
                 )
             })
             .on_key_down(cx.listener(|app, event: &KeyDownEvent, window, cx| {
@@ -112,7 +118,11 @@ impl Workspace {
     }
 
     /// The results, in the list's place. Results for an older query are not shown as current.
-    pub(crate) fn sidebar_search_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn sidebar_search_rows(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let note = |text: String| {
             muted(text, palette)
                 .flex_none()
@@ -146,7 +156,11 @@ impl Workspace {
         rows
     }
 
-    pub(crate) fn sidebar_search_observation(&self, window: &Window, cx: &App) -> serde_json::Value {
+    pub(crate) fn sidebar_search_observation(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> serde_json::Value {
         serde_json::json!({
             "text": self.sidebar_search.read(cx).text,
             "query": self.sidebar_query,

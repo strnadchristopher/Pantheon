@@ -495,7 +495,11 @@ pub(super) fn thinking(
             )
         }))
         .child(crate::icons::icon("sparkle", palette.muted, 13.))
-        .child(muted(label, palette).text_size(crate::theme::scaled(12.)).flex_1());
+        .child(
+            muted(label, palette)
+                .text_size(crate::theme::scaled(12.))
+                .flex_1(),
+        );
     let line = if has_text {
         line.cursor_pointer()
             .child(disclosure(open, palette))
@@ -532,9 +536,11 @@ pub(super) fn thinking(
                     .gap(px(8.))
                     // Transcript text inherits its ink: the thinking reads muted.
                     .text_color(palette.muted)
-                    .children(probe.as_ref().map(|p| {
-                        p.region(format!("transcript-thinking-text/{id}"), None)
-                    }))
+                    .children(
+                        probe
+                            .as_ref()
+                            .map(|p| p.region(format!("transcript-thinking-text/{id}"), None)),
+                    )
                     .children(
                         hermes_desktop_gpui::markdown::parse(&text)
                             .iter()
