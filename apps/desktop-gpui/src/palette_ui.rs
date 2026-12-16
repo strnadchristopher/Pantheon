@@ -35,6 +35,8 @@ enum Command {
     SearchChats,
     /// Settings → System: health, logs, Reconnect and Restart Hermes.
     SystemSettings,
+    /// Settings → Updates: channels, both updaters and patch notes.
+    UpdateSettings,
     SetTextSize(TextSize),
 }
 
@@ -133,7 +135,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("System", Some(SystemSettings)),
             ("Usage", None),
             ("Restart Hermes", Some(SystemSettings)),
-            ("Update Hermes", Some(Open(Overlay::Updates))),
+            ("Update Hermes", Some(UpdateSettings)),
             ("Reload window", None),
             ("Toggle browser", None),
         ],
@@ -171,7 +173,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Settings", None),
             ("Chats & History", Some(Open(Overlay::History))),
             ("Plugins", page(Page::Capabilities)),
-            ("About & Updates", Some(Open(Overlay::Updates))),
+            ("About & Updates", Some(UpdateSettings)),
             ("Back up this agent", None),
             ("Transfer to Hermes Cloud", None),
         ],
@@ -186,7 +188,7 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Settings", Some(APPEARANCE)),
             ("Routines", Some(Open(Overlay::Page(Page::Routines)))),
             ("Inbox", Some(Open(Overlay::Tray))),
-            ("Check for updates", Some(Open(Overlay::Updates))),
+            ("Check for updates", Some(UpdateSettings)),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
             ("Search chats", Some(SearchChats)),
@@ -625,6 +627,7 @@ impl Workspace {
                 self.settings_tab = 3;
                 cx.notify();
             }
+            UpdateSettings => self.show_settings_tab(crate::ui::UPDATES_TAB, window, cx),
             SearchChats => {
                 if !self.sidebar_docked(window.viewport_size().width) {
                     self.toggle_sidebar(window, cx);

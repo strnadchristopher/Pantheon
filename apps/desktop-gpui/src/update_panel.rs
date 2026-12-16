@@ -1,4 +1,4 @@
-//! The Updates popup: one status line and one button each for the backend and this app.
+//! Settings → Updates: one status line and one button each for the backend and this app.
 //! Both buttons check their channel first, then download and install with a three-stage bar
 //! (Downloading → Installing → Restart needed), then offer the restart. The backend restart
 //! names any work it would interrupt and waits for it instead of cutting over.
@@ -545,6 +545,66 @@ impl Workspace {
                 Some(Ok(status)) if status.target().is_some()
             ))
             + usize::from(self.updates.badge().is_some())
+    }
+
+    /// The app's or the backend's channel offers a newer build: new commits on Beta, a new
+    /// release on Stable. Upstream review is not an update.
+    pub(crate) fn update_offered(&self) -> bool {
+        self.release_available.is_some()
+            || matches!(self.backend_status(), Some(Ok(status)) if status.target().is_some())
+    }
+
+    /// Settings → Updates is the selected page of open Settings.
+    pub(crate) fn updates_page_shown(&self) -> bool {
+        self.current_overlay() == Some(super::Overlay::Appearance)
+            && self.settings_tab == crate::ui::UPDATES_TAB
+    }
+
+    /// The sidebar's update key, like each card's button: check the channel again and download
+    /// what it offers (never restarting), then show Settings → Updates with the bars.
+    pub(crate) fn download_offered_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Open the page without its own refresh: the checks below replace it.
+        if self.current_overlay() != Some(super::Overlay::Appearance) {
+            self.show(super::Overlay::Appearance, window, cx);
+        }
+        self.settings_tab = crate::ui::UPDATES_TAB;
+        self.settings_focus[crate::ui::UPDATES_TAB].focus(window);
+
+        let app = &self.native_update;
+        if app.ready.is_none() && !(app.busy || app.preflight || app.waiting) {
+            if self.release_available.is_some() {
+                self.update_native_app(cx);
+            } else if !app.checking {
+                self.restart_release_watch(cx);
+            }
+        }
+        match backend_view(&self.backend_update, self.backend_status()) {
+            View::Available(_) => self.check_backend_before_download(cx),
+            View::Checking
+            | View::Downloading(_)
+            | View::Installing(_)
+            | View::Updating
+            | View::Waiting => {}
+            // Up to date, staged or failed: report again (a check never downloads).
+            _ => self.check_backend_update(true, cx),
+        }
+        self.load_patch_notes(cx);
+        cx.notify();
+    }
+
+    /// The sidebar key's tooltip follows what a click does now.
+    pub(crate) fn update_key_hint(&self) -> &'static str {
+        let app = &self.native_update;
+        let backend = backend_view(&self.backend_update, self.backend_status());
+        if app.preflight || app.busy || matches!(backend, View::Checking | View::Downloading(_) | View::Installing(_)) {
+            "Downloading update…"
+        } else if app.ready.is_some() || matches!(backend, View::Ready(_)) {
+            "Update downloaded · restart in Settings"
+        } else if self.update_offered() {
+            "Download update"
+        } else {
+            "Upstream changes to review"
+        }
     }
 
     pub(crate) fn check_backend_update(&mut self, force: bool, cx: &mut Context<Self>) {

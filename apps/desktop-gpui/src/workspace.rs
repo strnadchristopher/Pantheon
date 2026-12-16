@@ -87,6 +87,8 @@ pub(crate) mod screen;
 pub(crate) mod system;
 #[path = "update_panel.rs"]
 mod update_panel;
+#[path = "updates_page.rs"]
+mod updates_page;
 #[path = "updates_ui.rs"]
 mod updates;
 #[path = "workspace_voice.rs"]
@@ -136,7 +138,6 @@ pub enum Overlay {
     History,
     Appearance,
     Cleanup,
-    Updates,
     Tray,
     Approval,
     FooterApproval,
@@ -1111,6 +1112,7 @@ pub struct Workspace {
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
+    pub(super) patch_notes: updates_page::Notes,
     pub(super) installs: plugin_install::Installs,
     pub library: crate::library_ui::Library,
     pub management: management::Management,
@@ -1144,7 +1146,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 7],
+    pub(crate) settings_focus: [FocusHandle; 8],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -1292,6 +1294,7 @@ impl Workspace {
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
+            patch_notes: Default::default(),
             installs: Default::default(),
             library: crate::library_ui::Library::new(cx),
             management: management::Management::new(cx),
@@ -4500,7 +4503,6 @@ The quick brown fox jumps over the lazy dog.
         match overlay {
             Overlay::Tray => self.refresh_inbox(cx),
             Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
-            Overlay::Updates => self.refresh_updates(cx),
             Overlay::Palette => {
                 self.reset_palette(cx);
                 self.palette_input.read(cx).focus.focus(window);

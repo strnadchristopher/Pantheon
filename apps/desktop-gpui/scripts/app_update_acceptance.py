@@ -35,6 +35,17 @@ def _archive():
     return data.getvalue()
 
 
+def _commits():
+    """The fork's commit list as GitHub returns it, newest first (the fixture build has no base)."""
+    def commit(sha, message, parents=1):
+        return {"sha": sha * 40, "parents": [{}] * parents,
+                "commit": {"message": message, "committer": {"date": "2026-12-15T18:00:00Z"}}}
+    return [commit("c", "feat(gpui): settings gets an Updates page with patch notes"),
+            commit("d", "Merge pull request #99 from strnadchristopher/feat/x", 2),
+            commit("e", "fix(gpui): the update key downloads instead of the background watch"),
+            commit("f", "Use OS-owned locks for the release root")]
+
+
 def exercise(parent, out):
     archive = _archive()
     served = {"corrupt": True}
@@ -46,7 +57,9 @@ def exercise(parent, out):
 
         def do_GET(self):
             requests.append(self.path)
-            if self.path.endswith(".tar.gz"):
+            if self.path.startswith("/commits"):
+                body = json.dumps(_commits()).encode()
+            elif self.path.endswith(".tar.gz"):
                 body = archive
             else:
                 digest = hashlib.sha256(archive).hexdigest()
@@ -65,6 +78,7 @@ def exercise(parent, out):
            "PARITY_BACKEND_UNSTAGED": "1", "PARITY_BACKEND_BUSY": "1"}
     with HTTPServer(("127.0.0.1", 0), Feed) as server, patch.dict(os.environ, env):
         port = server.server_port
+        os.environ["PANTHEON_PATCH_NOTES_URL"] = f"http://127.0.0.1:{port}/commits"
         # health: allow HX012 -- a loopback HTTP feed thread in a test harness; no profile scope
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
@@ -97,9 +111,19 @@ def _shot(window, out, name):
     window.png(out / f"app-update-{name}.png")
 
 
+UPDATES_TAB = 5
+
+
+def _open_updates(window):
+    """Settings → Updates without the sidebar key (which downloads)."""
+    window.ids.key("comma", "Control_L")
+    window.state(overlay="appearance")
+    window.click(f"settings-tab-{UPDATES_TAB}")
+    window.state(settingsTab=UPDATES_TAB)
+
+
 def backend_journey(window, out):
-    window.click("rail-updates" if "rail-updates" in _anchors(window) else "sidebar-update")
-    window.state(overlay="updates")
+    _open_updates(window)
     _wait(window, "update-backend-state-available", "the backend check did not offer its release")
     assert not any(a.startswith("update-backend-stage-") for a in _anchors(window)), "bar before the click"
     _shot(window, out, "backend-available")
@@ -132,16 +156,28 @@ def backend_journey(window, out):
 
 
 def journey(window, out, served, requests, root):
-    window.click("rail-updates" if "rail-updates" in _anchors(window) else "sidebar-update")
-    window.state(overlay="updates")
+    _open_updates(window)
     # The background check only offers the release; nothing downloads before the click.
     _wait(window, "update-app-state-available", "the background check did not offer the release")
     assert not any(path.endswith(".tar.gz") for path in requests), "downloaded before Update app"
+    _wait(window, "updates-page", "Updates is not a Settings page")
+    _wait(window, "update-patch-notes", "the patch notes column did not paint")
+    for _ in range(50):
+        if any(path.startswith("/commits") for path in requests):
+            break
+        time.sleep(0.2)
+    else:
+        raise AssertionError("patch notes were never requested")
+    time.sleep(0.5)
     _shot(window, out, "available")
 
     checks = sum(path.endswith("latest.json") for path in requests)
-    # A double click starts one run, and that run checks the channel first.
-    window.click("update-app")
+    # The sidebar's update key checks the channel first, then downloads, and shows the page.
+    window.ids.key("Escape")
+    window.state(overlay=None)
+    window.click("sidebar-update")
+    window.state(overlay="appearance", settingsTab=UPDATES_TAB)
+    # A second press while it checks starts nothing new.
     window.click("update-app")
     _wait(window, "update-app-stage-0-active", "Downloading never started")
     assert sum(path.endswith("latest.json") for path in requests) == checks + 1, "click did not re-check"
@@ -178,10 +214,8 @@ def journey(window, out, served, requests, root):
     window.state(overlay="appearance")
     window.click("appearance-light")
     window.wait(lambda f: f["state"]["shell"].get("appearance") == "Light", "Light did not apply")
-    window.ids.key("Escape")
-    window.state(overlay=None)
-    window.click("rail-updates" if "rail-updates" in _anchors(window) else "sidebar-update")
-    window.state(overlay="updates")
+    window.click(f"settings-tab-{UPDATES_TAB}")
+    window.state(settingsTab=UPDATES_TAB)
     _wait(window, "update-app-stage-2-done", "light theme lost the ready bar")
     _shot(window, out, "restart-needed-light")
     print(f"app update: available, failed at downloading, retried, ready; downloads={downloads}", flush=True)

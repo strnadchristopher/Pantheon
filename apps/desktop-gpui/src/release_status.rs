@@ -94,7 +94,7 @@ impl Workspace {
         }
     }
 
-    fn restart_release_watch(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn restart_release_watch(&mut self, cx: &mut Context<Self>) {
         self.release_watch += 1;
         self.watch_release_status_after(None, cx);
     }
@@ -151,7 +151,7 @@ impl Workspace {
                         return None;
                     }
                     app.native_update.checking = true;
-                    if app.current_overlay() == Some(crate::workspace::Overlay::Updates) {
+                    if app.updates_page_shown() {
                         cx.notify();
                     }
                     Some(app.update_channel())
@@ -192,6 +192,9 @@ impl Workspace {
                                     }
                                     app.native_update.release = release;
                                     app.native_update.check_error = None;
+                                    if app.updates_page_shown() {
+                                        app.load_patch_notes(cx);
+                                    }
                                 }
                                 Err(error) => app.native_update.check_error = Some(error),
                             }

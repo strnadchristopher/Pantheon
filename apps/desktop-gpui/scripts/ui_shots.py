@@ -31,7 +31,7 @@ def journey(window, out):
     window.ready()
 
     window.click("rail-updates")
-    window.state(overlay="updates")
+    window.state(overlay="appearance", settingsTab=5)
     window.wait(lambda f: "update-backend" in f["anchors"] and "update-app" in f["anchors"], "update buttons")
     time.sleep(0.5)
     window.png(out / "ui-updates.png")

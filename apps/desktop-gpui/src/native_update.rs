@@ -291,6 +291,11 @@ fn installed_identity() -> Option<&'static BuildIdentity> {
         .as_ref()
 }
 
+/// The commit this app runs. None for development builds, which have no identity file.
+pub fn installed_commit() -> Option<String> {
+    installed_identity().map(|identity| identity.commit.clone())
+}
+
 /// The channel the installed build was published on, from `fork-build.json` beside the
 /// executable. Builds from before channels existed, and development builds, are stable.
 pub fn read_installed_channel(exe_dir: Option<&Path>) -> Channel {

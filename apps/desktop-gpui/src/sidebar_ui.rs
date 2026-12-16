@@ -355,19 +355,12 @@ impl Workspace {
                         .justify_center()
                         .children(probe::region(&self.probe, "sidebar-update", None))
                         .child(update_key(palette))
-                        .tooltip(tooltip(
-                            if self.update_count() == 1 {
-                                "Update available"
-                            } else {
-                                "Updates available"
-                            },
-                            palette,
-                        ))
-                        .on_click(
-                            cx.listener(|app, _, window, cx| {
-                                app.show(Overlay::Updates, window, cx)
-                            }),
-                        ),
+                        .tooltip(tooltip(self.update_key_hint(), palette))
+                        // Checks the offered channel again and downloads; restart stays a
+                        // separate choice on Settings → Updates.
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.download_offered_updates(window, cx)
+                        })),
                 )
             })
             .child(

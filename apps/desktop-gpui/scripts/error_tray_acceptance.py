@@ -51,10 +51,10 @@ def check_card(window, where):
     width, height = frame["viewport"]
     left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
     w, h = right - left, bottom - top
-    expected_w = min(1240, max(640, 0.75 * width))
-    expected_h = min(940, max(480, 0.75 * height))
-    # The probe can inset the outer card by its 1 px border on each side.
-    require(abs(w - expected_w) <= 2 and abs(h - expected_h) <= 2,
+    expected_w = min(1360, max(680, 0.84 * width))
+    expected_h = min(1040, max(520, 0.84 * height))
+    # The probe can inset the outer card by its 1 px border on each side, and 84% rounds to whole px.
+    require(abs(w - expected_w) <= 3 and abs(h - expected_h) <= 3,
             f"{where}: Settings is {w}x{h}, expected {expected_w:g}x{expected_h:g}")
 
 
@@ -71,12 +71,12 @@ def rows_inside(window, count, where):
     require("error-list-more" not in frame["anchors"], f"{where}: a fade shows with nothing below")
 
 
-ERRORS_TAB = 6  # after Appearance, Chats, Status bar, System, Voice, About
+ERRORS_TAB = 7  # after Appearance, Chats, Status bar, System, Voice, Updates, About
 
 
 def tour_tabs(window, out, suffix):
     for index, name in ((0, "appearance"), (1, "chats"), (2, "status-bar"), (3, "system"), (4, "voice"),
-                        (5, "about")):
+                        (5, "updates"), (6, "about")):
         window.click(f"settings-tab-{index}")
         window.state(settingsTab=index)
         shot(window, out, f"tab-{name}{suffix}")
