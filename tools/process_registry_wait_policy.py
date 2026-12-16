@@ -28,12 +28,22 @@ _MAX_TRACKED = 512
 _state: dict[str, tuple[int, int]] = {}
 _state_lock = threading.Lock()
 
+# A ``wait`` where the completion will reach the caller blocks at most this long: the exit arrives as a
+# message that starts a new turn, so a longer block only holds the turn.
+WAIT_BOUND_SECONDS = 5
+
+_STOP_NOTE_TAIL = (
+    " Hermes has turned on notify_on_complete for it: when it exits, a message with its exit code and final "
+    "output starts a new turn automatically, even after you end this turn. Do NOT call process_manage wait or "
+    "poll on {sid} again, and do not sleep or loop to wait for it. If you have other work, do it now; otherwise "
+    "end your turn with a one-line status and report the result when the completion message arrives."
+)
 _STOP_NOTE = (
-    "The process is still running and has printed nothing new since your last check. Hermes has turned on "
-    "notify_on_complete for it: when it exits, a message with its exit code and final output starts a new turn "
-    "automatically, even after you end this turn. Do NOT call process_manage wait or poll on {sid} again, and do "
-    "not sleep or loop to wait for it. If you have other work, do it now; otherwise end your turn with a one-line "
-    "status and report the result when the completion message arrives."
+    "The process is still running and has printed nothing new since your last check." + _STOP_NOTE_TAIL
+)
+_STOP_NOTE_BOUNDED = (
+    "The process is still running after a " + str(WAIT_BOUND_SECONDS) + "s wait; Hermes does not hold the turn "
+    "open for a job whose exit will be delivered." + _STOP_NOTE_TAIL
 )
 
 
@@ -118,6 +128,25 @@ def _caller_receives_completion(session) -> bool:
     return ProcessRegistry._owns_event(evt, caller_key, None, False) and should_surface_notification(evt)
 
 
+def completion_can_replace_a_wait() -> bool:
+    """Whether this caller can be handed a completion notice instead of holding its turn: the feature
+    is on and a notice can reach it. The foreground-sleep guard and the wait bound both ask this."""
+    return _enabled() and _can_deliver_completion()
+
+
+def wait_is_bounded(session) -> bool:
+    """Whether a ``process_manage wait`` on this process is cut to ``WAIT_BOUND_SECONDS``: it is still
+    running and its completion will reach the caller (the same predicates as promotion)."""
+    if session is None or session.exited:
+        return False
+    return completion_can_replace_a_wait() and _caller_receives_completion(session)
+
+
+def bounded_wait_timeout(requested: int | None) -> int:
+    """The timeout handed to the registry's wait for a bounded wait (the single place it is applied)."""
+    return min(requested, WAIT_BOUND_SECONDS) if requested else WAIT_BOUND_SECONDS
+
+
 def _claim_notify_if_running(registry, session) -> bool:
     """Set ``notify_on_complete`` unless the exit already won; False means it did.
 
@@ -151,8 +180,9 @@ def _promote(registry, session) -> None:
     logger.info("process %s: repeated wait/poll with no new output; auto-enabled notify_on_complete", session.id)
 
 
-def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
-    """Post-process one ``process_manage`` session action result (see module docstring)."""
+def apply_wait_poll_policy(action: str, session_id: str, result: dict, *, bounded: bool = False) -> dict:
+    """Post-process one ``process_manage`` session action result (see module docstring).
+    ``bounded``: the wait ran under ``wait_is_bounded``, so a still-running result promotes at once."""
     if not isinstance(result, dict) or not _enabled():
         return result
     from terminal_backends.process_registry import process_registry
@@ -170,7 +200,9 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         if action not in ("wait", "poll") or result.get("status") != "interrupted":
             _forget(session.id)
         return result
-    if session.exited or _count_unchanged(session) < _PROMOTE_AFTER or not _can_deliver_completion():
+    # A bounded wait was already judged deliverable; if the process exited meanwhile, the claim below
+    # fails and the exit result is returned.
+    if not (bounded and action == "wait") and (session.exited or _count_unchanged(session) < _PROMOTE_AFTER or not _can_deliver_completion()):
         return result
     if not _caller_receives_completion(session):
         return result  # the completion would reach its owner, not this caller: keep plain polling
@@ -181,7 +213,7 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
             _forget(session.id)
             return process_registry.poll(session_id) if action == "poll" else process_registry.wait(session_id, timeout=5)
         _promote(process_registry, session)
-    note = _STOP_NOTE.format(sid=session.id)
+    note = (_STOP_NOTE_BOUNDED if bounded and action == "wait" else _STOP_NOTE).format(sid=session.id)
     result["notify_on_complete"] = True
     if action == "wait":
         clamp = result.get("timeout_note", "")

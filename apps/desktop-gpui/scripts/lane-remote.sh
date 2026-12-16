@@ -3,6 +3,9 @@
 #   args: <lane> <mvp> <profile> __prepare | <step> [<step> ...]
 #   step: "check" | "test [filter ...]" | "build" | "fullshell" | "pytest <paths>"
 #         | "accept [PARITY_*=v ...]" | "perf [PARITY_*=v ...]"
+#
+# The whole script is read before any of it runs (`main` below), so editing it never breaks a run in flight.
+main() {
 set -uo pipefail
 lane="$1"; mvp="$2"; profile="$3"; shift 3
 source "$HOME/.cargo/env" 2>/dev/null || true
@@ -138,7 +141,7 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
 }
 
 step() {
-  local cmd="$1"; shift
+  local cmd="$1" label="$1${2:+ ${*:2}}"; shift
   local t0=$EPOCHREALTIME rc=0
   case "$cmd" in
     check)
@@ -163,7 +166,7 @@ step() {
     *) echo "lane: unknown step '$cmd'" >&2; rc=2 ;;
   esac
   [ "$rc" = 0 ] && case "$cmd" in check|test|build|fullshell) warm ;; esac
-  awk -v c="$cmd" -v s="$t0" -v e="$EPOCHREALTIME" -v rc="$rc" 'BEGIN{printf "lane: step %s %s in %.1fs\n", c, (rc==0?"ok":"FAILED"), e-s}' >&2
+  awk -v c="$label" -v s="$t0" -v e="$EPOCHREALTIME" -v rc="$rc" 'BEGIN{printf "lane: step %s %s in %.1fs\n", c, (rc==0?"ok":"FAILED"), e-s}' >&2
   return "$rc"
 }
 
@@ -171,3 +174,5 @@ for spec in "$@"; do
   # shellcheck disable=SC2086  # a step is a comma-separated word list by construction
   step ${spec//,/ } || exit $?
 done
+}
+main "$@"; exit

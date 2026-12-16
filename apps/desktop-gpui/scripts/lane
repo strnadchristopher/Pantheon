@@ -10,6 +10,7 @@
 #   lane build                     release build (packaging only; accept does not need it)
 #   lane fullshell | perf | pytest <paths>
 #   lane hosts                     load of every build machine, and which one would be picked
+#   lane red [check | --record]    which checks are red on beta too (scripts/beta-red owns the table)
 #
 # A new worktree starts from the warmest finished lane on the host (a copy-on-write clone of
 # its sources and target dir), so its first check is an incremental one. Every lane compiles
@@ -18,6 +19,13 @@
 # Environment: LANE_HOST=archie pins the machine, LANE_TARGET=darwin-arm64 picks the platform
 # (default linux-x86_64; a result only counts for the platform it ran on),
 # LANE_PROFILE=release makes accept rebuild the release binary whole, exactly as it ships.
+#
+# Exit codes: 0 passed; 1 failed; 2 lane itself could not run (usage, no machine, ssh); 3 verify found a
+# file with no recorded proof; 4 verify failed only on steps that fail the same way on beta (see
+# `lane red`): none of it is caused by this change, and none of it proves the change either.
+#
+# The whole script is read before any of it runs, so editing it never breaks a lane in flight.
+main() {
 set -euo pipefail
 scripts="$(cd "$(dirname "$0")" && pwd)"
 here="${LANE_ROOT:-$(cd "$scripts/../../.." && pwd)}"  # LANE_ROOT: run this lane tooling against another worktree
@@ -29,8 +37,10 @@ ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPe
 state="${XDG_CACHE_HOME:-$HOME/.cache}/pantheon-lane"
 mkdir -p "$state"
 
+if [ "$cmd" = red ]; then exec python3 "$scripts/beta-red" "$@"; fi
+
 if [ "$cmd" = help ] || [ "$cmd" = --help ] || [ "$cmd" = -h ]; then
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  awk 'NR>1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"
   exit 0
 fi
 
@@ -43,18 +53,31 @@ load="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | tr -d 
 echo "$load $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
 PROBE
 }
+# A machine that did not answer is not asked again for five minutes. An absent laptop cost
+# every run the whole connect timeout (4.0 s measured, against 0.06 s for the machine that
+# answers). `lane hosts` asks every machine, and so does a run that found none it could use.
+unanswered() { [ -n "$(find "$state/unanswered-$1" -mmin -5 2>/dev/null)" ]; }
 pick_host() {
   host="${LANE_HOST:-}"
-  local h t r best="" line
+  local h t r best="" line later=()
   [ -n "$host" ] && return 0
+  consider() { # host -> updates best; remembers whether the machine answered
+    r="$(probe "$1")"
+    if [ -z "$r" ]; then touch "$state/unanswered-$1"; return 0; fi
+    rm -f "$state/unanswered-$1"
+    line="$(awk -v h="$1" '{printf "%.3f %s %s %s\n", $1/$2, h, $1, $2}' <<<"$r")"
+    [ "${show:-}" = show ] && echo "  $line" | awk '{printf "  %-8s load %s on %s cpus (%.0f%% busy)\n", $2, $3, $4, $1*100}'
+    if [ -z "$best" ] || awk -v a="${line%% *}" -v b="${best%% *}" 'BEGIN{exit !(a<b)}'; then best="$line"; fi
+  }
+  local show="${1:-}"
   while read -r h t; do
     [ "$t" = "$target" ] || continue
-    r="$(probe "$h")"
-    [ -n "$r" ] || continue
-    line="$(awk -v h="$h" '{printf "%.3f %s %s %s\n", $1/$2, h, $1, $2}' <<<"$r")"
-    [ "${1:-}" = show ] && echo "  $line" | awk '{printf "  %-8s load %s on %s cpus (%.0f%% busy)\n", $2, $3, $4, $1*100}'
-    if [ -z "$best" ] || awk -v a="${line%% *}" -v b="${best%% *}" 'BEGIN{exit !(a<b)}'; then best="$line"; fi
+    if [ "$show" != show ] && unanswered "$h"; then later+=("$h"); continue; fi
+    consider "$h"
   done < <(grep -v '^#' "$scripts/build-hosts")
+  if [ -z "$best" ]; then
+    for h in ${later[@]+"${later[@]}"}; do consider "$h"; done
+  fi
   if [ -z "$best" ]; then
     echo "lane: no reachable machine builds $target. Machines are listed in apps/desktop-gpui/scripts/build-hosts." >&2
     exit 2
@@ -185,7 +208,16 @@ while read -r artifacts; do
   rsync -a -e "ssh ${ssh_opts[*]}" --include '*.png' --include 'runner.log' --exclude '*' "$host:${artifacts#*:}/" "$shots/" 2>/dev/null || true
   echo "lane: screenshots and runner.log in $shots ($(find "$shots" -name '*.png' | wc -l) png)" >&2
 done < <(sed -n 's/^Acceptance artifacts: //p' "$state/last-$lane.log")
+verdict=""
+if [ "$cmd" = verify ] && [ "$rc" != 0 ] && [ "$rc" != 2 ]; then
+  # A failed step is looked up against what beta does: the same failure there is not this change's.
+  if python3 "$scripts/beta-red" compare "$state/last-$lane.log" >&2; then
+    rc=4 verdict=": every failed step fails the same way on beta, so none of it is caused by this change and none of it proves it"
+  fi
+fi
 elapsed="$(awk -v s="$started" -v e="$EPOCHREALTIME" 'BEGIN{printf "%.1f", e-s}')"
 printf '%s\t%s\t%s\t%s\n' "$cmd" "$elapsed" "$host" "$rc" >>"$state/timings.tsv"
-echo "lane: $cmd $([ "$rc" = 0 ] && echo ok || echo "FAILED (exit $rc)") in ${elapsed}s" >&2
+echo "lane: $cmd $([ "$rc" = 0 ] && echo ok || echo "FAILED (exit $rc)") in ${elapsed}s$verdict" >&2
 exit "$rc"
+}
+main "$@"; exit

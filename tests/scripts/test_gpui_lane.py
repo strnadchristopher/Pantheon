@@ -211,3 +211,54 @@ def test_a_journey_filter_left_in_the_environment_is_refused_with_the_command_to
                          timeout=30, check=False)
     assert run.returncode == 2
     assert "lane accept PARITY_PROJECT_BOARD_ONLY=1" in run.stderr
+
+
+_FAKE_SSH = """#!/bin/sh
+while [ $# -gt 0 ]; do case "$1" in -o) shift 2;; -*) shift;; *) break;; esac; done
+echo "$1" >>"$SSH_ASKED"
+cat >/dev/null
+case " $SSH_ANSWERS " in *" $1 "*) echo "0.50 8";; *) exit 255;; esac
+"""
+
+
+def _lane_with_machines(checkout: Path, tmp_path: Path, command: str, answers: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    """Run `lane <command>` with `ssh` and `rsync` replaced, so no machine is contacted; return
+    the run and the machines it asked, in order."""
+    fakes = tmp_path / "fakes"
+    fakes.mkdir(exist_ok=True)
+    (fakes / "ssh").write_text(_FAKE_SSH, encoding="utf-8")
+    (fakes / "rsync").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for fake in fakes.iterdir():
+        fake.chmod(0o755)
+    asked = tmp_path / "asked"
+    asked.write_text("", encoding="utf-8")
+    env = dict(os.environ, LANE_ROOT=str(checkout), XDG_CACHE_HOME=str(tmp_path / "cache"),
+               PATH=f"{fakes}{os.pathsep}{os.environ['PATH']}", SSH_ASKED=str(asked), SSH_ANSWERS=answers)
+    env.pop("LANE_HOST", None)
+    run = subprocess.run(["bash", str(SCRIPTS / "lane"), command], env=env, capture_output=True, text=True,
+                         timeout=30, check=False)
+    return run, asked.read_text(encoding="utf-8").split()
+
+
+def test_a_machine_that_did_not_answer_is_not_asked_again_by_the_next_run(checkout: Path, tmp_path: Path):
+    first, asked_first = _lane_with_machines(checkout, tmp_path, "check", "archie")
+    second, asked_second = _lane_with_machines(checkout, tmp_path, "check", "archie")
+    assert (first.returncode, second.returncode) == (0, 0), first.stderr + second.stderr
+    assert "ideapad" in asked_first and "archie" in asked_first
+    assert "ideapad" not in asked_second and "archie" in asked_second
+
+
+def test_a_machine_that_did_not_answer_is_asked_again_when_no_other_machine_answers(checkout: Path, tmp_path: Path):
+    nobody, _ = _lane_with_machines(checkout, tmp_path, "check", "")
+    assert nobody.returncode == 2 and "no reachable machine" in nobody.stderr
+    back, asked = _lane_with_machines(checkout, tmp_path, "check", "ideapad")
+    assert back.returncode == 0, back.stderr
+    assert "ideapad" in asked
+
+
+def test_lane_hosts_asks_every_machine_whatever_the_last_run_found(checkout: Path, tmp_path: Path):
+    _lane_with_machines(checkout, tmp_path, "check", "archie")
+    hosts, asked = _lane_with_machines(checkout, tmp_path, "hosts", "archie ideapad")
+    assert hosts.returncode == 0, hosts.stderr
+    assert "ideapad" in asked and "ideapad" in hosts.stdout and "picked:" in hosts.stdout
+

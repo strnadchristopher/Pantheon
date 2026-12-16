@@ -8,10 +8,13 @@ test-only dependencies must not enter PM facts or anything that ships.
 """
 from __future__ import annotations
 
+import json
+import os
+import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from pm.environments import install_state_dir
+from pm.environments import install_state_dir, installs_root
 
 NAME = "test-environment"
 # The default developer environment includes the app's normal features.
@@ -47,6 +50,56 @@ def testenv_python(project_root: Path) -> Path | None:
     from pm.operations import environment_python
 
     return environment_python(NAME, root=testenv_root(project_root))
+
+
+def _runs(python: Path) -> bool:
+    env = {key: value for key, value in os.environ.items() if key not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+    try:
+        return subprocess.run([str(python), "-c", "pass"], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=30, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def borrowed_hook_python(project_root: Path, installs: Path | None = None) -> Path | None:
+    """Which interpreter a git hook runs under when its checkout's own install is not current.
+
+    A hook needs a project-free environment with the checkout first on ``PYTHONPATH``, not this
+    checkout's application environment (which embeds a snapshot of one worktree's code). The test
+    environment is project-free, so any install whose ``active.json`` records the ``inputs``,
+    ``extras`` and ``groups`` this checkout would build holds the same environment: return its
+    interpreter, or None (build as before) when no install does. The borrower never writes to it,
+    leases it or collects it: an install whose checkout is gone is skipped, because that is what
+    ``pm.install_states.collect_orphan_install_states`` removes.
+    """
+    from pm.operations import _selection, environment_python, project_environment_identity
+
+    extras = sorted(set(DEFAULT_TEST_EXTRAS))
+    try:
+        expected = project_environment_identity(project_root, extras=extras, groups=GROUPS)
+        candidates = sorted((installs if installs is not None else installs_root()).glob(f"*/{NAME}/active.json"),
+                            key=lambda record: record.stat().st_mtime, reverse=True)
+    except (OSError, ValueError, KeyError):
+        return None
+    if expected is None:
+        return None
+    for record in candidates:
+        state = record.parent.parent
+        try:
+            if not Path((state / "inputs" / ".project-root").read_text(encoding="utf-8-sig").strip()).exists():
+                continue
+            selected = _selection(record.parent)
+            if (selected.get("inputs") != expected or selected.get("extras") != extras
+                    or selected.get("groups") != list(GROUPS)):
+                continue
+            python = environment_python(NAME, root=record.parent)
+        except (OSError, ValueError, json.JSONDecodeError, RuntimeError):
+            continue
+        except Exception:  # health: allow BLE001 -- a foreign install that cannot be read is not a candidate
+            continue
+        if python is not None and _runs(python):
+            return python
+    return None
 
 
 def parse_extras(value: str) -> list[str] | None:

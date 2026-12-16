@@ -186,7 +186,7 @@ from terminal_backends.environment import EnvironmentConnectionError
 # Tool description for LLM
 TERMINAL_TOOL_DESCRIPTION = """Run shell commands on the OS/shell/backend named in your environment section. The cwd and env persist between calls: activate a virtualenv or export once. Output is truncated, full text saved to a file; never pipe through head/tail just to shorten output.
 
-Foreground (default) returns when done; to wait a fixed time, sleep in the foreground, never a background or polling loop. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
+Foreground (default) returns when done; sleep >30s or in a loop is refused: use background=true, notify_on_complete. Health-check background servers separately; use process_manage for jobs. Trust the result's "cwd" after a cd."""
 
 # Appended by tools.schemas._rewrite_terminal only when the session has the tools they name: a
 # terminal-only session must not be told to avoid its only file route. Kept last in the description
@@ -1066,7 +1066,7 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 
 from tools.terminal_tool_guards import (
-    _foreground_background_guidance, _safe_command_preview, _validate_workdir,
+    _foreground_background_guidance, _safe_command_preview, blocking_wait_block, _validate_workdir,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
@@ -1560,7 +1560,7 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
 
 def _pre_exec_block(
     command: str, *, env: Any, env_type: str, cwd: str,
-    workdir: Optional[str], session_key: str,
+    workdir: Optional[str], session_key: str, background: bool = False,
 ) -> None:
     """Raise :class:`_Rejected` with the blocked-result JSON when the command must not run.
 
@@ -1570,6 +1570,9 @@ def _pre_exec_block(
     blocked = gateway_lifecycle_block(
         command=command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=session_key,
     )
+    if blocked:
+        raise _Rejected(blocked)
+    blocked = blocking_wait_block(command=command, background=background)
     if blocked:
         raise _Rejected(blocked)
     if workdir:
@@ -1705,6 +1708,7 @@ def terminal_tool(
                 bounded_guard = run_bounded_sync(
                     lambda: _pre_exec_block(
                         command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
+                        background=background,
                     ),
                     guard_timeout,
                     label="terminal.pre-exec-guard",
