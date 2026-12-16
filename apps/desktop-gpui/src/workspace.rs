@@ -1213,6 +1213,8 @@ pub struct Workspace {
     pub errors: hermes_desktop_gpui::error_log::ErrorLog,
     pub tabs: Vec<Tile>,
     pub parked_drafts: Vec<hermes_desktop_gpui::drafts::TileDraft>,
+    /// Chats closed this run, for Ctrl+Shift+T.
+    pub(crate) closed_chats: hermes_desktop_gpui::closed_chats::ClosedChats,
     /// Tiles the person closed while a send was still in flight. They are off
     /// the layout already; replies still reach them here, and the close
     /// finishes (detach, park on failure) once nothing is in flight.
@@ -1393,6 +1395,7 @@ impl Workspace {
             errors: Default::default(),
             tabs: vec![Tile::new(1, cx)],
             parked_drafts: Vec::new(),
+            closed_chats: Default::default(),
             closing: Vec::new(),
             active: 1,
             sidebar: true,
@@ -4034,6 +4037,7 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
         }
         let tile = self.tabs.remove(index);
+        self.remember_closed(&tile, in_flight, cx);
         // There is room again, so "8 chats open" is no longer true.
         self.layout_full_notice = None;
         if in_flight {
@@ -4059,6 +4063,57 @@ The quick brown fox jumps over the lazy dog.
             self.focus.focus(window);
         }
         cx.notify();
+    }
+
+    fn remember_closed(&mut self, tile: &Tile, in_flight: bool, cx: &gpui::App) {
+        use hermes_desktop_gpui::closed_chats::ClosedChat;
+        if tile.is_updates() {
+            return;
+        }
+        let closed = match &tile.stored {
+            Some(id) => ClosedChat::Stored {
+                id: id.clone(),
+                title: tile.title.clone(),
+            },
+            // An unsent new chat is reopenable only once it is parked.
+            None if in_flight || Self::needs_parking(tile, cx) => ClosedChat::Draft(tile.key),
+            None => return,
+        };
+        self.closed_chats.push(closed);
+    }
+
+    /// Ctrl+Shift+T: reopens the most recently closed chat that is not open.
+    pub fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use hermes_desktop_gpui::closed_chats::ClosedChat;
+        if self.boot != Boot::Ready {
+            return;
+        }
+        let tabs = &self.tabs;
+        let parked = &self.parked_drafts;
+        let Some(closed) = self.closed_chats.pop(|closed| match closed {
+            ClosedChat::Stored { id, .. } => !tabs
+                .iter()
+                .any(|tile| tile.stored.as_deref() == Some(id.as_str())),
+            ClosedChat::Draft(key) => parked.iter().any(|draft| draft.key == *key),
+        }) else {
+            return;
+        };
+        let opened = match &closed {
+            ClosedChat::Stored { id, title } => {
+                self.open_stored(id.clone(), title.clone(), window, cx);
+                self.tabs
+                    .iter()
+                    .any(|tile| tile.stored.as_deref() == Some(id.as_str()))
+            }
+            ClosedChat::Draft(key) => {
+                self.open_parked(*key, window, cx);
+                self.tabs.iter().any(|tile| tile.key == *key)
+            }
+        };
+        // A full layout refused it: keep it for the next try.
+        if !opened {
+            self.closed_chats.push(closed);
+        }
     }
 
     fn in_flight(tile: &Tile) -> bool {

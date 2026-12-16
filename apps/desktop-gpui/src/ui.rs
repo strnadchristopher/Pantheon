@@ -51,6 +51,7 @@ actions!(
         SaveWorkspace,
         CycleLayout,
         CloseChat,
+        ReopenClosed,
         Sidebar,
         RightSidebar,
         PaletteOpen,
@@ -107,6 +108,11 @@ pub fn bind(cx: &mut App, primary: &str) {
         KeyBinding::new("ctrl-alt-shift-down", MoveTileDown, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-n"), NewChat, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-w"), CloseChat, Some("Workspace")),
+        KeyBinding::new(
+            &format!("{primary}-shift-t"),
+            ReopenClosed,
+            Some("Workspace"),
+        ),
         // Ctrl+D / Ctrl+Shift+D: the left and right sidebars. Ctrl+B stays Bold
         // in the editor, so a sidebar key never fights a formatting key.
         KeyBinding::new(&format!("{primary}-d"), Sidebar, Some("Workspace")),
@@ -3796,6 +3802,7 @@ impl Render for Workspace {
                     a.close_tile(a.active, w, cx);
                 }
             }))
+            .on_action(cx.listener(|a, _: &ReopenClosed, w, cx| a.reopen_closed(w, cx)))
             .on_action(cx.listener(|a, _: &Sidebar, w, cx| a.toggle_sidebar(w, cx)))
             .on_action(cx.listener(|a, _: &RightSidebar, _, cx| a.toggle_right_sidebar(cx)))
             .on_action(cx.listener(|a, _: &PaletteOpen, w, cx| a.show(Overlay::Palette, w, cx)))
