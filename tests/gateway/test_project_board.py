@@ -788,3 +788,74 @@ def test_follow_up_can_link_after_external_close_between_polls(env, monkeypatch)
             assert project_board.link_pull_request(db, pid, sid, 8) == new
             assert project_board.card(project_board.get(db, pid, sid))['pr'] == new
     run(go(), env)
+
+
+def test_a_to_do_cards_files_reach_its_chat_when_it_starts(env, monkeypatch):
+    import base64
+    from gateway import project_board_files
+
+    png = base64.b64encode(b'\x89PNG\r\n\x1a\n' + bytes(64)).decode()
+    notes = base64.b64encode(b'synthetic notes\n').decode()
+    submitted = []
+    real_submit = env['authority'].submit
+
+    async def record(actor, submission, **kwargs):
+        submitted.append(submission.payload)
+        return await real_submit(actor, submission, **kwargs)
+
+    monkeypatch.setattr(env['authority'], 'submit', record)
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        params = dict(project_id=pid, id='item')
+        await rpc(env, 'projects.board.save', **params, body='Describe the synthetic image')
+        await rpc(env, 'projects.board.attach', **params, name='shot.png', content_base64=png)
+        await rpc(env, 'projects.board.attach', **params, name='extra.png', content_base64=png)
+        card = (await rpc(env, 'projects.board.attach', **params, name='notes.txt', content_base64=notes))['card']
+        assert [(a['name'], a['kind']) for a in card['attachments']] == [
+            ('shot.png', 'image'), ('extra.png', 'image'), ('notes.txt', 'file')]
+        extra = card['attachments'][1]['id']
+        card = (await rpc(env, 'projects.board.detach', **params, attachment_id=extra))['card']
+        assert [a['name'] for a in card['attachments']] == ['shot.png', 'notes.txt']
+        root = project_board_files.directory(env['authority'])
+        assert len(list(root.iterdir())) == 2
+        await rpc(env, 'projects.board.act', **params, revision=card['revision'], action='triage')
+        await async_wait_until(lambda: not env['authority']._board_jobs, what='board admitted work')
+        payload, = submitted
+        assert 'Describe the synthetic image' in payload['text']
+        assert '@file:' in payload['text'] and 'notes.txt' in payload['text']
+        image, = payload['attachments']
+        assert image['mime'] == 'image/png'
+        # The chat holds its own copies; the card's are gone.
+        assert list(root.iterdir()) == []
+        card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
+        assert card['attachments'] == []
+    run(go(), env)
+
+
+def test_deleting_a_to_do_card_removes_its_files_and_started_cards_refuse_files(env):
+    import base64
+    from gateway import project_board_files
+
+    notes = base64.b64encode(b'synthetic').decode()
+
+    async def go():
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Synthetic project')
+        for cid in ('plain', 'started'):
+            await rpc(env, 'projects.board.save', project_id=pid, id=cid, body=f'Task {cid}')
+        await rpc(env, 'projects.board.attach', project_id=pid, id='plain', name='a.txt', content_base64=notes)
+        root = project_board_files.directory(env['authority'])
+        assert len(list(root.iterdir())) == 1
+        assert await rpc(env, 'projects.board.delete', project_id=pid, id='plain') == {'deleted': True}
+        assert list(root.iterdir()) == []
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'started'), status='needs_you')
+        refused = await env['owner'].dispatch(dict(id=9, method='projects.board.attach', params=dict(
+            project_id=pid, id='started', name='a.txt', content_base64=notes)))
+        assert refused['error']['data']['reason'] == 'invalid_params'
+        empty = await env['owner'].dispatch(dict(id=10, method='projects.board.attach', params=dict(
+            project_id=pid, id='plain', name='a.txt', content_base64='')))
+        assert 'error' in empty
+    run(go(), env)

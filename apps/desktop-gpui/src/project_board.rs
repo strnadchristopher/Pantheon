@@ -229,6 +229,20 @@ pub struct Card {
     /// Set once Done work is dismissed: the card leaves the board.
     #[serde(default)]
     pub dismissed_at: Option<i64>,
+    /// To Do only: files the task gives its chat when it starts.
+    #[serde(default)]
+    pub attachments: Vec<CardAttachment>,
+}
+
+/// A file kept on a To Do card.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardAttachment {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub size: u64,
 }
 
 impl Card {
@@ -327,6 +341,17 @@ board_method!(ActOnCard, "projects.board.act", CardReply, {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+});
+board_method!(AttachToCard, "projects.board.attach", CardReply, {
+    pub project_id: String,
+    pub id: String,
+    pub name: String,
+    pub content_base64: String,
+});
+board_method!(DetachFromCard, "projects.board.detach", CardReply, {
+    pub project_id: String,
+    pub id: String,
+    pub attachment_id: String,
 });
 board_method!(DeleteCard, "projects.board.delete", DeleteReply, {
     pub project_id: String,
@@ -937,6 +962,37 @@ impl Board {
         );
     }
 
+    /// A file reached a card, or left it. Its revision moved; unsent text stays unsent.
+    pub fn attached(&mut self, card: Card) {
+        if self.deleting.contains_key(&card.id) {
+            return;
+        }
+        if let Some(draft) = self.drafts.get_mut(&card.id)
+            && let Some((body, revision)) = &mut draft.saved
+            && *body == card.body
+            && *revision < card.revision
+        {
+            *revision = card.revision;
+        }
+        self.upsert(card);
+    }
+
+    /// Hold `action` until the card's files are on the gateway (see `send_queued`).
+    pub fn queue(&mut self, id: &str, action: Action) {
+        if !matches!(self.pending.get(id), Some(Pending::Sent { .. })) {
+            self.notes.remove(id);
+            self.pending.insert(id.to_owned(), Pending::Queued(action));
+        }
+    }
+
+    /// The action held for `id`, if any.
+    pub fn queued(&self, id: &str) -> Option<Action> {
+        match self.pending.get(id) {
+            Some(Pending::Queued(action)) => Some(*action),
+            _ => None,
+        }
+    }
+
     pub fn note(&mut self, id: &str, text: impl Into<String>) {
         self.notes.insert(id.to_owned(), text.into());
     }
@@ -1093,6 +1149,7 @@ impl Board {
                 created_at: None,
                 moved_at: None,
                 dismissed_at: None,
+                attachments: Vec::new(),
             })
         });
         local
@@ -1304,6 +1361,7 @@ mod tests {
             created_at: None,
             moved_at: None,
             dismissed_at: None,
+            attachments: Vec::new(),
         }
     }
 

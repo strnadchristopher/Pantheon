@@ -10,7 +10,7 @@ from weakref import WeakValueDictionary
 from pydantic import ValidationError
 
 from agent import title_generator
-from gateway import project_board_inspections, project_board_sessions as sessions
+from gateway import project_board_files as files, project_board_inspections, project_board_sessions as sessions
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -20,8 +20,8 @@ from gateway.session_runtime_workers import track_mutation
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
-from tui_gateway.contracts.project_board import (BoardActParams, BoardDeleteParams, BoardProjectParams, BoardSaveParams,
-                                                 BoardSettingsParams)
+from tui_gateway.contracts.project_board import (BoardActParams, BoardAttachParams, BoardDeleteParams, BoardDetachParams,
+                                                 BoardProjectParams, BoardSaveParams, BoardSettingsParams)
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
@@ -34,7 +34,7 @@ _ACTION_STATES = {
 
 def handlers(connection):
     return {f'projects.board.{name}': partial(_handle, connection, name)
-            for name in ('list', 'save', 'act', 'delete', 'settings', 'configure')}
+            for name in ('list', 'save', 'attach', 'detach', 'act', 'delete', 'settings', 'configure')}
 
 
 def _own(actor, row):
@@ -99,10 +99,21 @@ async def _handle(connection, name, ref, params):
         if card['status'] == 'todo' and card['title'] == board.title(card['body']) and board.needs_title(card['body']):
             _title_later(authority, card)
         return {'card': card}
+    if isinstance(request, BoardAttachParams):
+        async with _lock(authority, (pid, request.id)):
+            card = await asyncio.to_thread(files.attach, authority, actor, pid, request.id, request.name,
+                                           request.content_base64)
+        return {'card': card}
+    if isinstance(request, BoardDetachParams):
+        async with _lock(authority, (pid, request.id)):
+            card = await asyncio.to_thread(files.detach, authority, actor, pid, request.id, request.attachment_id)
+        return {'card': card}
     if isinstance(request, BoardDeleteParams):
         async with _lock(authority, (pid, request.id)):
             deleted = await asyncio.to_thread(_read, authority, board.delete, actor, pid, request.id)
-        return {'deleted': deleted}
+            if deleted is not None:
+                await asyncio.to_thread(files.discard, board.attachments(deleted), authority)
+        return {'deleted': deleted is not None}
     request = cast(BoardActParams, request)
     if request.action == 'merge':
         # A disconnected caller cannot release the card lock while its GitHub write is in flight.
@@ -203,7 +214,10 @@ async def _act(connection, request):
     if row['status'] not in _ACTION_STATES[action] or row['dismissed_at'] is not None:
         raise AuthorityRefusal('revision_conflict', detail='Refresh the project board')
     if action == 'dismiss':
-        return board.card(await asyncio.to_thread(read, _change, row, dict(dismissed_at=board.now())))
+        # A dismissed card never starts again: its files go with it.
+        dismissed = await asyncio.to_thread(read, _change, row, dict(dismissed_at=board.now(), attachments=None))
+        await asyncio.to_thread(files.discard, board.attachments(row), authority)
+        return board.card(dismissed)
     ref = SessionRef(authority.profile_id, row['session_id']) if row['session_id'] else None
     if ref:
         authority.authorize(actor, ref, 'session:control')
@@ -366,7 +380,9 @@ async def _launch(connection, pid, cid, attempt, pick=None):
                 for admission in pending:
                     if admission.status == 'unknown':
                         await authority.resolve_unknown(connection.actor, ref, admission.admission_id, admission.generation)
-                body = row['body']
+                # The card's files go with its text, as a session composer sends them.
+                references, attachments = await files.stage_for_task(authority, ref.session_id, row)
+                body = '\n\n'.join([row['body'], *references])
                 if pick is not None:
                     await _pin_model(connection, ref, pick)
             params = await _prepare(connection, ref, {'text': body, 'submission_id': attempt},
@@ -376,9 +392,12 @@ async def _launch(connection, pid, cid, attempt, pick=None):
                 if (row['attempt'], row['status']) != (attempt, 'triage'):
                     return
                 _, model, _ = await asyncio.to_thread(_frozen_route, authority, ref.session_id)
-                await authority.submit(connection.actor, Submission(attempt, ref, {'text': params['text']}, 'queue'),
-                                       resumes_hold=True)
-                await asyncio.to_thread(read, _change, row, dict(status='running', model=model, detail=None))
+                payload = {'text': params['text'], **({'attachments': attachments} if attachments else {})}
+                await authority.submit(connection.actor, Submission(attempt, ref, payload, 'queue'), resumes_hold=True)
+                # The chat owns its own copies now.
+                await asyncio.to_thread(read, _change, row, dict(status='running', model=model, detail=None,
+                                                                 attachments=None))
+                await asyncio.to_thread(files.discard, board.attachments(row), authority)
     except Exception as exc:  # a routing or admission failure is actionable on the original card
         logger.warning('Project triage failed for %s', cid, exc_info=True)
         async with _lock(authority, key):

@@ -9,6 +9,7 @@ a moved head and then confirmed, an outside merge, settings, the narrow
 panel, the reversible slide, the workspace put back exactly, and a relaunch
 that keeps unsent To Do text.
 """
+import base64
 import json
 import time
 
@@ -560,6 +561,14 @@ def journey(window, out, log):
     window.ids.type_ascii("Draft the launch email now")
     window.ids.key("1", "Shift_L")
     window.wait(lambda f: board(f)["composer"]["text"] == title, "the composer did not take the words")
+    # Files ride along with the task, as in a session composer.
+    brief = window.observe.parent / "launch-brief.txt"
+    brief.write_text("Synthetic launch brief", encoding="utf-8")
+    brief.with_name("composer-files.json").write_text(json.dumps([str(brief)]), encoding="utf-8")
+    require("board-composer-attach" in window.read()["anchors"], "the board composer has no attach button")
+    window.click("board-composer-attach")
+    window.wait(lambda f: [(x["name"], x["ready"]) for x in board(f)["composer"]["files"]] == [("launch-brief.txt", True)],
+                "the picked file did not join the board composer")
     shot(window, out, "composer")
     triage_before = sum(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
                         for c in calls(log))
@@ -572,10 +581,19 @@ def journey(window, out, log):
     require(len(saves) == 1 and "revision" not in saves[0], f"the task was not created exactly once: {saves}")
     require(sum(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
                 for c in calls(log)) == triage_before, "the composer started the task instead of filing it")
+    window.wait(lambda f: card(f, title)[1]["attachments"] == ["launch-brief.txt"]
+                and not board(f)["composer"]["files"], "the task's file did not reach its To Do card")
+    attaches = [c["params"] for c in calls(log) if c["method"] == "projects.board.attach"]
+    require(len(attaches) == 1 and attaches[0]["name"] == "launch-brief.txt"
+            and base64.b64decode(attaches[0]["content_base64"]) == b"Synthetic launch brief",
+            f"the file was not uploaded exactly once: {[a.get('name') for a in attaches]}")
     shot(window, out, "composer-todo")
     # Start is the person's explicit step.
     bring_into_view(window, f"board-card:{title}")
     window.click(f"board-card:{title}")
+    window.wait(lambda f: "board-card-file:launch-brief.txt" in f["anchors"],
+                "the To Do card's panel does not list its file")
+    shot(window, out, "todo-files")
     window.wait(lambda f: "board-action:start" in f["anchors"] and board(f)["panelProgress"] == 1
                 and visible(f, "board-action:start"), "the new To Do card offers no Start")
     window.click("board-action:start")

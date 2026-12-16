@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS project_cards (
     completed_by TEXT,
     completed_seq INTEGER,
     scan_mark INTEGER,
+    attachments TEXT,
     PRIMARY KEY(project_id, id)
 );
 
@@ -126,7 +127,8 @@ PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#f
 _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
 # Declared completion ('agent' or 'user', and the admission seq it covers) and how far the card's
 # chat was scanned for pull requests it opened (a messages row id). Legacy rows keep NULL: none yet.
-_CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"))
+_CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"),
+                       ("attachments", "TEXT"))
 _ACTIVE_META_KEY = "active_id"
 # Bumped when the board learns to recognise more ways a chat opens a pull request (``gh -R … pr
 # create``): cards with no link are rescanned once from their first message.

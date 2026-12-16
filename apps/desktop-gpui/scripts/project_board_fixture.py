@@ -8,6 +8,7 @@ private quota log steer it: `board-save-hold` (hold saves), `board-save-fail`
 quota log so a relaunch with the same private directory keeps it.
 `board-session-title` contains a JSON session_id/title pair for a session rename.
 """
+import base64
 import json
 import os
 import time
@@ -158,6 +159,7 @@ class ProjectBoardLane:
         shown = {key: card[key] for key in ("id", "project_id", "session_id", "title", "body", "status",
                                           "revision", "detail", "model", "pr", "created_at", "moved_at",
                                           "dismissed_at")}
+        shown["attachments"] = list(card.get("attachments") or [])
         session = self.fixture.sessions.get(card["session_id"])
         if card["status"] != "todo" and session and (session.get("title") or "").strip():
             shown["title"] = session["title"]
@@ -266,7 +268,8 @@ class ProjectBoardLane:
         self.record(method, p)
         handler = {"projects.board.list": self.list, "projects.board.save": self.save_card,
                    "projects.board.act": self.act, "projects.board.settings": self.read_settings,
-                   "projects.board.configure": self.configure, "projects.board.delete": self.delete}.get(method)
+                   "projects.board.configure": self.configure, "projects.board.delete": self.delete,
+                   "projects.board.attach": self.attach, "projects.board.detach": self.detach}.get(method)
         if handler is None:
             raise ValueError("unsupported_request")
         result = handler(p)
@@ -315,6 +318,26 @@ class ProjectBoardLane:
             raise ValueError("not_editable")
         return {"card": self.shown(self.bump(card, body=body, title=board_title(body)))}
 
+    def attach(self, p):
+        """A To Do card keeps files until Start hands them to its chat."""
+        pid = self.project(p)
+        card = self.cards.get(p.get("id"))
+        if card is None or card["project_id"] != pid or card["status"] != "todo":
+            raise ValueError("not_editable")
+        size = len(base64.b64decode(p.get("content_base64") or "", validate=True))
+        name = os.path.basename(str(p.get("name") or "")) or "attachment"
+        kind = "image" if name.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) else "file"
+        card.setdefault("attachments", []).append({"id": uuid.uuid4().hex, "name": name, "kind": kind, "size": size})
+        return {"card": self.shown(card)}
+
+    def detach(self, p):
+        pid = self.project(p)
+        card = self.cards.get(p.get("id"))
+        if card is None or card["project_id"] != pid or card["status"] != "todo":
+            raise ValueError("not_editable")
+        card["attachments"] = [a for a in card.get("attachments") or [] if a["id"] != p.get("attachment_id")]
+        return {"card": self.shown(card)}
+
     def delete(self, p):
         """Only To Do goes; a shelved chat goes back to being a regular chat."""
         pid = self.project(p)
@@ -343,6 +366,8 @@ class ProjectBoardLane:
                 row.pop("board_shelved", None)
             card.pop("hold", None)
             card.pop("waits", None)
+            # The gateway stages a To Do card's files into its chat, then forgets them.
+            card["started_with"] = [a["name"] for a in card.pop("attachments", None) or []]
             return {"card": self.shown(self.bump(card, status="triage", detail=None))}
         if action == "shelve" and status != "todo":
             if row is not None:

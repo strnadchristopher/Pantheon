@@ -98,7 +98,15 @@ def card(row):
     for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark'):
         values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
+    # The stored file name stays on the gateway.
+    values['attachments'] = [{key: item[key] for key in ('id', 'name', 'kind', 'size')} for item in attachments(row)]
     return values
+
+
+def attachments(row):
+    """The files a task carries to its chat when it starts: ``[{id, name, kind, size, file}]``."""
+    raw = row['attachments'] if 'attachments' in row.keys() else None
+    return json.loads(raw) if raw else []
 
 
 def get(db, pid, cid):
@@ -160,19 +168,20 @@ def save(db, actor, pid, cid, revision, body):
 
 
 def delete(db, actor, pid, cid):
-    """Remove a To Do card. Its linked chat, if any, stays a regular project chat."""
+    """Remove a To Do card. Its linked chat, if any, stays a regular project chat.
+    Returns the deleted row (its files are the caller's to remove), or ``None`` when it was gone."""
     from gateway.owner_identity import same_owner
     with write_txn(db):
         settings(db, pid)
         row = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?', (pid, cid)).fetchone()
         if row is None:
-            return False
+            return None
         if not same_owner(row['owner'], actor.subject) and 'session:operator' not in actor.capabilities:
             raise AuthorityRefusal('permission_denied')
         if row['status'] != 'todo':
             raise AuthorityRefusal('invalid_params', detail='Only To Do items can be deleted')
         db.execute('DELETE FROM project_cards WHERE project_id=? AND id=?', (pid, cid))
-        return True
+        return row
 
 
 def link_pull_request(db, pid, sid, number, *, accept_merged=False):

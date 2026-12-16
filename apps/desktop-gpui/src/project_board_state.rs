@@ -61,6 +61,14 @@ pub(crate) enum BoardOp {
         project: String,
         id: String,
     },
+    Attach {
+        project: String,
+        id: String,
+    },
+    Detach {
+        project: String,
+        id: String,
+    },
 }
 
 /// The right-click menu on a card: Delete on To Do, Mark done on Needs You.
@@ -214,6 +222,8 @@ pub(crate) struct Boards {
     pub composer_model: Option<ModelChoice>,
     pub composer_menu: bool,
     composer_menu_closed: Option<Instant>,
+    /// Files in the composer, and new tasks' files on their way up.
+    pub files: super::board_files::BoardFiles,
     /// Model picks waiting for their task's Start, by card id.
     picks: BTreeMap<String, ModelChoice>,
     /// The last background read of boards not on screen (see `board_poll`).
@@ -318,6 +328,7 @@ impl Boards {
             composer_model: None,
             composer_menu: false,
             composer_menu_closed: None,
+            files: Default::default(),
             picks: BTreeMap::new(),
             swept_at: None,
             merge_all: None,
@@ -329,7 +340,7 @@ impl Boards {
         self.token
     }
 
-    fn board(&mut self, project: &str) -> &mut Board {
+    pub(super) fn board(&mut self, project: &str) -> &mut Board {
         if !self.boards.contains_key(project) {
             let mut board = Board::default();
             let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.restore)
@@ -952,13 +963,15 @@ impl Workspace {
         let Some(project) = self.boards.project.clone() else {
             return;
         };
-        if composing || text.is_empty() || self.boot != Boot::Ready {
+        // Files still being read go with the task, so it waits for them.
+        if composing || text.is_empty() || self.boot != Boot::Ready || self.boards.files.reading() {
             return;
         }
         let id = uuid::Uuid::new_v4().to_string();
         let board = self.boards.board(&project);
         board.create(id.clone());
         board.edit(&id, &text);
+        self.boards.files.take_for(&project, &id);
         if let Some(choice) = self.boards.composer_model.clone() {
             self.boards.picks.insert(id.clone(), choice);
         }
@@ -1250,6 +1263,13 @@ impl Workspace {
             // Start takes the words exactly as typed.
             self.flush_board_body(cx);
         }
+        if action == Action::Triage && self.boards.files.uploading(&id) {
+            // Start goes once the task's files are up.
+            self.boards.board(&project).queue(&id, action);
+            self.sync_board_panel(cx);
+            cx.notify();
+            return;
+        }
         let token = self.boards.next_token();
         match self.boards.board(&project).begin_act(&id, action, token) {
             Begin::Send(revision) => {
@@ -1416,8 +1436,11 @@ impl Workspace {
             self.boards.body = None;
         }
         match self.boards.board(&project).delete(&id) {
-            Delete::Gone | Delete::AfterSave => {}
-            Delete::Send => self.send_board_delete(project, id, cx),
+            Delete::Gone | Delete::AfterSave => self.forget_board_files(&id),
+            Delete::Send => {
+                self.forget_board_files(&id);
+                self.send_board_delete(project, id, cx)
+            }
             Delete::Busy => {
                 self.boards.focus_next = Some(FocusNext::Card(id));
                 cx.notify();
@@ -1667,7 +1690,11 @@ impl Workspace {
         cx.notify();
     }
 
-    fn send_queued_act(&mut self, project: String, id: String, cx: &mut Context<Self>) {
+    pub(super) fn send_queued_act(&mut self, project: String, id: String, cx: &mut Context<Self>) {
+        // Start waits for the task's files (see `board_files_settled`).
+        if self.boards.files.uploading(&id) {
+            return;
+        }
         let token = self.boards.next_token();
         if let Some((action, revision)) = self.boards.board(&project).send_queued(&id, token) {
             self.send_board_act(project, id, action, revision, token, None, cx);
@@ -2107,6 +2134,7 @@ impl Workspace {
                         for id in board.dirty_ids() {
                             self.send_board_save(project.clone(), id, cx);
                         }
+                        self.send_board_files(cx);
                         self.sync_board_panel(cx);
                     }
                     Err(reason) => self
@@ -2127,6 +2155,8 @@ impl Workspace {
                     }
                     // Words typed while that save was out follow it.
                     self.send_board_save(project.clone(), id.clone(), cx);
+                    // A new task's files go once the gateway has the card.
+                    self.send_board_files(cx);
                     if queued.is_some() {
                         self.send_queued_act(project, id, cx);
                     }
@@ -2198,6 +2228,8 @@ impl Workspace {
                     Err(reason) => self.configure_failed(key, token, reason, cx),
                 }
             }
+            BoardOp::Attach { project, id } => self.finish_board_attach(project, id, reply, cx),
+            BoardOp::Detach { project, id } => self.finish_board_detach(project, id, reply),
             BoardOp::Delete { project, id } => {
                 match reply.decode::<model::DeleteCard>() {
                     Ok(_) => {
@@ -2220,6 +2252,7 @@ impl Workspace {
     /// The connection dropped: nothing in flight will answer.
     pub(super) fn board_disconnected(&mut self) {
         self.boards.listing = None;
+        self.boards.files.disconnected();
         self.boards.relist = false;
         // The next connection reads every board once again.
         self.boards.swept_at = None;
@@ -2323,12 +2356,20 @@ impl Workspace {
             self.boards.picker_focus = Some(cx.focus_handle().tab_stop(true));
         }
         if self.boards.composer.is_none() {
-            self.boards.composer = Some(cx.new(|cx| {
+            let editor = cx.new(|cx| {
                 let mut editor =
                     Editor::new(cx, "Describe a task — Enter adds it to To Do", false);
                 editor.min_height = gpui::px(22.);
                 editor
-            }));
+            });
+            // A pasted image joins the task's files, as in a session composer.
+            cx.observe(&editor, |app, editor, cx| {
+                if !editor.read(cx).pasted.is_empty() {
+                    app.adopt_board_paste(&editor, cx);
+                }
+            })
+            .detach();
+            self.boards.composer = Some(editor);
         }
         if let Some((project, board)) = self
             .boards
@@ -2541,6 +2582,8 @@ impl Workspace {
                                     "detail": view.card.detail, "model": view.card.model,
                                     "shownDetail": view.card.detail.as_deref().and_then(model::shown_detail),
                                     "activity": view.card.activity,
+                                    "attachments": view.card.attachments.iter()
+                                        .map(|file| &file.name).collect::<Vec<_>>(),
                                     "lane": view.status.lane().id(),
                                     "unread": board.is_unread(&view.card.id),
                                     "age": model::card_age(&view.card, model::now()),
@@ -2590,7 +2633,10 @@ impl Workspace {
                 "text": editor.read(cx).text, "focused": editor.read(cx).focus.is_focused(window),
                 "model": boards.composer_model.as_ref().map(|c| &c.model),
                 "provider": boards.composer_model.as_ref().map(|c| &c.provider),
-                "menu": boards.composer_menu})),
+                "menu": boards.composer_menu,
+                "files": boards.files.composer.iter().map(|file| serde_json::json!({
+                    "name": file.name, "ready": file.bytes.is_some(), "error": file.error})).collect::<Vec<_>>(),
+                "notice": boards.files.notice})),
             "drag": boards.drag.as_ref().map(|drag| serde_json::json!({
                 "card": drag.card, "over": drag.over.map(Status::id)})),
             "mergeAll": boards.merge_all.as_ref().map(|all| serde_json::json!({
