@@ -54,24 +54,29 @@ impl Workspace {
         .on_click(cx.listener(move |app, _, window, cx| {
             app.open_stored(session.clone(), title.clone(), window, cx);
         }));
+        // "PR #86 opened" only when the gateway saw the task create it; an older notice's link is
+        // just "PR #86".
         let pr = task.pr.clone().map(|pr| {
             let url = pr.url.clone();
-            button(
-                SharedString::from(format!("task-notice-pr-{msg_ix}")),
-                "",
-                palette,
-            )
-            .h(px(26.))
-            .px(px(8.))
-            .gap(px(6.))
-            .rounded(px(6.))
-            .text_size(crate::theme::scaled(13.))
-            .text_color(palette.brand_ink)
-            .child(icons::icon("branch", palette.brand_ink, 13.))
-            .child(format!("PR #{}", pr.number))
-            .tooltip(tooltip(pr.url.clone(), palette))
-            .children(probe::region(&self.probe, format!("task-notice-pr/{key}"), None))
-            .on_click(move |_, _, cx| cx.open_url(&url))
+            let label = if pr.opened {
+                format!("PR #{} opened", pr.number)
+            } else {
+                format!("PR #{}", pr.number)
+            };
+            row()
+                .id(SharedString::from(format!("task-notice-pr-{msg_ix}")))
+                .flex_none()
+                .h(px(26.))
+                .gap(px(5.))
+                .cursor_pointer()
+                .text_size(crate::theme::scaled(13.))
+                .text_color(palette.brand_ink)
+                .hover(|style| style.underline())
+                .child(icons::icon("branch", palette.brand_ink, 13.))
+                .child(label)
+                .tooltip(tooltip(pr.url.clone(), palette))
+                .children(probe::region(&self.probe, format!("task-notice-pr/{key}"), None))
+                .on_click(move |_, _, cx| cx.open_url(&url))
         });
         column()
             .id(SharedString::from(format!("task-notice-{msg_ix}")))
@@ -108,9 +113,13 @@ impl Workspace {
                     .text_color(palette.ink)
                     .child(task.title),
             )
+            // The recap: one short sentence (gateway/session_home_dispatch.py `recap`), full width
+            // so it wraps on a narrow card. GPUI text sized as a flex item beside a link collapses,
+            // so the PR link sits with the actions instead of trailing the recap.
             .when_some(detail, |card, detail| {
                 card.child(
                     div()
+                        .relative()
                         .w_full()
                         .min_w_0()
                         .line_clamp(2)
@@ -118,14 +127,15 @@ impl Workspace {
                         .text_size(crate::theme::scaled(13.))
                         .line_height(crate::theme::scaled(18.))
                         .text_color(palette.muted)
-                        .child(detail),
+                        .child(detail)
+                        .children(probe::region(&self.probe, format!("task-notice-recap/{key}"), None)),
                 )
             })
             .child(
                 row()
                     .pt(px(5.))
                     .ml(px(-8.))
-                    .gap(px(2.))
+                    .gap(px(6.))
                     .flex_wrap()
                     .child(open)
                     .children(pr),

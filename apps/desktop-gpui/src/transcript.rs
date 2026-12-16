@@ -139,6 +139,8 @@ impl TaskState {
 pub struct PullRequest {
     pub url: String,
     pub number: u64,
+    /// The task's own call created it (the gateway's record), not just a link in its reply.
+    pub opened: bool,
 }
 
 impl PullRequest {
@@ -154,6 +156,7 @@ impl PullRequest {
         Some(Self {
             url: format!("https://github.com/{owner}/{repo}/pull/{number}"),
             number,
+            opened: false,
         })
     }
 }
@@ -192,7 +195,8 @@ impl TaskNotice {
         };
         let structured = meta["outcome"].is_string();
         let recap = match meta["recap"].as_str() {
-            Some(line) => plain(line).filter(|line| !line.is_empty()),
+            // An oversized recap is dropped rather than cut mid-sentence.
+            Some(line) => plain(line).filter(|line| !line.is_empty() && line.chars().count() <= RECAP_MAX),
             // A structured notice without a recap has none; an old one may lead with one.
             None if !structured && matches!(state, TaskState::Completed | TaskState::Attention) => {
                 recap(summary)
@@ -200,11 +204,17 @@ impl TaskNotice {
             None => None,
         };
         let pr = match meta["pr"].as_str() {
-            Some(url) => PullRequest::parse(url),
+            // The gateway records only a pull request the task's own call created.
+            Some(url) => PullRequest::parse(url).map(|pr| PullRequest { opened: true, ..pr }),
             None if !structured => summary
                 .match_indices("https://github.com/")
                 .find_map(|(at, _)| PullRequest::parse(&summary[at..])),
             None => None,
+        };
+        // The card links the PR itself, so the recap does not say it twice.
+        let recap = match &pr {
+            Some(_) => recap.and_then(|line| without_pr_mentions(&line)),
+            None => recap,
         };
         Some(Self {
             session: task.session.to_owned(),
@@ -214,6 +224,43 @@ impl TaskNotice {
             pr,
         })
     }
+}
+
+/// A recap without the clauses that only report a pull request ("Sidebar reordered, PR #86
+/// opened" → "Sidebar reordered"). `None` when nothing else is left.
+fn without_pr_mentions(line: &str) -> Option<String> {
+    const SEPARATORS: [&str; 6] = [" · ", ", ", "; ", " — ", " – ", " and "];
+    let mentions_pr = |clause: &str| {
+        let lower = clause.to_lowercase();
+        lower.contains("pull request")
+            || lower
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| matches!(word, "pr" | "prs"))
+    };
+    let mut kept = String::new();
+    let mut rest = line;
+    let mut separator = "";
+    loop {
+        let next = SEPARATORS
+            .iter()
+            .filter_map(|sep| rest.find(sep).map(|at| (at, *sep)))
+            .min_by_key(|(at, _)| *at);
+        let (clause, following) = match next {
+            Some((at, sep)) => (&rest[..at], Some((sep, &rest[at + sep.len()..]))),
+            None => (rest, None),
+        };
+        if !clause.trim().is_empty() && !mentions_pr(clause) {
+            if !kept.is_empty() {
+                kept.push_str(separator);
+            }
+            kept.push_str(clause.trim());
+        }
+        let Some((sep, after)) = following else { break };
+        separator = sep;
+        rest = after;
+    }
+    let kept = kept.trim_end_matches(['.', ',', ';']).trim().to_owned();
+    (!kept.is_empty()).then_some(kept)
 }
 
 fn legacy_outcome<'a>(phase: &str, body: &'a str) -> (TaskState, &'a str) {
@@ -762,9 +809,47 @@ mod tests {
         assert_eq!(card.session, "s1");
         assert_eq!(card.state, TaskState::Completed);
         assert_eq!(card.state.status(), "Task completed");
-        assert_eq!(card.recap.as_deref(), Some("Sidebar reordered, PR #86 opened"));
+        // The card links the PR, so the recap drops its own mention of it.
+        assert_eq!(card.recap.as_deref(), Some("Sidebar reordered"));
         let pr = card.pr.unwrap();
         assert_eq!((pr.number, pr.url.as_str()), (86, "https://github.com/strnadchristopher/Pantheon/pull/86"));
+        assert!(pr.opened);
+    }
+
+    #[test]
+    fn fixture_recap_survives_beside_its_pr_link() {
+        let row = notice(
+            "Investigate packaging check — Task completed. **Done.**",
+            serde_json::json!({"session": "s1", "title": "Investigate packaging check", "phase": "finished",
+                "outcome": "completed", "recap": "Packaging check fixed, PR opened",
+                "pr": "https://github.com/example/pantheon/pull/86"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(card.recap.as_deref(), Some("Packaging check fixed"));
+        assert!(card.pr.unwrap().opened);
+    }
+
+    #[test]
+    fn recap_keeps_everything_but_the_pull_request_clauses() {
+        assert_eq!(without_pr_mentions("Sidebar reordered · PR #86 opened").as_deref(), Some("Sidebar reordered"));
+        assert_eq!(without_pr_mentions("Pull request filed").as_deref(), None);
+        assert_eq!(
+            without_pr_mentions("Fixed the updater; tests pass, and PR opened.").as_deref(),
+            Some("Fixed the updater; tests pass")
+        );
+        // "pr" inside a word is not a pull request.
+        assert_eq!(without_pr_mentions("Improved prompt caching").as_deref(), Some("Improved prompt caching"));
+    }
+
+    #[test]
+    fn a_link_in_an_older_notice_is_not_claimed_as_opened() {
+        let row = notice(
+            "Fix it — Task completed. Updated the docs. See https://github.com/o/r/pull/3 for context.",
+            serde_json::json!({"session": "s1", "title": "Fix it", "phase": "finished"}),
+        );
+        let card = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(card.recap.as_deref(), Some("Updated the docs"));
+        assert!(!card.pr.unwrap().opened);
     }
 
     #[test]

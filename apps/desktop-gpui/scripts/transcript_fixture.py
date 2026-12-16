@@ -85,7 +85,7 @@ HOME_TASK_TITLE = "Investigate packaging check"
 HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
 HOME_TASK_RESULT = ("Investigate packaging check — Task completed. **Done.** The synthetic packaging check passes. "
                     "PR: https://github.com/example/pantheon/pull/86 — verified with the fixture build.")
-HOME_TASK_RECAP = "Packaging check fixed · PR #86 opened"
+HOME_TASK_RECAP = "Packaging check fixed, PR opened"  # the card drops the PR clause and links PR #86
 HOME_TASK_PR = "https://github.com/example/pantheon/pull/86"
 HOME_STOPPED = "home-stopped-task"
 HOME_STOPPED_TITLE = ("Reconcile the release feed signatures across every desktop channel "
