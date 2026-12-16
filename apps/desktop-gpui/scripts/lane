@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Build, test and UI-accept this worktree on the least-loaded machine that can prove it.
+#
+#   lane verify [--plan]           read the diff, run only the checks it needs (--plan: just list them)
+#   lane check                     cargo check --all-targets
+#   lane test [filter ...]         unit tests (lib + bins), optionally only matching names
+#   lane accept [PARITY_*=1 ...]   headless UI journey; builds its own binary first
+#   lane build                     release build (packaging only; accept does not need it)
+#   lane fullshell | perf | pytest <paths>
+#   lane hosts                     load of every build machine, and which one would be picked
+#
+# A new worktree starts from the warmest finished lane on the host (a copy-on-write clone of
+# its sources and target dir), so its first check is an incremental one. Every lane compiles
+# at the same path inside a mount namespace, which is what lets cargo reuse the clone.
+#
+# Environment: LANE_HOST=archie pins the machine, LANE_TARGET=darwin-arm64 picks the platform
+# (default linux-x86_64; a result only counts for the platform it ran on),
+# LANE_PROFILE=release makes accept use the release binary.
+set -euo pipefail
+scripts="$(cd "$(dirname "$0")" && pwd)"
+here="${LANE_ROOT:-$(cd "$scripts/../../.." && pwd)}"  # LANE_ROOT: run this lane tooling against another worktree
+lane="${LANE_NAME:-$(basename "$here")}"
+cmd="${1:-help}"
+shift || true
+target="${LANE_TARGET:-linux-x86_64}"
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$HOME/.ssh/lane-%C" -o ControlPersist=600 -o ConnectTimeout=4 -o BatchMode=yes)
+state="${XDG_CACHE_HOME:-$HOME/.cache}/pantheon-lane"
+mkdir -p "$state"
+
+if [ "$cmd" = help ] || [ "$cmd" = --help ] || [ "$cmd" = -h ]; then
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  exit 0
+fi
+
+# ── Pick the machine ─────────────────────────────────────────────────────────
+probe() { # host -> "load1 cpus", empty when unreachable or without cargo
+  ssh "${ssh_opts[@]}" "$1" bash -s 2>/dev/null <<'PROBE' || true
+source "$HOME/.cargo/env" 2>/dev/null
+command -v cargo >/dev/null || exit 0
+load="$(cut -d' ' -f1 /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg | tr -d '{}' | awk '{print $1}')"
+echo "$load $(nproc 2>/dev/null || sysctl -n hw.ncpu)"
+PROBE
+}
+pick_host() {
+  host="${LANE_HOST:-}"
+  local h t r best="" line
+  [ -n "$host" ] && return 0
+  while read -r h t; do
+    [ "$t" = "$target" ] || continue
+    r="$(probe "$h")"
+    [ -n "$r" ] || continue
+    line="$(awk -v h="$h" '{printf "%.3f %s %s %s\n", $1/$2, h, $1, $2}' <<<"$r")"
+    [ "${1:-}" = show ] && echo "  $line" | awk '{printf "  %-8s load %s on %s cpus (%.0f%% busy)\n", $2, $3, $4, $1*100}'
+    if [ -z "$best" ] || awk -v a="${line%% *}" -v b="${best%% *}" 'BEGIN{exit !(a<b)}'; then best="$line"; fi
+  done < <(grep -v '^#' "$scripts/build-hosts")
+  if [ -z "$best" ]; then
+    echo "lane: no reachable machine builds $target. Machines are listed in apps/desktop-gpui/scripts/build-hosts." >&2
+    exit 2
+  fi
+  host="$(awk '{print $2}' <<<"$best")"
+  host_note="load $(awk '{print $3 "/" $4}' <<<"$best")"
+}
+if [ "$cmd" = hosts ]; then
+  echo "machines for $target:"
+  pick_host show
+  echo "picked: $host"
+  exit 0
+fi
+
+# ── Plan `verify` from the diff ──────────────────────────────────────────────
+steps=()
+plan_verify() {
+  local base changed f pattern flag rust=0 unmapped=()
+  local -A journeys=()
+  base="$(git -C "$here" rev-list --boundary HEAD --not --remotes | sed -n 's/^-//p' | head -1)"
+  changed="$( { git -C "$here" diff --name-only "${base:-HEAD}"; git -C "$here" ls-files -o --exclude-standard; } | sort -u)"
+  while read -r f; do
+    case "$f" in apps/desktop-gpui/*) f="${f#apps/desktop-gpui/}" ;; *) continue ;; esac
+    case "$f" in
+      src/*|plugins/*|Cargo.*|build.rs|assets/*) rust=1 ;;
+      scripts/*_acceptance.py|scripts/*fixture*.py|tests/fixtures/*) ;;
+      *) continue ;;
+    esac
+    flag=""
+    while read -r pattern flag_candidate; do
+      # shellcheck disable=SC2254  # the table holds glob patterns on purpose
+      case "$f" in $pattern) flag="$flag_candidate"; break ;; esac
+    done < <(grep -v '^#' "$scripts/journeys" | grep .)
+    if [ -n "$flag" ]; then journeys["$flag"]=1
+    else case "$f" in src/*_ui.rs|src/ui.rs|scripts/*) unmapped+=("$f") ;; esac; fi
+  done <<<"$changed"
+  # The unit suite is two binaries and runs in seconds once built, so a Rust change always runs it whole.
+  [ "$rust" = 1 ] && steps+=(check test)
+  for flag in "${!journeys[@]}"; do steps+=("accept $flag"); done
+  if [ "${#unmapped[@]}" -gt 0 ]; then
+    echo "lane verify: no UI journey covers ${unmapped[*]}. Add '<path glob> PARITY_<NAME>_ONLY=1' to apps/desktop-gpui/scripts/journeys, or run one by hand: lane accept PARITY_<NAME>_ONLY=1" >&2
+  fi
+  if [ "${#steps[@]}" = 0 ]; then
+    echo "lane verify: nothing under apps/desktop-gpui changed since ${base:-HEAD}; no checks needed here."
+    exit 0
+  fi
+}
+plan_only=0
+if [ "${1:-}" = --plan ]; then plan_only=1; shift; fi
+case "$cmd" in
+  verify) plan_verify ;;
+  check|test|build|fullshell|accept|perf|pytest) steps=("$cmd${*:+ $*}") ;;
+  *) echo "lane: unknown command '$cmd'. Run \`lane help\`." >&2; exit 2 ;;
+esac
+if [ "$plan_only" = 1 ]; then printf '%s\n' "${steps[@]}"; exit 0; fi
+
+pick_host
+last="$(awk -F'\t' -v k="$cmd" '$1==k{v=$2} END{print v}' "$state/timings.tsv" 2>/dev/null || true)"
+echo "lane: $cmd on $host (${host_note:-pinned})${last:+, last run ${last}s}" >&2
+started=$EPOCHREALTIME
+
+# ── Mirror the worktree, then run ────────────────────────────────────────────
+remote() { ssh "${ssh_opts[@]}" "$host" bash -s -- "$lane" "${MVP:-1}" "${LANE_PROFILE:-fast}" "$@" <"$scripts/lane-remote.sh"; }
+remote __prepare
+# Content decides what cargo rebuilds: a file is rewritten (and gets a new mtime) only when
+# its bytes differ from the lane's copy, whichever worktree that copy was cloned from.
+rsync -rlpgoD --checksum --delete -e "ssh ${ssh_opts[*]}" \
+  --exclude target --exclude .git --exclude node_modules --exclude .venv --exclude __pycache__ \
+  "$here/" "$host:.cache/gpui-mvp/lanes/$lane/src/"
+rc=0
+# ssh joins its arguments with spaces, so a step's own words travel comma-separated.
+remote "${steps[@]// /,}" 2>&1 | grep -v 'gog.bash' | tee "$state/last-$lane.log" || rc="${PIPESTATUS[0]}"
+# Screenshots and the driver log come home, so nobody has to find them on the build machine.
+while read -r artifacts; do
+  shots="$state/shots/$lane"
+  rm -rf "$shots"; mkdir -p "$shots"
+  rsync -a -e "ssh ${ssh_opts[*]}" --include '*.png' --include 'runner.log' --exclude '*' "$host:${artifacts#*:}/" "$shots/" 2>/dev/null || true
+  echo "lane: screenshots and runner.log in $shots ($(find "$shots" -name '*.png' | wc -l) png)" >&2
+done < <(sed -n 's/^Acceptance artifacts: //p' "$state/last-$lane.log")
+elapsed="$(awk -v s="$started" -v e="$EPOCHREALTIME" 'BEGIN{printf "%.1f", e-s}')"
+printf '%s\t%s\t%s\t%s\n' "$cmd" "$elapsed" "$host" "$rc" >>"$state/timings.tsv"
+echo "lane: $cmd $([ "$rc" = 0 ] && echo ok || echo "FAILED (exit $rc)") in ${elapsed}s" >&2
+exit "$rc"

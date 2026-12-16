@@ -1,0 +1,32 @@
+# Which UI journey proves a change to which files: <path glob, relative to apps/desktop-gpui> <flag>.
+# `lane verify` runs the journey of every changed file, first match wins. Journeys are the
+# PARITY_* branches of scripts/shell_acceptance.py.
+src/project_board* PARITY_PROJECT_BOARD_ONLY=1
+scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1
+src/plugin_* PARITY_PLUGIN_FOCUS=1
+src/native_plugins* PARITY_PLUGIN_FOCUS=1
+plugins/* PARITY_PLUGIN_FOCUS=1
+scripts/plugins_acceptance.py PARITY_PLUGIN_FOCUS=1
+scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
+src/activity_* PARITY_SESSION_AGENT_TRACKER_ONLY=1
+src/status_stack* PARITY_SESSION_AGENT_TRACKER_ONLY=1
+scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
+src/slash_ui.rs PARITY_REVIVE_ONLY=1
+scripts/revive_* PARITY_REVIVE_ONLY=1
+src/editor* PARITY_EDITOR_ONLY=1
+scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
+src/update_panel.rs PARITY_APP_UPDATE_ONLY=1
+src/updates_page.rs PARITY_APP_UPDATE_ONLY=1
+scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1
+src/right_sidebar* PARITY_RIGHTBAR_ONLY=1
+src/model_picker* PARITY_MODEL_SWITCH_ONLY=1
+scripts/model_switch_acceptance.py PARITY_MODEL_SWITCH_ONLY=1
+src/composer_ui.rs PARITY_SEND_ONLY=1
+src/landing* PARITY_HOME_ONLY=1
+scripts/home_actions_acceptance.py PARITY_HOME_ONLY=1
+src/goal* PARITY_GOAL_ONLY=1
+scripts/goal_* PARITY_GOAL_ONLY=1
+scripts/studio_* PARITY_STUDIO_ONLY=1
+scripts/voiceux_* PARITY_VOICEUX_ONLY=1
+scripts/empty_tab_acceptance.py PARITY_EMPTY_TAB_ONLY=1
+scripts/five_* PARITY_FIVE_ONLY=1

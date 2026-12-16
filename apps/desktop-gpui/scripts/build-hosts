@@ -1,0 +1,6 @@
+# Machines `lane` may build on: <ssh host> <target>. The least-loaded reachable one whose
+# target matches LANE_TARGET (default linux-x86_64) is picked for every run.
+# A host needs cargo; `lane accept` also needs the headless Gamescope runner (archie has it).
+archie linux-x86_64
+ideapad linux-x86_64
+m1 darwin-arm64
