@@ -21,6 +21,7 @@ class _ToolCallAccumulator:
         self._argument_parts: dict[int, list[str]] = {}
         # slot -> (parts scanned, depth, in_string, escaped, started); see ``_arguments_closed``.
         self._arg_scan: dict[int, tuple] = {}
+        self._completed_emitted: set[int] = set()
 
     def materialize(self) -> dict:
         """Join buffered argument deltas into each entry's ``arguments``; idempotent. Returns ``acc``."""
@@ -112,3 +113,20 @@ class _ToolCallAccumulator:
             self._notified.add(idx)
             return name
         return None
+
+    def pop_completed_calls(self) -> list[tuple[str, str, str]]:
+        """Return ``(call_id, name, raw_args)`` for any slot whose arguments just closed,
+        emitting each slot at most once (used for streaming speculative read-only prefetch)."""
+        completed: list[tuple[str, str, str]] = []
+        max_slot = max(self.acc, default=-1)
+        for slot, entry in sorted(self.acc.items()):
+            if slot in self._completed_emitted:
+                continue
+            name = entry["function"]["name"]
+            if not name:
+                continue
+            parts = self._argument_parts.get(slot, [])
+            if self._arguments_closed(slot) or (slot < max_slot and not parts):
+                self._completed_emitted.add(slot)
+                completed.append((entry.get("id") or "", name, "".join(parts)))
+        return completed

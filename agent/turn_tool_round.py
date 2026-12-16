@@ -161,6 +161,9 @@ def run_tool_round(
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
+        from agent.tool_prefetch import clear_tool_prefetch
+
+        clear_tool_prefetch(agent)
         return _verdict("break")
 
     # A UI must never observe an assistant/tool-call row that is only an in-memory
@@ -179,7 +182,12 @@ def run_tool_round(
     from agent.prepared_compaction import maybe_prepare
     maybe_prepare(agent, messages, origin="tool-batch")
 
-    agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    from agent.tool_prefetch import clear_tool_prefetch
+
+    try:
+        agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+    finally:
+        clear_tool_prefetch(agent)
     from hermes_cli.observability.shared_metrics_harness import finish_tool_round
 
     finish_tool_round(agent)
@@ -190,6 +198,9 @@ def run_tool_round(
         _turn_exit_reason = "session_persistence_failed"
         final_response = ""
         failed = True
+        from agent.tool_prefetch import clear_tool_prefetch
+
+        clear_tool_prefetch(agent)
         return _verdict("break")
 
     if agent._tool_guardrail_halt_decision is not None:
