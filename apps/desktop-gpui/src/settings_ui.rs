@@ -1,6 +1,6 @@
-//! Settings tabs for appearance, chats, status bar, system, voice, about, and errors.
+//! Settings tabs for appearance, chats, status bar, system, voice, updates, about, and errors.
 //! Every boolean is a `Switch`; the color scheme is one segmented choice.
-use super::{ERRORS_TAB, button, column, muted, row};
+use super::{ERRORS_TAB, UPDATES_TAB, button, column, muted, row};
 use crate::{
     probe,
     shell_widgets::{section, segmented, switch},
@@ -17,6 +17,8 @@ use hermes_desktop_gpui::{
 /// the error list) use all of it; a label and its control stay within
 /// `SETTINGS_ROW` so they never drift far apart.
 const SETTINGS_COLUMN: f32 = 880.;
+/// Updates sets its controls beside the patch notes, so it takes the pane's width.
+const UPDATES_COLUMN: f32 = 1200.;
 const SETTINGS_ROW: f32 = 600.;
 
 impl Workspace {
@@ -105,7 +107,11 @@ impl Workspace {
                             .child(
                                 column()
                                     .w_full()
-                                    .max_w(px(SETTINGS_COLUMN))
+                                    .max_w(px(if self.settings_tab == UPDATES_TAB {
+                                        UPDATES_COLUMN
+                                    } else {
+                                        SETTINGS_COLUMN
+                                    }))
                                     .px(px(28.))
                                     .pt(px(14.))
                                     .pb(px(28.))
@@ -119,7 +125,15 @@ impl Workspace {
     }
 
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut labels = vec!["Appearance", "Chats", "Status bar", "System", "Voice", "About"];
+        let mut labels = vec![
+            "Appearance",
+            "Chats",
+            "Status bar",
+            "System",
+            "Voice",
+            "Updates",
+            "About",
+        ];
         if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
             labels.push("Errors");
         }
@@ -201,6 +215,10 @@ impl Workspace {
             ERRORS_TAB => {
                 wide.push(rows.len());
                 rows.push(self.error_rows(palette, cx));
+            }
+            UPDATES_TAB => {
+                wide.push(rows.len());
+                rows.push(self.updates_page(palette, cx));
             }
             0 => {
                 let look = self.ui_settings.look();
@@ -477,34 +495,6 @@ impl Workspace {
                     cx,
                 ));
 
-                rows.push(section("Release channel", palette).into_any_element());
-                rows.push(
-                    muted(
-                        "Stable follows tested releases. Beta builds the latest commit locally.",
-                        palette,
-                    )
-                    .px(px(10.))
-                    .pb(px(6.))
-                    .text_size(crate::theme::scaled(12.))
-                    .into_any_element(),
-                );
-                rows.push(self.channel_row(
-                    "Desktop app",
-                    "update-channel",
-                    self.update_channel(),
-                    palette,
-                    cx,
-                    |app, channel, cx| app.set_update_channel(channel, cx),
-                ));
-                rows.push(self.channel_row(
-                    "Backend",
-                    "backend-update-channel",
-                    self.backend_update_channel(),
-                    palette,
-                    cx,
-                    |app, channel, cx| app.set_backend_update_channel(channel, cx),
-                ));
-
                 rows.extend(self.system_rows(palette, cx));
 
                 rows.push(section("More", palette).into_any_element());
@@ -585,7 +575,22 @@ impl Workspace {
 
 impl Workspace {
     /// A tab that reads gateway settings loads them when it is shown.
+    /// Open Settings on `tab` (or switch to it while Settings is open).
+    pub(crate) fn show_settings_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_overlay() != Some(Overlay::Appearance) {
+            self.show(Overlay::Appearance, window, cx);
+        }
+        self.settings_tab = tab;
+        self.settings_focus[tab].focus(window);
+        self.settings_tab_shown(cx);
+        cx.notify();
+    }
+
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings_tab == UPDATES_TAB {
+            self.refresh_updates(cx);
+            self.load_patch_notes(cx);
+        }
         if self.settings_tab == crate::workspace::voice_settings::VOICE_TAB {
             self.read_stt_providers(cx);
             self.request_voice_access(crate::workspace::voice_settings::Action::Read, cx);
@@ -593,7 +598,7 @@ impl Workspace {
     }
 
     /// One "who follows which channel" row: a label and a Stable/Beta choice.
-    fn channel_row(
+    pub(crate) fn channel_row(
         &self,
         label: &'static str,
         id: &'static str,

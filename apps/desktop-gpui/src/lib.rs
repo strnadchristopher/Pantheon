@@ -4,6 +4,7 @@ mod local_attach;
 pub mod local_runtime;
 pub mod machines;
 pub mod native_update;
+pub mod patch_notes;
 pub mod remote;
 pub mod window_chrome;
 pub mod windows_identity;

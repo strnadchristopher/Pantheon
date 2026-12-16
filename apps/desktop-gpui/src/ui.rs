@@ -209,13 +209,15 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
-/// Settings takes about three quarters of the window on each axis.
+/// Settings takes most of the window on each axis.
 fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
-    (f32::from(window) * 0.75).clamp(min, max)
+    (f32::from(window) * 0.84).clamp(min, max)
 }
 
-/// Settings' Errors tab follows the six fixed tabs and stays visible while selected.
-pub(crate) const ERRORS_TAB: usize = 6;
+/// Settings → Updates: the app and backend updaters beside their patch notes.
+pub(crate) const UPDATES_TAB: usize = 5;
+/// Settings' Errors tab follows the seven fixed tabs and stays visible while selected.
+pub(crate) const ERRORS_TAB: usize = 7;
 
 /// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
@@ -682,7 +684,7 @@ impl Workspace {
                     "rail-updates",
                     "download",
                     "",
-                    self.current_overlay() == Some(Overlay::Updates),
+                    self.updates_page_shown(),
                     false,
                 )
                 .children(probe::region(&self.probe, "rail-updates", None))
@@ -706,7 +708,9 @@ impl Workspace {
                             .child(self.update_count().to_string()),
                     )
                 })
-                .on_click(cx.listener(|app, _, window, cx| app.show(Overlay::Updates, window, cx))),
+                .on_click(cx.listener(|app, _, window, cx| {
+                    app.show_settings_tab(UPDATES_TAB, window, cx)
+                })),
             )
             .child(div().flex_1())
             .child(
@@ -2344,7 +2348,7 @@ impl Workspace {
         }, "overlay": self.current_overlay().map(|overlay| match overlay {
             Overlay::NativePlugin => "native-plugin",
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
-            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Updates => "updates", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
+            Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
             Overlay::TilingMenu => "tiling-menu",
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
@@ -2600,7 +2604,6 @@ impl Workspace {
             Overlay::History => "History",
             Overlay::Appearance => "Settings",
             Overlay::Cleanup => "Disk cleanup",
-            Overlay::Updates => "Updates",
             Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
             Overlay::Approval
@@ -2630,7 +2633,7 @@ impl Workspace {
             .min_h_0()
             .w(px(match mode {
                 Overlay::NativePlugin => 920.,
-                Overlay::Appearance => settings_extent(size.width, 640., 1240.),
+                Overlay::Appearance => settings_extent(size.width, 680., 1360.),
                 Overlay::Palette => 544.,
                 Overlay::Tray => 344.,
                 _ => 520.,
@@ -2642,7 +2645,8 @@ impl Workspace {
             })
             .bg(palette.elevated)
             .when(mode == Overlay::Appearance, |card| {
-                card.h(px(settings_extent(size.height, 480., 940.))).bg(
+                // settings_extent already leaves a margin; the shared 86% cap would clip it.
+                card.max_h(relative(1.)).h(px(settings_extent(size.height, 520., 1040.))).bg(
                     if self.ui_settings.look().transparent && palette.glass {
                         palette.elevated.opacity(0.965)
                     } else {
@@ -2757,7 +2761,6 @@ impl Workspace {
                             Overlay::Palette => self.palette_rows(palette, cx),
                             Overlay::History => self.session_rows(true, palette, cx),
                             Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                            Overlay::Updates => self.update_rows(palette, cx),
                             Overlay::Tray => self.tray_rows(palette, cx),
                             Overlay::Workspaces => self.workspace_rows(palette, cx),
                             Overlay::Approval
@@ -2775,7 +2778,7 @@ impl Workspace {
             .when(
                 matches!(
                     mode,
-                    Overlay::Cleanup | Overlay::Updates | Overlay::History | Overlay::Workspaces
+                    Overlay::Cleanup | Overlay::History | Overlay::Workspaces
                 ),
                 |card| {
                     card.child(

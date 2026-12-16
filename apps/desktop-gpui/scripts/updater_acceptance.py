@@ -1,4 +1,4 @@
-"""The Updates popup through one synthetic backend update: ready, updating, failed, up to date.
+"""Settings → Updates through one synthetic backend update: ready, updating, failed, up to date.
 
 `archie.sh accept PARITY_UPDATER_ONLY=1`. The fixture's first cutover fails and is rolled
 back; the retry succeeds.
@@ -16,7 +16,7 @@ def journey(window, out):
     window.wait(lambda f: "rail-updates" in f["anchors"] or "sidebar-update" in f["anchors"],
                 "updater control did not paint")
     window.click("rail-updates" if "rail-updates" in window.read()["anchors"] else "sidebar-update")
-    window.state(overlay="updates")
+    window.state(overlay="appearance", settingsTab=5)
     window.wait(lambda f: "update-app-state-up-to-date" in f["anchors"], "app status did not paint")
     shot(window, out, "ready", "ready")
     # A double click starts one cutover.
