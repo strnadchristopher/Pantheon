@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Find the code behind a request, in the words the request used.
 
-    where "the Kanban project picker dropdown is hard to read"
-    where --top 3 "Page 1 of x label wraps one character per line"
+    where "the words of the request, as it was asked"
+    where --top 3 "the words of the request, as it was asked"
 
 Prints the best-matching functions as `path:line  name  (matched words)`, best first.
 Every word of the request is matched against identifiers, string literals, comments and
@@ -49,16 +49,21 @@ def stem(w: str) -> str:
     return w
 
 
-def glossary() -> dict[str, list[str]]:
-    table: dict[str, list[str]] = {}
+def glossary() -> dict[tuple[str, ...], list[str]]:
+    """What was said, as the whole phrase, to the code's words for it."""
+    table: dict[tuple[str, ...], list[str]] = {}
     path = Path(__file__).with_name("where-words")
     if path.exists():
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip() and not line.startswith("#") and "=" in line:
                 said, means = line.split("=", 1)
-                for key in words(said):
-                    table.setdefault(key, []).extend(words(means))
+                table.setdefault(tuple(words(said)), []).extend(words(means))
     return table
+
+
+def said(asked: list[str], phrase: tuple[str, ...]) -> bool:
+    """The request used the phrase's words together, in order: "settings page", not any "page"."""
+    return bool(phrase) and any(tuple(asked[i : i + len(phrase)]) == phrase for i in range(len(asked)))
 
 
 def chunks(root: Path):
@@ -86,9 +91,9 @@ def search(query: str, root: Path, top: int):
     table = glossary()
     asked = words(query)
     terms = dict.fromkeys(asked, 1.0)  # saying a word five times does not make it five times as telling
-    for w in asked:
-        for extra in table.get(w, []):
-            terms[extra] = 2.0  # the code's own name for what was said
+    for phrase, means in table.items():
+        if said(asked, phrase):
+            terms.update(dict.fromkeys(means, 2.0))  # the code's own name for what was said
     docs = []
     df: Counter[str] = Counter()
     for rel, line, name, text in chunks(root):
