@@ -332,8 +332,15 @@ impl Workspace {
             self.sidebar = !self.sidebar;
             // Focus inside the closing sidebar (say, the Settings gear after
             // Settings closed) would vanish with it and strand the shortcuts.
+            // The board keeps its own keys.
+            let on_board = self
+                .boards
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus.contains_focused(window, cx));
             if !self.sidebar
                 && self.current_overlay().is_none()
+                && !on_board
                 && !self.tile().pane_focus.contains_focused(window, cx)
             {
                 self.focus_draft(window, cx);
