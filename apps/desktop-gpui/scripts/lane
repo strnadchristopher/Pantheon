@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build, test and UI-accept this worktree on the least-loaded machine that can prove it.
 #
-#   lane verify [--plan]           read the diff, run only the checks it needs (--plan: just list them)
+#   lane verify [--plan] [--base REV]  read the diff since the target branch, run the checks it needs
+#                                  (--plan: just list them; a file with no recorded proof fails)
+#   lane journeys                  what proves each source file, from scripts/journeys
 #   lane check                     cargo check --all-targets
 #   lane test [filter ...]         unit tests (lib + bins), optionally only matching names
 #   lane accept [PARITY_*=1 ...]   headless UI journey; builds its own binary first
@@ -28,7 +30,7 @@ state="${XDG_CACHE_HOME:-$HOME/.cache}/pantheon-lane"
 mkdir -p "$state"
 
 if [ "$cmd" = help ] || [ "$cmd" = --help ] || [ "$cmd" = -h ]; then
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -68,40 +70,84 @@ if [ "$cmd" = hosts ]; then
 fi
 
 # ── Plan `verify` from the diff ──────────────────────────────────────────────
+# scripts/journeys says what proves a change to each file. A file it does not name fails the
+# plan: an unproven change must never look like a passed one.
+table="$(grep -v '^#' "$scripts/journeys" | grep . || true)"
+proof_of() { # <path relative to the app> [table] -> its proof on stdout, empty when unclassified
+  local pattern proof
+  while read -r pattern proof; do
+    # shellcheck disable=SC2254  # the table holds glob patterns on purpose
+    case "$1" in $pattern) echo "$proof"; return 0 ;; esac
+  done <<<"${2-$table}"
+}
+unclassified() { # files... : say where to classify them, and stop
+  {
+    echo "lane verify: no proof is recorded for:"
+    printf '  %s\n' "$@"
+    echo "Classify each one in apps/desktop-gpui/scripts/journeys before this can pass:"
+    echo "  <path> PARITY_<NAME>=1   the UI journey that reaches it (several: comma-separated)"
+    echo "  <path> full              it draws, and no single journey reaches it"
+    echo "  <path> logic             it draws nothing and handles no input (exact path, no glob)"
+    echo "The rule for telling them apart is at the top of that file."
+  } >&2
+  exit 3
+}
+if [ "$cmd" = journeys ]; then
+  missing=()
+  while read -r f; do
+    f="${f#apps/desktop-gpui/}"
+    proof="$(proof_of "$f")"
+    if [ -n "$proof" ]; then printf '%s\t%s\n' "$f" "$proof"; else missing+=("$f"); fi
+  done < <(git -C "$here" ls-files -- apps/desktop-gpui/src)
+  [ "${#missing[@]}" = 0 ] || unclassified "${missing[@]}"
+  exit 0
+fi
 steps=()
 plan_verify() {
-  local base changed f pattern flag rust=0 unmapped=()
+  local base="$1" changed f proof flag rust=0 full=0 base_table="" missing=()
   local -A journeys=()
-  base="$(git -C "$here" rev-list --boundary HEAD --not --remotes | sed -n 's/^-//p' | head -1)"
+  # Measured from where this work left the branch it is going to (scripts/push_base.py owns that).
+  [ -n "$base" ] || base="$(python3 "$scripts/../../../scripts/push_base.py" --repo "$here" 2>/dev/null || true)"
   changed="$( { git -C "$here" diff --name-only "${base:-HEAD}"; git -C "$here" ls-files -o --exclude-standard; } | sort -u)"
   while read -r f; do
     case "$f" in apps/desktop-gpui/*) f="${f#apps/desktop-gpui/}" ;; *) continue ;; esac
     case "$f" in
       src/*|plugins/*|Cargo.*|build.rs|assets/*) rust=1 ;;
-      scripts/*_acceptance.py|scripts/*fixture*.py|tests/fixtures/*) ;;
+      scripts/*_acceptance.py|scripts/*fixture*.py|scripts/parity_driver.py|tests/fixtures/*) ;;
       *) continue ;;
     esac
-    flag=""
-    while read -r pattern flag_candidate; do
-      # shellcheck disable=SC2254  # the table holds glob patterns on purpose
-      case "$f" in $pattern) flag="$flag_candidate"; break ;; esac
-    done < <(grep -v '^#' "$scripts/journeys" | grep .)
-    if [ -n "$flag" ]; then journeys["$flag"]=1
-    else case "$f" in src/*_ui.rs|src/ui.rs|scripts/*) unmapped+=("$f") ;; esac; fi
+    proof="$(proof_of "$f")"
+    if [ -z "$proof" ] && [ ! -e "$here/apps/desktop-gpui/$f" ]; then
+      # A deleted file is proven the way the base classified it.
+      [ -n "$base_table" ] || base_table="$(git -C "$here" show "${base:-HEAD}:apps/desktop-gpui/scripts/journeys" 2>/dev/null | grep -v '^#' | grep . || true)"
+      proof="$(proof_of "$f" "$base_table")"
+      [ -n "$proof" ] || proof=full
+    fi
+    case "$proof" in
+      "") missing+=("$f") ;;
+      logic) ;;
+      full) full=1 ;;
+      *) for flag in ${proof//,/ }; do journeys["$flag"]=1; done ;;
+    esac
   done <<<"$changed"
+  [ "${#missing[@]}" = 0 ] || unclassified "${missing[@]}"
   # The unit suite is two binaries and runs in seconds once built, so a Rust change always runs it whole.
   [ "$rust" = 1 ] && steps+=(check test)
-  for flag in "${!journeys[@]}"; do steps+=("accept $flag"); done
-  if [ "${#unmapped[@]}" -gt 0 ]; then
-    echo "lane verify: no UI journey covers ${unmapped[*]}. Add '<path glob> PARITY_<NAME>_ONLY=1' to apps/desktop-gpui/scripts/journeys, or run one by hand: lane accept PARITY_<NAME>_ONLY=1" >&2
-  fi
+  if [ "$full" = 1 ]; then steps+=(accept)  # the whole journey contains every focused one
+  else for flag in $(printf '%s\n' "${!journeys[@]}" | sort); do steps+=("accept $flag"); done; fi
   if [ "${#steps[@]}" = 0 ]; then
     echo "lane verify: nothing under apps/desktop-gpui changed since ${base:-HEAD}; no checks needed here."
     exit 0
   fi
 }
-plan_only=0
-if [ "${1:-}" = --plan ]; then plan_only=1; shift; fi
+plan_only=0 verify_base="${LANE_BASE:-}"
+while [ "$cmd" = verify ] && [ $# -gt 0 ]; do
+  case "$1" in
+    --plan) plan_only=1; shift ;;
+    --base) verify_base="${2:?lane verify --base needs a revision}"; shift 2 ;;
+    *) echo "lane verify: unknown option '$1'. Run \`lane help\`." >&2; exit 2 ;;
+  esac
+done
 # A journey filter in the environment never reaches the journey, which then runs whole and slow.
 for kv in $(compgen -e PARITY_ || true); do
   case " $* " in *" $kv="*) ;; *)
@@ -110,7 +156,7 @@ for kv in $(compgen -e PARITY_ || true); do
   esac
 done
 case "$cmd" in
-  verify) plan_verify ;;
+  verify) plan_verify "$verify_base" ;;
   check|test|build|fullshell|accept|perf|pytest) steps=("$cmd${*:+ $*}") ;;
   *) echo "lane: unknown command '$cmd'. Run \`lane help\`." >&2; exit 2 ;;
 esac

@@ -45,4 +45,4 @@ pre-push:
   jobs:
     - name: fast changed-files lint, typecheck, and guards
       use_stdin: true
-      run: "{just} pre-push --from-stdin"
+      run: "{just} pre-push --from-stdin --remote {1}"

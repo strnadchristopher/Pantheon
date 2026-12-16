@@ -240,6 +240,39 @@ def test_new_branch_push_is_judged_against_the_remote_branch_it_was_cut_from(tmp
     assert pre_push._resolve_push_base(repo, None, _git(repo, "rev-parse", "HEAD"), "0" * 40) == main_sha
 
 
+def test_a_commit_pushed_earlier_to_a_scratch_branch_is_still_checked(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "add check")
+    beta_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/beta", beta_sha)
+    (repo / "pkg/feature.py").write_text("F = 1\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "feature")
+    tip_sha = _git(repo, "rev-parse", "HEAD")
+    # The same commit already sits on a scratch branch of the remote, pushed there unchecked.
+    _git(repo, "update-ref", "refs/remotes/origin/scratch/wip", tip_sha)
+
+    assert pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40) == beta_sha
+
+    judged: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        pre_push,
+        "_run_for_diff",
+        lambda _repo, base, _head, *, changed_override=None, **_kw: judged.append((base, changed_override)) or 0,
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/feature {tip_sha} refs/heads/feature {'0' * 40}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert judged == [(beta_sha, ["pkg/feature.py"])]
+
+    # Re-pushing the scratch branch itself adds nothing new to it, and stays a no-op.
+    judged.clear()
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/scratch/wip {tip_sha} refs/heads/scratch/wip {tip_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert judged == []
+
+
 def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
     (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")

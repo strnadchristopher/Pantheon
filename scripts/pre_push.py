@@ -40,6 +40,7 @@ from scripts.check_detached_spawns import (
     SKIP_PARTS as _DETACHED_SKIP_PARTS,
 )
 from scripts.ci.check_dockerfile_downloads import matches_dockerfile
+from scripts import push_base
 from scripts.code_health import gitio
 from scripts.code_health.guard_runner import SCOPED_PY_GUARD_SCRIPTS
 from scripts.code_health.ruff_runner import resolve_ruff
@@ -165,27 +166,17 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
     return proc.returncode == 0
 
 
-def _try_default_base(repo: Path, tip: str) -> str | None:
-    """The published commit ``tip`` was built on, so a push is judged by what it adds.
+def _try_default_base(repo: Path, tip: str, remote: str = "origin") -> str | None:
+    """The commit ``tip``'s work is measured from, so a push is judged by what it adds.
 
-    That is the boundary of the commits no remote-tracking branch has yet (a branch cut from
-    ``origin/beta`` is compared with ``origin/beta``, not with a ``main`` hundreds of commits
-    behind it). Without remote-tracking branches: merge-base with ``origin/main``, then ``main``.
+    ``scripts/push_base.py`` owns the rule: where ``tip`` left the integration branches of the
+    remote it is going to (a branch cut from ``origin/beta`` is compared with ``origin/beta``,
+    not with a ``main`` hundreds of commits behind it). A commit that only some other remote
+    branch holds is still judged. Without remote-tracking branches: merge-base with ``main``.
     """
-    listing = gitio.git(repo, "rev-list", "--boundary", tip, "--not", "--remotes", check=False)
-    if gitio.git(repo, "for-each-ref", "--count=1", "refs/remotes", check=False).strip():
-        boundary = [line[1:] for line in listing.split() if line.startswith("-")]
-        if not listing.strip():
-            return tip  # every pushed commit is already on a remote
-        if len(boundary) == 1:
-            return boundary[0]
-        if boundary:
-            mb = gitio.git(repo, "merge-base", "--octopus", *boundary, check=False).strip()
-            if mb:
-                return mb
-    mb = gitio.git(repo, "merge-base", tip, "origin/main", check=False).strip()
-    if mb:
-        return mb
+    base = push_base.integration_base(repo, tip, remote)
+    if base:
+        return base
     mb = gitio.git(repo, "merge-base", tip, "main", check=False).strip()
     if mb and mb != tip:
         return mb
@@ -197,8 +188,9 @@ def _resolve_push_base(
     base_override: str | None,
     local_sha: str,
     remote_sha: str | None = None,
+    remote: str = "origin",
 ) -> str:
-    """Resolve the comparison base for pushing ``local_sha`` to a destination at ``remote_sha``."""
+    """Resolve the comparison base for pushing ``local_sha`` to a branch of ``remote`` at ``remote_sha``."""
     if base_override:
         return gitio.resolve_rev(repo, base_override)
     if remote_sha and not _is_zero_sha(remote_sha):
@@ -207,12 +199,12 @@ def _resolve_push_base(
             if remote_commit == local_sha or _is_ancestor(repo, remote_commit, local_sha):
                 return remote_commit
             mb = gitio.git(repo, "merge-base", local_sha, remote_commit, check=False).strip() or None
-            default = _try_default_base(repo, local_sha)
+            default = _try_default_base(repo, local_sha, remote)
             if default and default != local_sha and (not mb or _is_ancestor(repo, mb, default)):
                 return default
             if mb and mb != local_sha:
                 return mb
-    default = _try_default_base(repo, local_sha)
+    default = _try_default_base(repo, local_sha, remote)
     if default:
         return default
     parent = gitio.commit_or_none(repo, f"{local_sha}^1")
@@ -889,7 +881,9 @@ def _judge_commit_snapshot(
         return check_rc or js_rc
 
 
-def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run: bool = False) -> int:
+def _run_from_git_stdin(
+    repo: Path, *, base_override: str | None = None, dry_run: bool = False, remote: str = "origin"
+) -> int:
     """Judge every ref pushed via git pre-push stdin, falling back to snapshot for non-HEAD/dirty trees."""
     raw_lines = [line.strip() for line in sys.stdin.read().splitlines() if line.strip()]
     if not raw_lines:
@@ -922,7 +916,7 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
         )
         if probe.returncode != 0:
             continue
-        base = _resolve_push_base(repo, base_override, local_sha, remote_sha)
+        base = _resolve_push_base(repo, base_override, local_sha, remote_sha, remote)
         if base == local_sha or (base, local_sha) in judged:
             continue
         judged.add((base, local_sha))
@@ -941,10 +935,11 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=REPO)
-    parser.add_argument("--base", default=None, help="base revision (default: newest ancestor a remote already has)")
+    parser.add_argument("--base", default=None, help="base revision (default: where the work left the branch it is pushed to)")
     parser.add_argument("--head", default="HEAD", help="head revision (default: HEAD)")
     parser.add_argument("--files", nargs="*", default=None, help="explicit repo-relative files instead of git diff")
     parser.add_argument("--from-stdin", action="store_true", help="read git pre-push ref lines from stdin")
+    parser.add_argument("--remote", default="origin", help="the remote being pushed to")
     parser.add_argument("--dry-run", action="store_true", help="print planned checks without running them")
     args = parser.parse_args(argv)
 
@@ -956,9 +951,9 @@ def main(argv: list[str] | None = None) -> int:
         os.environ["GIT_WORK_TREE"] = str(repo)
     try:
         if args.from_stdin:
-            return _run_from_git_stdin(repo, base_override=args.base, dry_run=args.dry_run)
+            return _run_from_git_stdin(repo, base_override=args.base, dry_run=args.dry_run, remote=args.remote)
         head = gitio.resolve_rev(repo, args.head)
-        base = _resolve_push_base(repo, args.base, head, None)
+        base = _resolve_push_base(repo, args.base, head, None, args.remote)
         head_sha = gitio.commit_or_none(repo, "HEAD")
         if args.files is not None:
             if head != head_sha:
