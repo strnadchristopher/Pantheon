@@ -333,9 +333,14 @@ impl Element for TranscriptText {
         style.size.width = relative(1.).into();
         (
             window.request_measured_layout(style, move |known, available, window, _| {
+                // Max-content is the unwrapped width. Capping it at a fixed
+                // width let a shrink-to-fit bubble come out narrower than the
+                // width its column measured heights at, so wrapped paragraphs
+                // grew taller than their slot and painted over the next one.
                 let wrap_width = known.width.unwrap_or(match available.width {
                     AvailableSpace::Definite(width) => width,
-                    _ => px(320.),
+                    AvailableSpace::MaxContent => px(f32::MAX),
+                    AvailableSpace::MinContent => px(320.),
                 });
                 let shaped = text.shape(wrap_width, window, 0..0);
                 let width = known
