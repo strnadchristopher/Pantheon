@@ -23,14 +23,19 @@ def _wait(sid):
     return json.loads(process_manage_tool._handle_process({"action": "wait", "session_id": sid, "timeout": 1}))
 
 
-def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
+def _poll(sid):
+    return json.loads(process_manage_tool._handle_process({"action": "poll", "session_id": sid}))
+
+
+def test_second_unchanged_poll_enables_notify_and_tells_model_to_stop(sleeper):
+    """poll keeps the count rule; a deliverable wait is bounded and promotes at once (test_blocking_wait_guard)."""
     _home, session = sleeper
-    first = _wait(session.id)
-    assert first["status"] == "timeout" and not session.notify_on_complete
-    second = _wait(session.id)
-    assert second["status"] == "timeout" and second["process_running"] is True
+    first = _poll(session.id)
+    assert first["status"] == "running" and not session.notify_on_complete
+    second = _poll(session.id)
+    assert second["status"] == "running"
     assert session.notify_on_complete is True
-    assert "Do NOT call process_manage wait or poll" in second["timeout_note"]
+    assert "Do NOT call process_manage wait or poll" in second["note"]
 
 
 def test_opt_out_keeps_plain_polling(sleeper, tmp_path, monkeypatch):
@@ -71,7 +76,7 @@ def test_exit_racing_promotion_is_never_lost(sleeper, monkeypatch):
     import tools.process_registry_wait_policy as policy
 
     _home, session = sleeper
-    _wait(session.id)
+    _poll(session.id)
     real_can_deliver = policy._can_deliver_completion
 
     def exit_lands_now():
@@ -79,6 +84,6 @@ def test_exit_racing_promotion_is_never_lost(sleeper, monkeypatch):
         return real_can_deliver()
 
     monkeypatch.setattr(policy, "_can_deliver_completion", exit_lands_now)
-    result = _wait(session.id)
+    result = _poll(session.id)
     queued = [e for e in list(pr.process_registry.completion_queue.queue) if e.get("session_id") == session.id]
     assert queued or result["status"] == "exited", result

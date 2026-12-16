@@ -693,3 +693,84 @@ def locked_skill_block(*, command: str, cwd: str, workdir: Optional[str], sessio
         return None
     logger.warning("Blocked write to a locked skill (command: %s)", _safe_command_preview(command))
     return _blocked_json(f"Blocked: {reason}", "blocked")
+
+
+# A foreground `sleep` totalling more than this holds the turn for nothing: the job it waits on can
+# deliver its own completion.
+_MAX_FOREGROUND_SLEEP_SECONDS = 30
+_SLEEP_UNIT_SECONDS = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
+_COMMENT_RE = re.compile(r"(?:^|(?<=\s))#.*$", re.MULTILINE)
+_LOOP_OPENERS = {"while": True, "until": True, "for": False, "select": False}
+_BLOCKING_WAIT_ADVICE = (
+    "To pass time, start the job with terminal(background=true, notify_on_complete=true) and end your turn: "
+    "its exit arrives as a message. For a job that is already running, call process_manage wait once and "
+    "let the harness notify you; do not sleep or poll."
+)
+
+
+def _sleep_seconds(args: list) -> float | None:
+    """Seconds named by the arguments of one `sleep`, or None when they are not all literal durations."""
+    if not args or not all(_DURATION_RE.match(arg) for arg in args):
+        return None
+    return sum(float(arg.rstrip("smhd") or 0) * _SLEEP_UNIT_SECONDS[arg[-1] if arg[-1] in "smhd" else ""] for arg in args)
+
+
+def _blocking_wait_reason(command: str) -> str | None:
+    """Why a foreground *command* only passes time, else None: literal top-level sleeps that sum to
+    more than ``_MAX_FOREGROUND_SLEEP_SECONDS``, or a `while`/`until` loop whose body sleeps. Quoted
+    text, heredoc bodies and comments are masked first, so only the shell's own words are read."""
+    if "sleep" not in command:
+        return None
+    unquoted = _COMMENT_RE.sub("", _strip_quotes(command))
+    if "sleep" not in unquoted:
+        return None
+    command_segments = _CommandSegments(unquoted)
+    loops: list[bool] = []  # one entry per open loop: does it poll (while/until)?
+    total = 0.0
+    for index, text in enumerate(command_segments.texts):
+        tokens = text.replace("(", " ").replace(")", " ").replace("{", " ").replace("}", " ").split()
+        if not tokens:
+            continue
+        # `do`, `then`, `else` pass through to the command that follows; a loop keyword opens a loop.
+        while tokens and tokens[0] in ("do", "then", "else", "elif", "if", "!", "time"):
+            tokens = tokens[1:]
+        if tokens and tokens[0] in _LOOP_OPENERS:
+            loops.append(_LOOP_OPENERS[tokens[0]])
+            tokens = tokens[1:]
+        if tokens and tokens[0] == "done":
+            if loops:
+                loops.pop()
+            continue
+        if any(marker in text for marker in _EXECUTABLE_SUBSTITUTION_MARKERS):
+            continue
+        word, args = _command_word(tokens)
+        if word != "sleep" or len(tokens) - len(args) > 1 and "timeout" in tokens[:len(tokens) - len(args) - 1]:
+            continue  # `timeout 5 sleep 100` ends at 5s
+        # `sleep 60 &` runs beside the shell, not in front of it.
+        sep = command_segments.separators[index] if index < len(command_segments.separators) else ""
+        if "&" in sep.replace("&&", ""):
+            continue
+        if any(loops):
+            return "a polling loop (while/until) that sleeps has no known length"
+        seconds = _sleep_seconds(args)
+        if seconds is not None and not loops:
+            total += seconds
+    if total > _MAX_FOREGROUND_SLEEP_SECONDS:
+        return f"sleep for {total:g}s in the foreground holds the turn (limit {_MAX_FOREGROUND_SLEEP_SECONDS}s)"
+    return None
+
+
+def blocking_wait_block(*, command: str, background: bool) -> Optional[str]:
+    """Refuse a foreground command that only passes time, where a background job's completion could
+    reach the caller instead (same predicate as the process_manage wait bound). Honours
+    ``terminal.process_wait_auto_notify: false``. Returns the JSON error string when blocked."""
+    if background or not isinstance(command, str):
+        return None
+    reason = _blocking_wait_reason(command)
+    if reason is None:
+        return None
+    from tools.process_registry_wait_policy import _can_deliver_completion, _enabled
+    if not _enabled() or not _can_deliver_completion():
+        return None
+    logger.info("Blocked foreground wait (command: %s)", _safe_command_preview(command, 100))
+    return _blocked_json(f"Blocked: {reason}. {_BLOCKING_WAIT_ADVICE}", "blocked")
