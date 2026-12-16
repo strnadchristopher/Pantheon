@@ -554,6 +554,11 @@ def journey(window, out, log):
     # Change projects without leaking the task across boards.
     for label, pid in (("Finances", "p_fin"), (BOARD_TITLE, "p_gimme")):
         window.click("board-picker")
+        if label == "Finances":
+            # The open menu over its dim scrim: its rows must read above the columns.
+            window.wait(lambda f: board(f)["picker"] and visible(f, "board-project:Finances"),
+                        "the project picker did not open")
+            shot(window, out, "picker-open")
         window.click(f"board-project:{label}")
         frame = window.wait(lambda f: board(f)["project"] == pid and board(f)["loaded"]
                             and not board(f)["picker"], f"project picker did not switch to {label}")
