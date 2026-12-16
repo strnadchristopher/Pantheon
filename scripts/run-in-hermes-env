@@ -24,6 +24,12 @@ if [ "$#" -eq 0 ]; then
     exit 2
 fi
 
+# A terminal opened by a running Hermes inherits HERMES_INSTALL_STATE_DIR, the state folder of
+# that Hermes. This runner serves the checkout's own dev environment, a different install, so
+# the launcher's fact stops here: carried in, setup refuses to build ("its launcher chose") and
+# every git hook and test run from an agent's shell fails until the caller unsets it by hand.
+unset HERMES_INSTALL_STATE_DIR
+
 _here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/_activation.sh
 . "$_here/_activation.sh"
