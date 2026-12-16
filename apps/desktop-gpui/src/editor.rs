@@ -924,7 +924,10 @@ mod vertical_tests {
         assert_eq!(row_step(&rows, rows[2].0, false, page), Edge::Start);
         assert_eq!(row_step(&rows, rows[48].0, true, page), Edge::End);
         // A viewport smaller than a row still moves.
-        assert_eq!(row_step(&rows, rows[20].0, false, Some(px(1.))), Edge::Row(19));
+        assert_eq!(
+            row_step(&rows, rows[20].0, false, Some(px(1.))),
+            Edge::Row(19)
+        );
         assert_eq!(row_step(&[], px(0.), false, None), Edge::Start);
     }
 }

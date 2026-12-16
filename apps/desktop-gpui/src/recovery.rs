@@ -91,7 +91,10 @@ impl Checkpoint {
             "user" => !last.text().trim().is_empty(),
             // A result the model still had to read. A command's printed output or a delivered
             // file answers no tool call, so the reply before it stands.
-            "tool" => last.tool_call_id.as_deref().is_some_and(|id| !id.is_empty()),
+            "tool" => last
+                .tool_call_id
+                .as_deref()
+                .is_some_and(|id| !id.is_empty()),
             // A tool call whose result never landed.
             "assistant" => last.text().trim().is_empty() && !last.tool_calls.is_empty(),
             _ => false,
@@ -130,7 +133,11 @@ pub struct Quiet {
 /// Whether to show the checkpoint now. A stalled one shows only while its turn runs; the
 /// others only when the chat is otherwise quiet.
 pub fn visible(checkpoint: &Checkpoint, quiet: Quiet, left: &Left) -> bool {
-    if left.contains(&checkpoint.marker) || !quiet.connected || quiet.recovering || !quiet.draft_empty {
+    if left.contains(&checkpoint.marker)
+        || !quiet.connected
+        || quiet.recovering
+        || !quiet.draft_empty
+    {
         return false;
     }
     match checkpoint.kind {
@@ -160,7 +167,10 @@ impl Left {
     }
 
     pub fn path(directory: &Path, scope: &str) -> PathBuf {
-        directory.join(format!("recovery-left-{:x}.json", Sha256::digest(scope.as_bytes())))
+        directory.join(format!(
+            "recovery-left-{:x}.json",
+            Sha256::digest(scope.as_bytes())
+        ))
     }
 
     pub fn load(path: &Path) -> Self {
@@ -217,18 +227,33 @@ mod tests {
         assert_ne!(marker(&local), marker(&other));
         let failed = rows(json!([{"role": "user", "content": "go"},
                                  {"role": "assistant", "content": "Provider error", "display_kind": "failed_turn"}]));
-        assert_eq!(Checkpoint::unanswered("s", &failed), None, "the failure notice is the answer");
+        assert_eq!(
+            Checkpoint::unanswered("s", &failed),
+            None,
+            "the failure notice is the answer"
+        );
         let cut = rows(json!([{"role": "user", "content": "go"},
                               {"role": "assistant", "content": "", "tool_calls": [{"id": "t"}]}]));
-        assert!(Checkpoint::unanswered("s", &cut).is_some(), "a tool call without its result");
+        assert!(
+            Checkpoint::unanswered("s", &cut).is_some(),
+            "a tool call without its result"
+        );
         // A delivered file or a command's printed output after the reply answers no tool call.
         let delivered = rows(json!([{"role": "user", "content": "go", "row_id": 1},
                                     {"role": "assistant", "content": "Done.", "row_id": 2},
                                     {"role": "tool", "content": "MEDIA:/tmp/notes.md", "row_id": 3}]));
-        assert_eq!(Checkpoint::unanswered("s", &delivered), None, "a trailing file is not a missing reply");
+        assert_eq!(
+            Checkpoint::unanswered("s", &delivered),
+            None,
+            "a trailing file is not a missing reply"
+        );
         let printed = rows(json!([{"role": "assistant", "content": "Done."},
                                   {"role": "tool", "content": "Status: 3 turns"}]));
-        assert_eq!(Checkpoint::unanswered("s", &printed), None, "a command's output is not a missing reply");
+        assert_eq!(
+            Checkpoint::unanswered("s", &printed),
+            None,
+            "a command's output is not a missing reply"
+        );
         assert_eq!(Checkpoint::unanswered("s", &[]), None);
     }
 
@@ -238,19 +263,52 @@ mod tests {
         let interrupted = Checkpoint::interrupted("s", &[]);
         assert!(visible(&interrupted, QUIET, &left));
         for quiet in [
-            Quiet { running: true, ..QUIET },
-            Quiet { sending: true, ..QUIET },
-            Quiet { recovering: true, ..QUIET },
-            Quiet { draft_empty: false, ..QUIET },
-            Quiet { connected: false, ..QUIET },
+            Quiet {
+                running: true,
+                ..QUIET
+            },
+            Quiet {
+                sending: true,
+                ..QUIET
+            },
+            Quiet {
+                recovering: true,
+                ..QUIET
+            },
+            Quiet {
+                draft_empty: false,
+                ..QUIET
+            },
+            Quiet {
+                connected: false,
+                ..QUIET
+            },
         ] {
             assert!(!visible(&interrupted, quiet, &left), "{quiet:?}");
         }
         let stalled = Checkpoint::stalled("s", Some(1000.), Some(410.));
         assert_eq!(stalled.detail(), "Quiet for 6 min · Stop to recover");
-        assert!(!visible(&stalled, QUIET, &left), "a finished turn is not stalled");
-        assert!(visible(&stalled, Quiet { running: true, ..QUIET }, &left));
-        assert!(!visible(&stalled, Quiet { running: true, draft_empty: false, ..QUIET }, &left));
+        assert!(
+            !visible(&stalled, QUIET, &left),
+            "a finished turn is not stalled"
+        );
+        assert!(visible(
+            &stalled,
+            Quiet {
+                running: true,
+                ..QUIET
+            },
+            &left
+        ));
+        assert!(!visible(
+            &stalled,
+            Quiet {
+                running: true,
+                draft_empty: false,
+                ..QUIET
+            },
+            &left
+        ));
     }
 
     #[test]
@@ -259,15 +317,21 @@ mod tests {
         let path = Left::path(&dir, "connection\nprofile");
         assert_ne!(path, Left::path(&dir, "connection\nother-profile"));
         let mut left = Left::load(&path);
-        let first = Checkpoint::unanswered("s", &rows(json!([{"role": "user", "content": "a", "row_id": 7}])))
-            .unwrap();
+        let first = Checkpoint::unanswered(
+            "s",
+            &rows(json!([{"role": "user", "content": "a", "row_id": 7}])),
+        )
+        .unwrap();
         left.leave(first.marker.clone());
         left.save(&path).unwrap();
         let reloaded = Left::load(&path);
         assert!(!visible(&first, QUIET, &reloaded));
         // A later unanswered message is a new checkpoint.
-        let later = Checkpoint::unanswered("s", &rows(json!([{"role": "user", "content": "b", "row_id": 9}])))
-            .unwrap();
+        let later = Checkpoint::unanswered(
+            "s",
+            &rows(json!([{"role": "user", "content": "b", "row_id": 9}])),
+        )
+        .unwrap();
         assert!(visible(&later, QUIET, &reloaded));
         for n in 0..(REMEMBERED + 5) {
             left.leave(format!("m{n}"));

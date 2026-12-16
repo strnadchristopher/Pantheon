@@ -5,12 +5,10 @@ mod transcript_live;
 mod attachments;
 #[path = "project_board_state.rs"]
 pub(crate) mod board;
-#[path = "project_board_ui.rs"]
-mod board_ui;
 #[path = "project_board_files.rs"]
 mod board_files;
-#[path = "board_project_picker.rs"]
-mod project_picker;
+#[path = "project_board_ui.rs"]
+mod board_ui;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
 #[path = "child_session.rs"]
@@ -23,8 +21,6 @@ mod cleanup;
 mod composer_effort;
 #[path = "context_ui.rs"]
 pub(crate) mod context_ui;
-#[path = "recovery_ui.rs"]
-pub(crate) mod recovery_ui;
 #[path = "workspace_dictation.rs"]
 mod dictation;
 #[path = "home.rs"]
@@ -43,6 +39,8 @@ mod message_actions;
 mod model_picker;
 #[path = "model_switch_confirm.rs"]
 mod model_switch_confirm;
+#[path = "workspace_next_prompt.rs"]
+mod next_prompt;
 #[path = "workspace_outbox.rs"]
 mod outbox;
 #[path = "pantheon_state.rs"]
@@ -55,8 +53,12 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "board_project_picker.rs"]
+mod project_picker;
 #[path = "prompt_cap_settings.rs"]
 mod prompt_cap;
+#[path = "recovery_ui.rs"]
+pub(crate) mod recovery_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
 #[path = "routine_detail_ui.rs"]
@@ -65,10 +67,14 @@ mod routine_detail_ui;
 mod routine_hub;
 #[path = "routines_ui.rs"]
 mod routines_ui;
+#[path = "screen_ui.rs"]
+pub(crate) mod screen;
 #[path = "session_links.rs"]
 pub(crate) mod session_links;
 #[path = "shell_state.rs"]
 pub(crate) mod shell_state;
+#[path = "sidebar_search.rs"]
+mod sidebar_search;
 #[path = "slash_ui.rs"]
 mod slash;
 #[path = "workspace_state.rs"]
@@ -81,20 +87,14 @@ mod stt_settings;
 mod subscriptions;
 #[path = "workspace_suggest.rs"]
 mod suggest;
-#[path = "workspace_next_prompt.rs"]
-mod next_prompt;
-#[path = "sidebar_search.rs"]
-mod sidebar_search;
-#[path = "screen_ui.rs"]
-pub(crate) mod screen;
 #[path = "system_ui.rs"]
 pub(crate) mod system;
 #[path = "update_panel.rs"]
 mod update_panel;
-#[path = "updates_page.rs"]
-mod updates_page;
 #[path = "updates_ui.rs"]
 mod updates;
+#[path = "updates_page.rs"]
+mod updates_page;
 #[path = "workspace_voice.rs"]
 mod voice;
 #[path = "voice_settings.rs"]
@@ -560,9 +560,8 @@ impl Tile {
             artifacts,
         } = hydrated;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
-        let not_modified = same_session
-            && snapshot.not_modified == Some(true)
-            && self.transcript_etag.is_some();
+        let not_modified =
+            same_session && snapshot.not_modified == Some(true) && self.transcript_etag.is_some();
         let is_delta = same_session
             && !home
             && snapshot.delta == Some(true)
@@ -592,7 +591,10 @@ impl Tile {
         let was_preview = self.preview;
         self.preview = false;
         if not_modified {
-            self.transcript_etag = snapshot.transcript_etag.clone().or(self.transcript_etag.take());
+            self.transcript_etag = snapshot
+                .transcript_etag
+                .clone()
+                .or(self.transcript_etag.take());
             self.prefix_etag = snapshot.prefix_etag.clone().or(self.prefix_etag.take());
             if let Some(count) = snapshot.message_count {
                 self.stored_message_count = count;
@@ -1172,7 +1174,10 @@ enum Operation {
     /// `session.context_breakdown` for this tile's session id.
     ContextUse(String),
     /// `session.suggest_next` for the reply `after` in `session`.
-    SuggestNext { session: String, after: String },
+    SuggestNext {
+        session: String,
+        after: String,
+    },
     /// `display.*`: the agent's screen and its takeover lease.
     Screen(screen::ScreenOp),
 }
@@ -3428,7 +3433,11 @@ The quick brown fox jumps over the lazy dog.
         }
         if matches!(
             event.kind.as_str(),
-            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.start" | "subagent.complete"
+            "agent.terminal.output"
+                | "terminal.close"
+                | "subagent.roster"
+                | "subagent.start"
+                | "subagent.complete"
         ) {
             self.refresh_status_stack(key, cx);
         }
@@ -3685,11 +3694,21 @@ The quick brown fox jumps over the lazy dog.
 
     /// One stored-chat search on the gateway: History's and the sidebar's share it (and its
     /// rows), so a result is the same row wherever it shows. `None` with `append` loads more.
-    pub(crate) fn run_history_search(&mut self, query: Option<String>, append: bool, cx: &mut Context<Self>) {
+    pub(crate) fn run_history_search(
+        &mut self,
+        query: Option<String>,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.search_history_inner(query, append, cx)
     }
 
-    fn search_history_inner(&mut self, query: Option<String>, append: bool, cx: &mut Context<Self>) {
+    fn search_history_inner(
+        &mut self,
+        query: Option<String>,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.runtime.is_none() {
             return;
         }

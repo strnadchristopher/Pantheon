@@ -282,7 +282,9 @@ impl Workspace {
                 div()
                     .flex_none()
                     .when(!open, |chevron| {
-                        chevron.opacity(0.).group_hover("tool-line", |s| s.opacity(1.))
+                        chevron
+                            .opacity(0.)
+                            .group_hover("tool-line", |s| s.opacity(1.))
                     })
                     .child(crate::activity_rows::disclosure(open, palette)),
             )

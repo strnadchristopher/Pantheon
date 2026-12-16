@@ -432,7 +432,11 @@ fn collect_message(
                 }
             }
         }
-        if text.contains("```") || text.contains("~~~") || text.contains("    ") || text.contains('\t') {
+        if text.contains("```")
+            || text.contains("~~~")
+            || text.contains("    ")
+            || text.contains('\t')
+        {
             for content in markdown::parse(&text) {
                 if let MdBlock::Code { lang, text } = content {
                     if text.trim().is_empty() {
@@ -455,7 +459,9 @@ fn collect_message(
                 match event {
                     Event::Start(Tag::CodeBlock(_)) => code = true,
                     Event::End(pulldown_cmark::TagEnd::CodeBlock) => code = false,
-                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) if !code => {
+                    Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. })
+                        if !code =>
+                    {
                         let path = dest_url.to_string();
                         let relative_file = !path.contains(':')
                             && !path.starts_with('#')

@@ -467,7 +467,10 @@ mod tests {
         ] {
             assert_eq!(intent(text), Intent::Status, "{text}");
         }
-        for text in ["How do I stop a running process?", "Is it done in Rust or Python?"] {
+        for text in [
+            "How do I stop a running process?",
+            "Is it done in Rust or Python?",
+        ] {
             assert_eq!(intent(text), Intent::Request, "{text}");
         }
         for (said, change) in [

@@ -48,14 +48,20 @@ impl GoalSnapshot {
 
     /// Paused only because it ran out of turns: `/goal continue` runs another round of `max_turns`.
     pub fn budget_spent(&self) -> bool {
-        self.status == "paused" && !self.has_barrier() && self.paused_reason().starts_with(BUDGET_PAUSE_PREFIX)
+        self.status == "paused"
+            && !self.has_barrier()
+            && self.paused_reason().starts_with(BUDGET_PAUSE_PREFIX)
     }
 }
 
 /// `idle 5h` / `idle 2d`: how long a stale goal has gone without a turn.
 pub fn idle_label(secs: f64) -> String {
     let hours = (secs / 3600.).floor() as u64;
-    if hours < 24 { format!("idle {hours}h") } else { format!("idle {}d", hours / 24) }
+    if hours < 24 {
+        format!("idle {hours}h")
+    } else {
+        format!("idle {}d", hours / 24)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,11 +133,16 @@ impl GoalTrack {
         let incoming = serde_json::from_value::<GoalSnapshot>(goal.clone())
             .ok()
             .filter(|goal| !goal.status.is_empty());
-        let was_waiting = self.goal.as_ref().is_some_and(GoalSnapshot::waiting_on_user);
+        let was_waiting = self
+            .goal
+            .as_ref()
+            .is_some_and(GoalSnapshot::waiting_on_user);
         self.resumed_at_turn = match &incoming {
             Some(next) if next.status == "active" && was_waiting => Some(next.turns_used),
             // "Resumed" lasts until the goal's next turn is counted (or anything else changes).
-            Some(next) if next.status == "active" && self.resumed_at_turn == Some(next.turns_used) => {
+            Some(next)
+                if next.status == "active" && self.resumed_at_turn == Some(next.turns_used) =>
+            {
                 self.resumed_at_turn
             }
             _ => None,
@@ -153,7 +164,11 @@ impl GoalTrack {
 
     /// The turn settled; a goal waiting on the user is judged against its blocker before the next update.
     pub fn turn_settled(&mut self) {
-        if self.goal.as_ref().is_some_and(GoalSnapshot::waiting_on_user) {
+        if self
+            .goal
+            .as_ref()
+            .is_some_and(GoalSnapshot::waiting_on_user)
+        {
             self.awaiting_check = true;
         }
     }
@@ -162,10 +177,14 @@ impl GoalTrack {
     pub fn state(&self, running: bool) -> Option<GoalState> {
         let goal = self.goal.as_ref()?;
         match goal.status.as_str() {
-            "active" if goal.wait_barrier.as_ref().is_some_and(|b| !b.is_null()) => Some(GoalState::Parked),
+            "active" if goal.wait_barrier.as_ref().is_some_and(|b| !b.is_null()) => {
+                Some(GoalState::Parked)
+            }
             "active" if self.resumed_at_turn.is_some() => Some(GoalState::Resumed),
             "active" => Some(GoalState::Active),
-            "paused" if goal.waiting_on_user() && (running || self.awaiting_check) => Some(GoalState::Checking),
+            "paused" if goal.waiting_on_user() && (running || self.awaiting_check) => {
+                Some(GoalState::Checking)
+            }
             "paused" if goal.waiting_on_user() => Some(GoalState::WaitingOnYou),
             "paused" if goal.paused_reason().starts_with(GAVE_UP_PREFIX) => Some(GoalState::GaveUp),
             "paused"
@@ -185,7 +204,9 @@ impl GoalTrack {
             return Vec::new();
         };
         let reason = goal.paused_reason();
-        let blocker = reason.strip_prefix(NEEDS_USER_PAUSE_PREFIX).unwrap_or(reason);
+        let blocker = reason
+            .strip_prefix(NEEDS_USER_PAUSE_PREFIX)
+            .unwrap_or(reason);
         let after_checks = reason
             .strip_prefix(GAVE_UP_PREFIX)
             .and_then(|rest| rest.split_once(": "));
@@ -193,7 +214,9 @@ impl GoalTrack {
         match state {
             GoalState::WaitingOnYou => {
                 lines.push(blocker.to_owned());
-                lines.push("Reply once it's done and the goal checks and resumes, or /goal resume.".into());
+                lines.push(
+                    "Reply once it's done and the goal checks and resumes, or /goal resume.".into(),
+                );
             }
             GoalState::Checking => {
                 lines.push(blocker.to_owned());
@@ -203,7 +226,9 @@ impl GoalTrack {
             GoalState::GaveUp => {
                 let (checks, blocker) = after_checks.unwrap_or(("3 checks", reason));
                 lines.push(blocker.to_owned());
-                lines.push(format!("Still waiting on you after {checks}. The goal holds until /goal resume."));
+                lines.push(format!(
+                    "Still waiting on you after {checks}. The goal holds until /goal resume."
+                ));
             }
             GoalState::Paused | GoalState::Blocked => {
                 if !reason.is_empty() {
@@ -215,7 +240,12 @@ impl GoalTrack {
                 });
             }
             GoalState::Parked => {
-                if let Some(why) = goal.wait_barrier.as_ref().and_then(|b| b["reason"].as_str()).filter(|r| !r.is_empty()) {
+                if let Some(why) = goal
+                    .wait_barrier
+                    .as_ref()
+                    .and_then(|b| b["reason"].as_str())
+                    .filter(|r| !r.is_empty())
+                {
                     lines.push(why.to_owned());
                 }
             }
@@ -258,7 +288,10 @@ impl GoalTrack {
     /// Seconds since the goal's last turn (a goal that never ran counts from creation), or None
     /// while something can still move it: a turn is running or a wait barrier owns the next step.
     pub fn idle_secs(&self, running: bool, now: f64) -> Option<f64> {
-        let goal = self.goal.as_ref().filter(|goal| !running && !goal.has_barrier())?;
+        let goal = self
+            .goal
+            .as_ref()
+            .filter(|goal| !running && !goal.has_barrier())?;
         let last = goal.updated_at.or(goal.created_at).filter(|at| *at > 0.)?;
         Some((now - last).max(0.))
     }
@@ -266,13 +299,19 @@ impl GoalTrack {
     /// A goal idle past `GOAL_STALE_AFTER_SECS` gets a one-click dismiss: no running work is left
     /// to lose. Never on a snapshot whose refresh failed (it may not be the goal held now).
     pub fn dismissable(&self, running: bool, now: f64) -> bool {
-        !self.read_failed && self.idle_secs(running, now).is_some_and(|idle| idle >= GOAL_STALE_AFTER_SECS)
+        !self.read_failed
+            && self
+                .idle_secs(running, now)
+                .is_some_and(|idle| idle >= GOAL_STALE_AFTER_SECS)
     }
 
     /// The row's muted meta: `Goal paused · 3/250 turns`, plus `· idle 2d` once it went stale.
     pub fn meta(&self, state: GoalState, running: bool, now: f64) -> String {
         let meta = format!("{} · {}", self.label(state), self.turns());
-        match self.idle_secs(running, now).filter(|_| self.dismissable(running, now)) {
+        match self
+            .idle_secs(running, now)
+            .filter(|_| self.dismissable(running, now))
+        {
             Some(idle) => format!("{meta} · {}", idle_label(idle)),
             None => meta,
         }
@@ -324,7 +363,10 @@ mod tests {
         track.update(&json!({"title": "Ship the release", "status": "paused", "turns_used": 6, "max_turns": 20,
                              "paused_reason": "still blocked after 3 checks: sign in over VNC", "last_verdict": "blocked"}));
         assert_eq!(track.state(true), Some(GoalState::GaveUp));
-        assert_eq!(track.label(GoalState::GaveUp), "Still blocked after 3 checks");
+        assert_eq!(
+            track.label(GoalState::GaveUp),
+            "Still blocked after 3 checks"
+        );
         let detail = track.detail(GoalState::GaveUp);
         assert_eq!(detail[1], "sign in over VNC");
         assert!(detail[2].contains("after 3 checks") && detail[2].contains("/goal resume"));
@@ -353,26 +395,42 @@ mod tests {
                              "paused_reason": "turn budget exhausted (250/250)", "last_verdict": "continue"}));
         assert_eq!(track.state(false), Some(GoalState::Paused));
         assert_eq!(track.continue_turns(), Some(250));
-        assert_eq!(track.detail(GoalState::Paused).last().unwrap(), "/goal continue for 250 more turns");
+        assert_eq!(
+            track.detail(GoalState::Paused).last().unwrap(),
+            "/goal continue for 250 more turns"
+        );
         // Any other pause resumes; it is not a budget round.
-        track.update(&json!({"title": "x", "status": "paused", "turns_used": 3, "max_turns": 250,
-                             "paused_reason": "user-paused"}));
+        track.update(
+            &json!({"title": "x", "status": "paused", "turns_used": 3, "max_turns": 250,
+                             "paused_reason": "user-paused"}),
+        );
         assert_eq!(track.continue_turns(), None);
-        assert_eq!(track.detail(GoalState::Paused).last().unwrap(), "/goal resume to continue");
+        assert_eq!(
+            track.detail(GoalState::Paused).last().unwrap(),
+            "/goal resume to continue"
+        );
     }
 
     #[test]
     fn only_a_goal_idle_past_six_hours_with_nothing_running_can_be_dismissed() {
         let now = 1_000_000.;
-        let paused = |at: f64| json!({"title": "x", "status": "paused", "turns_used": 3, "max_turns": 250,
-                                       "paused_reason": "judge model returned unparseable output", "updated_at": at});
+        let paused = |at: f64| {
+            json!({"title": "x", "status": "paused", "turns_used": 3, "max_turns": 250,
+                                       "paused_reason": "judge model returned unparseable output", "updated_at": at})
+        };
         let mut track = GoalTrack::default();
         track.update(&paused(now - 60.));
         assert!(!track.dismissable(false, now));
-        assert_eq!(track.meta(GoalState::Paused, false, now), "Goal paused · 3/250 turns");
+        assert_eq!(
+            track.meta(GoalState::Paused, false, now),
+            "Goal paused · 3/250 turns"
+        );
         track.update(&paused(now - 2. * 86_400. - 60.));
         assert!(track.dismissable(false, now));
-        assert_eq!(track.meta(GoalState::Paused, false, now), "Goal paused · 3/250 turns · idle 2d");
+        assert_eq!(
+            track.meta(GoalState::Paused, false, now),
+            "Goal paused · 3/250 turns · idle 2d"
+        );
         // A running turn, or a wait barrier, still owns the next step.
         assert!(!track.dismissable(true, now));
         track.update(&json!({"title": "x", "status": "active", "turns_used": 3, "max_turns": 250,
@@ -381,7 +439,10 @@ mod tests {
         // A goal that never ran counts from creation.
         track.update(&json!({"title": "x", "status": "active", "max_turns": 250, "created_at": now - 7. * 3600.}));
         assert!(track.dismissable(false, now));
-        assert_eq!(track.meta(GoalState::Active, false, now), "Goal active · 0/250 turns · idle 7h");
+        assert_eq!(
+            track.meta(GoalState::Active, false, now),
+            "Goal active · 0/250 turns · idle 7h"
+        );
         // A failed refresh may be showing a goal the gateway has since replaced.
         track.read_failed = true;
         assert!(!track.dismissable(false, now));

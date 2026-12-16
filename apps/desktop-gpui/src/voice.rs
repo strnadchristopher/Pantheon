@@ -6,8 +6,8 @@ use crate::wire::{Message, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use continuity::*;
 pub use promise::*;
-pub use spoken::*;
 use serde_json::{Value, json};
+pub use spoken::*;
 use std::{
     collections::{HashSet, VecDeque},
     time::{Duration, Instant},
@@ -469,7 +469,10 @@ impl Conversation {
             .filter(|item| !item.user && item.start >= start)
             .collect();
         parts.sort_by_key(|item| (item.start, item.end));
-        let reply: String = parts.into_iter().flat_map(|item| item.text.chars()).collect();
+        let reply: String = parts
+            .into_iter()
+            .flat_map(|item| item.text.chars())
+            .collect();
         let quiet = self
             .last_output
             .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(REPLY_QUIET_MS));
@@ -1063,7 +1066,9 @@ pub fn failure_notice(reason: &str, key: Option<&str>, engine: EngineChoice) -> 
     };
     let fix = match key {
         Some(key) if key.starts_with("voice.") => format!("Replace {key} in config.yaml."),
-        Some(key) => format!("Replace your {vendor} API key ({key}) in Settings → Providers → API keys."),
+        Some(key) => {
+            format!("Replace your {vendor} API key ({key}) in Settings → Providers → API keys.")
+        }
         None => format!("Replace your {vendor} API key in Settings → Providers → API keys."),
     };
     format!("{vendor} rejected the API key. {fix}")
@@ -1089,7 +1094,9 @@ pub fn failure_label(reason: &str) -> &'static str {
         "nous_refused_429" => {
             "Your Nous account has too many live calls open. Hang up another live call and try again."
         }
-        "nous_refused_401" => "Nous refused the sign-in. Sign in to Nous again (hermes auth add nous).",
+        "nous_refused_401" => {
+            "Nous refused the sign-in. Sign in to Nous again (hermes auth add nous)."
+        }
         "nous_refused" => "The Nous tool gateway refused the live call. Try again in a moment.",
         "custom_origin" => "Native GPT-Live requires the OpenAI endpoint in the gateway profile.",
         "unauthorized" => "The gateway refused voice for this chat.",
@@ -1129,7 +1136,11 @@ mod tests {
                 .get("billing")
                 .is_none()
         );
-        assert!(EngineChoice::Grok.disclosure_for(plan).contains("SuperGrok plan"));
+        assert!(
+            EngineChoice::Grok
+                .disclosure_for(plan)
+                .contains("SuperGrok plan")
+        );
         assert_eq!(
             EngineChoice::Grok.disclosure_for(Some(Billing::ApiKey)),
             EngineChoice::Grok.disclosure()
@@ -1417,14 +1428,29 @@ mod tests {
         let early = now + Duration::from_millis(500);
         let (reply, quiet) = conversation.voice_reply(0, early);
         assert_eq!(reply, "Sure, I'll check that.");
-        assert_eq!(judge_undelegated(&reply, quiet, Duration::from_millis(500)), Undelegated::Wait);
+        assert_eq!(
+            judge_undelegated(&reply, quiet, Duration::from_millis(500)),
+            Undelegated::Wait
+        );
         let later = now + Duration::from_millis(1100);
         let (reply, quiet) = conversation.voice_reply(0, later);
-        assert_eq!(judge_undelegated(&reply, quiet, Duration::from_secs(1)), Undelegated::Recover);
+        assert_eq!(
+            judge_undelegated(&reply, quiet, Duration::from_secs(1)),
+            Undelegated::Recover
+        );
         // The voice answered itself; and with no reply at all, the words stay the voice's.
-        assert_eq!(judge_undelegated("Mount Fuji.", true, Duration::from_secs(1)), Undelegated::Voice);
-        assert_eq!(judge_undelegated("", true, Duration::from_secs(1)), Undelegated::Wait);
-        assert_eq!(judge_undelegated("", true, UNDELEGATED_WAIT), Undelegated::Voice);
+        assert_eq!(
+            judge_undelegated("Mount Fuji.", true, Duration::from_secs(1)),
+            Undelegated::Voice
+        );
+        assert_eq!(
+            judge_undelegated("", true, Duration::from_secs(1)),
+            Undelegated::Wait
+        );
+        assert_eq!(
+            judge_undelegated("", true, UNDELEGATED_WAIT),
+            Undelegated::Voice
+        );
     }
 
     #[test]
@@ -1440,7 +1466,11 @@ mod tests {
             "xAI rejected the API key. Replace your xAI API key (XAI_API_KEY) in Settings → Providers → API keys."
         );
         assert_eq!(
-            failure_notice(&reason, Some("voice.elevenlabs_live.api_key"), EngineChoice::ElevenLabs),
+            failure_notice(
+                &reason,
+                Some("voice.elevenlabs_live.api_key"),
+                EngineChoice::ElevenLabs
+            ),
             "ElevenLabs rejected the API key. Replace voice.elevenlabs_live.api_key in config.yaml."
         );
         // A key name that is not a setting name is never shown.
@@ -1468,13 +1498,17 @@ mod tests {
         };
         let ask = "Which of Lisbon, Madrid and Paris is warmest?";
         // The turn took the steer: its row (flagged, metadata as stored JSON text) cuts the old answer.
-        let (taken, rows) = snapshot(false, 7, json!([
-            {"role":"user","row_id":11,"text":ask},
-            {"role":"assistant","row_id":12,"text":"Paris will be"},
-            {"role":"user","row_id":13,"text":"Swap Paris for Rome.","display_kind":"steer",
-             "display_metadata":"{\"voice_aside\": true}"},
-            {"role":"assistant","row_id":14,"text":"Rome it is. Lisbon is warmest."}
-        ]));
+        let (taken, rows) = snapshot(
+            false,
+            7,
+            json!([
+                {"role":"user","row_id":11,"text":ask},
+                {"role":"assistant","row_id":12,"text":"Paris will be"},
+                {"role":"user","row_id":13,"text":"Swap Paris for Rome.","display_kind":"steer",
+                 "display_metadata":"{\"voice_aside\": true}"},
+                {"role":"assistant","row_id":14,"text":"Rome it is. Lisbon is warmest."}
+            ]),
+        );
         assert_eq!(
             corrected_reply(&taken, &rows, 7, 10, ask),
             Corrected::Reply("Rome it is. Lisbon is warmest.".into())
@@ -1486,12 +1520,20 @@ mod tests {
             {"role":"assistant","row_id":12,"text":"Paris is warmest."}
         ]);
         let (finished, rows) = snapshot(false, 7, old.clone());
-        assert_eq!(corrected_reply(&finished, &rows, 7, 10, ask), Corrected::Wait);
+        assert_eq!(
+            corrected_reply(&finished, &rows, 7, 10, ask),
+            Corrected::Wait
+        );
         let mut late = old.as_array().unwrap().clone();
-        late.push(json!({"role":"user","row_id":13,"text":"Swap Paris for Rome.",
-                         "display_metadata":{"voice_aside":true}}));
+        late.push(
+            json!({"role":"user","row_id":13,"text":"Swap Paris for Rome.",
+                         "display_metadata":{"voice_aside":true}}),
+        );
         let (running, rows) = snapshot(true, 8, json!(late));
-        assert_eq!(corrected_reply(&running, &rows, 7, 10, ask), Corrected::Wait);
+        assert_eq!(
+            corrected_reply(&running, &rows, 7, 10, ask),
+            Corrected::Wait
+        );
         late.push(json!({"role":"assistant","row_id":14,"text":"Lisbon is warmest."}));
         let (answered, rows) = snapshot(false, 8, json!(late));
         assert_eq!(
@@ -1499,13 +1541,20 @@ mod tests {
             Corrected::Reply("Lisbon is warmest.".into())
         );
         // A typed turn in between is not the voice's: nothing of it is read.
-        let (typed, rows) = snapshot(false, 8, json!([
-            {"role":"user","row_id":11,"text":ask},
-            {"role":"assistant","row_id":12,"text":"Paris is warmest."},
-            {"role":"user","row_id":13,"text":"Unrelated typed question"},
-            {"role":"assistant","row_id":14,"text":"Typed answer."}
-        ]));
-        assert_eq!(corrected_reply(&typed, &rows, 7, 10, ask), Corrected::Abandon);
+        let (typed, rows) = snapshot(
+            false,
+            8,
+            json!([
+                {"role":"user","row_id":11,"text":ask},
+                {"role":"assistant","row_id":12,"text":"Paris is warmest."},
+                {"role":"user","row_id":13,"text":"Unrelated typed question"},
+                {"role":"assistant","row_id":14,"text":"Typed answer."}
+            ]),
+        );
+        assert_eq!(
+            corrected_reply(&typed, &rows, 7, 10, ask),
+            Corrected::Abandon
+        );
     }
 
     #[test]

@@ -507,7 +507,10 @@ fn preparation_reports_real_stages_and_cleans_up_after_failure() {
     let seen = Mutex::new(Vec::new());
     let good = linux_release(build, commit, &files, false);
     let mut prepared = stage(&good, &seen).unwrap();
-    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading, Phase::Installing]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Phase::Downloading, Phase::Installing]
+    );
     // Ready to restart: the preparation lock is released while the button waits.
     prepared.release_preparation_lock().unwrap();
     let other = UpdateLock::acquire(&root).expect("ready update must not hold the lock");
@@ -533,6 +536,32 @@ fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
         next_check_delay(Channel::Stable, false),
         Duration::from_secs(600)
     );
+}
+
+#[test]
+fn beta_follows_the_prebuilt_feed_by_commit() {
+    assert_eq!(Channel::Beta.feed(), BETA_FEED);
+    let mut value = manifest();
+    value["channel"] = json!("beta");
+    let body = serde_json::to_vec(&value).unwrap();
+    let offer = |installed: Option<&str>| {
+        beta_offer(Release::parse(&body, Platform::Windows).unwrap(), installed)
+    };
+    // Source-built beta ids (beta-<sha>) and other commits are replaced by the archive.
+    let release = offer(Some(&"b".repeat(40))).unwrap();
+    assert_eq!(release.identity.build_id, BUILD);
+    assert!(release.asset.is_some());
+    assert!(offer(None).is_some());
+    assert!(offer(Some(COMMIT)).is_none());
+    // The served feed takes the same path the app does.
+    let url = serve(body.clone());
+    assert!(
+        check_beta_feed(&url, Platform::Linux, Some(COMMIT))
+            .unwrap()
+            .is_none()
+    );
+    let release = check_beta_feed(&url, Platform::Linux, Some(&"c".repeat(40))).unwrap();
+    assert_eq!(release.unwrap().identity.commit, COMMIT);
 }
 
 #[test]

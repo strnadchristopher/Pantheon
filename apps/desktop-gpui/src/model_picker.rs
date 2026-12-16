@@ -1001,7 +1001,11 @@ impl Workspace {
                         SharedString::from(format!("{}: {}", quota.label, quota.describe())),
                         palette,
                     ))
-                    .child(div().text_size(crate::theme::scaled(12.)).child(quota.label.clone()))
+                    .child(
+                        div()
+                            .text_size(crate::theme::scaled(12.))
+                            .child(quota.label.clone()),
+                    )
                     .child(muted(quota.remaining(), palette).text_size(crate::theme::scaled(12.)))
             })
             .collect();

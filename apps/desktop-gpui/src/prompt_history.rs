@@ -142,9 +142,16 @@ mod tests {
 
     #[test]
     fn the_last_line_extends_from_the_newest_matching_line() {
-        let entries = ["deploy staging", "fix the tests\nfix the flaky test", "fix the build"];
+        let entries = [
+            "deploy staging",
+            "fix the tests\nfix the flaky test",
+            "fix the build",
+        ];
         assert_eq!(suggest("fix", entries).as_deref(), Some(" the flaky test"));
-        assert_eq!(suggest("notes\nde", entries).as_deref(), Some("ploy staging"));
+        assert_eq!(
+            suggest("notes\nde", entries).as_deref(),
+            Some("ploy staging")
+        );
         // A blank last line, an exact match or no match suggests nothing.
         assert_eq!(suggest("fix\n", entries), None);
         assert_eq!(suggest("   ", entries), None);
@@ -162,7 +169,10 @@ mod tests {
         history.begin_read();
         assert!(!history.due(now));
         history.finish_read("machine\nwork", Some(vec!["private plan".into()]), now);
-        assert_eq!(suggest("priv", history.entries()).as_deref(), Some("ate plan"));
+        assert_eq!(
+            suggest("priv", history.entries()).as_deref(),
+            Some("ate plan")
+        );
         history.bind("machine\npersonal");
         assert_eq!(history.entries().count(), 0);
         // A late reply for the old scope is dropped.

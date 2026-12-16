@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # First-time per-user install of the native Pantheon (GPUI) desktop app on Linux x64.
 #   stable: curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash
+#   beta:   curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/install-gpui.sh | bash
 # Reads the release feed, verifies the archive's size and SHA-256, unpacks it to
 # <root>/releases/<buildId>, points <root>/current at it and registers the launcher.
 # Later updates are applied by the app itself with the same layout. No root, no Python needed beyond python3 for JSON.
 set -Eeuo pipefail
-if [[ ${PANTHEON_CHANNEL:-stable} != stable ]]; then
-  echo "Install the stable bootstrap, then choose Beta in Pantheon Settings." >&2
-  exit 2
-fi
-feed=${PANTHEON_GPUI_FEED:-https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json}
+# publish-release rewrites this default to beta in the copy it publishes on channel-beta.
+channel=${PANTHEON_CHANNEL:-stable} # default-channel
+case $channel in
+  stable) channel_feed=https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json ;;
+  beta) channel_feed=https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json ;;
+  *) echo "PANTHEON_CHANNEL must be stable or beta" >&2; exit 2 ;;
+esac
+feed=${PANTHEON_GPUI_FEED:-$channel_feed}
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 root=${PANTHEON_GPUI_ROOT:-$data/pantheon-gpui}
 apps=${PANTHEON_APPLICATIONS_DIR:-$data/applications}

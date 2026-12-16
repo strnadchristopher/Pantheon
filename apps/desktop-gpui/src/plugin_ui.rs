@@ -1152,13 +1152,17 @@ impl Workspace {
                         .border_b_1()
                         .border_color(palette.line.opacity(0.55))
                         .child(
-                            div().min_w_0().truncate().text_size(crate::theme::scaled(13.)).child(
-                                self.native
-                                    .host
-                                    .plugin(&key.plugin)
-                                    .map(|p| p.name().to_owned())
-                                    .unwrap_or_else(|| "Plugin".to_owned()),
-                            ),
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(crate::theme::scaled(13.))
+                                .child(
+                                    self.native
+                                        .host
+                                        .plugin(&key.plugin)
+                                        .map(|p| p.name().to_owned())
+                                        .unwrap_or_else(|| "Plugin".to_owned()),
+                                ),
                         )
                         .child(
                             button("native-pane-close", "", palette)

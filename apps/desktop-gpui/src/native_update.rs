@@ -25,7 +25,11 @@ use std::{
 pub const RELEASE_FEED: &str =
     "https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json";
 pub const RELEASE_PAGE: &str = "https://github.com/strnadchristopher/Pantheon/releases/latest";
-/// Stable follows versioned releases from main. Beta follows the fork branch tip.
+/// Rolling beta feed: CI rebuilds and republishes it on every push to `beta`.
+pub const BETA_FEED: &str =
+    "https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json";
+/// Stable follows versioned releases from main. Beta follows the prebuilt `channel-beta` feed,
+/// which CI publishes for every push to the beta branch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
@@ -48,7 +52,7 @@ impl Channel {
     pub fn feed(self) -> &'static str {
         match self {
             Self::Stable => RELEASE_FEED,
-            Self::Beta => beta::TIP,
+            Self::Beta => BETA_FEED,
         }
     }
 }
@@ -242,8 +246,8 @@ fn agent(seconds: u64) -> ureq::Agent {
         .into()
 }
 
-pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<Option<Release>> {
-    let body = agent(20)
+fn fetch_manifest(feed: &str) -> Result<Vec<u8>> {
+    agent(20)
         .get(feed)
         .header("Cache-Control", "no-cache")
         .call()
@@ -252,9 +256,32 @@ pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<
         .with_config()
         .limit(65536)
         .read_to_vec()
-        .map_err(|_| "Could not read native update manifest")?;
-    let release = Release::parse(&body, platform)?;
+        .map_err(|_| "Could not read native update manifest".into())
+}
+
+pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<Option<Release>> {
+    let release = Release::parse(&fetch_manifest(feed)?, platform)?;
     Ok(newer(&release.identity.build_id, installed).then_some(release))
+}
+
+/// The beta feed is the authority: offer its build whenever the installed commit differs.
+/// Build ids cannot be compared here, since a source-built beta install has `beta-<sha>`.
+pub fn beta_offer(release: Release, installed_commit: Option<&str>) -> Option<Release> {
+    (installed_commit != Some(release.identity.commit.as_str())).then_some(release)
+}
+
+/// Check the prebuilt beta feed (`HERMES_FORK_BETA_FEED` overrides it) against a commit.
+pub fn check_beta_feed(
+    feed: &str,
+    platform: Platform,
+    installed_commit: Option<&str>,
+) -> Result<Option<Release>> {
+    let release = Release::parse(&fetch_manifest(feed)?, platform)?;
+    Ok(beta_offer(release, installed_commit))
+}
+
+pub fn beta_feed() -> String {
+    std::env::var("HERMES_FORK_BETA_FEED").unwrap_or_else(|_| BETA_FEED.into())
 }
 
 /// Read the installed build identity from `fork-build.json` beside the executable,
@@ -359,7 +386,9 @@ pub fn check_channel(
     match channel {
         Channel::Beta => {
             let active = read_identity(&root(platform)?.join("current"));
-            check_beta(
+            check_beta_feed(
+                &beta_feed(),
+                platform,
                 active
                     .as_ref()
                     .or_else(|| installed_identity())
@@ -397,7 +426,8 @@ fn stable_baseline(
     None
 }
 
-pub fn check_beta(installed: Option<&str>) -> Result<Option<Release>> {
+/// Developer path: offer the beta branch tip as a local source build (no published archive).
+pub fn check_beta_source(installed: Option<&str>) -> Result<Option<Release>> {
     beta::check(installed)
 }
 
@@ -805,9 +835,12 @@ pub fn prepare_update_with(
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
     phase(Phase::Downloading);
-    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, |r, p, s, u, release| {
-        prepare_payload(r, p, s, u, release, phase)
-    })?;
+    let mut prepared = prepare_staged_with(
+        &root(platform)?,
+        platform,
+        release,
+        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase),
+    )?;
     prepared.release_preparation_lock()?;
     Ok(prepared)
 }

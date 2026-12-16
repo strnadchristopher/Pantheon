@@ -57,12 +57,21 @@ impl Workspace {
         let cwd = tile.cwd.clone();
         let unsupported = tile.live_activity.unsupported.clone();
         let review_open = tile.live_activity.expanded.contains("review");
-        for kind in [ReadKind::Subagents, ReadKind::Processes, ReadKind::Git, ReadKind::Control]
-            .into_iter()
-            .chain(review_open.then_some(ReadKind::Review))
+        for kind in [
+            ReadKind::Subagents,
+            ReadKind::Processes,
+            ReadKind::Git,
+            ReadKind::Control,
+        ]
+        .into_iter()
+        .chain(review_open.then_some(ReadKind::Review))
         {
             // A control read is fenced by live `session.control.update`s, not activity events.
-            let revision = if kind == ReadKind::Control { goal_updates } else { activity_revision };
+            let revision = if kind == ReadKind::Control {
+                goal_updates
+            } else {
+                activity_revision
+            };
             if unsupported.contains(&kind) || (kind == ReadKind::Git && cwd.is_none()) {
                 continue;
             }
@@ -291,7 +300,9 @@ impl Workspace {
                     .as_str()
                     .filter(|text| !text.is_empty())
                     .map_or_else(|| format!("/goal {command}"), str::to_owned);
-                if message.is_empty() || !self.submit_prompt(key, shown, Some(message.to_owned()), false, cx) {
+                if message.is_empty()
+                    || !self.submit_prompt(key, shown, Some(message.to_owned()), false, cx)
+                {
                     if let Some(tile) = self.tile_mut(key) {
                         tile.notice = Some(failed.into());
                     }
@@ -331,7 +342,11 @@ impl Workspace {
                     ReadKind::Subagents => match reply.decode::<ReadSubagents>() {
                         Ok(snapshot) if tile.live_activity.revision == revision => {
                             tile.live_activity.reconcile_subagents(&snapshot);
-                            if tile.child_session.as_ref().is_some_and(|view| !view.running) {
+                            if tile
+                                .child_session
+                                .as_ref()
+                                .is_some_and(|view| !view.running)
+                            {
                                 self.poll_child_session(key, cx);
                             }
                         }

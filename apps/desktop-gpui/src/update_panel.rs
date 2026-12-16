@@ -236,7 +236,6 @@ impl View {
             View::Failed { .. } => "failed",
         }
     }
-
 }
 
 /// A commit shows as its short hash, a Stable build as its date stamp.
@@ -337,7 +336,14 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
             .and_then(|status| status.job.as_ref())
             .filter(|job| job.action == JobAction::Stage && job.state == JobState::Running)
             .map_or_else(
-                || View::Downloading(status.and_then(ForkRuntimeStatus::target).map(short_build).unwrap_or_default()),
+                || {
+                    View::Downloading(
+                        status
+                            .and_then(ForkRuntimeStatus::target)
+                            .map(short_build)
+                            .unwrap_or_default(),
+                    )
+                },
                 staging_job,
             );
     }
@@ -397,7 +403,13 @@ fn backend_failed_at(status: Option<&Result<ForkRuntimeStatus, String>>) -> Opti
 /// The backend bar. Restart needed is reached when the release is staged; Waiting and the
 /// cutover itself keep it there (the cutover's own failure marks that stage).
 pub(crate) fn backend_bar(view: &View, failed_at: Option<u8>) -> Option<Bar> {
-    let bar = |done, active, failed| Some(Bar { done, active, failed });
+    let bar = |done, active, failed| {
+        Some(Bar {
+            done,
+            active,
+            failed,
+        })
+    };
     match view {
         View::Downloading(_) => bar(0, Some(0), None),
         View::Installing(_) => bar(1, Some(1), None),
@@ -502,7 +514,13 @@ pub(crate) struct Bar {
 }
 
 pub(crate) fn app_bar(view: &View, ready: bool, failed_at: Option<Phase>) -> Option<Bar> {
-    let bar = |done, active, failed| Some(Bar { done, active, failed });
+    let bar = |done, active, failed| {
+        Some(Bar {
+            done,
+            active,
+            failed,
+        })
+    };
     match view {
         View::Downloading(_) => bar(0, Some(0), None),
         View::Installing(_) => bar(1, Some(1), None),
@@ -807,7 +825,10 @@ impl Workspace {
                     // Nothing newer: say so instead of offering a download.
                     state.current = status.available.is_none();
                     status.available.clone().filter(|_| {
-                        !status.job.as_ref().is_some_and(|job| job.state == JobState::Running)
+                        !status
+                            .job
+                            .as_ref()
+                            .is_some_and(|job| job.state == JobState::Running)
                     })
                 }
                 _ => None,
@@ -981,10 +1002,11 @@ impl Workspace {
         let mut rows = Vec::new();
 
         let backend = backend_view(&self.backend_update, self.backend_status());
-        let failed_at = backend_failed_at(self.backend_status())
-            .or(self.backend_update.error.as_ref().map(|_| 2).filter(|_| {
-                matches!(self.backend_status(), Some(Ok(status)) if status.handoff_required)
-            }));
+        let failed_at =
+            backend_failed_at(self.backend_status())
+                .or(self.backend_update.error.as_ref().map(|_| 2).filter(
+                |_| matches!(self.backend_status(), Some(Ok(status)) if status.handoff_required),
+            ));
         rows.push(self.update_card(
             "Backend",
             "update-backend",
@@ -1041,19 +1063,28 @@ impl Workspace {
                         row()
                             .justify_between()
                             .child(div().font_weight(FontWeight::SEMIBOLD).child("Upstream"))
-                            .child(muted(format!("{count} new"), palette).text_size(crate::theme::scaled(12.))),
+                            .child(
+                                muted(format!("{count} new"), palette)
+                                    .text_size(crate::theme::scaled(12.)),
+                            ),
                     )
                     .child(muted(
                         "Changes from Nous Research's Hermes are waiting for review.",
                         palette,
                     ))
-                    .child(row().child(
-                        button("update-upstream", "Review changes", palette)
-                            .children(crate::probe::region(&self.probe, "update-upstream", None))
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.open_updates(window, cx)),
-                            ),
-                    ))
+                    .child(
+                        row().child(
+                            button("update-upstream", "Review changes", palette)
+                                .children(crate::probe::region(
+                                    &self.probe,
+                                    "update-upstream",
+                                    None,
+                                ))
+                                .on_click(
+                                    cx.listener(|app, _, window, cx| app.open_updates(window, cx)),
+                                ),
+                        ),
+                    )
                     .into_any_element(),
             );
         }
@@ -1067,7 +1098,10 @@ impl Workspace {
         }
         waiting_lines(
             &self.backend_update.active,
-            self.tabs.iter().filter(|tile| tile.prevents_update_restart()).count(),
+            self.tabs
+                .iter()
+                .filter(|tile| tile.prevents_update_restart())
+                .count(),
         )
     }
 
@@ -1133,10 +1167,16 @@ impl Workspace {
                     column()
                         .gap(px(2.))
                         .relative()
-                        .children(crate::probe::region(&self.probe, format!("{id}-active"), None))
-                        .children(notes.into_iter().map(|line| {
-                            muted(line, palette).text_size(crate::theme::scaled(12.))
-                        })),
+                        .children(crate::probe::region(
+                            &self.probe,
+                            format!("{id}-active"),
+                            None,
+                        ))
+                        .children(
+                            notes.into_iter().map(|line| {
+                                muted(line, palette).text_size(crate::theme::scaled(12.))
+                            }),
+                        ),
                 )
             })
             .when_some(failure, |card, lines| {
@@ -1207,7 +1247,12 @@ const STAGES: [&str; 3] = ["Downloading", "Installing", "Restart needed"];
 
 /// Downloading → Installing → Restart needed. A finished segment fills once as its stage
 /// ends; the running one carries a soft travelling glint instead of an invented percentage.
-fn stage_bar(id: &'static str, bar: Bar, palette: Palette, probe: &Option<crate::probe::Probe>) -> AnyElement {
+fn stage_bar(
+    id: &'static str,
+    bar: Bar,
+    palette: Palette,
+    probe: &Option<crate::probe::Probe>,
+) -> AnyElement {
     let still = crate::shell_widgets::reduced_motion();
     let ink = palette.brand_ink;
     let segments = (0..3u8).map(|ix| {
@@ -1302,7 +1347,11 @@ fn stage_bar(id: &'static str, bar: Bar, palette: Palette, probe: &Option<crate:
                 None,
             ))
     });
-    let row = row().gap(px(6.)).pt(px(4.)).items_start().children(segments);
+    let row = row()
+        .gap(px(6.))
+        .pt(px(4.))
+        .items_start()
+        .children(segments);
     // Arriving at Restart needed lifts the whole bar once: a small, finished-feeling beat.
     if bar.done == 3 && !still {
         row.with_animation(
@@ -1355,7 +1404,10 @@ mod tests {
             "job": {"action": "stage", "build": COMMIT, "state": "running"},
         }));
         assert_eq!(view(&idle, &staging), View::Downloading("0123456".into()));
-        assert_eq!(backend_button(&view(&idle, &staging)), ("Downloading…", false));
+        assert_eq!(
+            backend_button(&view(&idle, &staging)),
+            ("Downloading…", false)
+        );
         let installing = status(serde_json::json!({
             "available": COMMIT, "message": "",
             "job": {"action": "stage", "build": COMMIT, "state": "running", "phase": "installing"},
@@ -1364,7 +1416,10 @@ mod tests {
         // Offered but not downloaded: the click checks first.
         let offered = status(serde_json::json!({"available": COMMIT, "message": ""}));
         assert_eq!(view(&idle, &offered), View::Available("0123456".into()));
-        assert_eq!(backend_button(&view(&idle, &offered)), ("Update backend", true));
+        assert_eq!(
+            backend_button(&view(&idle, &offered)),
+            ("Update backend", true)
+        );
         assert_eq!(backend_bar(&view(&idle, &offered), None), None);
 
         let ready = status(serde_json::json!({
@@ -1402,7 +1457,10 @@ mod tests {
             view(&idle, &stage_failed).line("Backend"),
             "Backend update download failed"
         );
-        assert_eq!(backend_button(&view(&idle, &stage_failed)), ("Try again", true));
+        assert_eq!(
+            backend_button(&view(&idle, &stage_failed)),
+            ("Try again", true)
+        );
         assert_eq!(
             backend_failed_at(stage_failed.as_ref()),
             Some(0),
@@ -1488,7 +1546,10 @@ mod tests {
             staging: true,
             ..State::default()
         };
-        assert_eq!(view(&requested, &offered), View::Downloading("0123456".into()));
+        assert_eq!(
+            view(&requested, &offered),
+            View::Downloading("0123456".into())
+        );
         // The click's check found nothing newer.
         let current = State {
             current: true,
@@ -1503,9 +1564,21 @@ mod tests {
 
     #[test]
     fn backend_bar_follows_the_job() {
-        let at = |done, active, failed| Some(Bar { done, active, failed });
-        assert_eq!(backend_bar(&View::Downloading("x".into()), None), at(0, Some(0), None));
-        assert_eq!(backend_bar(&View::Installing("x".into()), None), at(1, Some(1), None));
+        let at = |done, active, failed| {
+            Some(Bar {
+                done,
+                active,
+                failed,
+            })
+        };
+        assert_eq!(
+            backend_bar(&View::Downloading("x".into()), None),
+            at(0, Some(0), None)
+        );
+        assert_eq!(
+            backend_bar(&View::Installing("x".into()), None),
+            at(1, Some(1), None)
+        );
         for view in [View::Ready("x".into()), View::Waiting, View::Updating] {
             assert_eq!(backend_bar(&view, None), at(3, None, None));
         }
@@ -1517,7 +1590,11 @@ mod tests {
         assert_eq!(backend_bar(&failed, Some(1)), at(1, None, Some(1)));
         assert_eq!(backend_bar(&failed, Some(2)), at(2, None, Some(2)));
         assert_eq!(backend_bar(&failed, None), None);
-        let parse = |json| Some(Ok(serde_json::from_value::<ForkRuntimeStatus>(json).unwrap()));
+        let parse = |json| {
+            Some(Ok(
+                serde_json::from_value::<ForkRuntimeStatus>(json).unwrap()
+            ))
+        };
         let cutover = parse(serde_json::json!({
             "job": {"action": "cutover", "build": COMMIT, "state": "failed"}}));
         assert_eq!(backend_failed_at(cutover.as_ref()), Some(2));
@@ -1583,33 +1660,72 @@ mod tests {
         );
         // A background check only offers; nothing downloads until the click.
         assert_eq!(
-            shown(AppFacts { build, ..AppFacts::default() }),
+            shown(AppFacts {
+                build,
+                ..AppFacts::default()
+            }),
             (View::Available("20261211.0715".into()), "Update app", true)
         );
         // The click's preflight wins over a stale offer and blocks a second click.
         assert_eq!(
-            shown(AppFacts { build, preflight: true, ..AppFacts::default() }),
+            shown(AppFacts {
+                build,
+                preflight: true,
+                ..AppFacts::default()
+            }),
             (View::Checking, "Checking…", false)
         );
-        let busy = |phase| AppFacts { build, busy: true, phase, ..AppFacts::default() };
+        let busy = |phase| AppFacts {
+            build,
+            busy: true,
+            phase,
+            ..AppFacts::default()
+        };
         assert_eq!(
             shown(busy(Some(Phase::Downloading))),
-            (View::Downloading("20261211.0715".into()), "Downloading…", false)
+            (
+                View::Downloading("20261211.0715".into()),
+                "Downloading…",
+                false
+            )
         );
         assert_eq!(
             shown(busy(Some(Phase::Installing))),
-            (View::Installing("20261211.0715".into()), "Installing…", false)
+            (
+                View::Installing("20261211.0715".into()),
+                "Installing…",
+                false
+            )
         );
-        let ready = shown(AppFacts { build, ready: true, ..AppFacts::default() });
-        assert_eq!(ready, (View::Ready("20261211.0715".into()), "Restart to update", true));
+        let ready = shown(AppFacts {
+            build,
+            ready: true,
+            ..AppFacts::default()
+        });
+        assert_eq!(
+            ready,
+            (
+                View::Ready("20261211.0715".into()),
+                "Restart to update",
+                true
+            )
+        );
         assert_eq!(ready.0.line("App"), "App update ready: 20261211.0715");
         assert_eq!(
-            shown(AppFacts { build, ready: true, waiting: true, ..AppFacts::default() }),
+            shown(AppFacts {
+                build,
+                ready: true,
+                waiting: true,
+                ..AppFacts::default()
+            }),
             (View::Waiting, "Waiting for work…", false)
         );
         // Failures are retryable; a ready update retries the restart, others check again.
-        let (view, label, enabled) =
-            shown(AppFacts { build, error: Some("checksum"), ..AppFacts::default() });
+        let (view, label, enabled) = shown(AppFacts {
+            build,
+            error: Some("checksum"),
+            ..AppFacts::default()
+        });
         assert!(matches!(view, View::Failed { retry: true, .. }));
         assert_eq!((label, enabled), ("Try again", true));
         let (view, label, _) = shown(AppFacts {
@@ -1620,12 +1736,17 @@ mod tests {
         });
         assert_eq!(view.line("App"), "Couldn't restart into the update");
         assert_eq!(label, "Restart to update");
-        let (view, label, _) =
-            shown(AppFacts { build, error: Some(UPDATE_BUSY), ..AppFacts::default() });
+        let (view, label, _) = shown(AppFacts {
+            build,
+            error: Some(UPDATE_BUSY),
+            ..AppFacts::default()
+        });
         assert_eq!(view.line("App"), "App update busy");
         assert_eq!(label, "Try again");
-        let (view, label, _) =
-            shown(AppFacts { check_error: Some("offline"), ..AppFacts::default() });
+        let (view, label, _) = shown(AppFacts {
+            check_error: Some("offline"),
+            ..AppFacts::default()
+        });
         assert_eq!(view.line("App"), "Couldn't check for app updates");
         assert_eq!(label, "Try again");
     }
@@ -1633,17 +1754,42 @@ mod tests {
     #[test]
     fn bar_has_three_stages_and_checking_is_not_one() {
         let b = "x".to_owned();
-        let bar = |done, active, failed| Some(Bar { done, active, failed });
+        let bar = |done, active, failed| {
+            Some(Bar {
+                done,
+                active,
+                failed,
+            })
+        };
         assert_eq!(app_bar(&View::Checking, false, None), None);
         assert_eq!(app_bar(&View::UpToDate(None), false, None), None);
         assert_eq!(app_bar(&View::Available(b.clone()), false, None), None);
-        assert_eq!(app_bar(&View::Downloading(b.clone()), false, None), bar(0, Some(0), None));
-        assert_eq!(app_bar(&View::Installing(b.clone()), false, None), bar(1, Some(1), None));
-        assert_eq!(app_bar(&View::Ready(b.clone()), true, None), bar(3, None, None));
+        assert_eq!(
+            app_bar(&View::Downloading(b.clone()), false, None),
+            bar(0, Some(0), None)
+        );
+        assert_eq!(
+            app_bar(&View::Installing(b.clone()), false, None),
+            bar(1, Some(1), None)
+        );
+        assert_eq!(
+            app_bar(&View::Ready(b.clone()), true, None),
+            bar(3, None, None)
+        );
         assert_eq!(app_bar(&View::Waiting, true, None), bar(3, None, None));
-        let failed = View::Failed { summary: String::new(), details: vec![], retry: true };
-        assert_eq!(app_bar(&failed, false, Some(Phase::Downloading)), bar(0, None, Some(0)));
-        assert_eq!(app_bar(&failed, false, Some(Phase::Installing)), bar(1, None, Some(1)));
+        let failed = View::Failed {
+            summary: String::new(),
+            details: vec![],
+            retry: true,
+        };
+        assert_eq!(
+            app_bar(&failed, false, Some(Phase::Downloading)),
+            bar(0, None, Some(0))
+        );
+        assert_eq!(
+            app_bar(&failed, false, Some(Phase::Installing)),
+            bar(1, None, Some(1))
+        );
         assert_eq!(app_bar(&failed, true, None), bar(2, None, Some(2)));
         // A failed check never started a stage.
         assert_eq!(app_bar(&failed, false, None), None);

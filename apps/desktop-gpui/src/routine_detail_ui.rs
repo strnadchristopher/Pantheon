@@ -96,7 +96,12 @@ impl Workspace {
                     .line_clamp(3),
             )
             .when_some(job.why.as_ref(), |body, why| {
-                body.child(div().text_size(crate::theme::scaled(13.)).line_clamp(4).child(why.clone()))
+                body.child(
+                    div()
+                        .text_size(crate::theme::scaled(13.))
+                        .line_clamp(4)
+                        .child(why.clone()),
+                )
             })
             .when_some(job.review.as_ref(), |body, review| {
                 body.child(
@@ -105,7 +110,12 @@ impl Workspace {
                         .p(px(8.))
                         .rounded(px(8.))
                         .bg(palette.elevated)
-                        .child(div().text_size(crate::theme::scaled(13.)).line_clamp(3).child(review.clone()))
+                        .child(
+                            div()
+                                .text_size(crate::theme::scaled(13.))
+                                .line_clamp(3)
+                                .child(review.clone()),
+                        )
                         .child(
                             row().child(
                                 self.routine_action(
@@ -183,7 +193,9 @@ impl Workspace {
                     column()
                         .pt(px(8.))
                         .gap(px(8.))
-                        .child(muted("Recent outcomes", palette).text_size(crate::theme::scaled(12.)))
+                        .child(
+                            muted("Recent outcomes", palette).text_size(crate::theme::scaled(12.)),
+                        )
                         .children(job.history.iter().take(12).enumerate().map(
                             |(index, outcome)| {
                                 column()
@@ -297,7 +309,8 @@ impl Workspace {
             })
             .when_some(job.review_at.as_deref(), |body, at| {
                 body.child(
-                    muted(format!("Review · {}", display_time(at)), palette).text_size(crate::theme::scaled(12.)),
+                    muted(format!("Review · {}", display_time(at)), palette)
+                        .text_size(crate::theme::scaled(12.)),
                 )
             })
             .when(

@@ -612,7 +612,11 @@ impl Workspace {
         if current == query {
             tile.slash.page = items;
             tile.slash.shown = Some(query.clone());
-            let queued = tile.slash.queued_enter.take().is_some_and(|text| text == query);
+            let queued = tile
+                .slash
+                .queued_enter
+                .take()
+                .is_some_and(|text| text == query);
             tile.slash.answered = Some(query);
             tile.slash.rebuild(gate);
             tile.slash.reset_highlight();
@@ -624,12 +628,13 @@ impl Workspace {
         } else {
             // Typing outran the gateway: an answer for an earlier prefix of the token stands
             // in until the current one lands, so Enter on a fast `/explain` still finds it.
-            let newer = tile
-                .slash
-                .shown
-                .as_ref()
-                .is_none_or(|shown| !current.starts_with(shown.as_str()) || query.len() > shown.len());
-            if !current.starts_with(&query) || tile.slash.answered.as_ref() == Some(&current) || !newer {
+            let newer = tile.slash.shown.as_ref().is_none_or(|shown| {
+                !current.starts_with(shown.as_str()) || query.len() > shown.len()
+            });
+            if !current.starts_with(&query)
+                || tile.slash.answered.as_ref() == Some(&current)
+                || !newer
+            {
                 return;
             }
             tile.slash.page = items;
@@ -1012,8 +1017,7 @@ impl Workspace {
         if draft.read(cx).is_composing() || !tile.images.is_empty() {
             return false;
         }
-        let Some((name, arg)) =
-            command_invocation(&text, &self.known_commands, &self.known_skills)
+        let Some((name, arg)) = command_invocation(&text, &self.known_commands, &self.known_skills)
         else {
             return false;
         };
@@ -1123,7 +1127,11 @@ impl Workspace {
                     if let Some(tile) = self.tile_mut(key) {
                         let mut row = hermes_desktop_gpui::wire::Message::plain(
                             "tool",
-                            if output.is_empty() { "Done.".into() } else { output },
+                            if output.is_empty() {
+                                "Done.".into()
+                            } else {
+                                output
+                            },
                         );
                         // A local, quiet result row: named by the command, never sent anywhere.
                         row.name = Some(format!("/{name}"));
@@ -1188,13 +1196,28 @@ mod tests {
     fn commands_run_and_skills_expand() {
         let commands = BTreeSet::from(["compress".to_owned(), "yolo".to_owned()]);
         let skills = BTreeSet::from(["hermes-agent".to_owned()]);
-        assert_eq!(command_invocation("/compress", &commands, &skills), Some(("compress", "")));
-        assert_eq!(command_invocation(" /YOLO on ", &commands, &skills), Some(("YOLO", "on")));
+        assert_eq!(
+            command_invocation("/compress", &commands, &skills),
+            Some(("compress", ""))
+        );
+        assert_eq!(
+            command_invocation(" /YOLO on ", &commands, &skills),
+            Some(("YOLO", "on"))
+        );
         // The window's own commands work before the catalog arrives.
-        assert_eq!(command_invocation("/new", &BTreeSet::new(), &skills), Some(("new", "")));
-        assert_eq!(command_invocation("/hermes-agent go", &commands, &skills), None);
+        assert_eq!(
+            command_invocation("/new", &BTreeSet::new(), &skills),
+            Some(("new", ""))
+        );
+        assert_eq!(
+            command_invocation("/hermes-agent go", &commands, &skills),
+            None
+        );
         assert_eq!(command_invocation("/unknown", &commands, &skills), None);
-        assert_eq!(command_invocation("/compress\nmore", &commands, &skills), None);
+        assert_eq!(
+            command_invocation("/compress\nmore", &commands, &skills),
+            None
+        );
         assert_eq!(command_invocation("compress", &commands, &skills), None);
     }
 
@@ -1213,7 +1236,10 @@ mod tests {
             directive(&json!({"type": "prefill", "message": "draft"})),
             Directive::Prefill("draft".into())
         );
-        assert_eq!(directive(&json!({"type": "send"})), Directive::Show("Nothing to send.".into()));
+        assert_eq!(
+            directive(&json!({"type": "send"})),
+            Directive::Show("Nothing to send.".into())
+        );
     }
 
     #[test]
