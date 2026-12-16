@@ -232,6 +232,9 @@ def chatgpt_session_config(config: Optional[dict[str, Any]] = None) -> dict[str,
     """Build the media-independent fields accepted by the Codex subscription exchange."""
     session = {**(config if config is not None else build_session_config()), "model": CHATGPT_LIVE_MODEL}
     session.pop("audio", None)
+    # The Codex call accepts the SDP with ``store`` present but never activates it: ICE checks
+    # go unanswered and the voice ends with a generic provider error. Codex never sends it.
+    session.pop("store", None)
     if voice := _chatgpt_voice(_live_section()):
         session["audio"] = {"output": {"voice": voice}}
     return session
