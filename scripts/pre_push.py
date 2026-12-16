@@ -2,13 +2,13 @@
 """Fast changed-files-only pre-push check: ruff, oxlint, tsrs, and diff/path-scoped guards.
 
 Runs only the checks relevant to files changed in the pushed range (destination remote SHA when
-available from git hook stdin, else merge-base with ``origin/main``), executing Python and
+available from git hook stdin, else the newest commit a remote already has), executing Python and
 TypeScript lanes in parallel so clean-HEAD pushes stay fast while catching broken diffs before CI.
 Dirty or non-HEAD pushes materialize an isolated snapshot and run both the pushed commit's
 ``scripts/check`` and the same workspace JS/TS lint + typecheck lane.
 
 Usage:
-    python scripts/pre_push.py                  # diff merge-base(origin/main, HEAD)..HEAD
+    python scripts/pre_push.py                  # diff <newest published ancestor>..HEAD
     python scripts/pre_push.py --from-stdin     # read git pre-push refs from stdin (hook mode)
     python scripts/pre_push.py --base origin/main --head HEAD
     python scripts/pre_push.py --dry-run        # print planned checks without running
@@ -166,7 +166,23 @@ def _is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
 
 
 def _try_default_base(repo: Path, tip: str) -> str | None:
-    """Merge-base with ``origin/main`` (or ``main`` when distinct from ``tip``)."""
+    """The published commit ``tip`` was built on, so a push is judged by what it adds.
+
+    That is the boundary of the commits no remote-tracking branch has yet (a branch cut from
+    ``origin/beta`` is compared with ``origin/beta``, not with a ``main`` hundreds of commits
+    behind it). Without remote-tracking branches: merge-base with ``origin/main``, then ``main``.
+    """
+    listing = gitio.git(repo, "rev-list", "--boundary", tip, "--not", "--remotes", check=False)
+    if gitio.git(repo, "for-each-ref", "--count=1", "refs/remotes", check=False).strip():
+        boundary = [line[1:] for line in listing.split() if line.startswith("-")]
+        if not listing.strip():
+            return tip  # every pushed commit is already on a remote
+        if len(boundary) == 1:
+            return boundary[0]
+        if boundary:
+            mb = gitio.git(repo, "merge-base", "--octopus", *boundary, check=False).strip()
+            if mb:
+                return mb
     mb = gitio.git(repo, "merge-base", tip, "origin/main", check=False).strip()
     if mb:
         return mb
@@ -925,7 +941,7 @@ def _run_from_git_stdin(repo: Path, *, base_override: str | None = None, dry_run
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=REPO)
-    parser.add_argument("--base", default=None, help="base revision (default: merge-base with origin/main)")
+    parser.add_argument("--base", default=None, help="base revision (default: newest ancestor a remote already has)")
     parser.add_argument("--head", default="HEAD", help="head revision (default: HEAD)")
     parser.add_argument("--files", nargs="*", default=None, help="explicit repo-relative files instead of git diff")
     parser.add_argument("--from-stdin", action="store_true", help="read git pre-push ref lines from stdin")
