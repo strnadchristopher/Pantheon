@@ -63,6 +63,9 @@ async def turn_references(runner, event, source, session_key, text):
     context, as a typed turn stores it: later turns still read the content. A refused local turn
     leaves its refusal on ``event`` for the prepare step to answer with."""
     from gateway.session_cli_turn import cli_turn, rebind_api_text
+    from gateway.session_home_dispatch import completion_turn
+    if completion_turn():
+        return text  # completion data may contain literal @ references from the task
     api_text = cli_turn(event.message_id).get('api_text')
     target = text if api_text is None else api_text
     if "@" not in target:

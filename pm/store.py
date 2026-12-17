@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import platform
 import re
@@ -421,6 +422,33 @@ def fetch_entry_name(digest: str) -> str:
     return f"fetch-{digest}"
 
 
+def _archive_filename(url: str) -> str:
+    filename = url.rsplit("/", 1)[-1]
+    if filename in ("", ".", "..") or "\\" in filename or Path(filename).name != filename:
+        raise ValueError(f"artifact url does not end in a file name: {url}")
+    return filename
+
+
+def _stage_download_progress():
+    last_done = 0
+    last_url = ""
+    last_time = time.monotonic()
+
+    def report(done, total, url):
+        nonlocal last_done, last_url, last_time
+        now = time.monotonic()
+        elapsed = now - last_time
+        if url == last_url and (done == last_done or (last_done and done != total and elapsed < 5)):
+            return
+        rate = max(0, done - last_done) / elapsed if elapsed > 0 else 0
+        amount = f"{done:,}/{total:,}" if total else f"{done:,}"
+        print(f"Toolchain {_archive_filename(url)}: {amount} bytes ({rate:,.0f} B/s)",
+              file=sys.stderr, flush=True)
+        last_done, last_url, last_time = done, url, now
+
+    return report
+
+
 class Store:
     """One directory of immutable published entries plus a scratch area.
     Hash-keyed archives survive failed installs. Publication releases them."""
@@ -449,31 +477,36 @@ class Store:
         from pm.downloader import Download, DownloadPaused
         from pm.artifact_mirror import pinned_source
 
+        # health: allow HX002 -- the staging process supplies this path to its isolated workers
+        shared = os.environ.get("HERMES_PM_ARTIFACT_CACHE")
+        cache = long_root(Path(shared)) if shared else None
+        journal = _stage_download_progress() if cache is not None else None
         sources = []
         for artifact in artifacts:
             if pause_event is not None and pause_event.is_set():
                 raise DownloadPaused("download paused")
             url, digest = artifact["url"], artifact["sha256"]
             entry_name = fetch_entry_name(digest)
-            entry = self.entry(entry_name)
-            files = list(entry.iterdir()) if entry.is_dir() else []
-            if len(files) == 1 and files[0].is_file():
-                destination = files[0]
+            if cache is not None:
+                url_key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+                destination = cache / entry_name / url_key / _archive_filename(url)
             else:
-                if entry.exists():
-                    shutil.rmtree(entry)
-                filename = url.rsplit("/", 1)[-1]
-                if filename in ("", ".", "..") or "\\" in filename or Path(filename).name != filename:
-                    raise ValueError(f"artifact url does not end in a file name: {url}")
-                destination = scratch / entry_name / filename
+                destination = self._fetch_destination(entry_name, url, scratch)
             sources.append(pinned_source(url, destination, digest))
 
         # Progress keeps the lockfile URL even when the transport is a mirror (#123132).
         urls = {str(source.dest): artifact["url"] for source, artifact in zip(sources, artifacts)}
 
         def tick(done, total, ranges):
+            if journal is not None:
+                journal(done, total, urls[next(reversed(ranges))])
             if progress is not None:
                 progress(done, total, {urls[key]: rows for key, rows in ranges.items()})
+
+        if cache is not None:
+            Download(sources, partials_dir=cache / "partials", stall_timeout=20,
+                     pause_event=pause_event).run(progress=tick)
+            return [source.dest for source in sources]
 
         try:
             Download(sources, pause_event=pause_event).run(progress=tick)
@@ -483,6 +516,15 @@ class Store:
                 if source.dest.is_relative_to(scratch) and source.dest.is_file():
                     self.publish(source.dest.parent, fetch_entry_name(source.sha256))
         return [self.entry(fetch_entry_name(source.sha256)) / source.dest.name for source in sources]
+
+    def _fetch_destination(self, entry_name: str, url: str, scratch: Path) -> Path:
+        entry = self.entry(entry_name)
+        files = list(entry.iterdir()) if entry.is_dir() else []
+        if len(files) == 1 and files[0].is_file():
+            return files[0]
+        if entry.exists():
+            shutil.rmtree(entry)
+        return scratch / entry_name / _archive_filename(url)
 
     @contextmanager
     def scratch(self):

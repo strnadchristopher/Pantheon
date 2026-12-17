@@ -3,8 +3,9 @@
 //! The list comes from the gateway's `complete.slash` (the RPC Electron's
 //! popover uses) and follows Electron's trigger rules: a leading `/name` offers
 //! commands and skills, a `/name` typed mid-message offers skills only, the
-//! token under the caret is what gets replaced, and Enter/Space take a pick only
-//! when it matches what was typed (Tab always takes the highlight). Sending `/skill args` resolves through `command.dispatch`,
+//! token under the caret is what gets replaced. An already typed name is hidden
+//! and leaves Enter/Space alone unless the highlight was moved with the arrow
+//! keys. Tab takes the highlight. Sending `/skill args` resolves through `command.dispatch`,
 //! exactly as Electron does, and submits the expanded skill body while the
 //! bubble keeps the typed invocation. A built-in command never becomes a
 //! message: `/new` and a bare `/model` run the window's own New chat and model
@@ -352,6 +353,8 @@ pub(crate) struct Slash {
     queued_enter: Option<String>,
     /// `page` filtered for the trigger and the desktop gate, commands before skills.
     items: Vec<SlashItem>,
+    /// The typed token already names an eligible item that was removed from the list.
+    exact_match: bool,
     selected: usize,
     /// The highlight was moved by the arrow keys, not inherited as the first row.
     explicit: bool,
@@ -372,6 +375,7 @@ impl Default for Slash {
             shown: None,
             queued_enter: None,
             items: Vec::new(),
+            exact_match: false,
             selected: 0,
             explicit: false,
             dismissed: None,
@@ -386,6 +390,7 @@ impl Slash {
         self.trigger.is_some()
             && self.dismissed != self.trigger
             && (self.answered.is_some() || self.pending.is_some())
+            && (!self.exact_match || !self.items.is_empty())
     }
 
     fn loading(&self) -> bool {
@@ -418,20 +423,23 @@ impl Slash {
     fn rebuild(&mut self, gate: &Gate) {
         let Some(trigger) = &self.trigger else {
             self.items.clear();
+            self.exact_match = false;
             return;
         };
+        let query = trigger.query.as_str();
         let mut items: Vec<SlashItem> = self
             .page
             .iter()
             .filter(|item| !item.name().is_empty())
             .filter(|item| !trigger.inline || item.is_skill())
-            .filter(|item| gate.offers(item, &trigger.query))
+            .filter(|item| gate.offers(item, query))
             .cloned()
             .collect();
         // Commands before skills, each group in the gateway's ranked order.
         items.sort_by_key(SlashItem::is_skill);
+        self.exact_match = items.iter().any(|item| item.name() == query);
         let mut seen = HashSet::new();
-        items.retain(|item| seen.insert(item.name().to_lowercase()));
+        items.retain(|item| item.name() != query && seen.insert(item.name().to_lowercase()));
         self.items = items;
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
     }
@@ -450,6 +458,9 @@ impl Slash {
     }
 
     fn implicit(&self) -> Option<usize> {
+        if self.exact_match && !self.explicit {
+            return None;
+        }
         let trigger = self.trigger.as_ref()?;
         let names: Vec<&str> = self.items.iter().map(SlashItem::name).collect();
         implicit_accept(&trigger.query, &names, self.selected, self.explicit)
@@ -738,7 +749,7 @@ impl Workspace {
         };
         match tile.slash.implicit() {
             Some(pick) => self.slash_accept(key, pick, Some(window), cx),
-            None if tile.slash.loading() => {
+            None if tile.slash.loading() && !tile.slash.exact_match => {
                 let pending = tile.slash.pending.clone();
                 if let Some(tile) = self.tile_mut(key) {
                     tile.slash.queued_enter = pending;

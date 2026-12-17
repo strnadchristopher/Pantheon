@@ -2900,24 +2900,13 @@ The quick brown fox jumps over the lazy dog.
             cx.notify();
             return;
         }
-        // A resumed chat may have been changed by another client. Keep
-        // explicit Auto sessions global, and reconcile concrete seat changes.
-        if let Some(tile) = self.tile_mut(key).filter(|t| t.model_rollback.is_none())
-            && let (Some(provider), Some(model)) = (&snapshot.info.provider, &snapshot.info.model)
-            && snapshot.info.auto_routed != Some(true)
-            && tile.draft_model.is_some()
-        {
-            if tile
-                .draft_model
-                .as_ref()
-                .is_some_and(|c| c.provider != *provider || c.model != *model)
-            {
-                tile.subscription_pinned = false;
-            }
-            tile.draft_model = Some(hermes_desktop_gpui::model_catalog::ModelChoice {
-                model: model.clone(),
-                provider: provider.clone(),
-            });
+        // Reconcile an explicit picker choice if the chat changed while detached.
+        if let Some(tile) = self.tile_mut(key).filter(|t| t.model_rollback.is_none()) {
+            model_picker::reconcile_model_choice(
+                &mut tile.draft_model,
+                &mut tile.subscription_pinned,
+                &snapshot.info,
+            );
         }
         if let Some(tile) = self
             .tabs
@@ -3484,6 +3473,7 @@ The quick brown fox jumps over the lazy dog.
                 self.refresh_list(false, cx);
             }
             "session.info" => {
+                tile.apply_model_info(&event);
                 if let Some(value) = event.payload["canonical_bot_chat"].as_bool() {
                     tile.canonical_bot_chat = value;
                 }

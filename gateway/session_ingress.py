@@ -443,7 +443,7 @@ async def _admission_scope(authority, ref, home, row, event, captured):
     from gateway.session_home_dispatch import input_scope
     async with producer_turn(authority, row, event, captured):
         with (await _execution_scope(authority, home), bind_turn(ref.session_id, row['admission_id'], claim_fence(row)),
-              input_scope(authority, ref, row)):
+              input_scope(authority, ref, row, completion=event.turn_origin() == 'home_completion')):
             yield
 
 

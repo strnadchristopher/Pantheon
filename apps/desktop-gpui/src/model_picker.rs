@@ -11,7 +11,7 @@ use hermes_desktop_gpui::{
     landing::model_label,
     model_catalog::{ModelCatalog, ModelChoice, QuotaAccount, ReadForkQuotas, ReadModelCatalog},
     model_routing::{self, ModelRow},
-    wire::{ModelChange, ModelReply, SetModel},
+    wire::{Event, ModelChange, ModelReply, SessionInfo, SetModel},
 };
 use std::cell::Cell;
 
@@ -88,6 +88,68 @@ impl Picker {
         self.requested = None;
         self.refresh_error = None;
         self.quotas.clear();
+    }
+}
+
+impl Tile {
+    pub(crate) fn composer_route(&self) -> (Option<&str>, Option<&str>) {
+        // An attached chat displays its route without opting into client-side seat routing.
+        if self.model_rollback.is_none()
+            && let Some(session) = &self.session
+            && let Some(model) = session.info.model.as_deref().filter(|m| !m.is_empty())
+        {
+            return (Some(model), session.info.provider.as_deref());
+        }
+        self.draft_model.as_ref().map_or((None, None), |choice| {
+            (Some(choice.model.as_str()), Some(choice.provider.as_str()))
+        })
+    }
+
+    pub(super) fn apply_model_info(&mut self, event: &Event) {
+        let Some(session) = &mut self.session else {
+            return;
+        };
+        if let Some(revision) = event.payload["revision"].as_u64() {
+            if session.revision.is_some_and(|current| revision < current) {
+                return;
+            }
+            session.revision = Some(revision);
+        }
+        if let Some(model) = event.text("model").filter(|model| !model.is_empty()) {
+            session.info.model = Some(model.to_owned());
+            session.info.provider = event.text("provider").map(str::to_owned);
+        } else if let Some(provider) = event.payload.get("provider") {
+            session.info.provider = provider.as_str().map(str::to_owned);
+        }
+        if let Some(routed) = event.payload["auto_routed"].as_bool() {
+            session.info.auto_routed = Some(routed);
+            session.info.route_reason = event.text("route_reason").map(str::to_owned);
+        }
+        if self.model_rollback.is_none() {
+            reconcile_model_choice(
+                &mut self.draft_model,
+                &mut self.subscription_pinned,
+                &session.info,
+            );
+        }
+    }
+}
+
+pub(super) fn reconcile_model_choice(
+    choice: &mut Option<ModelChoice>,
+    pinned: &mut bool,
+    info: &SessionInfo,
+) {
+    if let Some(current) = choice
+        && let (Some(model), Some(provider)) = (&info.model, &info.provider)
+        && info.auto_routed != Some(true)
+        && (current.model != *model || current.provider != *provider)
+    {
+        *pinned = false;
+        *current = ModelChoice {
+            model: model.clone(),
+            provider: provider.clone(),
+        };
     }
 }
 
@@ -241,41 +303,34 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let enabled = self.boot == Boot::Ready;
-        // Auto before the first send; after routing, the model Auto chose with
-        // a quiet wand (a manual pick sets `draft_model` and drops it).
-        let routed = tile
-            .draft_model
-            .is_none()
-            .then(|| tile.session.as_ref())
-            .flatten()
-            .filter(|session| session.info.auto_routed == Some(true))
-            .and_then(|session| {
-                let model = session
-                    .info
-                    .model
-                    .clone()
-                    .filter(|model| !model.is_empty())?;
-                Some((model, session.info.route_reason.clone()))
-            });
-        let label = tile
-            .draft_model
-            .as_ref()
-            .map(|choice| model_label(&choice.model))
-            .or_else(|| routed.as_ref().map(|(model, _)| model_label(model)))
-            .unwrap_or_else(|| "Auto".into());
+        let (model, provider) = tile.composer_route();
+        let routed = tile.session.as_ref().filter(|session| {
+            tile.model_rollback.is_none() && session.info.auto_routed == Some(true)
+        });
+        let auto = model.is_none() || routed.is_some();
+        let label = model.map(model_label).unwrap_or_else(|| "Auto".into());
         let enhancing = self.enhance_flag().is_some();
-        let mut hint = if tile.draft_model.is_none() {
+        let mut hint = if model.is_none() {
             model_routing::AUTO_MODEL_HINT.to_owned()
         } else {
             format!("Models · {label}")
         };
-        if let Some((_, reason)) = &routed {
-            hint = match reason.as_deref().filter(|reason| !reason.trim().is_empty()) {
+        if let Some(session) = routed.filter(|_| model.is_some()) {
+            hint = match session
+                .info
+                .route_reason
+                .as_deref()
+                .filter(|reason| !reason.trim().is_empty())
+            {
                 Some(reason) => format!("Auto chose {label} · {reason}"),
                 None => format!("Auto chose {label}"),
             };
         }
-        if enhancing && tile.draft_model.is_some() {
+        if let Some(provider) = provider.filter(|provider| !provider.is_empty()) {
+            hint.push_str(" · ");
+            hint.push_str(provider);
+        }
+        if enhancing && !auto {
             hint.push_str(" · Prompts enhanced");
         }
 
@@ -287,7 +342,7 @@ impl Workspace {
             // Room for "Auto" beside the enhancement and Auto marks.
             .min_w(px(68.
                 + if enhancing { 16. } else { 0. }
-                + if tile.draft_model.is_none() { 15. } else { 0. }))
+                + if auto { 15. } else { 0. }))
             .px(px(8.))
             .gap(px(4.))
             .text_size(crate::theme::scaled(12.))
@@ -305,7 +360,7 @@ impl Workspace {
                 )
             })
             .child(div().min_w_0().truncate().child(label.clone()))
-            .when(tile.draft_model.is_none(), |pill| {
+            .when(auto, |pill| {
                 pill.child(
                     div()
                         .flex_none()
@@ -795,7 +850,7 @@ impl Workspace {
             let before: usize = headings[..=selected].iter().map(Vec::len).sum();
             self.models.scroll.scroll_to_item(selected + before);
         }
-        let current = &self.tile().draft_model;
+        let (model, provider) = self.tile().composer_route();
         let unavailable = self.model_change_unavailable(self.tile());
         let allowed = unavailable.is_none()
             && (self.tile().session.is_some() || self.model_choice_supported());
@@ -815,11 +870,10 @@ impl Workspace {
                     || if live { "Profile default" } else { "Auto" }.into(),
                     |r| r.label.clone(),
                 );
-                let chosen = match (&item, current) {
-                    (Some(r), Some(c)) => r.model == c.model && r.providers.contains(&c.provider),
-                    (None, None) => true,
-                    _ => false,
-                };
+                let chosen = item.as_ref().map_or(model.is_none(), |r| {
+                    model == Some(r.model.as_str())
+                        && r.providers.iter().any(|p| Some(p.as_str()) == provider)
+                });
                 let star = item.as_ref().map(|r| (r.favorite_key(), r.favorite));
                 let hint = item.as_ref().map_or_else(
                     || {

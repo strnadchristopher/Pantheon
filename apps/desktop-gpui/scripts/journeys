@@ -70,7 +70,7 @@ src/management_ui.rs PARITY_ROUTINES_ONLY=1
 src/markdown.rs logic
 src/message_actions.rs logic
 src/model_catalog.rs logic
-src/model_picker.rs PARITY_MODEL_SWITCH_ONLY=1,PARITY_STUDIO_ONLY=1
+src/model_picker.rs PARITY_MODEL_SWITCH_ONLY=1,PARITY_STUDIO_ONLY=1,PARITY_HOME_ONLY=1
 src/model_routing.rs logic
 src/model_switch_confirm.rs PARITY_MODEL_SWITCH_ONLY=1
 src/mvp.rs logic
@@ -204,6 +204,8 @@ scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
 scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1
 scripts/model_switch_acceptance.py PARITY_MODEL_SWITCH_ONLY=1
 scripts/home_actions_acceptance.py PARITY_HOME_ONLY=1
+scripts/shared_home_acceptance.py PARITY_HOME_ONLY=1
+scripts/transcript_fixture.py PARITY_HOME_ONLY=1
 scripts/goal_* PARITY_GOAL_ONLY=1
 scripts/studio_* PARITY_STUDIO_ONLY=1
 scripts/voiceux_* PARITY_VOICEUX_ONLY=1

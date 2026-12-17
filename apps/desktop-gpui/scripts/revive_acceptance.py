@@ -65,6 +65,12 @@ def check_slash_like_electron(window, need, require, draft, shot):
     need(lambda f: draft(f) == "ship it /release-notes now" and not names(f), "the list reopened on the argument")
     clear()
 
+    window.ids.type_ascii("ship it /release-notes")
+    frame = need(lambda f: f["state"]["slash"]["answered"] == "/release-notes", "the skill lookup did not settle")
+    require(not names(frame) and "composer-slash-popover" not in frame["anchors"],
+            "the list repeated the fully typed inline skill")
+    clear()
+
     window.ids.type_ascii("/st")
     need(lambda f: names(f)[:1] == ["status"], "the command list did not open")
     window.ids.key("Escape")
@@ -352,20 +358,25 @@ def journey(window, out, log):
     require(not any(role == "user" and (text or "").startswith("/status") for role, text in frame["state"]["messages"]),
             "a command must not become a user message")
     def command(text):
-        """Type `/name`, take it from the open list with Enter, then run it with Enter."""
+        """A fully typed command runs with Enter without a completion step."""
         window.click("draft")
         window.ids.type_ascii(text)
-        need(lambda f: "composer-slash-popover" in f["anchors"], f"{text} was not offered")
+        frame = need(lambda f: draft(f) == text and f["state"]["slash"]["answered"] == text,
+                     f"the {text} lookup did not settle")
+        require("composer-slash-popover" not in frame["anchors"], f"the list repeated {text}")
+        dispatched = len(calls(log, "command.dispatch"))
         window.ids.key("Return")
-        need(lambda f: draft(f) == text + " ", f"Enter did not take {text}")
-        window.ids.key("Return")
+        need(lambda _: len(calls(log, "command.dispatch")) == dispatched + 1, f"Enter did not run {text}")
 
     command("/explain")
     need(lambda f: draft(f) == "Explain the last reply in two sentences", "/explain did not prefill the draft")
     window.ids.key("a", "Control_L")
     window.ids.key("BackSpace")
     command("/broken")
-    need(lambda f: draft(f) == "/broken", "a refused command must give the typed text back")
+    # The draft reads "/broken" before Enter too, so the refusal notice is what proves the
+    # text came back from the gateway's answer and is not the frame from before the send.
+    need(lambda f: draft(f) == "/broken" and "composer-notice" in f["anchors"],
+         "a refused command must give the typed text back")
     window.ids.key("a", "Control_L")
     window.ids.key("BackSpace")
     shot("slash-refused")
