@@ -373,7 +373,10 @@ def journey(window, out, log):
     window.ids.key("a", "Control_L")
     window.ids.key("BackSpace")
     command("/broken")
-    need(lambda f: draft(f) == "/broken", "a refused command must give the typed text back")
+    # The draft reads "/broken" before Enter too, so the refusal notice is what proves the
+    # text came back from the gateway's answer and is not the frame from before the send.
+    need(lambda f: draft(f) == "/broken" and "composer-notice" in f["anchors"],
+         "a refused command must give the typed text back")
     window.ids.key("a", "Control_L")
     window.ids.key("BackSpace")
     shot("slash-refused")
