@@ -83,6 +83,8 @@ HOME_ATTENTION = "The release review routine found a failing packaging check. Pl
 HOME_TASK = "home-packaging-task"
 HOME_TASK_TITLE = "Investigate packaging check"
 HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
+HOME_TASK_MODEL = "claude-opus-5-5[1m]"
+HOME_TASK_PROVIDER = "claude-subscription-directsdk-experimental"
 HOME_TASK_RESULT = ("Investigate packaging check — Task completed. **Done.** The synthetic packaging check passes. "
                     "PR: https://github.com/example/pantheon/pull/86 — verified with the fixture build.")
 HOME_TASK_RECAP = "Packaging check fixed, PR opened"  # the card drops the PR clause and links PR #86
@@ -121,6 +123,12 @@ def home_request(fixture, method, p):
             home_task_notice(fixture, "finished", HOME_STOPPED_RESULT, sid=HOME_STOPPED, title=HOME_STOPPED_TITLE)
             home_task_notice(fixture, "finished", HOME_TASK_RESULT, outcome="completed",
                              recap=HOME_TASK_RECAP, pr=HOME_TASK_PR)
+        change = fixture.quota_log_path.with_name("home-task-model.release")
+        if change.exists():
+            change.unlink()
+            row = fixture.sessions[HOME_TASK]
+            row.update(model="second-model", provider="mock", revision=row.get("revision", 0) + 1)
+            fixture.event(HOME_TASK, "session.info", {**fixture.snapshot_info(HOME_TASK), "revision": row["revision"]})
     if method != "session.resume":
         return None
     if p.get("home") is True:
@@ -160,6 +168,7 @@ def finish_home_dispatch(fixture):
     fixture.home_dispatch_pending = False
     fixture.sessions[HOME_TASK] = {
         "title": HOME_TASK_TITLE, "running": True, "seq": 0, "generation": 1, "prompts": [],
+        "model": HOME_TASK_MODEL, "provider": HOME_TASK_PROVIDER,
         "project_id": fixture.sessions[HOME]["project_id"],
         "messages": [{"role": "user", "content": HOME_TASK_PROMPT}],
     }
