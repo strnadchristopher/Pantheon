@@ -37,7 +37,11 @@ const CONTRIBUTIONS: &[Contribution] = &[
     Contribution::new("settings", "Session appearance", Area::Settings),
 ];
 pub fn glyph(name: &str) -> &'static str {
-    GLYPHS.iter().copied().find(|candidate| *candidate == name).unwrap_or("circle-filled")
+    GLYPHS
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == name)
+        .unwrap_or("circle-filled")
 }
 
 pub fn color_valid(hex: &str) -> bool {
@@ -68,7 +72,9 @@ impl Plugin for Appearance {
             );
         };
         if v.surface == "session-row" {
-            return Node::text("glyph", "").icon(glyph(session_value(v, "glyphs", sid).unwrap_or("circle-filled")));
+            return Node::text("glyph", "").icon(glyph(
+                session_value(v, "glyphs", sid).unwrap_or("circle-filled"),
+            ));
         }
         let mut root = Node::new("appearance", Kind::Column, "").children([Node::new(
             "title",

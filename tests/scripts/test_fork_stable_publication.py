@@ -1,4 +1,4 @@
-"""Run the real stable publisher with a local GitHub command double."""
+"""Check the stable release workflow and publisher gates."""
 import json
 import os
 import subprocess
@@ -7,10 +7,33 @@ import tempfile
 import unittest
 from pathlib import Path
 
-PUBLISHER = Path(__file__).resolve().parents[2] / "scripts/desktop-fork/publish-release"
+from ruamel.yaml import YAML
+
+ROOT = Path(__file__).resolve().parents[2]
+PUBLISHER = ROOT / "scripts/desktop-fork/publish-release"
 SHA = "abcdef012345" + "0" * 28
 BUILD = "20261211.1210-abcdef012345"
 GATES = ("RELEASE_PLAN", "RELEASE_PYTHON", "RELEASE_GPUI_TESTS", "RELEASE_PACKAGES")
+
+
+def test_stable_release_requires_format_preflight_before_tests_and_builds():
+    workflow = ROOT / ".github/workflows/fork-release.yml"
+    jobs = YAML(typ="safe").load(workflow)["jobs"]
+    plan_condition = "needs.plan.outputs.run == 'true'"
+
+    for name in ("tests", "tests-gpui", "gpui"):
+        job = jobs[name]
+        assert set(job["needs"]) == {"plan", "preflight"}, name
+        assert job["if"] == plan_condition, name  # Implicit success() applies to both needs.
+
+    preflight = jobs["preflight"]
+    assert preflight["needs"] == "plan"
+    assert preflight["if"] == plan_condition
+    assert not preflight.get("continue-on-error", False)
+    (format_step,) = [step for step in preflight["steps"] if step.get("run") == "cargo fmt --check --all"]
+    assert format_step["working-directory"] == "apps/desktop-gpui"
+    assert "if" not in format_step
+    assert not format_step.get("continue-on-error", False)
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux stable publication runner")
