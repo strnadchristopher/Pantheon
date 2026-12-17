@@ -13,6 +13,7 @@ import re
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session_contract import SessionRef
+from gateway.session_home import COMPLETION_PRODUCER
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
@@ -598,7 +599,8 @@ def snapshot_automation(authority, adapter, event, identity):
 # process-registry ``producer_identity``, or a Kanban ``route_wake_identity``) names the turn's ``turn_origin()``.
 _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'process_notification',
                      'watch_match': 'process_notification', 'watch_disabled': 'process_notification',
-                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake'}
+                     'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake',
+                     COMPLETION_PRODUCER: 'home_completion'}
 
 
 def _identity_origin(descriptor):
@@ -736,7 +738,10 @@ def restore_local_automation(authority, ref, row):
         event.metadata['turn_author'] = deepcopy(descriptor['turn_author'])
     if descriptor.get('heartbeat'):
         event._heartbeat_session_id = descriptor['heartbeat']
-    return restore_origin(event, descriptor)
+    restore_origin(event, descriptor)
+    if event.turn_origin() == 'home_completion':
+        event.reply_expected = True
+    return event
 
 
 async def admit_automation(authority, adapter, event, identity, replaces=None, fold=None, *, replay=None):

@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
+from agent.interrupt_control import InterruptControlMixin
 from gateway import project_board_sessions, session_home_dispatch as dispatch
+from gateway.response_filters import display_kind_for_event
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
 from gateway.session_controls import AuthorityConnection
@@ -34,16 +37,19 @@ async def rpc(viewer, method, **params):
     return response['result']
 
 
-def _tool(authority, runner, event, action=None):
+def _tool(authority, runner, event, action=None, *, name='home_dispatch'):
     sid = event.source.chat_id
-    ctx = SimpleNamespace(session_id=sid, enabled_toolsets=[])
+    ctx = SimpleNamespace(session_id=sid, enabled_toolsets=[], disabled_toolsets=[])
     with dispatch.tool_scope(ctx, (authority, sid, authority.executing[sid]), policy_for_source(runner, event.source)):
         if action is not None:
-            assert dispatch.TOOL in {item['function']['name'] for item in (
+            assert name in {item['function']['name'] for item in (
                 get_tool_definitions(enabled_toolsets=ctx.enabled_toolsets, quiet_mode=True,
                                      skip_tool_search_assembly=True) or [])}
-            return json.loads(registry.dispatch(dispatch.TOOL, action, session_id=sid))
+            return json.loads(registry.dispatch(name, action, session_id=sid))
         assert registry.get_entry(dispatch.TOOL) is None
+        assert registry.get_entry('home_steer') is None
+        if event.internal and event.turn_origin() == 'home_completion':
+            assert ctx.enabled_toolsets == [] and ctx.disabled_toolsets == ['all']
 
 
 async def _stop(authority):
@@ -131,7 +137,14 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
     task_viewer = _viewer(authority, actor, [])
     release = asyncio.Event()
     child_started = asyncio.Event()
-    task_runs, launches = [], []
+    task_runs, launches, corrections = [], [], []
+    summaries = []
+    steer_text = 'Check the low-risk sample first, then run one combined check.'
+
+    class TaskAgent(InterruptControlMixin):
+        _execution_thread_id = None
+
+    task_agent = TaskAgent()
     store = authority.persistence
 
     try:
@@ -145,10 +158,31 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
         async def model(event):
             sid = event.source.chat_id
             if sid == parent:
-                assert not event.internal, 'Home task notices must never invoke the model'
+                if event.internal:
+                    assert event.turn_origin() == 'home_completion'
+                    assert event.reply_expected and display_kind_for_event(event) == 'hidden'
+                    await asyncio.to_thread(_tool, authority, runner, event)
+                    batch = json.loads(event.text.partition('\n\n')[2])
+                    assert {item['session_ref'] for item in batch} == {item['session_ref'] for item in launches}
+                    assert any('Check release packaging' == item['title'] for item in batch)
+                    assert any('Published the manifest' in item['result'] for item in batch if item['result'])
+                    summary = ('The manifest is published ' + launches[-1]['session_ref'] + '. '
+                               + ('Please choose a packaging sample ' if fails else 'The packaging check passed ')
+                               + launches[0]['session_ref'] + '.')
+                    summaries.append(summary)
+                    seed_messages(store, sid, {'role': 'assistant', 'content': summary})
+                    return summary
                 if event.text == 'Can I keep chatting here?':
                     seed_messages(store, sid, {'role': 'assistant', 'content': 'Yes.'})
                     return 'Yes.'
+                if event.text == steer_text:
+                    refused = await asyncio.to_thread(
+                        _tool, authority, runner, event, {'session_id': parent, 'text': steer_text}, name='home_steer')
+                    assert 'error' in refused
+                    corrections.append(await asyncio.to_thread(
+                        _tool, authority, runner, event,
+                        {'session_id': launches[0]['session_ref'], 'text': steer_text}, name='home_steer'))
+                    return 'I passed along the correction.'
                 args = dict(title='Check release packaging', brief=brief, project='packaging')
                 with monkeypatch.context() as offline:
                     offline.setattr(authority, '_loop', None)
@@ -158,7 +192,16 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
                 assert 'error' in invalid
                 for title in (args['title'], 'A duplicate title for the same work'):
                     launches.append(await asyncio.to_thread(_tool, authority, runner, event, dict(args, title=title)))
+                launches.append(await asyncio.to_thread(_tool, authority, runner, event, {
+                    'title': 'Publish manifest', 'brief': 'Publish the synthetic manifest.',
+                }))
                 return 'The packaging task was started.'
+            captured = execution_result.get()
+            assert captured is not None
+            if 'Publish the synthetic manifest.' in event.text:
+                await release.wait()
+                captured['result'] = {'final_response': 'Published the manifest.', 'failed': False}
+                return 'Published the manifest.'
             task_runs.append(sid)
             assert brief in event.text
             assert 'Keep fixture artifacts local.' in event.text
@@ -167,6 +210,12 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             seed_messages(store, sid, {'role': 'user', 'content': event.text})
             child_started.set()
             await release.wait()
+            if not fails:
+                authority.adopt_agent(sid, authority.executing[sid], task_agent)
+                messages = [{'role': 'tool', 'content': 'The sample is ready.'}]
+                apply_pending_steer_to_tool_results(task_agent, messages, 1)
+                assert messages[-1]['role'] == 'user' and messages[-1]['display_kind'] == 'steer'
+                seed_messages(store, sid, messages[-1])
             answer = 'The sample is missing.' if fails else (
                 '**Sample verified**, PR opened.\n\nThe sample passed. Details: https://example.invalid/log')
             if not fails:
@@ -179,17 +228,19 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
                 # A successful answer alone waits for review. Declare the finished board task
                 # just as the agent does through desktop_project complete.
                 await asyncio.to_thread(project_board_sessions.complete_from_agent, authority, sid)
-            execution_result.get()['result'] = {'final_response': answer, 'failed': fails}
+            captured['result'] = {'final_response': answer, 'failed': fails}
             seed_messages(store, sid, {'role': 'assistant', 'content': answer})
             return answer
 
         runner._handle_message = model
         await rpc(viewer, 'prompt.submit', session_id=parent, input_id='launch', text='Please verify the packaging.')
         await asyncio.wait_for(child_started.wait(), timeout=10)
-        await async_wait_until(lambda: len(launches) == 2, what='both calls return receipts')
+        await async_wait_until(lambda: len(launches) == 3, what='all launch calls return receipts')
         sid = launches[0]['session_id']
+        manifest = launches[-1]['session_id']
         assert sid != parent == authority.persistence.state_meta.get(HOME_SESSION_KEY)
-        assert [launch['session_id'] for launch in launches] == [sid, sid]
+        assert [launch['session_id'] for launch in launches[:2]] == [sid, sid]
+        assert manifest != sid
         admission, = store.admissions.list(session_id=sid, pending_only=False)
         assert admission.status == 'started'
         assert not authority.sessions[sid].subscribers
@@ -208,7 +259,16 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
         snapshot = await _resume(viewer)
         assert any(row.get('content') == 'Yes.' for row in snapshot['messages'])
         assert task_runs == [sid]
-        await async_wait_until(lambda: _notices(transcript_rows(store, parent)), what='start notice is durable')
+        def packaging_notices(rows):
+            return [row for row in _notices(rows) if row['display_metadata']['home_task']['session'] == sid]
+
+        await async_wait_until(lambda: packaging_notices(transcript_rows(store, parent)), what='start notice is durable')
+        if not fails:
+            await rpc(viewer, 'prompt.submit', session_id=parent, input_id='steer', text=steer_text)
+            await async_wait_until(lambda: corrections, what='Home steers the active assignment')
+            assert corrections[0]['status'] == 'queued'
+            assert corrections[0]['execution_generation'] == admission.generation
+            assert len(store.admissions.list(session_id=sid, pending_only=False)) == 1
 
         phases = ['started', 'finished']
         if fails:
@@ -216,14 +276,14 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             prompt = SimpleNamespace(clarify_id='packaging-question', question='Which sample?',
                                      choices=['A', 'B'], multi_select=False, event=threading.Event())
             authority.sessions[sid].controls.register_clarify(sid, admission.generation, prompt)
-            await async_wait_until(lambda: len(_notices(transcript_rows(store, parent))) == 2,
+            await async_wait_until(lambda: len(packaging_notices(transcript_rows(store, parent))) == 2,
                                    what='blocked notice is durable')
             prompt.event.set()
             phases.insert(1, 'blocked')
             prompt = SimpleNamespace(clarify_id='packaging-followup', question='Which target?',
                                      choices=['A', 'B'], multi_select=False, event=threading.Event())
             authority.sessions[sid].controls.register_clarify(sid, admission.generation, prompt)
-            await async_wait_until(lambda: len(_notices(transcript_rows(store, parent))) == 3,
+            await async_wait_until(lambda: len(packaging_notices(transcript_rows(store, parent))) == 3,
                                    what='a second prompt needs its own notice')
             prompt.event.set()
             phases.insert(2, 'blocked')
@@ -234,16 +294,30 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
         watcher.cancel()
         await asyncio.gather(watcher, return_exceptions=True)
         release.set()
-        await async_wait_until(lambda: not store.admissions.list(session_id=sid), what='task settled')
+        await async_wait_until(lambda: not any(store.admissions.list(session_id=child) for child in (sid, manifest)),
+                               what='both tasks settled')
+        # The completion turn must run even if Home itself has no attached viewer.
+        await viewer.close()
         await dispatch.recover_supervision(authority)
         await asyncio.wait_for(authority._home_dispatch_supervisor, timeout=12)
         await async_wait_until(lambda: not store.admissions.list(session_id=parent), what='notices settled')
+        viewer = _viewer(authority, actor, [])
+        assert len(summaries) == 1, 'both assignments should get one Home reply'
+        if not fails:
+            task_snapshot = await rpc(viewer, 'session.resume', session_id=sid, include_inventory=False,
+                                      display_projection=True, display_only=True)
+            assert [row['text'] for row in task_snapshot['display_messages']
+                    if row.get('display_kind') == 'steer'] == [steer_text]
         for _ in range(2):
             snapshot = await _resume(viewer)
-            notices = _notices(snapshot['messages'])
+            notices = packaging_notices(snapshot['messages'])
+            assert [row['content'] for row in snapshot['messages']
+                    if row['role'] == 'assistant' and row['content'] in summaries] == summaries
+            assert [row['text'] for row in snapshot['display_messages']
+                    if row['role'] == 'assistant' and row['text'] in summaries] == summaries
             assert [row['display_metadata']['home_task']['phase'] for row in notices] == phases
             assert [row['display_metadata']['home_task']['phase']
-                    for row in _notices(snapshot['display_messages'])] == phases
+                    for row in packaging_notices(snapshot['display_messages'])] == phases
             assert all(row['role'] == 'assistant' and row['display_metadata']['home_task']['session'] == sid
                        for row in notices)
             assert ('The sample is missing.' if fails else 'The sample passed.') in notices[-1]['content']
@@ -302,7 +376,15 @@ async def test_ordinary_hidden_and_restricted_inputs_have_no_dispatch_tool(tmp_p
         await rpc(viewer, 'session.resume', session_id=ordinary.session_id, include_inventory=False)
 
         async def model(event):
-            await asyncio.to_thread(_tool, authority, runner, event)
+            if event.text == 'Viewer without control':
+                receipt = await asyncio.to_thread(_tool, authority, runner, event, {'title': ''})
+                assert 'short title' in receipt['error']
+                ctx = SimpleNamespace(session_id=home, enabled_toolsets=[])
+                with dispatch.tool_scope(ctx, (authority, home, authority.executing[home]),
+                                         policy_for_source(runner, event.source)):
+                    assert registry.get_entry('home_steer') is None
+            else:
+                await asyncio.to_thread(_tool, authority, runner, event)
             seen.append(event.text)
             return 'Ordinary reply'
 
@@ -310,8 +392,9 @@ async def test_ordinary_hidden_and_restricted_inputs_have_no_dispatch_tool(tmp_p
         await rpc(viewer, 'prompt.submit', session_id=ordinary.session_id, input_id='regular', text='Do the work.')
         await rpc(viewer, 'prompt.submit', session_id=home, input_id='hidden', text='Widget update', display_kind='hidden')
         await rpc(restricted, 'prompt.submit', session_id=home, input_id='restricted', text='Restricted input')
-        await async_wait_until(lambda: len(seen) == 3, what='ordinary, widget and restricted turns all run')
-        assert set(seen) == {'Do the work.', 'Widget update', 'Restricted input'}
+        await rpc(viewer, 'prompt.submit', session_id=home, input_id='no-control', text='Viewer without control')
+        await async_wait_until(lambda: len(seen) == 4, what='ordinary, widget and restricted turns all run')
+        assert set(seen) == {'Do the work.', 'Widget update', 'Restricted input', 'Viewer without control'}
         assert not getattr(authority, '_home_dispatch_supervisor', None)
     finally:
         await _stop(authority)
