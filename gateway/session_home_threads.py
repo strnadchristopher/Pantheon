@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import time
+from datetime import datetime, timedelta
 from functools import partial
 from uuid import uuid4
 
@@ -204,15 +205,41 @@ def _idle_gap_elapsed(store, session_id, history, gap, now):
     return now - last_call >= gap
 
 
-def _should_compact(store, session_id, history, gap, now):
-    return (bool(history) and _idle_gap_elapsed(store, session_id, history, gap, now)
+def _daily_rollover_due(history, now, hour, tz=None):
+    # Like a bot chat's daily reset: the first turn after the local rollover hour starts a fresh
+    # model context, even if Home never went idle. The newest digest (or the oldest replayed row)
+    # marks when the current context began.
+    if hour is None or not history:
+        return False
+    began = None
+    for row in reversed(history):
+        if row.get('display_kind') == HOME_HISTORY_DIGEST:
+            if row is history[-1]:
+                return False
+            began = row.get('timestamp')
+            break
+    else:
+        began = history[0].get('timestamp')
+    if not isinstance(began, (int, float)) or not began:
+        return False
+    local = datetime.fromtimestamp(now, tz)
+    boundary = local.replace(hour=hour, minute=0, second=0, microsecond=0)
+    if boundary > local:
+        boundary -= timedelta(days=1)
+    return began < boundary.timestamp()
+
+
+def _should_compact(store, session_id, history, gap, now, daily_hour=None, tz=None):
+    due = (bool(gap) and _idle_gap_elapsed(store, session_id, history, gap, now)) or _daily_rollover_due(
+        history, now, daily_hour, tz)
+    return (bool(history) and due
             and estimate_messages_tokens_rough(history, charge_stale_thinking=False) >= _MIN_REPLAY_TOKENS)
 
 
-def compact_if_cold(store, session_id, history, gap, *, now=None):
+def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=None, tz=None):
     """Called inside the owning turn lease. Reuse compaction's atomic archive and recall contract."""
     now = time.time() if now is None else now
-    if not gap or not _should_compact(store, session_id, history, gap, now):
+    if not _should_compact(store, session_id, history, gap, now, daily_hour, tz):
         return False
     holder = 'home-thread:' + uuid4().hex
     if not store.coordination.try_acquire_compression_lock(session_id=session_id, holder=holder):
@@ -226,7 +253,7 @@ def compact_if_cold(store, session_id, history, gap, *, now=None):
         current = [row.as_openai_message() for row in store.messages.read_conversation(
             session_id, ConversationRequest(include_row_ids=True))
                    if row.row_id is not None and row.row_id <= watermark.last_active]
-        if not _should_compact(store, session_id, current, gap, now) or not (digest := _digest(session_id, current)):
+        if not _should_compact(store, session_id, current, gap, now, daily_hour, tz) or not (digest := _digest(session_id, current)):
             return False
         store.messages.compact(session_id, [NewMessage(
             role='assistant', content='', api_content=digest,
@@ -235,6 +262,14 @@ def compact_if_cold(store, session_id, history, gap, *, now=None):
         return True
     finally:
         store.coordination.release_compression_lock(session_id=session_id, holder=holder)
+
+
+def _daily_hour(settings):
+    # 0-23 is the local hour Home starts a fresh model context; anything else (e.g. -1) disables it.
+    default = DEFAULT_CONFIG['sessions']['home_thread_daily_hour']
+    configured = settings.get('home_thread_daily_hour', default) if isinstance(settings, dict) else default
+    hour = None if configured is None else parse_config_int(configured, -1)
+    return hour if hour is not None and 0 <= hour <= 23 else None
 
 
 async def prepare_home_history(runner, entry, history, config=None):
@@ -251,6 +286,11 @@ async def prepare_home_history(runner, entry, history, config=None):
     settings = config.get('sessions')
     configured = settings.get('home_thread_idle_seconds') if isinstance(settings, dict) else None
     gap = max(0, parse_config_int(configured, default))
+    daily_hour = _daily_hour(settings)
+    tz = None
+    if daily_hour is not None:
+        from hermes_time import get_timezone
+        tz = await asyncio.to_thread(get_timezone)
 
     async def publish(compacted):
         if not compacted:
@@ -263,6 +303,7 @@ async def prepare_home_history(runner, entry, history, config=None):
         return await runner.async_session_store.load_transcript(entry.session_id)
 
     try:
-        return await tracked_write(authority, partial(compact_if_cold, store, entry.session_id, history, gap), publish)
+        return await tracked_write(authority, partial(
+            compact_if_cold, store, entry.session_id, history, gap, daily_hour=daily_hour, tz=tz), publish)
     except (*STORE_FAILURES, *MUTATION_GUARD_REFUSALS) as exc:
         raise TranscriptReadError(entry.session_id) from exc
