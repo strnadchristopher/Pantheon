@@ -1,7 +1,9 @@
 """Cold Home replay, durable display, and same-session recall against an isolated store."""
 
 import json
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -32,6 +34,10 @@ def test_home_task_and_routine_survive_two_digests():
     for digest in (first, second):
         for kind in ('task', 'routine'):
             assert f'{kind} session={kind}-id: "{kind} complete"' in digest
+
+
+# Idle-gap tests pin the daily rollover off so the host clock cannot cross 4am mid-assertion.
+_IDLE_ONLY = {'sessions': {'home_thread_daily_hour': -1}}
 
 
 def _home(store):
@@ -85,19 +91,19 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
                          'home_routine': {'job': 'packaging', 'session': f'run-{index}'}}, role='assistant')
 
         history = conversation(store, sid)
-        assert await prepare_home_history(runner, entry, history, {}) is history
+        assert await prepare_home_history(runner, entry, history, _IDLE_ONLY) is history
         assert events == evicted == []
         assert store.sessions.get_model_config_value(sid, 'codex_thread_id') == 'old-provider-thread'
         now += 1
 
         assert store.coordination.try_acquire_compression_lock(session_id=sid, holder='ordinary-compaction')
         with pytest.raises(TranscriptReadError):
-            await prepare_home_history(runner, entry, history, {})
+            await prepare_home_history(runner, entry, history, _IDLE_ONLY)
         assert conversation(store, sid) == history
         assert store.sessions.get_model_config_value(sid, '_usage_anchor') == 100
         store.coordination.release_compression_lock(session_id=sid, holder='ordinary-compaction')
 
-        later = await prepare_home_history(runner, entry, history, {})
+        later = await prepare_home_history(runner, entry, history, _IDLE_ONLY)
         assert [row['display_kind'] for row in later] == [HOME_HISTORY_DIGEST]
         assert evicted == [entry.session_key]
         assert events[0][0] == (sid, {'transcript_changed': True})
@@ -150,7 +156,7 @@ async def test_home_idle_override_only_compacts_substantial_enabled_history(tmp_
                        'timestamp': now - 60})
         store.sessions.patch_model_config(sid, {'codex_thread_id': 'keep-thread'})
         history = conversation(store, sid)
-        settings = {'sessions': {'home_thread_idle_seconds': gap}}
+        settings = {'sessions': {'home_thread_idle_seconds': gap, 'home_thread_daily_hour': -1}}
         result = await prepare_home_history(runner, entry, history, settings)
         if compacted:
             assert result[0]['display_kind'] == HOME_HISTORY_DIGEST
@@ -182,3 +188,44 @@ def test_home_history_views_skip_active_and_archived_legacy_markers(tmp_path):
         for order in ('oldest', 'latest'):
             shown, _, _ = read_page(store, sid, order, None, 2, profile_home=tmp_path)
             assert [row['text'] for row in shown] == ['Before the old boundary', 'After the old boundary']
+
+
+_CHICAGO = ZoneInfo('America/Chicago')
+
+
+def _chicago(day, hour, minute=0):
+    return datetime(2026, 12, day, hour, minute, tzinfo=_CHICAGO).timestamp()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('began', 'now', 'hour', 'substantial', 'compacted'), [
+    # Worked through the night: the first turn after 4am starts fresh although Home never went idle.
+    ((16, 22), (17, 4, 5), 4, True, True),
+    ((16, 3), (17, 3, 59), 4, True, True),     # began before yesterday's 4am
+    ((17, 4, 1), (17, 9), 4, True, False),     # already began today
+    ((16, 22), (17, 3, 59), 4, True, False),   # rollover hour not reached yet
+    ((16, 22), (17, 4, 5), -1, True, False),   # disabled
+    ((16, 22), (17, 4, 5), 4, False, False),   # brief conversations keep their context
+])
+async def test_busy_home_rolls_over_daily_like_a_bot_chat(tmp_path, monkeypatch, began, now, hour, substantial, compacted):
+    now = _chicago(*now)
+    monkeypatch.setattr('gateway.session_home_threads.time', SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr('hermes_time.get_timezone', lambda: _CHICAGO)
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        runner, entry, events, evicted = _home(store)
+        sid = entry.session_id
+        seed_messages(store, sid, {'role': 'user', 'content': 'Task: ship the rollover.', 'timestamp': _chicago(*began)},
+                      {'role': 'assistant', 'content': 'Working on it. ' * (6000 if substantial else 1),
+                       'timestamp': now - 60})
+        # A model call a minute ago: never idle, so only the daily boundary can compact.
+        ActivityLedger(sid, tmp_path).append(ActivityEvent(ActivityKind.MODEL_STARTED, 'local', now - 60))
+        history = conversation(store, sid)
+        result = await prepare_home_history(runner, entry, history, {'sessions': {'home_thread_daily_hour': hour}})
+        if not compacted:
+            assert result is history and events == evicted == []
+            return
+        assert [row['display_kind'] for row in result] == [HOME_HISTORY_DIGEST]
+        assert 'ship the rollover' in result[0]['api_content']
+        assert evicted == [entry.session_key]
+        # The fresh digest marks the new day's start; the next busy turn keeps it.
+        assert await prepare_home_history(runner, entry, result, {'sessions': {'home_thread_daily_hour': hour}}) is result
