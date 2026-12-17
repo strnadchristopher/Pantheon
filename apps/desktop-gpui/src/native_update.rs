@@ -686,6 +686,58 @@ pub fn root(platform: Platform) -> Result<PathBuf> {
     }
 }
 
+/// Set on a relaunch through `current`, so the relaunched process never redirects again.
+pub const STALE_LAUNCH_ENV: &str = "PANTHEON_STALE_LAUNCH_REDIRECTED";
+
+/// The `current` executable to start instead when `exe` is an installed release that
+/// `current` no longer selects. A taskbar pin or shortcut made from a running window targets
+/// `releases\<build>\` directly, so it keeps starting that build after every update, while
+/// update checks compare the feed with `current` and report "up to date".
+pub fn stale_launch_target(root: &Path, exe: &Path, platform: Platform) -> Option<PathBuf> {
+    let running = exe.parent()?.canonicalize().ok()?;
+    let releases = root.join("releases").canonicalize().ok()?;
+    let current = root.join("current").canonicalize().ok()?;
+    if running.parent() != Some(releases.as_path()) || running == current {
+        return None;
+    }
+    let target = root.join("current").join(platform.binary());
+    (read_identity(&current).is_some() && target.is_file()).then_some(target)
+}
+
+/// Relaunch through `current` when this process is a stale installed release. Returns true
+/// when the replacement started and this process should exit without opening a window.
+pub fn redirect_stale_launch() -> bool {
+    if std::env::var_os(STALE_LAUNCH_ENV).is_some() {
+        return false;
+    }
+    let Some(platform) = Platform::current() else {
+        return false;
+    };
+    let (Ok(root), Ok(exe)) = (root(platform), std::env::current_exe()) else {
+        return false;
+    };
+    let Some(target) = stale_launch_target(&root, &exe, platform) else {
+        return false;
+    };
+    let mut launch = launcher(target.clone());
+    launch
+        .args(std::env::args_os().skip(1))
+        .env(STALE_LAUNCH_ENV, "1");
+    if let Some(dir) = target.parent() {
+        launch.current_dir(dir);
+    }
+    match launch.spawn() {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!(
+                "Could not start the current Pantheon release {}: {error}",
+                target.display()
+            );
+            false
+        }
+    }
+}
+
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare_staged_with(root, platform, release, |r, p, s, u, release| {
         prepare_payload(r, p, s, u, release, &|_| {})

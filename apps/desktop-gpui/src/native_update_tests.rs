@@ -825,3 +825,43 @@ fn stable_retry_preserves_rollback_after_another_installer_selects_the_offer() {
     assert_eq!(fs::read_link(&previous).unwrap(), installed);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn a_launch_from_an_unselected_release_redirects_to_current() {
+    let root = temp("stale-launch");
+    let platform = Platform::Linux;
+    let release = |build: &str, commit: &str| {
+        let dir = root.join("releases").join(build);
+        fs::create_dir_all(&dir).unwrap();
+        for (name, bytes, _) in payload(build, commit, b"bin") {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        dir.join(platform.binary())
+    };
+    let old = release("20261211.0715-aaaaaaaaaaaa", COMMIT);
+    let new = release("20261216.1632-bbbbbbbbbbbb", &"b".repeat(40));
+    std::os::unix::fs::symlink("releases/20261216.1632-bbbbbbbbbbbb", root.join("current"))
+        .unwrap();
+
+    // A pin to the old release tree starts the selected build instead.
+    assert_eq!(
+        stale_launch_target(&root, &old, platform),
+        Some(root.join("current").join(platform.binary()))
+    );
+    // The selected release, reached directly or through `current`, runs as is.
+    assert_eq!(stale_launch_target(&root, &new, platform), None);
+    let via_current = root.join("current").join(platform.binary());
+    assert_eq!(stale_launch_target(&root, &via_current, platform), None);
+    // Development builds outside the install root are never redirected.
+    let dev = root.join("target/release");
+    fs::create_dir_all(&dev).unwrap();
+    assert_eq!(
+        stale_launch_target(&root, &dev.join(platform.binary()), platform),
+        None
+    );
+    // A `current` without a valid identity is not trusted as a redirect target.
+    fs::remove_file(root.join("releases/20261216.1632-bbbbbbbbbbbb/fork-build.json")).unwrap();
+    assert_eq!(stale_launch_target(&root, &old, platform), None);
+    fs::remove_dir_all(root).unwrap();
+}
