@@ -1356,12 +1356,7 @@ def list_picker_providers(
     from hermes_cli.models_validate import drop_unofferable_model_ids
 
     drop_unofferable_model_ids(filtered)
-    _attach_window_model_notes(filtered)
     return filtered
-
-
-def _attach_window_model_notes(providers: list[dict]) -> None:
-    """Compatibility hook for legacy picker integrations."""
 
 
 def _saved_entry_on_other_origin(name: str, base_url: str) -> bool:

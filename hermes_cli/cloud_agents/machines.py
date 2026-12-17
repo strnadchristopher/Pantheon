@@ -1,10 +1,7 @@
 """The install account's machine listing, the Machines snapshot, and the re-list that feeds the sync.
 
-Listings are cached in this process by account id. ``GET /api/cloud/machines`` reads the cache and
-starts a background re-list when the account was listed more than 60 s ago (waiting at most 1 s for
-it); ``POST /api/cloud/machines/refresh`` re-lists before answering, through the same single-flight
-re-list (concurrent refreshes of one account share one portal listing). A Nous sign-in completed on this gateway lists
-on its own (:func:`list_in_background`), so its machines appear without the Machines page open. Every successful listing runs
+Listings are cached by account id. A snapshot starts a background refresh when the listing is
+more than 60 seconds old. Concurrent refreshes share a listing. Every successful listing runs
 :func:`hermes_cli.cloud_agents.sync.reconcile`; a failed one keeps the last good machines and changes
 no row. The re-list thread runs with the caller's context copied (profile scope bound): it reads
 only the install bearer it was handed and the root connections store.
@@ -31,7 +28,7 @@ from hermes_cli import gateway_connections as store
 from hermes_cli.cloud_agents import accounts, portal, state, sync
 from hermes_cli.cloud_agents.accounts import Account
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session
-from hermes_cli.cloud_agents.self_id import SelfIdentity, own_identity
+from hermes_cli.cloud_agents.self_id import SelfIdentity
 from hermes_cli.cloud_agents.state import AccountListing, SCOPE_MESSAGE, SCOPE_REFUSED, SCOPE_REQUIRED
 
 STALE_AFTER_S = 60.0
@@ -125,14 +122,6 @@ def relist_now(account: Account, session: Session, is_self: SelfIdentity) -> Non
     """Re-list *account* and wait for it, joining a re-list already running for it."""
     future = _start_relist(account, session, is_self)
     concurrent.futures.wait([future], timeout=RELIST_WAIT_S)
-
-
-def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
-    """Start the install account's listing without waiting (a Nous sign-in just completed), under
-    the default profile's scope, so its machines are saved with no Machines page open."""
-    with accounts.default_scope():
-        for account, session in accounts.sessions(fresh=True):
-            _start_relist(account, session, is_self or own_identity())
 
 
 def snapshot(is_self: SelfIdentity) -> dict[str, Any]:

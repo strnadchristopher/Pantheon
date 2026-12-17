@@ -1,8 +1,7 @@
 """Hermes Cloud machines held by this gateway: this install's Nous login, its machine listing, the
 auto-saved connection rows, and the machine passes the Webapp relay dials Cloud rows with.
 
-Native Desktop and the Webapp render the same Machines view over the ``/api/cloud/*`` routes
-(``hermes_cli/web_routers/cloud.py``); the gateway is the only writer of auto-saved Cloud rows.
+The gateway owns saved Cloud connection rows and the relay’s compatibility code.
 
 - ``portal``: Nous Portal's agent API for one bearer (list, start, the RFC 8693
   machine-pass exchange) and :class:`CloudAgentsError`.
@@ -13,10 +12,9 @@ Native Desktop and the Webapp render the same Machines view over the ``/api/clou
 - ``sync``: folds a successful listing into the shared gateway-connections store.
 - ``self_id``: which listed machine this gateway is (never saved, never relayed to).
 - ``passes``: machine passes for relayed requests to Cloud rows.
-- ``agents``: the ``/api/cloud/agents*`` operations.
+- ``agents``: legacy Cloud agent operations.
 - ``transfer``: move this Hermes into a cloud agent (backup, chunked copy, restore, undo) and
   create one for it.
-- ``cli``: ``hermes cloud list|transfer|undo`` over ``transfer``.
 """
 
 from importlib import import_module

@@ -712,8 +712,7 @@ class GatewayTurnPersistenceMixin:
 
     @staticmethod
     def _usage_window_chat_wording(agent_result: dict, response: str) -> str:
-        """A usage-window refusal sent to a chat: credits steps point at the Portal (a chat's /topup has no
-        Keep going control) and the reset reads as a duration (the gateway's clock is not the reader's).
+        """A usage-window refusal sent to a chat uses Portal guidance and a duration for the reset.
         Every other reply is returned unchanged."""
         if not (agent_result.get("usage_window_message") and response):
             return response

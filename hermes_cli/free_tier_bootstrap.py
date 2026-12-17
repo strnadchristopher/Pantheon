@@ -27,7 +27,7 @@ class SetupRecord:
     has_identity: bool = False
     other_providers: bool = False
     error: str = ""                # why the last trial claim failed, when it did; "" otherwise
-    # The mint memo's verdict, verbatim (``anon_auth.MintFailure.as_payload``):
+    # Legacy setup failure fields:
     # ``{error, error_code, retryable, retry_after}`` after a failed claim, else ``{}``.
     # One wire shape: every status RPC spreads it as is.
     failure: dict[str, Any] = field(default_factory=dict)

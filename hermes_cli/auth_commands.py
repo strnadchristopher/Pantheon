@@ -437,6 +437,9 @@ def auth_add_command(args) -> None:
         oauth_default = provider in _OAUTH_DEFAULT_PROVIDERS and not is_custom
         requested_type = AUTH_TYPE_OAUTH if oauth_default else AUTH_TYPE_API_KEY
 
+    if provider == "nous" and requested_type == AUTH_TYPE_OAUTH:
+        raise SystemExit("Configure NOUS_API_KEY for the Nous Research API with `hermes model`.")
+
     pool = load_pool(provider)
     if not is_custom:
         _unsuppress_provider_sources(provider)

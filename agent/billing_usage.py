@@ -1,4 +1,4 @@
-"""Shared dollar-denominated usage model for the ``/usage`` and ``/billing upgrade`` bars.
+"""Shared dollar-denominated usage model for the ``/usage`` bars.
 
 Terminal surfaces show **dollars**, never "credits"; the plan allowance and top-up
 dollars stay distinctly visible as two SEPARATE bars (a three-segment bar is
@@ -52,7 +52,7 @@ def fetch_nous_account(timeout: float):
     """Wall-clock-bounded fresh portal account fetch. Raises on failure/timeout.
 
     Shares the one bounded implementation so a stalled portal releases the
-    /billing surface at ``timeout`` too (see ``_fetch_portal_account``)."""
+    balance display at ``timeout`` too (see ``_fetch_portal_account``)."""
     from agent.account_usage_nous import _fetch_portal_account
     return _fetch_portal_account(timeout)
 
@@ -99,7 +99,7 @@ class UsageBar:
 
 @dataclass(frozen=True)
 class UsageModel:
-    """Dollar usage model shared by /usage and /billing upgrade. ``status``: ``free`` (no plan / no
+    """Dollar usage model used by /usage. ``status``: ``free`` (no plan / no
     paid access), ``low`` (spendable < $5, ALERT), ``healthy`` (>= $5), ``depleted`` (paid access lost)."""
 
     available: bool

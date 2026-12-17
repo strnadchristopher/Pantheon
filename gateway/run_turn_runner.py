@@ -506,7 +506,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             try:
                 line = render_notice_line(notice)
                 if key.startswith("credits."):
-                    # Window plans (e.g. a paused plan's line): a chat's /topup has no credits settings.
+                    # Translate legacy billing guidance before sending a paused plan's line.
                     from agent.plan_limits import portal_wording
                     line = portal_wording(line)
             except Exception:

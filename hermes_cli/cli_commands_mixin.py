@@ -186,7 +186,7 @@ def _without_session_meta(messages) -> list:
 
 
 def _print_side_result_panel(cli, *, header_lines, body, title_suffix, empty_note, console=None) -> None:
-    """Print a worker-thread result (/bg, /btw, /login) into the scrollback: accent rules around
+    """Print a worker-thread result (/bg, /btw) into the scrollback: accent rules around
     ``header_lines``, then ``body`` in a skinned Rich panel (or ``empty_note``).
     Forces a TUI refresh first so the spinner/status bar don't overlap the output."""
     from cli import ChatConsole, _accent_hex, _maybe_remap_for_light_mode, _render_final_assistant_content

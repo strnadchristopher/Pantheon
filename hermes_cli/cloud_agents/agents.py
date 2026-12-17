@@ -1,4 +1,4 @@
-"""The ``/api/cloud/agents*`` operations, on the install account.
+"""Legacy Cloud agent operations on the install account.
 
 Each takes ``account`` (the account id from the Machines snapshot or a row; None = the install
 account; any other id is 404 ``unknown_account``), resolves the install bearer

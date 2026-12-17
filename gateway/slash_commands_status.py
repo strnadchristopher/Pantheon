@@ -1,4 +1,4 @@
-"""Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup.
+"""Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights.
 Bound onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``."""
 
 from __future__ import annotations
@@ -282,7 +282,7 @@ def _capped_rows(items: list, render) -> list[str]:
 
 
 class GatewayStatusCommandsMixin:
-    """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
+    """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights."""
 
     async def _handle_status_command(self, event: MessageEvent) -> str:
         """Handle /status command. A caller granted ``status-egress`` without ``status`` gets only the
@@ -695,7 +695,7 @@ class GatewayStatusCommandsMixin:
         nous_route = is_nous_inference_route(provider or "", base_url or "")
         credits_lines = await _quiet(lambda: asyncio.to_thread(
             nous_usage_lines, nous_route=nous_route, markdown=True, credits_state=credits_state), [])
-        # Window plans: a chat's /topup has no Keep going control, so point the setting at the Portal.
+        # Older usage text may still name the retired billing command.
         from agent.plan_limits import portal_wording
         credits_lines = [portal_wording(line) for line in credits_lines]
 

@@ -1,7 +1,11 @@
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # bind_module uses the server's globals at runtime.
+    def _err(rid, code: int, msg: str, data=None) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method

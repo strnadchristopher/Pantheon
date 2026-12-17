@@ -764,8 +764,7 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
     refresh_token_reused; ``*_auth_missing_refresh_token``), all ``relogin_required=True`` —
     transient 429/5xx never quarantine.
     """
-    from hermes_cli.auth import (
-        _FLAT_OAUTH_TOKEN_KEYS, _last_auth_error_marker, invalidate_nous_auth_status_cache)
+    from hermes_cli.auth import _FLAT_OAUTH_TOKEN_KEYS, _last_auth_error_marker
     # Forensics BEFORE clearing token material: a hosted agent quarantined here is otherwise only
     # visible as a later "No access token found" WARNING, too late to root-cause. Managed log
     # drains may be WARNING-only, so this MUST be logger.warning.
@@ -776,7 +775,6 @@ def _quarantine_nous_oauth_state(state: dict[str, Any], error: AuthError, *, rea
         state.pop(key, None)
     state["last_auth_error"] = _last_auth_error_marker("nous", error, reason=reason)
     _clear_shared_nous_state(reason)
-    invalidate_nous_auth_status_cache()
 
 
 def _quarantine_nous_pool_entries(

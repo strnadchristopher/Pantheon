@@ -442,8 +442,6 @@ def _(rid, params: dict) -> dict:
                         **({"ready": True, "free_tier_account": launch.free_tier_account,
                             "free_tier_route": free_tier_route()} if launch is not None else {}),
                         **scoped}
-            # ``failure_fields`` rides along only when the free-tier mint did not happen: the code,
-            # the sentence, and whether / when a retry can succeed (``free_tier.provision``).
             return {"provider_configured": record.provider_configured, "ready": True,
                     "free_tier_account": record.free_tier_account, "free_tier_route": record.free_tier_route,
                     "other_providers": record.other_providers,

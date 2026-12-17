@@ -125,13 +125,6 @@ class RateLimitCreditsMixin:
             import dataclasses
             state = dataclasses.replace(state, unmetered=True)  # admitted but not metered: no limit stop from it
         _adopt_credits_state(self, state)
-        try:
-            # A reply that contradicts the cached plan (upgrade, cancel, a limit filled or reset)
-            # refreshes it once in the background, so pickers catch up without a new session.
-            from agent.plan_snapshot_sync import sync_plan_snapshot
-            sync_plan_snapshot(state)
-        except Exception:
-            logger.debug("Plan snapshot sync failed", exc_info=True)
         if dev:
             # HERMES_DEV_CREDITS streams each capture to agent.log (`hermes logs -f`, grep 'credits ▸').
             spent = self.get_credits_spent_micros()

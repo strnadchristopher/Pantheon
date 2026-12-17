@@ -59,7 +59,7 @@ _PROVIDER_FAILURE_ACTION: dict[str, str] = {
         "`hermes cron edit {job_id} --provider <name>`."
     ),
     "auth": (
-        "Sign in again with /login (or `{relogin}` in a terminal), or pin a "
+        "Check the provider credentials with `{relogin}`, or pin a "
         "working provider with `hermes cron edit {job_id} --provider <name>`, then "
         "`hermes cron run {job_id}` to retry."
     ),

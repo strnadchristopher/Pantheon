@@ -13,8 +13,7 @@ only a BACKGROUND request (``background``: the Webapp's roster, keeper and sync 
 listing older than ``machines.STALE_AFTER_S`` is re-listed before it is trusted to say a machine
 is awake. A row whose account is not this install's (a previous login) reads as one no account here
 owns. A pass is cached until ~60 s before expiry; the one a remote just rejected (401) is
-re-minted, for the relay and for ``POST /api/cloud/agents/{id}/token`` alike: both read one cache
-(:func:`machine_pass`), so a looping caller cannot spend the account's exchange budget, and a caller
+re-minted using the shared pass cache (:func:`machine_pass`). A caller
 that names the pass a machine just refused (``rejectedToken``) never gets that pass back. Every row
 with the machine link is checked the same way whatever it signs in with: a hand-saved token row
 the sync adopted keeps its session token (:func:`check_dialable`). The machine this gateway IS (by id, or by the row's or the listing's URL being one of

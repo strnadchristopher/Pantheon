@@ -222,7 +222,7 @@ class PerplexityWebSearchProvider(WebSearchProvider):
                 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, selection_error
 
                 raise ValueError(selection_error(
-                    "web", NOUS_MANAGED_PROVIDER, "there is no usable Nous identity (sign in with `/login`)"))
+                    "web", NOUS_MANAGED_PROVIDER, "set TOOL_GATEWAY_USER_TOKEN for managed web search"))
             logger.info("Perplexity search: '%s' (limit=%d%s)", query, limit, ", managed" if gateway else "")
             payload = {
                 "query": query,

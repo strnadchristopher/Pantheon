@@ -308,7 +308,7 @@ _NONRETRYABLE_COPY: dict[str, str] = {
 DATA_POLICY_FREE_MODEL_COPY = (
     "This chat holds a result from a connected app, and Hermes only sends that to models that do not "
     "train on your data. Free models like '{model}' may train on what they receive, so no free model "
-    "can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat "
+    "can take this chat. Configure a provider with a no-training model, or start a new chat "
     "with /new."
 )
 

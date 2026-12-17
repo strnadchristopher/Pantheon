@@ -59,9 +59,6 @@ export const libTextEn = {
     // lib/billingDialog.ts — the out-of-credits confirm dialog.
     billingDialog: {
       dismiss: 'Dismiss',
-      topUp: 'Top up',
-      nousDetail: 'Your Nous credit balance is exhausted — top up to keep going.',
-      nousTitle: 'Out of Nous credits',
       yourProvider: 'your provider',
       openBillingPage: 'Open billing page',
       switchProvider: 'Switch provider',
@@ -71,12 +68,8 @@ export const libTextEn = {
       providerTitle: (label: string) => `Out of credits · ${label}`,
       // A usage-window plan's limit (usageLimitDialog).
       limitTitle: 'Limit reached',
-      limitOpenTopup: 'Open /billing topup',
       /** {0} = model label (with its note) */
-      limitSwitchTo: (label: string) => `Switch to ${label}`,
-      limitCreditsAdd: 'Or add credits with /billing topup.',
-      limitCreditsBoth: 'Or add credits and turn on Keep going in /billing topup.',
-      limitCreditsUse: 'Or turn on Keep going in /billing topup to use your credits.'
+      limitSwitchTo: (label: string) => `Switch to ${label}`
     },
 
     // lib/subagentTree.ts — the `d2 · 7 agents · 124 tools · 2m 14s` summary chip.

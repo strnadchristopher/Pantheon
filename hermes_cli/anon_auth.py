@@ -35,7 +35,7 @@ PREVIEW_FULL_CONNECTORS_ENV = "HERMES_PREVIEW_FULL_CONNECTORS"
 GUEST_MINT_TIMEOUT_SECONDS = 5.0
 # Copy shared by every surface that names the free tier (R-USR-1): never guest / anonymous / account.
 FREE_TIER_LABEL = "Nous · free tier"
-UPGRADE_HINT = "Run `hermes auth upgrade` to sign in with a Nous account, or /login inside a chat."
+UPGRADE_HINT = "Configure NOUS_API_KEY for Nous inference or choose another provider."
 FREE_TIER_NOT_SIGNED_IN = (
     "You're not signed in. Free inference and connectors are always on. "
     "Run `hermes auth` to sign in with a Nous account.")
@@ -65,7 +65,7 @@ def _anon_err(message: str, code: str, *, retry_after: Optional[float] = None) -
 #   503 ``temporarily_disabled``  the ops breaker is tripped (transient, no hint)
 #   429 ``temporarily_unavailable`` + Retry-After   per-address / per-credential limits
 #   428 ``pow_required`` / ``pow_invalid`` / ``pow_replayed``   proof-of-work enforced (not implemented here)
-#   428 ``challenge_required`` + ``challenges[]``   a browser challenge first (``anon_challenge``)
+#   428 ``challenge_required`` + ``challenges[]``   a browser challenge first
 #   403 ``signin_required`` / ``access_denied``     this client is refused without an account
 #   404 ``unknown_token``         the credential was reaped or claimed (re-mint)
 #   403 ``account_locked``        the account is locked (dead; never re-mint from it)
@@ -78,7 +78,7 @@ ANON_ACCOUNT_LOCKED = "anon_account_locked"    # dead, and no replacement is min
 ANON_CREDENTIAL_DEAD = "anon_credential_dead"  # reaped or claimed: replaced silently, once
 ANON_UNREACHABLE = "anon_unreachable"          # timeout, DNS, refused connection
 ANON_SERVER_ERROR = "anon_server_error"        # 5xx, non-JSON, malformed success body
-ANON_CHALLENGE_REQUIRED = "anon_challenge_required"  # a browser check is still pending (``anon_challenge``)
+ANON_CHALLENGE_REQUIRED = "anon_challenge_required"  # a browser check is still pending
 ANON_SIGNIN_REQUIRED = "anon_signin_required"  # refused without an account, or a 428 this version can't run
 # Codes a later attempt cannot fix (for this process / this version).
 ANON_TERMINAL_CODES = frozenset({
@@ -188,7 +188,7 @@ def on_local_desktop_backend() -> bool:
 
 def free_inference_active(state: Any = None) -> bool:
     """The welcome trial carries inference: a guest that claimed it and guests
-    still allowed. Only the claim is the local Desktop's (``welcome_trial``); once claimed, every
+    still allowed. Historically, the local Desktop claimed the trial and every
     surface of the install runs on it. *state* defaults to the profile's."""
     state = current_nous_state() if state is None else state
     return is_guest_state(state) and state.get(WELCOME_CLAIM_FLAG) is True and guest_allowed()
@@ -380,7 +380,7 @@ def parse_welcome_refusal(body: Any) -> Optional[dict[str, Any]]:
 def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: bool = True, door: bool = True) -> str:
     """User copy for a structured welcome-tier refusal: what happened and the one way forward.
 
-    Never guest / anonymous / claim; ``in_chat`` picks ``/login`` over the terminal verb.
+    Use the model picker or explicit API-key configuration as the recovery path.
     ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
     a button beside the sentence (the desktop's error card)."""
     signin = (_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else ""

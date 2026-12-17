@@ -783,7 +783,7 @@ class GatewayModelCommandsMixin:
                         event, session_key, title=t("gateway.usage_limit.picker_title"), choices=choices,
                         on_choice_selected=_on_choice):
                     return
-            text = limit_next_steps_from_payload(limit, model_command=f"{prefix}model", topup_command=None, portal=True)
+            text = limit_next_steps_from_payload(limit, model_command=f"{prefix}model")
             if adapter is not None and text:
                 await adapter.send(source.chat_id, text, metadata=self._reply_metadata(event))
         except Exception:

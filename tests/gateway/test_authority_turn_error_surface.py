@@ -148,23 +148,23 @@ def test_a_successful_turn_completes_without_a_surface():
 
 
 _FALLBACK_SIGNED_OUT = {'failure_reason': 'auth', 'failure_retryable': False, 'error': 'HTTP 401: Not logged in',
-                        'primary_auth_failure': {'provider': 'nous', 'error': 'No access token found for Nous Portal login.',
-                                                 'relogin': 'hermes portal'}}
+                        'primary_auth_failure': {'provider': 'nous', 'error': 'Set NOUS_API_KEY for the credit-billed Nous public API.',
+                                                 'relogin': 'hermes model'}}
 _DIRECTSDK = {'provider': 'claude-subscription-directsdk-experimental', 'model': 'claude-opus-5-5'}
 
 
 @pytest.mark.parametrize('reason', ['auth', 'auth_permanent'])
-def test_a_turn_whose_primary_login_lapsed_offers_the_primary_sign_in(reason):
-    """The primary fell back at route time and the fallback failed too: the card's Sign in action is the primary's."""
+def test_a_turn_whose_primary_key_failed_offers_the_primary_key_action(reason):
+    """When both routes fail auth, the card offers the primary provider's credential action."""
     failure = {**_FALLBACK_SIGNED_OUT, 'failure_reason': reason}
     surface = _complete(*_authority_turn(Platform.LOCAL, failure, identity=_DIRECTSDK))['error_surface']
-    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'oauth', 'nous')
-    assert surface['provider_label'] == 'Nous Portal'
+    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'api_key', 'nous')
+    assert surface['provider_label'] == 'Nous Research API'
 
 
 def test_a_messaging_turn_whose_primary_login_lapsed_also_names_the_primary():
     surface = _complete(*_authority_turn(Platform.TELEGRAM, _FALLBACK_SIGNED_OUT, identity=_DIRECTSDK))['error_surface']
-    assert (surface['provider'], surface['auth_kind']) == ('nous', 'oauth')
+    assert (surface['provider'], surface['auth_kind']) == ('nous', 'api_key')
 
 
 def test_a_turn_without_a_lapsed_primary_keeps_its_own_provider_on_the_card():
@@ -226,18 +226,16 @@ def _stub_policy(provider: str, model: str):
     )
 
 
-@pytest.mark.parametrize('provider,model', [
-    ('nous', 'google/gemini-4-neon'),
-    ('openai-codex', 'gpt-5.3-codex'),
-    ('xai-oauth', 'grok-4'),
-    ('minimax-oauth', 'MiniMax-M2.7'),
+@pytest.mark.parametrize('provider,model,auth_kind', [
+    ('nous', 'google/gemini-4-neon', 'api_key'),
+    ('openai-codex', 'gpt-5.3-codex', 'oauth'),
+    ('xai-oauth', 'grok-4', 'oauth'),
+    ('minimax-oauth', 'MiniMax-M2.7', 'oauth'),
 ])
-def test_signed_out_oauth_resolution_failure_marks_oauth_sign_in_surface(
-    tmp_path, monkeypatch, provider, model
+def test_resolution_failure_offers_the_configured_providers_auth_action(
+    tmp_path, monkeypatch, provider, model, auth_kind
 ):
-    """When a user picks an OAuth provider while signed out, resolution fails before any agent
-    exists; the turn must still emit provider + auth_kind='oauth' so Desktop opens sign-in
-    instead of API keys."""
+    """Resolution can fail before an agent exists. The turn still reports the provider's auth method."""
     from pathlib import Path
 
     from hermes_cli.models import provider_label
@@ -261,9 +259,12 @@ def test_signed_out_oauth_resolution_failure_marks_oauth_sign_in_surface(
     assert (surface['layer'], surface['code'], surface['retryable']) == ('auth', 'auth_permanent', False)
     assert surface['provider'] == provider
     assert surface['model'] == model
-    assert surface['auth_kind'] == 'oauth'
+    assert surface['auth_kind'] == auth_kind
     assert surface['provider_label'] == provider_label(provider)
-    assert 'api_key_env' not in surface
+    if auth_kind == 'api_key':
+        assert surface['api_key_env'] == 'NOUS_API_KEY'
+    else:
+        assert 'api_key_env' not in surface
 
 
 def test_missing_api_key_resolution_failure_keeps_api_key_action_and_env(tmp_path, monkeypatch):

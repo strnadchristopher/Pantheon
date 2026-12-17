@@ -1,7 +1,6 @@
-"""Transfer this Hermes into a Hermes Cloud agent without Desktop: ``hermes cloud transfer``.
+"""Legacy Hermes Cloud transfer helpers.
 
-The same steps Settings ▸ Backup & Transfer runs (upstream ``apps/desktop/src/lib/agent-transfer.ts``), with
-this machine as the source: ``hermes backup`` of the whole Hermes home, its bytes posted to the
+With this machine as the source: ``hermes backup`` of the whole Hermes home, its bytes posted to the
 cloud agent's ``/api/ops/transfer/chunk`` 8 MB at a time, then ``/api/ops/transfer/restore``, which
 runs ``hermes import --keep-host --messaging-off --routines-paused`` there and reports the undo
 point the cloud agent took of itself first. Every request to the cloud agent carries a machine pass

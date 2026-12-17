@@ -467,7 +467,7 @@ def window_row_labels(provider_row: Any, model_ids: list) -> list[str]:
 
 def picker_row_suffix(provider_row: Any, model_id: str) -> str:
     """Messaging pickers: ``3×`` / ``Free`` for one row, from the labels
-    ``model_switch_providers._attach_window_model_notes`` stamps (window plans only); "" otherwise."""
+    older servers include (window plans only); empty otherwise."""
     if not isinstance(provider_row, dict):
         return ""
     return str((provider_row.get("model_labels") or {}).get(model_id) or "")

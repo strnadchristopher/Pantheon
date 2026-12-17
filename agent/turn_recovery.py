@@ -902,10 +902,8 @@ def _print_nonretryable_auth_guidance(
         else:  # nous
             _vlines(
                 agent,
-                "   💡 Nous Portal OAuth token was rejected (HTTP 401). Your token may be",
-                "      expired, revoked, or your account may be out of credits. To fix:",
-                "      1. Re-authenticate: hermes portal",
-                "      2. Check your portal account: https://portal.nousresearch.com",
+                f"   💡 The Nous API rejected the credential (HTTP {status_code}).",
+                "      Check NOUS_API_KEY in this profile or choose a provider with `hermes model`.",
             )
             # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
             # name even after a successful re-auth.

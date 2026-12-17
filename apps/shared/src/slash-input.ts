@@ -97,7 +97,7 @@ export const completionToApplyOnSubmit = (
   isLocalCommand: (name: string) => boolean = () => false
 ): string | null => {
   // The gateway does not know TUI-local commands, so its fuzzy list can rank another command
-  // above one typed in full (`/connectors` matches a description word of `/login`).
+  // above a local command that the user has already typed in full.
   const typed = value.trim()
 
   if (!rowText || (/^\/[\w-]+$/.test(typed) && isLocalCommand(typed.slice(1)))) {

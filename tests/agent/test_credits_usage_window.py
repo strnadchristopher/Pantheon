@@ -185,7 +185,7 @@ class TestParser:
         show, _ = _run(state, latch)
         stops = [t for k, _l, t in show if k == CREDITS_WINDOW_LIMIT_KEY]
         assert stops == [f"✕ You've hit your daily limit · resets {ct.format_window_reset(DAY_RESET)}"
-                         " · turn on Keep going in /billing topup"]
+                         " · turn on Keep going in the Portal"]
         # The same state with the setting on (or unknown): top-up pays, so no stop line.
         for keep_going in (True, None):
             latch = new_credits_latch()
@@ -200,7 +200,7 @@ class TestParser:
         show, _ = _run(state, new_credits_latch())
         stop = next(t for k, _l, t in show if k == CREDITS_WINDOW_LIMIT_KEY)
         assert stop.startswith("✕ You've hit your monthly large-model limit") and stop.endswith(
-            " · turn on Keep going in /billing topup")
+            " · turn on Keep going in the Portal")
         assert "—" not in stop and "$" not in stop
 
     def test_header_names_are_case_insensitive(self):
@@ -418,7 +418,7 @@ class TestHardStops:
         assert _keys(show)[-1] == CREDITS_WINDOW_LIMIT_KEY
         _key, level, text = show[-1]
         assert level == "error"
-        assert text == f"✕ You've hit your daily limit · resets {format_window_reset(DAY_RESET)} · /billing topup to add credits"
+        assert text == f"✕ You've hit your daily limit · resets {format_window_reset(DAY_RESET)} · add credits in the Portal"
         assert CREDITS_WINDOW_PAYG_KEY not in _keys(show)
 
     def test_exhausted_names_the_month_and_its_reset_when_it_binds(self):
@@ -445,7 +445,7 @@ class TestHardStops:
         show, _ = _run(_state(paid_access=False, paused_reason="payment_past_due", spend_source=None), new_credits_latch())
         assert [k for k, _l, _t in show] == [CREDITS_DEPLETED_KEY]
         text = show[0][2]
-        assert "payment failed" in text and "update your card" in text and "add credits in /billing topup" in text
+        assert "payment failed" in text and "update your card" in text and "add credits in the Portal" in text
         assert "Keep going on credits" not in text  # the setting doesn't gate a paused plan
 
     def test_a_pause_for_another_reason_never_claims_a_payment_failed(self):
@@ -454,7 +454,7 @@ class TestHardStops:
         from hermes_cli import nous_account
         show, _ = _run(_state(paid_access=False, paused_reason="unknown", spend_source=None), new_credits_latch())
         assert [k for k, _l, _t in show] == [CREDITS_DEPLETED_KEY]
-        assert "payment" not in show[0][2] and "add credits in /billing topup" in show[0][2]
+        assert "payment" not in show[0][2] and "add credits in the Portal" in show[0][2]
         window = SimpleNamespace(gauges=ct.parse_gauges(_gauges(100, 50)), auto_top_up_enabled=False,
                                  paused_reason="unknown", keep_going_on_credits=None)
         info = SimpleNamespace(logged_in=True, paid_service_access=True, usage_window=window, portal_base_url=None,
@@ -481,7 +481,7 @@ class TestHardStops:
         show, _ = _run(_state(window_day_used_bp=4_000, window_top_tier_used_bp=10_000, window_top_tier_resets_at_ms=top_reset,
                               spend_source=None), new_credits_latch())
         assert show[-1][0] == CREDITS_WINDOW_LIMIT_KEY
-        assert show[-1][2] == f"✕ You've hit your monthly large-model limit · resets {format_window_reset(top_reset)} · /billing topup to add credits"
+        assert show[-1][2] == f"✕ You've hit your monthly large-model limit · resets {format_window_reset(top_reset)} · add credits in the Portal"
         # An older server sends no large-model reset: the reset falls back to the day's.
         old, _ = _run(_state(window_day_used_bp=4_000, window_top_tier_used_bp=10_000, spend_source=None), new_credits_latch())
         assert f"resets {format_window_reset(DAY_RESET)} ·" in old[-1][2]
@@ -489,7 +489,7 @@ class TestHardStops:
     def test_top_tier_blocked_mentions_auto_top_up(self):
         show, _ = _run(_state(window_day_used_bp=4_000, window_top_tier_used_bp=10_000, spend_source=None, auto_top_up_enabled=True),
                        new_credits_latch())
-        assert show[-1][2].endswith(" · /billing topup to add credits · auto top-up is on")
+        assert show[-1][2].endswith(" · add credits in the Portal · auto top-up is on")
 
     def test_top_tier_used_but_this_model_admitted_is_not_a_stop(self):
         """An ``included`` spend-source means the current model is not top-tier — no block."""
@@ -504,7 +504,7 @@ class TestHardStops:
 
     def test_portal_paid_access_false_without_a_pause_is_the_legacy_depleted_line(self):
         show, _ = _run(_state(paid_access=False, spend_source=None), new_credits_latch())
-        assert show[0][2] == "✕ Credit access paused · run /billing topup to top up"
+        assert show[0][2] == "✕ Credit access paused · add credits in the Portal"
 
     def test_free_model_suppresses_the_window_stop_without_restored(self):
         latch = new_credits_latch()
@@ -678,11 +678,11 @@ class TestPlanStates:
         ("payg_top_tier", [CREDITS_WINDOW_PAYG_KEY], "You've hit your monthly large-model limit · resets"),
         ("top_tier_blocked", [CREDITS_WINDOW_LIMIT_KEY], "You've hit your monthly large-model limit · resets"),
         ("top_tier_blocked_autotopup", [CREDITS_WINDOW_LIMIT_KEY], "auto top-up is on"),
-        ("exhausted", [CREDITS_WINDOW_LIMIT_KEY], "/billing topup to add credits"),
+        ("exhausted", [CREDITS_WINDOW_LIMIT_KEY], "add credits in the Portal"),
         # A balance, but top-up for Hermes is off: the stop names the account setting, not /topup.
-        ("keep_going_off", [CREDITS_WINDOW_LIMIT_KEY], "turn on Keep going in /billing topup"),
+        ("keep_going_off", [CREDITS_WINDOW_LIMIT_KEY], "turn on Keep going in the Portal"),
         # No balance and the setting off (the default): the gateway refuses either way, so both steps.
-        ("keep_going_off_no_balance", [CREDITS_WINDOW_LIMIT_KEY], "add credits and turn on Keep going in /billing topup"),
+        ("keep_going_off_no_balance", [CREDITS_WINDOW_LIMIT_KEY], "add credits and turn on Keep going in the Portal"),
         ("paused", [CREDITS_DEPLETED_KEY], "payment failed"),
     ])
     def test_every_window_state_drives_its_notice(self, name, expect_keys, must_contain):
@@ -841,7 +841,7 @@ class TestUsageCommand:
         guidance = nous_account.format_usage_window_block_guidance(info)
         # Points at the setting (billing page or /topup), never at the buy-credits modal.
         assert guidance is not None and "https://portal/billing" in guidance and "topup=open" not in guidance
-        assert "/billing topup" in guidance
+        assert "Keep going in the Portal" in guidance
         for text in [*lines, guidance]:
             assert "\u2014" not in text
         # On (says so, and that credits = the pay-as-you-go balance), or a portal that predates the setting.
@@ -852,11 +852,6 @@ class TestUsageCommand:
             assert (account_usage_nous._WINDOW_KEEP_GOING_ON_LINE in lines) is (keep_going is True)
             assert any(line.endswith("Past this, large models use your credits.") for line in lines)
             assert "https://portal/topup" in nous_account.format_usage_window_block_guidance(info)
-
-    def test_account_dto_carries_keep_going_on_credits(self):
-        from hermes_cli.nous_account import NousUsageWindowInfo, _coerced_dataclass
-        assert _coerced_dataclass(NousUsageWindowInfo, {"keep_going_on_credits": False}).keep_going_on_credits is False
-        assert _coerced_dataclass(NousUsageWindowInfo, {}).keep_going_on_credits is None
 
     def test_partial_or_empty_usage_window_block_is_treated_as_absent(self):
         """Gate on a readable gauge list, not on the block's presence: an empty block, or one whose list
@@ -892,7 +887,7 @@ class TestUsageCommand:
         assert lines[0] == "📈 Nous credits" and lines[1] == "Provider: nous (Credit Plan)"
         assert any(l.startswith("Subscription: 90% remaining (10% used)") for l in lines)
         assert "Subscription credits: $18.00" in lines
-        assert "Top up: https://portal/topup" in lines and "(or run /billing topup)" in lines
+        assert "Top up: https://portal/topup" in lines
         assert not any("% used  " in l or "Top up via" in l for l in lines)
 
     def test_fixture_window_state_renders(self, monkeypatch):
@@ -1157,24 +1152,6 @@ class TestPicker:
         picker._prompt_model_selection(["a/m1", "b/m2"])
         assert picker._CUSTOM_LABEL in captured["choices"]
 
-    def test_account_payload_usage_window_is_parsed(self):
-        from hermes_cli import nous_account as na
-        payload = {
-            "user": {"email": "x@y.z"}, "organisation": {"id": "o1"},
-            "paid_service_access": {"allowed": True},
-            "usage_window": {"gauges": _gauges(1200, 900), "auto_top_up_enabled": False,
-                             "paused_reason": "payment_past_due",
-                             # The fixed per-window fields older clients read: Hermes ignores them.
-                             "day_used_bp": 9999, "week_used_bp": 9999},
-        }
-        info = na._info_from_account_payload(payload, state={}, portal_base_url=None)
-        assert info.usage_window is not None and info.usage_window.paused_reason == "payment_past_due"
-        assert [(g.id, g.used_bp) for g in info.usage_window.gauges] == [("day", 1200), ("week", 900), ("top_tier", 0)]
-        assert info.usage_window.gauges[1].resets_at_ms == WEEK_RESET
-        legacy = na._info_from_account_payload({"user": {}, "paid_service_access": {"allowed": True}}, state={}, portal_base_url=None)
-        assert legacy.usage_window is None
-
-
 class TestRefusalReadsAsTheStopLine:
     """A window 402's chat text and error card say what the stop line says, nothing generic, plus the
     structured limit (agent/plan_limits.py) the surfaces turn into buttons."""
@@ -1196,7 +1173,7 @@ class TestRefusalReadsAsTheStopLine:
         window = SimpleNamespace(error_context={"usage_window": True})
         agent = self._agent(purchased_micros=5_000_000, keep_going_on_credits=False)
         text, resets_at, limit = _usage_window_refusal(agent, window)
-        assert text == f"You've hit your daily limit · resets {format_window_reset(DAY_RESET)} · turn on Keep going in /billing topup"
+        assert text == f"You've hit your daily limit · resets {format_window_reset(DAY_RESET)} · turn on Keep going in the Portal"
         assert resets_at == DAY_RESET / 1000
         assert limit["gauge_id"] == "day" and limit["scope"] == "all" and limit["message"] == text
         assert limit["credits"] == {"action": "use_credits"} and limit["current_model"] == "example/model-b"
@@ -1252,7 +1229,7 @@ class TestRefusalReadsAsTheStopLine:
         from hermes_cli import nous_account
         agent = self._agent(purchased_micros=0, keep_going_on_credits=False)
         text, _resets_at, limit = _usage_window_refusal(agent, SimpleNamespace(error_context={"usage_window": True}))
-        assert text.endswith(" · add credits and turn on Keep going in /billing topup")
+        assert text.endswith(" · add credits and turn on Keep going in the Portal")
         assert limit["credits"] == {"action": "add_credits_and_keep_going"}
         window = SimpleNamespace(gauges=ct.parse_gauges(_gauges(100, 50)), auto_top_up_enabled=False,
                                  paused_reason=None, keep_going_on_credits=False)
@@ -1260,7 +1237,7 @@ class TestRefusalReadsAsTheStopLine:
             info = SimpleNamespace(logged_in=True, paid_service_access=True, usage_window=window, portal_base_url=None,
                                    paid_service_access_info=SimpleNamespace(purchased_credits_remaining=purchased))
             guidance = nous_account.format_usage_window_block_guidance(info)
-            assert guidance.startswith("Add credits and turn on Keep going in /billing topup")
+            assert guidance.startswith("Add credits and turn on Keep going in the Portal")
         # Any other billing failure keeps its own copy and carries no limit.
         assert _usage_window_refusal(agent, SimpleNamespace(error_context={})) == ("", None, None)
 
@@ -1314,7 +1291,7 @@ class TestRefusalReadsAsTheStopLine:
         classified = SimpleNamespace(billing_unverified=False, retryable=False, reason=SimpleNamespace(value="billing"))
         kw = dict(classified=classified, summary="HTTP 402", messages=[], api_call_count=1,
                   provider="nous", base_url="https://inference-api.nousresearch.com/v1", model="m")
-        sentence = "You've hit your daily limit · resets 15:56 · /billing topup to add credits"
+        sentence = "You've hit your daily limit · resets 15:56 · add credits in the Portal"
         limit = {"gauge_id": "day", "scope": "all", "message": sentence, "credits": {"action": "add_credits"},
                  "suggestions": [{"model": "a/b:free", "label": "A", "note": "free", "provider": "nous"}]}
         result = cl._billing_failure_result(**kw, usage_window=(sentence, 1_800_000_000.0, limit))

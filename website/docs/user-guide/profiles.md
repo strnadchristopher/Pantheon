@@ -55,7 +55,7 @@ That's it. `coder` is now its own Hermes agent with its own config, memory, and 
 ## Creating an agent {#creating-a-profile}
 
 :::tip
-Quickest setup: run `hermes setup --portal` inside the new agent to wire up models + tools at once. See [Nous Portal](../integrations/nous-portal.md).
+Run `hermes model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
 :::
 
 ### Blank agent {#blank-profile}
