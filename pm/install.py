@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 import threading
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
@@ -318,7 +319,7 @@ def _entry_verified(package: Package, fact: dict, store: Store, target: str) -> 
     """Explicit installs re-check realized bytes; startup keeps its cheap facts check."""
     entry = store.entry(fact["entry"])
     try:
-        return not package.verify(entry, target) and digest_matches(entry, fact.get("digest"))
+        return digest_matches(entry, fact.get("digest")) and not package.verify(entry, target)
     except OSError:
         return False
 
@@ -468,6 +469,28 @@ def _copy_verified_source(package, lockfile, copy_from, staged, version, target)
         raise InstallError(package.name, "copied bytes do not match the bundled source")
 
 
+def _reuse_staged_tool(package, lockfile, entry_name, staged, version, target) -> bool:
+    """Seed a release from a verified installation whose archives may have been discarded."""
+    # health: allow HX002 -- the staging process supplies this path to its isolated workers
+    seed = os.environ.get("HERMES_PM_TOOLCHAIN_SEED")
+    if not seed:
+        return False
+    source = Store(Path(seed))
+    try:
+        facts = Facts(source.root / "facts.json", strict=True)
+        fact = facts.get(package.name)
+        if not isinstance(fact, dict) or fact.get("entry") != entry_name or source.entry(entry_name).is_symlink():
+            return False
+        _copy_verified_source(package, lockfile, (facts, source), staged, version, target)
+    except (InstallError, OSError, TypeError, ValueError) as exc:
+        LOG.debug("Cannot reuse staged %s: %s", package.name, exc)
+        if staged.exists():
+            remove_tree(staged)
+        return False
+    print(f"Reusing verified {package.name} from the selected runtime", file=sys.stderr, flush=True)
+    return True
+
+
 def _log_repair(package, previous, version, artifacts) -> None:
     """Work item 6: replacing an ESTABLISHED fact is a repair — log it,
     no transaction system, no receipt file."""
@@ -545,7 +568,7 @@ def _install(
             try:
                 if copy_from is not None:
                     _copy_verified_source(package, lockfile, copy_from, staged, version, target)
-                else:
+                elif not _reuse_staged_tool(package, lockfile, entry_name, staged, version, target):
                     staged = _prepare_artifacts(package, store, scratch, artifacts, version, target,
                                                 progress=progress, pause_event=pause_event,
                                                 download_progress=download_progress)

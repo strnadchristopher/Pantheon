@@ -281,12 +281,18 @@ def _rtc_extras(source: Path) -> list[str]:
 
 def _stage_candidate(directory, release, on_phase=None):
     directory.mkdir(parents=True, mode=0o700)
+    root = directory.parent.parent
     with tempfile.TemporaryDirectory() as scratch:
         scratch = Path(scratch)
         env = _environment(scratch)
         # The venv links to PM's Python. Retain that release's toolchain along
         # with its dependencies so later releases cannot invalidate rollback.
         env["HERMES_RUNTIME_DIR"] = str(directory / "tools")
+        # PM can share downloads and seed tools from the selected release.
+        env["HERMES_PM_ARTIFACT_CACHE"] = str(root / "cache" / "toolchains")
+        current = _read_selection(root)["current"]
+        if current and (root / "releases" / current / "verified.json").is_file():
+            env["HERMES_PM_TOOLCHAIN_SEED"] = str(root / "releases" / current / "tools")
         source = directory / "source"
         source.mkdir()
         git = _git()
@@ -303,7 +309,7 @@ def _stage_candidate(directory, release, on_phase=None):
         # The source is here; the rest (toolchain, dependencies, dashboard) installs it.
         if on_phase:
             on_phase("installing")
-        cache = directory.parent.parent / "beta-cache" if release.is_beta else scratch / "cache"
+        cache = root / "beta-cache" if release.is_beta else scratch / "cache"
         _run([sys.executable, "-m", "pm.build_env", "--source", str(source),
               "--out", str(directory / "venv"), "--extra", "web", *_rtc_extras(source),
               *(["--extra", "pantheon-plugins"] if release.is_beta else []),

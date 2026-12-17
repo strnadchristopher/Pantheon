@@ -1,7 +1,10 @@
 import argparse
+import hashlib
+import io
 import json
 import shlex
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -123,6 +126,108 @@ def test_stage_keeps_the_toolchain_and_only_publishes_after_dashboard_build(tmp_
     monkeypatch.setattr(release, "_version", lambda staged, env: "0.23.0")
     assert release._stage_candidate(directory, candidate) == {
         "build": candidate.build, "commit": candidate.commit, "version": "0.23.0"}
+
+
+def test_stage_resumes_stalled_toolchains_and_reuses_verified_bytes(tmp_path, monkeypatch, capsys, caplog):
+    from pm import downloader, install
+    from pm.lock import Facts, Lockfile
+    from pm.package import Package
+    from pm.store import Store, current_target
+
+    payload = b"pinned toolchain"
+    digest = hashlib.sha256(payload).hexdigest()
+    target = current_target()
+    lock = Lockfile(tmp_path / "pins.json")
+    lock.set_pin("test-tool", "1", {target: {"url": "https://example.invalid/tool", "sha256": digest}})
+    package = Package()
+    package.name = "test-tool"
+    probes = []
+    requests = []
+    waits = []
+
+    class Response(io.BytesIO):
+        status = 206
+
+        def __init__(self, data, first, last, stall):
+            super().__init__(data)
+            self.stall = stall
+            self.headers = {
+                "Content-Range": f"bytes {first}-{last}/{len(payload)}",
+                "Content-Length": str(last - first + 1),
+            }
+
+        def read1(self, size=-1, /):
+            if self.stall and self.tell() == len(self.getvalue()):
+                raise TimeoutError("simulated stalled stream")
+            return super().read1(size)
+
+    def open_request(request, *, timeout):
+        first, last = map(int, request.get_header("Range").removeprefix("bytes=").split("-"))
+        if last:
+            requests.append((first, timeout))
+        else:
+            probes.append(timeout)
+        # Only a bounded read times out in this simulation. Attempt one sends
+        # a short prefix, then attempt two stalls before its first byte.
+        stall = last != 0 and timeout <= 20 and len(requests) <= 2
+        data = payload[first:last + 1] if not stall else payload[first:5]
+        return Response(data, first, last, stall)
+
+    def unpack(archive, staged, _target):
+        staged.mkdir()
+        (staged / "tool").write_bytes(archive.read_bytes())
+
+    def run(argv, cwd, env, *, read=False):
+        if argv[1:2] == ["rev-parse"]:
+            return cwd.parent.name + "\n"
+        if argv[1:2] == ["checkout"]:
+            (cwd / "pyproject.toml").write_text("[project.optional-dependencies]\nweb=[]\n")
+        if argv[1:3] == ["-m", "pm.build_env"]:
+            with monkeypatch.context() as child:
+                for key, value in env.items():
+                    child.setenv(key, value)
+                store = Store(Path(env["HERMES_RUNTIME_DIR"]))
+                entry = install._install(package, lock, Facts(store.root / "facts.json"), store, target)
+                assert (entry / "tool").read_bytes() == payload
+            executable = release._entry(cwd.parent, "hermes")
+            executable.parent.mkdir(parents=True)
+            executable.touch()
+
+    monkeypatch.setattr(downloader._OPENER, "open", open_request)
+    monkeypatch.setattr(downloader.Download, "_wait_retry", lambda _, seconds: waits.append(seconds))
+    monkeypatch.setattr(package, "unpack", unpack)
+    monkeypatch.setattr(release, "_git", lambda: ["git"])
+    monkeypatch.setattr(release, "_run", run)
+    monkeypatch.setattr(release, "_stage_plugin_dependencies", lambda *args, **kwargs: None)
+    monkeypatch.setattr(release, "_stage_dashboard", lambda *args: None)
+    monkeypatch.setattr(release, "_version", lambda *args: "1")
+    root = tmp_path / "runtime"
+
+    release.stage(root, release.Release.beta("a" * 40))
+    assert requests == [(0, 20), (5, 20), (5, 20)]
+    assert waits == [1, 2]
+    assert "5/16 bytes" in capsys.readouterr().err
+    assert "no download bytes received for 20s" in caplog.text
+
+    cold_probes = len(probes)
+    release.stage(root, release.Release.beta("b" * 40))
+    assert len(probes) == cold_probes and len(requests) == 3
+    archive, = (root / "cache").rglob("tool")
+    archive.write_bytes(b"corrupt")
+    release.stage(root, release.Release.beta("c" * 40))
+    assert requests[-1] == (0, 20) and len(requests) == 4
+    assert archive.read_bytes() == payload
+
+    archive.unlink()
+    release._atomic_json(root / "selection.json", {"current": "c" * 40, "previous": None})
+    repair_probes = len(probes)
+    release.stage(root, release.Release.beta("d" * 40))
+    assert len(probes) == repair_probes and len(requests) == 4
+
+    seed = root / "releases" / ("c" * 40) / "tools" / package.store_entry("1", target) / "tool"
+    seed.write_bytes(b"corrupt")
+    release.stage(root, release.Release.beta("e" * 40))
+    assert requests[-1] == (0, 20) and len(requests) == 5
 
 
 @pytest.mark.parametrize("dependencies,fail", [(True, False), (True, True), (False, False)])
