@@ -13,6 +13,7 @@ from persistence.authority.vocabulary import HOME_SESSION_KEY, LEGACY_LOCAL_SOUR
 from persistence.core.errors import AuthorityRefusal
 
 HOME_REQUEST = 'shared-home-v1'
+COMPLETION_PRODUCER = 'home-completion'
 
 
 async def resolve_resume(authority, actor, ref, params):
@@ -112,6 +113,22 @@ def is_home(store, session_id):
 
 async def admit_attention(authority, job, text, *, task=None):
     """Finished agent output enters the ordinary local FIFO once per execution."""
+    metadata = {'home_result': True}
+    reference = {key: value for key, value in (('job', job.get('id')), ('session', job.get('session_id')))
+                 if isinstance(value, str) and value}
+    if task is not None:
+        metadata['home_task'] = task
+    elif reference:
+        metadata['home_routine'] = reference
+    return await _admit_home(authority, 'home:' + str(job['execution_id']), text, metadata, 'cron')
+
+
+async def admit_completion(authority, batch_id, text):
+    """Queue one Home-authored response turn for this batch."""
+    return await _admit_home(authority, batch_id, text, {'home_result': True}, COMPLETION_PRODUCER)
+
+
+async def _admit_home(authority, request_id, text, metadata, producer):
     from gateway.session_authorities import async_owner_scope
     from gateway.session_automation import route_wake_identity
     from gateway.session_cron import _admit_local_delivery
@@ -119,26 +136,19 @@ async def admit_attention(authority, job, text, *, task=None):
                          frozenset({'session:read', 'session:create'}), 'home-delivery')
     async with async_owner_scope(authority):
         ref = await resolve(authority, actor)
-        request_id = 'home:' + str(job['execution_id'])
-        metadata = {'home_result': True}
-        reference = {key: value for key, value in (('job', job.get('id')), ('session', job.get('session_id')))
-                     if isinstance(value, str) and value}
-        if task is not None:
-            metadata['home_task'] = task
-        elif reference:
-            metadata['home_routine'] = reference
         try:
             return await _admit_local_delivery(
-                authority, ref.session_id, text, metadata, request_id=request_id)
+                authority, ref.session_id, text, metadata, request_id=request_id, producer=producer)
         except AuthorityRefusal as exc:
             if exc.reason != 'admission_conflict':
                 raise
             # An acknowledgment lost before a reset can replay with a different physical target.
             # The same execution or task phase already belongs to this logical Home.
             live = authority.sessions[ref.session_id]
-            identity = route_wake_identity(authority.runner, live.source, 'cron', request_id)
+            identity = route_wake_identity(authority.runner, live.source, producer, request_id)
             matches = await asyncio.to_thread(authority_persistence(authority).admissions.match,
                 session_id=ref.session_id, principal_id='automation:' + live.route, request_id=identity)
+            task = metadata.get('home_task')
             for row in matches:
                 saved = row.payload.get('local_automation_v1') or {}
                 if saved.get('home_result') is True and (
