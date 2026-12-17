@@ -1,4 +1,4 @@
-"""Synthetic canonical RPC script with process-local state and no sockets.
+"""Synthetic canonical RPC script with process-local state.
 
 The GUI starts one child on demand. EOF closes it. This module has no imports
 from Hermes. The observation mode reads only the supplied synthetic fixture
@@ -140,7 +140,8 @@ def composer_before_request(fixture, method, params):
 
 
 def write(frame):
-    print(json.dumps(frame, separators=(",", ":")), flush=True)
+    sys.stdout.write(json.dumps(frame, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
 
 
 class Fixture:
@@ -1120,6 +1121,11 @@ class Fixture:
                     info["parent_title"] = title
         return info
 
+    def screen_lease_event(self, lease):
+        write({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "display.lease", "payload": {"profile_key": "synthetic", "lease": lease},
+        }})
+
     def event(self, sid, kind, payload):
         row = self.sessions[sid]
         row["seq"] += 1
@@ -1868,8 +1874,8 @@ class Fixture:
         return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
 
 
-def connected(instance=INSTANCE):
-    write({"bridge": "connected", "instance_id": instance, "profile_id": PROFILE})
+def connected(instance=INSTANCE, api_origin=None):
+    write({"bridge": "connected", "instance_id": instance, "profile_id": PROFILE, "api_origin": api_origin})
 
 
 def dispatch(fixture, request):
@@ -1946,7 +1952,7 @@ def main():
     if fixture.parity and (port := os.environ.get("HERMES_GPUI_FIXTURE_SOCKET_PORT")):
         socket_bridge(int(port))
         return
-    connected(fixture.instance)
+    connected(fixture.instance, fixture.revive.screen.origin if fixture.revive.screen else None)
     for line in sys.stdin.buffer:
         dispatch(fixture, json.loads(line))
 

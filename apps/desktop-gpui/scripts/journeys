@@ -119,6 +119,7 @@ src/remote/auth.rs logic
 src/remote/mod.rs logic
 src/remote/transport.rs logic
 src/reveal.rs logic
+src/rfb.rs PARITY_REVIVE_ONLY=1
 src/review_ui.rs PARITY_RIGHTBAR_ONLY=1
 src/right_sidebar.rs PARITY_RIGHTBAR_ONLY=1
 src/right_sidebar_ui.rs PARITY_RIGHTBAR_ONLY=1
@@ -128,6 +129,7 @@ src/routines.rs logic
 src/routines_ui.rs PARITY_ROUTINES_ONLY=1
 src/row_fade.rs full
 src/screen_ui.rs PARITY_REVIVE_ONLY=1
+src/screen_ui/input.rs PARITY_REVIVE_ONLY=1
 src/session_links.rs logic
 src/session_ref.rs logic
 src/settings_errors.rs PARITY_ERROR_TRAY_ONLY=tray
@@ -194,6 +196,7 @@ plugins/* PARITY_PLUGIN_FOCUS=1
 scripts/plugins_acceptance.py PARITY_PLUGIN_FOCUS=1
 scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
 scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
+scripts/fixture.py full
 scripts/revive_* PARITY_REVIVE_ONLY=1
 scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
 scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1

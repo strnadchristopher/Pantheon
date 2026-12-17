@@ -54,6 +54,17 @@ def test_the_image_bakes_the_same_apt_packages_the_runtime_would_install() -> No
     assert baked - required <= {"chromium"}, f"unexpected extra packages: {sorted(baked - required)}"
 
 
+def test_geometry_defaults_to_full_hd_and_preserves_profile_overrides(monkeypatch):
+    from hermes_cli import config
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    assert DEFAULT_CONFIG["bot_desktop"]["geometry"] == "1920x1080"
+    monkeypatch.setattr(config, "load_config_readonly", dict)
+    assert runtime.geometry() == "1920x1080"
+    monkeypatch.setattr(config, "load_config_readonly", lambda: {"bot_desktop": {"geometry": "1440x900"}})
+    assert runtime.geometry() == "1440x900"
+
+
 def test_no_running_screen_returns_none_without_grabbing(monkeypatch):
     monkeypatch.setattr(runtime, "published_env", lambda: {"DISPLAY": ":99"})
     monkeypatch.setattr(runtime, "_launcher_pid", lambda: None)

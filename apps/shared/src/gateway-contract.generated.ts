@@ -1649,6 +1649,7 @@ export interface DisplayLeaseReleaseParams {
   profile?: string | null
   viewer_id?: string | null
   force?: boolean | null
+  epoch?: number | null
 }
 export interface GroupsCapabilitiesParams {
   profile?: string | null

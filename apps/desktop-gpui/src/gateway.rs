@@ -39,6 +39,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/genui_rounds_fixture.py"),
     "\n",
+    include_str!("../scripts/revive_screen_fixture.py"),
+    "\n",
     include_str!("../scripts/revive_fixture.py"),
     "\n",
     include_str!("../scripts/voiceux_fixture.py"),
@@ -304,7 +306,7 @@ impl Gateway {
                     }
                     _ => {}
                 }
-                match decode_with_hints(&line, fixture, Some(&reader_hints)) {
+                match decode_frame(&line, true, fixture, Some(&reader_hints)) {
                     Ok(Some(Incoming::Disconnected(reason))) => break reason,
                     Ok(Some(frame)) => {
                         if incoming.send_blocking(frame).is_err() {
@@ -433,6 +435,7 @@ impl Drop for Gateway {
 #[derive(Deserialize)]
 struct Frame {
     bridge: Option<String>,
+    api_origin: Option<String>,
     jsonrpc: Option<String>,
     method: Option<String>,
     id: Option<Value>,
@@ -592,11 +595,20 @@ fn refused_from_error(error: &Value) -> Reply {
 }
 
 pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
-    decode_with_hints(line, fixture, None)
+    decode_frame(line, true, fixture, None)
 }
 
 pub(crate) fn decode_with_hints(
     line: &[u8],
+    _fixture: bool,
+    hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
+) -> serde_json::Result<Option<Incoming>> {
+    decode_frame(line, false, false, hints)
+}
+
+fn decode_frame(
+    line: &[u8],
+    pipe: bool,
     fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
 ) -> serde_json::Result<Option<Incoming>> {
@@ -627,11 +639,12 @@ pub(crate) fn decode_with_hints(
     }
     // One parse into `Frame`: the reply's `result` moves out of it, never cloned.
     let frame: Frame = serde_json::from_slice(line)?;
-    match frame.bridge.as_deref() {
+    match frame.bridge.as_deref().filter(|_| pipe) {
         Some("connected") => {
-            return serde_json::from_slice(line)
-                .map(Incoming::Connected)
-                .map(Some);
+            // Local child metadata never comes from a canonical WS frame.
+            let mut identity: Identity = serde_json::from_slice(line)?;
+            identity.api_origin = frame.api_origin;
+            return Ok(Some(Incoming::Connected(identity)));
         }
         Some("fixture_startup_error") if fixture => {
             return Ok(frame.reason.map(Incoming::Disconnected));

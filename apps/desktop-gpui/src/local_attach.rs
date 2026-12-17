@@ -528,6 +528,7 @@ mod unix_impl {
             Incoming::Connected(Identity {
                 instance_id: endpoint.instance_id.clone(),
                 profile_id: endpoint.profile_id.clone(),
+                api_origin: Some(endpoint.api_origin.clone()),
             }),
             128,
         )?;

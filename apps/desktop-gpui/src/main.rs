@@ -402,6 +402,8 @@ fn main() -> ExitCode {
                         cx.observe_window_activation(window, |app, window, cx| {
                             if window.is_window_active() {
                                 app.refresh_right_sidebar(cx);
+                            } else {
+                                app.release_screen_input(cx);
                             }
                         })
                         .detach();
