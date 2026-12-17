@@ -18,7 +18,7 @@ import zlib
 # import the same helper module through their scripts directory.
 if "seed_transcript_details" not in globals():
     from transcript_fixture import (
-        seed_transcript_details, stream_transcript_thinking, release_transcript_thinking,
+        seed_transcript_details, seed_transcript_paragraphs, stream_transcript_thinking, release_transcript_thinking,
         seed_home, home_request, submit_home_task, finish_home_dispatch,
         HOME, FORMER_HOME, HOME_ATTENTION,
     )
@@ -205,6 +205,8 @@ class Fixture:
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
+            if os.environ.get("PARITY_PARAGRAPHS_ONLY") == "1":
+                seed_transcript_paragraphs(self)
             if os.environ.get("PARITY_PROCESS_SPILL"):
                 self.seed_process_spill()
         self.seed_rightbar()

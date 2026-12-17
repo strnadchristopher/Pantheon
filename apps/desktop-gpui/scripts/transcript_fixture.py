@@ -165,3 +165,35 @@ def finish_home_dispatch(fixture):
     }
     fixture.complete(HOME, "I started a packaging investigation.")
     home_task_notice(fixture, "started", "Investigate packaging check — Task started.")
+
+
+# Shaped like a long task brief: several prose paragraphs, a list, and many
+# inline code chips that wrap across lines in a narrow chat column.
+PARAGRAPHS_BRIEF = "\n\n".join([
+    "Task assigned from the synthetic board",
+    "Resume the stalled release check in `release/fast-path`. Its last run waited on "
+    "`process_manage wait` for `proc_0a1b2c3d4e5f` and never resumed, so read the brief "
+    "and the tail of that run before changing anything.",
+    "Known state:\n- Worktree `~/work/release-fast`, branch `release/fast-path`, six commits "
+    "ahead of `beta` (`0123456789` is the top).\n- Bench data lives in `~/.cache/release-speed` "
+    "(`bench/`, `logs/`, `audit/`).",
+    "Changes since then: `beta` was promoted to `main` (`main = 1a2b3c4`, `beta` HEAD "
+    "`5d6e7f8` or newer). Rebase `release/fast-path` on current `origin/beta`. The crate "
+    "currently fails `cargo fmt --check` on `beta` (472 diffs in 76 files), and another task "
+    "may fix that. Coordinate by rebasing rather than reformatting the whole crate in this branch.",
+    "First check whether `proc_0a1b2c3d4e5f` or any job from that run is still running, and "
+    "don't duplicate it. Then continue toward the original targets and land the work as a "
+    "pull request to `beta` (`gh -R synthetic/repo`, base `beta`), per `terminal-agents`, "
+    "`engineering-flow` and `board-acceptance`. Commit with `env -u STATE_DIR` and "
+    "`~/tools/node-26*/bin` on `PATH`.",
+    "Done means: the pull request URL, a measured before/after table, and what is still open.",
+])
+
+
+def seed_transcript_paragraphs(fixture):
+    fixture.sessions["transcript-paragraphs"] = {
+        "title": "Transcript · paragraphs", "messages": [
+            {"role": "user", "content": PARAGRAPHS_BRIEF, "row_id": 230000},
+            {"role": "assistant", "row_id": 230001, "content": PARAGRAPHS_BRIEF},
+        ], "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0,
+    }
