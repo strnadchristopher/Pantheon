@@ -4,8 +4,11 @@ use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    fs::{File, OpenOptions},
+    io::Write,
     path::PathBuf,
     rc::Rc,
+    time::Instant,
 };
 
 pub fn rect(bounds: Bounds<Pixels>) -> [i64; 4] {
@@ -20,6 +23,7 @@ pub struct Probe {
     path: PathBuf,
     reply: Rc<(String, String)>,
     anchors: Rc<RefCell<BTreeMap<String, Value>>>,
+    motion_trace: Option<Rc<RefCell<(Instant, File)>>>,
 }
 
 pub struct Control {
@@ -46,8 +50,16 @@ impl Probe {
         }
         let content: Content =
             serde_json::from_slice(&std::fs::read(content)?).map_err(std::io::Error::other)?;
+        // An existing trace file next to the observation opts in to recording
+        // every workspace paint. The motion driver creates it in its private dir.
+        let motion_trace = OpenOptions::new()
+            .append(true)
+            .open(path.with_extension("motion.jsonl"))
+            .ok()
+            .map(|file| Rc::new(RefCell::new((Instant::now(), file))));
         Ok(Self {
             path,
+            motion_trace,
             reply: Rc::new((content.partial, content.tail)),
             anchors: Default::default(),
         })
@@ -130,6 +142,24 @@ impl Probe {
         let viewport = window.viewport_size();
         let frame = json!({"state": state, "viewport": [f32::from(viewport.width).round() as u32,
             f32::from(viewport.height).round() as u32], "anchors": *self.anchors.borrow()});
+        if let Some(trace) = &self.motion_trace {
+            let (start, file) = &mut *trace.borrow_mut();
+            let anchors = self.anchors.borrow();
+            let rects: BTreeMap<_, _> = anchors
+                .iter()
+                .filter_map(|(key, anchor)| {
+                    (key.starts_with("session-pane/")
+                        || matches!(key.as_str(), "rightbar-panel" | "plugin-workspace"))
+                    .then_some((key, &anchor["rect"]))
+                })
+                .collect();
+            let sample = json!({
+                "ms": start.elapsed().as_secs_f64() * 1000.,
+                "moving": state["motion"],
+                "rects": rects,
+            });
+            let _ = writeln!(file, "{sample}");
+        }
         let temp = self.path.with_extension("next");
         if std::fs::write(&temp, frame.to_string()).is_ok() {
             let _ = std::fs::rename(temp, &self.path);
