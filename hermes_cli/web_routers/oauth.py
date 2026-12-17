@@ -850,8 +850,7 @@ async def _long_poll(read: Callable[[], Any], changed: Callable[[Any], bool], wa
 
 @router.get("/api/providers/oauth/{provider_id}/poll/{session_id}")
 async def poll_oauth_session(provider_id: str, session_id: str, profile: Optional[str] = None, wait: float = 0):
-    """Poll a session's status (no auth — read-only state). One endpoint serves
-    every device-code flow: all report progress via the worker-updated ``status``.
+    """Poll a device-code or PKCE session's worker-updated status.
     With *wait* (seconds) it is a long-poll: it answers once the session leaves ``pending``."""
     requested_profile = _validate_oauth_profile(profile)
     with _oauth_sessions_lock:
@@ -869,10 +868,12 @@ async def poll_oauth_session(provider_id: str, session_id: str, profile: Optiona
 
     # The poller thread writes the session dict, so watching it costs no network.
     await _long_poll(_status, lambda status: status != "pending", wait, tick=0.25)
-    return {
-        "session_id": session_id, "status": sess["status"],
-        "error_message": sess.get("error_message"), "expires_at": sess.get("expires_at"),
-    }
+    with _oauth_sessions_lock:
+        return {
+            "session_id": session_id, "status": sess["status"],
+            "error_message": sess.get("error_message"), "expires_at": sess.get("expires_at"),
+            "account_email": sess.get("account_email"),
+        }
 
 
 @router.delete("/api/providers/oauth/sessions/{session_id}")
