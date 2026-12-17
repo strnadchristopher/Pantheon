@@ -1139,9 +1139,14 @@ def focused_update_journey(window, out):
 
 def turn_activity_focus(window, out, log, mode):
     """Turn-activity iteration (thinking, tool lines, subagent cards). `activity` runs the
-    activity journey alone, `calls` only a tool call's details, `all` runs activity after the
-    transcript journey, anything else runs the transcript journey alone. The env name predates
-    the rename."""
+    activity journey alone, `calls` only a tool call's details, `edge` the composer's rainbow
+    through a long quiet turn, `all` runs activity after the transcript journey, anything else
+    runs the transcript journey alone. The env name predates the rename."""
+    if mode == "edge":
+        from activity_edge_acceptance import sustained_flow
+        reset_journey_chat(window)
+        sustained_flow(window, out)
+        return
     if mode == "calls":
         from transcript_details_acceptance import tool_calls_journey
         set_appearance(window, "Dark", False)
@@ -1589,6 +1594,8 @@ def main():
         env["PARITY_APPROVALS_PART"] = os.environ["PARITY_APPROVALS_PART"]
     if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
         env["PARITY_ERROR_TRAY_ONLY"] = os.environ["PARITY_ERROR_TRAY_ONLY"]
+    if os.environ.get("PARITY_PRAXIS_ONLY"):
+        env["PARITY_PRAXIS_ONLY"] = os.environ["PARITY_PRAXIS_ONLY"]
     os.environ.clear()
     os.environ.update(env)
     x11 = None
