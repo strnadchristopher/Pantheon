@@ -40,8 +40,19 @@ jobs:
             echo "time=$(date -u +%FT%TZ)"
           } >> "$GITHUB_OUTPUT"
 
-  tests:
+  preflight:
     needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+      - name: Check GPUI formatting
+        working-directory: apps/desktop-gpui
+        run: cargo fmt --check --all
+
+  tests:
+    needs: [plan, preflight]
     if: needs.plan.outputs.run == 'true'
     name: Python tests (${{ matrix.slice }}/12)
     runs-on: ubuntu-latest
@@ -76,7 +87,7 @@ jobs:
           NOUS_API_KEY: ""
 
   tests-gpui:
-    needs: plan
+    needs: [plan, preflight]
     if: needs.plan.outputs.run == 'true'
     name: GPUI tests
     env:
@@ -107,9 +118,6 @@ jobs:
             apps/desktop-gpui/target/debug
           key: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-${{ github.sha }}
           restore-keys: gpui-stable-tests-v1-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('apps/desktop-gpui/Cargo.lock') }}-
-      - name: Check GPUI formatting
-        working-directory: apps/desktop-gpui
-        run: cargo fmt --check
       # remote_gateway launches the real Python gateway with a clean child environment.
       - name: Set up locked gateway fixture dependencies
         id: gateway-pm
@@ -127,10 +135,10 @@ jobs:
         run: cargo test --locked --no-default-features --lib
 
   gpui:
-    needs: plan
+    needs: [plan, preflight]
     if: needs.plan.outputs.run == 'true'
     strategy:
-      fail-fast: false
+      fail-fast: true
       matrix:
         include:
           - runner: ubuntu-22.04
