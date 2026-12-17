@@ -2693,10 +2693,11 @@ export interface SessionForeignImportResult {
   session_id: string
   already_imported?: boolean
 }
-/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. */
+/** ``delegations``: recently failed async delegation tasks for the session (durable store), newest first. ``thralls``: on Home only, its dispatched tasks that have not finished; the roster's source of truth. */
 export interface SubagentListResult {
   subagents?: SubagentSnapshot[]
   delegations?: FailedDelegation[]
+  thralls?: HomeThrall[] | null
 }
 /** ``methods_subagents._SUBAGENT_SNAPSHOT_FIELDS`` projection of one live child record. */
 export interface SubagentSnapshot {
@@ -2725,6 +2726,12 @@ export interface FailedDelegation {
   error?: string | null
   dispatched_at?: number | null
   completed_at?: number | null
+}
+/** One task Home dispatched that has not finished (``gateway.session_home_dispatch.roster``). */
+export interface HomeThrall {
+  session: string
+  title: string
+  phase: 'started' | 'stalled' | 'blocked'
 }
 export interface SubagentRosterResult {
   sessions?: SubagentRosterEntry[]
@@ -6973,6 +6980,7 @@ export interface SessionTitlePayload {
 /** Session-authority change notice; mutations may also carry their operation-specific result. */
 export interface SessionUpdatedPayload {
   transcript_changed?: boolean | null
+  thralls_changed?: boolean | null
   [key: string]: unknown
 }
 /** ``agent_callbacks`` reaction_callback. */

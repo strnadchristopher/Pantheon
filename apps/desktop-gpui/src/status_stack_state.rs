@@ -44,6 +44,20 @@ pub(super) enum Request {
 }
 
 impl Workspace {
+    /// Re-read Home's roster while it lists a Thrall, so a task that finished
+    /// or stalled drops out even when its transcript event never reached us.
+    pub(crate) fn refresh_home_roster(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tile| !tile.refreshing && !self.home_thralls(tile).is_empty())
+            .map(|tile| tile.key)
+            .collect();
+        for key in keys {
+            self.refresh_status_stack(key, cx);
+        }
+    }
+
     pub(crate) fn refresh_status_stack(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(tile) = self.tile_ref(key) else {
             return;

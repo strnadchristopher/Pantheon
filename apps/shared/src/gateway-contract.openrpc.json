@@ -24946,6 +24946,36 @@
         "title": "HelperSetParams",
         "type": "object"
       },
+      "HomeThrall": {
+        "additionalProperties": false,
+        "description": "One task Home dispatched that has not finished (``gateway.session_home_dispatch.roster``).",
+        "properties": {
+          "session": {
+            "title": "Session",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "started",
+              "stalled",
+              "blocked"
+            ],
+            "title": "Phase",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "title",
+          "phase"
+        ],
+        "title": "HomeThrall",
+        "type": "object"
+      },
       "I18nCatalogParams": {
         "additionalProperties": false,
         "properties": {
@@ -35139,6 +35169,7 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
+        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -46885,6 +46916,18 @@
             ],
             "default": null,
             "title": "Transcript Changed"
+          },
+          "thralls_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thralls Changed"
           }
         },
         "title": "SessionUpdatedPayload",
@@ -51194,7 +51237,7 @@
       },
       "SubagentListResult": {
         "additionalProperties": false,
-        "description": "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.",
+        "description": "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.\n``thralls``: on Home only, its dispatched tasks that have not finished; the roster's source of truth.",
         "properties": {
           "subagents": {
             "items": {
@@ -51209,6 +51252,21 @@
             },
             "title": "Delegations",
             "type": "array"
+          },
+          "thralls": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HomeThrall"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thralls"
           }
         },
         "title": "SubagentListResult",

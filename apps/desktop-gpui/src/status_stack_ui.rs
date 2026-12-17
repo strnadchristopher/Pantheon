@@ -585,7 +585,10 @@ impl Workspace {
         if !self.is_home(tile) {
             return Vec::new();
         }
-        hermes_desktop_gpui::transcript::active_home_tasks(&tile.messages)
+        hermes_desktop_gpui::transcript::home_roster(
+            tile.live_activity.home_thralls.as_deref(),
+            &tile.messages,
+        )
     }
 
     /// Every active Thrall on this session: Oracle's dispatched sessions
@@ -609,7 +612,7 @@ impl Workspace {
                 label: task.title.into(),
                 hint: format!("Open {}", task.title),
                 action: hermes_desktop_gpui::transcript::thrall_status(task.phase).into(),
-                color: if task.phase == "blocked" {
+                color: if matches!(task.phase, "blocked" | "stalled") {
                     palette.brand_ink
                 } else {
                     palette.online

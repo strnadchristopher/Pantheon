@@ -150,6 +150,19 @@ pub struct Activity {
     pub unsupported: BTreeSet<ReadKind>,
     /// The session's `/goal` (session control), not a worker's task.
     pub goal: crate::goal_status::GoalTrack,
+    /// Home's unfinished dispatched tasks from the gateway's dispatch ledger,
+    /// once a `subagent.list` reply carried them. `None` until then, and from
+    /// gateways that predate the field.
+    pub home_thralls: Option<Vec<HomeThrall>>,
+}
+
+/// One task Home dispatched that has not finished
+/// (`gateway.session_home_dispatch.roster`): `started`, `stalled` or `blocked`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HomeThrall {
+    pub session: String,
+    pub title: String,
+    pub phase: String,
 }
 
 impl Activity {
@@ -338,6 +351,9 @@ impl Activity {
         for item in &snapshot.subagents {
             self.subagent_event("snapshot", item);
         }
+        if snapshot.thralls.is_some() {
+            self.home_thralls = snapshot.thralls.clone();
+        }
     }
 
     pub fn todos_event(&mut self, payload: &Value) {
@@ -499,6 +515,8 @@ pub struct ControlSnapshot {
 #[derive(Deserialize)]
 pub struct SubagentSnapshot {
     pub subagents: Vec<Value>,
+    #[serde(default)]
+    pub thralls: Option<Vec<HomeThrall>>,
 }
 #[derive(Deserialize)]
 pub struct ProcessSnapshot {
@@ -739,8 +757,23 @@ mod tests {
         );
         activity.reconcile_subagents(&SubagentSnapshot {
             subagents: Vec::new(),
+            thralls: None,
         });
         assert_eq!(activity.active_subagents().count(), 0);
+        assert_eq!(activity.home_thralls, None);
+        let home: SubagentSnapshot = serde_json::from_value(json!({
+            "subagents": [],
+            "thralls": [{"session": "stuck", "title": "Wait", "phase": "stalled"}],
+        }))
+        .unwrap();
+        activity.reconcile_subagents(&home);
+        assert_eq!(activity.home_thralls.as_ref().map(Vec::len), Some(1));
+        // A reply without the field (another session, an older gateway) keeps the ledger.
+        activity.reconcile_subagents(&SubagentSnapshot {
+            subagents: Vec::new(),
+            thralls: None,
+        });
+        assert_eq!(activity.home_thralls.as_ref().map(Vec::len), Some(1));
         activity.subagent_event("subagent.start", &json!({"subagent_id": "waiting"}));
         activity.subagent_event(
             "subagent.progress",

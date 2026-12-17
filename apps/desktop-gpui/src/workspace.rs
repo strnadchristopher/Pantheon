@@ -3105,6 +3105,18 @@ The quick brown fox jumps over the lazy dog.
             self.resume(key, cx);
             return;
         }
+        // A Thrall stalled or recovered: no transcript row changed, so only
+        // the roster (`subagent.list` `thralls`) needs a fresh read.
+        if event.kind == "session.updated"
+            && event
+                .payload
+                .get("thralls_changed")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            self.refresh_status_stack(key, cx);
+            return;
+        }
         if matches!(event.kind.as_str(), "session.updated" | "prompt.enhanced") {
             self.pantheon_event(key, &event.kind, event.payload.clone(), cx);
             return;
@@ -3527,14 +3539,19 @@ The quick brown fox jumps over the lazy dog.
     fn poll_activity(&self, generation: u64, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |app, cx| {
+            let mut ticks: u32 = 0;
             loop {
                 executor.timer(Duration::from_secs(3)).await;
+                ticks = ticks.wrapping_add(1);
                 let result = app.update(cx, |app, cx| {
                     if app.connection != generation {
                         return false;
                     }
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
+                        if ticks % 10 == 0 {
+                            app.refresh_home_roster(cx);
+                        }
                         app.routine_poll(cx);
                         app.board_poll(cx);
                         if !matches!(app.launch.mode, Mode::Fixture { .. }) {
