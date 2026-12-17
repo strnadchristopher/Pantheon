@@ -3,8 +3,10 @@
 //! (`native` or `electron`), rewrites the launcher to match, then starts the other app.
 //!
 //! Layout (the Electron fork app owns the first path of each pair):
-//! - Windows: `%LOCALAPPDATA%\Hermes-Fork\current\Hermes.exe`, GPUI under `...\Hermes-Fork\gpui`,
-//!   preference `%LOCALAPPDATA%\Hermes-Fork\frontend`, `Pantheon.lnk` rewritten by `shortcut.ps1`.
+//! - Windows: `%LOCALAPPDATA%\Hermes-Fork\current\Hermes.exe`, GPUI under `...\Pantheon\gpui`
+//!   (installs from before the rename keep running from `...\Hermes-Fork\gpui` until their next
+//!   update), preference `%LOCALAPPDATA%\Pantheon\frontend`, `Pantheon.lnk` rewritten by
+//!   `shortcut.ps1`.
 //! - Linux: `~/.local/share/hermes-desktop-fork/current/Hermes`, GPUI `~/.local/share/pantheon-gpui`,
 //!   preference `~/.local/share/pantheon-frontend`, launcher `~/.local/share/applications/ai.nous.hermes.gpui.desktop`.
 use std::path::{Path, PathBuf};
@@ -74,7 +76,15 @@ impl Layout {
     }
     pub fn native_root(&self) -> PathBuf {
         if self.windows {
-            self.data.join("Hermes-Fork/gpui")
+            let root = self.data.join("Pantheon/gpui");
+            let legacy = self.data.join("Hermes-Fork/gpui");
+            // Where the native app really is: an install from before the rename keeps its
+            // old tree until an update installs into the new one.
+            if !root.join("current").exists() && legacy.join("current").exists() {
+                legacy
+            } else {
+                root
+            }
         } else {
             self.data.join("pantheon-gpui")
         }
@@ -88,7 +98,13 @@ impl Layout {
     }
     pub fn preference_file(&self) -> PathBuf {
         if self.windows {
-            self.data.join("Hermes-Fork/frontend")
+            let file = self.data.join("Pantheon/frontend");
+            let legacy = self.data.join("Hermes-Fork/frontend");
+            if !file.exists() && legacy.exists() {
+                legacy
+            } else {
+                file
+            }
         } else {
             self.data.join("pantheon-frontend")
         }

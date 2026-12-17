@@ -41,7 +41,7 @@ Invoke-WebRequest 'https://github.com/strnadchristopher/Pantheon/releases/latest
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install-gpui.ps1"
 ```
 
-It installs under `%LOCALAPPDATA%\Hermes-Fork\gpui` and adds a **Pantheon** Start menu entry.
+It installs under `%LOCALAPPDATA%\Pantheon\gpui` and adds a **Pantheon** Start menu entry.
 
 With the Hermes CLI installed, `hermes desktop` (or `hermes gui`) launches the installed client. It uses your current config, keys, sessions and skills.
 
@@ -60,7 +60,7 @@ The desktop app and the Hermes backend it talks to update on separate clocks: th
 Quit the app, then remove its install root and launchers:
 
 - **Linux:** `~/.local/share/pantheon-gpui` (or your `$PANTHEON_GPUI_ROOT`), `~/.local/share/applications/ai.nous.hermes.gpui.desktop` and `~/.local/bin/pantheon-gpui`.
-- **Windows:** `%LOCALAPPDATA%\Hermes-Fork\gpui` and the **Pantheon** Start menu shortcut.
+- **Windows:** `%LOCALAPPDATA%\Pantheon\gpui` and the **Pantheon** Start menu shortcut.
 
 Your Hermes config, sessions and secrets live in `HERMES_HOME` (`~/.hermes`) and are not touched. To remove the agent as well, use `hermes uninstall`.
 

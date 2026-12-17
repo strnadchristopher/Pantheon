@@ -3,7 +3,7 @@
 param(
     # Empty uses the feed of the channel below (PANTHEON_CHANNEL, else this script's default).
     [string]$Feed = '',
-    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'),
+    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Pantheon\gpui'),
     [string]$ManifestPath,
     [string]$ArchivePath,
     [switch]$NoLaunch,
@@ -103,6 +103,30 @@ function Assert-GpuiInstallIdle([string]$InstallRoot) {
     }
 }
 
+function Remove-GpuiLegacyRoot([string]$InstallRoot) {
+    # Installs made before the Pantheon rename live in Hermes-Fork\gpui. Once the new root works, retire
+    # that tree. Only for the default root, only a real directory, and only when nothing runs from it:
+    # the directory is renamed first (atomic, fails untouched if a file is in use) and pointers are
+    # removed before the recursive delete so a junction is never followed.
+    $default = Get-GpuiFullPath (Join-Path $env:LOCALAPPDATA 'Pantheon\gpui')
+    if ((Get-GpuiFullPath $InstallRoot) -ine $default) { return }
+    $legacy = Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'
+    $item = Get-Item -LiteralPath $legacy -Force -ErrorAction SilentlyContinue
+    if (!$item -or !$item.PSIsContainer -or $item.LinkType) { return }
+    $retired = Join-Path (Split-Path -Parent $legacy) 'gpui.retired'
+    try {
+        Assert-GpuiInstallIdle $legacy
+        [IO.Directory]::Move($legacy, $retired)
+    } catch {
+        Write-Warning "Left the previous Pantheon install in '$legacy': $($_.Exception.Message)"
+        return
+    }
+    foreach ($pointer in @('current', 'previous')) {
+        try { [IO.Directory]::Delete((Join-Path $retired $pointer)) } catch { }
+    }
+    Remove-Item -LiteralPath $retired -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # Dot sourcing exposes the transaction for isolated runner tests only.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
@@ -181,6 +205,7 @@ try {
         if (!$NoLaunch) { Start-Process -FilePath (Join-Path $Root 'current\hermes-desktop-gpui.exe') }
     }
     Write-Output "Pantheon native installed at $destination"
+    if (!$Rollback) { Remove-GpuiLegacyRoot $Root }
 } finally {
     try {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }

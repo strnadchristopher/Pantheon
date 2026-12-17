@@ -865,3 +865,57 @@ fn a_launch_from_an_unselected_release_redirects_to_current() {
     assert_eq!(stale_launch_target(&root, &old, platform), None);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn legacy_root_is_retired_only_after_this_install_runs_from_the_new_root() {
+    let base = std::env::temp_dir().join(format!("gpui-retire-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let (root, legacy) = (base.join("Pantheon/gpui"), base.join("Hermes-Fork/gpui"));
+    let binary = Platform::Linux.binary();
+    for dir in [&root, &legacy] {
+        fs::create_dir_all(dir.join("current")).unwrap();
+        fs::write(dir.join("current").join(binary), "x").unwrap();
+    }
+    let new_exe = root.join("current").join(binary);
+    let old_exe = legacy.join("current").join(binary);
+    // Still running from the legacy tree, or from an unrelated place: nothing is touched.
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &old_exe,
+        Platform::Linux
+    ));
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &base.join("elsewhere"),
+        Platform::Linux
+    ));
+    assert!(old_exe.is_file());
+    // New root has no usable current yet.
+    fs::remove_file(&new_exe).unwrap();
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &new_exe,
+        Platform::Linux
+    ));
+    fs::write(&new_exe, "x").unwrap();
+    // Running from the new root: the legacy tree goes, the new one stays, Electron's sibling too.
+    fs::create_dir_all(base.join("Hermes-Fork/current")).unwrap();
+    assert!(retire_legacy_root(
+        &root,
+        &legacy,
+        &new_exe,
+        Platform::Linux
+    ));
+    assert!(!legacy.exists() && new_exe.is_file() && base.join("Hermes-Fork/current").is_dir());
+    // Idempotent once gone.
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &new_exe,
+        Platform::Linux
+    ));
+    let _ = fs::remove_dir_all(&base);
+}
