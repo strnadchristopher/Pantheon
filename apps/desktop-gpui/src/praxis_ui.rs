@@ -10,6 +10,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::praxis::{self, State};
+use std::time::Instant;
 
 fn step_arrival<E: IntoElement + Styled + 'static>(
     id: impl Into<ElementId>,
@@ -54,6 +55,50 @@ fn edge_hues(palette: Palette) -> [Hsla; EDGE_STOPS] {
             1.,
         )
     })
+}
+
+#[derive(IntoElement)]
+struct FlowingEdge {
+    key: u64,
+    strip: Div,
+}
+
+struct EdgeClock {
+    start: Instant,
+    last_render: Instant,
+}
+
+impl RenderOnce for FlowingEdge {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let now = Instant::now();
+        let clock =
+            window.use_keyed_state(("turn-edge", self.key as usize), cx, |_, _| EdgeClock {
+                start: now,
+                last_render: now,
+            });
+        let start = clock.update(cx, |clock, _| {
+            clock.last_render = now;
+            clock.start
+        });
+        let cycle = EDGE_CYCLE.as_secs_f64();
+        let phase = (now.duration_since(start).as_secs_f64() % cycle) / cycle;
+        window.request_animation_frame();
+        // The view notification should render the edge on the next frame. If
+        // it doesn't, refresh the window directly without bypassing the cached
+        // transcript on ordinary frames. The clock is owned by the element.
+        let clock = clock.downgrade();
+        window.on_next_frame(move |window, _| {
+            window.on_next_frame(move |window, cx| {
+                if clock
+                    .upgrade()
+                    .is_some_and(|clock| clock.read(cx).last_render == now)
+                {
+                    window.refresh();
+                }
+            });
+        });
+        self.strip.left(relative(phase as f32 - 1.))
+    }
 }
 
 /// The live turn's activity edge, drawn over the composer's top border: a
@@ -111,13 +156,7 @@ pub(crate) fn activity_edge(
     let strip = if still {
         strip.left(relative(0.)).into_any_element()
     } else {
-        strip
-            .with_animation(
-                ("turn-edge", key as usize),
-                Animation::new(EDGE_CYCLE).repeat(),
-                |strip, t| strip.left(relative(t - 1.)),
-            )
-            .into_any_element()
+        FlowingEdge { key, strip }.into_any_element()
     };
     div()
         .absolute()

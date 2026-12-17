@@ -83,3 +83,37 @@ def check_idle(window, out, name="activity-edge-idle"):
             "the activity edge outlived the turn")
     window.png(out / f"{name}.png")
     print("Activity edge gone once idle", flush=True)
+
+
+def sustained_flow(window, out):
+    """Hold a quiet running turn for 65 seconds, then stop it."""
+    window.click("draft")
+    window.ids.type_ascii("fixture activity")
+    window.state(draft="fixture activity")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["running"] and "turn-progress-flow" in f["anchors"]
+                and any(key.startswith("tool-line/") for key in f["anchors"]),
+                "the fixture turn did not reach the held tool call")
+    window.ids.move(0, 0)
+    check_flow(window, out, "activity-edge-start")
+
+    start = last_change = time.monotonic()
+    previous_left = None
+    with (out / "activity-edge-motion.jsonl").open("w", encoding="utf-8") as trace:
+        while True:
+            track, strip = _edge(window)
+            now = time.monotonic()
+            left = strip[0] - track[0]
+            trace.write(json.dumps({"seconds": now - start, "left": left}) + "\n")
+            if left != previous_left:
+                previous_left, last_change = left, now
+            require(now - last_change < 0.75, f"activity edge stalled at {now - start:.2f}s")
+            if now - start >= 65:
+                break
+            time.sleep(0.09)
+
+    check_flow(window, out, "activity-edge-after-65s")
+    window.click("stop")
+    window.wait(lambda f: not f["state"]["running"] and "turn-progress" not in f["anchors"],
+                "the activity edge outlived the stopped turn")
+    check_idle(window, out)

@@ -1397,9 +1397,13 @@ def focused_update_journey(window, out):
 
 
 def turn_activity_focus(window, out, log, mode):
-    """Turn-activity iteration (thinking, tool lines, subagent cards). `activity` runs the
-    activity journey alone, `all` runs it after the transcript journey, anything else runs the
-    transcript journey alone. The env name predates the rename."""
+    """`edge` checks sustained motion, `activity` checks cards, and `all` runs
+    transcript details before cards. Other values check transcript details alone."""
+    if mode == "edge":
+        from activity_edge_acceptance import sustained_flow
+        reset_journey_chat(window)
+        sustained_flow(window, out)
+        return
     if mode != "activity":
         from transcript_details_acceptance import transcript_details_journey
         reset_journey_chat(window)
@@ -1829,6 +1833,8 @@ def main():
         env["PARITY_SMOOTH_CARET_ONLY"] = os.environ["PARITY_SMOOTH_CARET_ONLY"]
     if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
         env["PARITY_ERROR_TRAY_ONLY"] = os.environ["PARITY_ERROR_TRAY_ONLY"]
+    if os.environ.get("PARITY_PRAXIS_ONLY"):
+        env["PARITY_PRAXIS_ONLY"] = os.environ["PARITY_PRAXIS_ONLY"]
     os.environ.clear()
     os.environ.update(env)
     x11 = None

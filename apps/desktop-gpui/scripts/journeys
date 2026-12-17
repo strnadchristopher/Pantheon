@@ -100,7 +100,7 @@ src/plugin_ui.rs PARITY_PLUGIN_FOCUS=1
 src/plugin_widgets.rs PARITY_PLUGIN_FOCUS=1
 src/portal_background.rs PARITY_ERROR_TRAY_ONLY=settings
 src/praxis.rs logic
-src/praxis_ui.rs PARITY_PRAXIS_ONLY=1
+src/praxis_ui.rs PARITY_PRAXIS_ONLY=1,PARITY_PRAXIS_ONLY=edge
 src/probe.rs full
 src/project_board.rs PARITY_PROJECT_BOARD_ONLY=1
 src/project_board_files.rs PARITY_PROJECT_BOARD_ONLY=1
@@ -199,6 +199,8 @@ scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
 scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
 scripts/fixture.py full
 scripts/parity_driver.py full
+scripts/activity_edge_acceptance.py PARITY_PRAXIS_ONLY=edge
+scripts/shell_acceptance.py PARITY_PRAXIS_ONLY=edge
 scripts/revive_* PARITY_REVIVE_ONLY=1
 scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
 scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1
