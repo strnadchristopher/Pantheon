@@ -49,6 +49,7 @@ pub mod voice_io;
 
 pub mod busy_attachments;
 pub mod optimistic_send;
+pub mod pane_motion;
 pub mod praxis;
 pub mod prompt_history;
 pub mod stt_settings;

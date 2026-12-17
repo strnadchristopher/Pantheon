@@ -307,3 +307,23 @@ Markdown editing uses Ctrl/Cmd+B, I, K and E (or backtick) for bold, italic,
 links and code on the selection or current word. Ctrl/Cmd+D toggles the left sidebar and
 Ctrl/Cmd+Shift+D toggles the right sidebar. Ctrl/Cmd+K opens the command palette
 from an empty editor. Ctrl/Cmd+P opens it from any editor state. Native plugin commands use the same palette.
+
+### Verify workspace motion
+
+Run the observed synthetic fixture on a private, unscaled X11 display with the
+native binary built with `--features plugin-parity`. The driver creates a disposable home and state
+directory for each run.
+
+```sh
+native_dir="$PWD/apps/desktop-gpui"
+python3 -B "$native_dir/scripts/workspace_motion_fixture.py" \
+  "$native_dir/target/debug/hermes-desktop-gpui"
+```
+
+The driver uses XTest to split and close a session, open and close the right
+sidebar, and open and close a synthetic plugin dock. It checks the surviving
+session's painted geometry and reports paint intervals for each transition. Run
+on the display you want to measure. Pass `--max-gap-ms` to enforce a paint
+interval budget for that display. A second launch checks that reduced motion
+lands each transition immediately. The timestamps come from the GPUI paint
+probe and measure application paint cadence.

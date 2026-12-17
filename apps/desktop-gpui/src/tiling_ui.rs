@@ -39,6 +39,9 @@ fn seam_lines(rects: &[(u64, Rect)], area: Area) -> Vec<[f32; 4]> {
         let (left, top) = (bounds.x.round(), bounds.y.round());
         let right = (bounds.x + bounds.area.width).round();
         let bottom = (bounds.y + bounds.area.height).round();
+        if right <= left || bottom <= top {
+            continue;
+        }
         if right < area.width.round() {
             lines.push([right - 1., top, 1., bottom - top]);
         }
@@ -153,15 +156,73 @@ impl Workspace {
         (node, area)
     }
 
+    pub(super) fn advance_panes(&mut self, size: Size<Pixels>, now: std::time::Instant) -> bool {
+        if self.classic
+            || !self.shows_session_stage()
+            || self.board_covers()
+            || self.screen.open
+            || self.layout_count() == 0
+        {
+            self.shell.pane_layout = None;
+            self.shell.pane_reflow = Default::default();
+            return false;
+        }
+        let (node, area) = self.tile_arrangement(size);
+        let mut target = Vec::new();
+        node.rects(
+            Rect {
+                x: 0.,
+                y: 0.,
+                area: Area {
+                    width: 1.,
+                    height: 1.,
+                },
+            },
+            &mut target,
+        );
+        self.shell.pane_layout = Some((node, area));
+        let animate = !crate::shell_widgets::reduced_motion()
+            && self.fullscreen.is_none()
+            && self.sash.is_none()
+            && self.master_drag.is_none()
+            && self.right_sidebar.drag.is_none();
+        self.shell.pane_reflow.update(target, now, animate);
+        self.shell.pane_reflow.moving()
+    }
+
     pub(super) fn tile_area(
         &self,
         palette: Palette,
         size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Div {
-        let (node, area) = self.tile_arrangement(size);
+        let fallback;
+        let (node, area) = if let Some(layout) = &self.shell.pane_layout {
+            layout
+        } else {
+            fallback = self.tile_arrangement(size);
+            &fallback
+        };
+        let area = *area;
         let mut rects = Vec::new();
-        node.rects(Rect { x: 0., y: 0., area }, &mut rects);
+        if self.classic {
+            node.rects(Rect { x: 0., y: 0., area }, &mut rects);
+        } else {
+            rects.extend(self.shell.pane_reflow.shown().iter().map(|(key, bounds)| {
+                (
+                    *key,
+                    Rect {
+                        x: bounds.x * area.width,
+                        y: bounds.y * area.height,
+                        area: Area {
+                            width: bounds.area.width * area.width,
+                            height: bounds.area.height * area.height,
+                        },
+                    },
+                )
+            }));
+        }
+        let tiled = self.layout_count() > 1;
         self.shell.leading_tile.set(
             rects
                 .iter()
@@ -172,8 +233,11 @@ impl Workspace {
             .into_iter()
             .map(|seam| seam.bg(palette.hairline))
             .collect::<Vec<_>>();
-        let master_sash = if self.fullscreen.is_none() && self.layout == Layout::Master {
-            if let tiling::Node::Split { axis, weights, .. } = &node {
+        let master_sash = if self.fullscreen.is_none()
+            && self.layout == Layout::Master
+            && !self.shell.pane_reflow.moving()
+        {
+            if let tiling::Node::Split { axis, weights, .. } = node {
                 Some(self.master_sash(*axis, weights[0] / weights.iter().sum::<f32>(), area, cx))
             } else {
                 None
@@ -193,10 +257,11 @@ impl Workspace {
                     .filter_map(|(index, (key, bounds))| {
                         let tile = self.tile_ref(key)?;
                         let header_only = self.fullscreen.is_some_and(|focused| key != focused);
-                        let header = if !self.classic && bounds.y == 0. {
-                            landing::CHAT_BAR_HEIGHT
-                        } else {
+                        let header = if self.classic {
                             LOWER_HEADER
+                        } else {
+                            landing::CHAT_BAR_HEIGHT
+                                - bounds.y.clamp(0., landing::CHAT_BAR_HEIGHT - LOWER_HEADER)
                         };
                         let caption_edge = header == landing::CHAT_BAR_HEIGHT
                             && bounds.x + bounds.area.width >= area.width - 0.5;
@@ -204,7 +269,7 @@ impl Workspace {
                             self.chat_surface(
                                 tile,
                                 palette,
-                                Some((index + 1, header, caption_edge)),
+                                Some((tiled.then_some(index + 1), header, caption_edge)),
                                 header_only,
                                 cx,
                             )
@@ -213,6 +278,11 @@ impl Workspace {
                             .top(px(bounds.y))
                             .w(px(bounds.area.width))
                             .h(px(bounds.area.height))
+                            .children(probe::region(
+                                &self.probe,
+                                format!("session-pane/{key}"),
+                                None,
+                            ))
                             .into_any_element(),
                         )
                     }),

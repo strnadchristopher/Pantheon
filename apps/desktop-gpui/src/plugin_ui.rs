@@ -12,15 +12,22 @@ use hermes_desktop_gpui::{
     markdown::MdBlock,
     native_inventory_sync::{Failure, InventorySync},
     native_plugins::{self as plugins, *},
+    sidebar_motion::Motion,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Full width of the native plugin dock; it slides between 0 and this.
+const NATIVE_PANE_WIDTH: f32 = 330.;
 
 #[derive(Default)]
 pub(crate) struct Native {
     pub host: Host,
     pub selected: Option<ViewKey>,
     pub pane: Option<ViewKey>,
+    pane_motion: Option<Motion>,
+    pane_shown: f32,
+    painted_pane: Option<ViewKey>,
     closed_docks: BTreeSet<String>,
     pub(super) editors: BTreeMap<(ViewKey, String), Entity<Editor>>,
     editor_models: BTreeMap<(ViewKey, String), String>,
@@ -1116,81 +1123,116 @@ impl Workspace {
             )
             .into_any_element()
     }
+    pub(crate) fn advance_native_pane(&mut self, now: std::time::Instant, animate: bool) -> bool {
+        let native = &mut self.native;
+        let open = native.pane.is_some();
+        let can_slide_out = native
+            .painted_pane
+            .as_ref()
+            .is_some_and(|key| native.host.plugin(&key.plugin).is_some());
+        let motion = native.pane_motion.get_or_insert_with(|| Motion::new(open));
+        if !animate || (!open && !can_slide_out) {
+            *motion = Motion::new(open);
+        } else if motion.open() != open {
+            motion.set(open, now, true);
+        }
+        native.pane_shown = (NATIVE_PANE_WIDTH * motion.progress(now)).round();
+        motion.settle(now);
+        if open || !motion.moving(now) {
+            native.painted_pane.clone_from(&native.pane);
+        }
+        motion.moving(now)
+    }
+
     pub(crate) fn native_pane_width(&self) -> f32 {
-        if self.native.pane.is_some() { 330. } else { 0. }
+        self.native.pane_shown
     }
     pub(crate) fn native_pane(
         &self,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let key = self.native.pane.as_ref()?;
+        let key = self.native.painted_pane.as_ref()?;
+        let width = self.native_pane_width();
+        if width == 0. {
+            return None;
+        }
+        let panel = column()
+            .id("native-plugin-pane")
+            .absolute()
+            .top_0()
+            .left_0()
+            .w(px(NATIVE_PANE_WIDTH))
+            .border_l_1()
+            .border_color(palette.line)
+            .h_full()
+            .bg(palette.panel)
+            .children(probe::region(
+                &self.probe,
+                format!("native-pane/{}/{}", key.plugin, key.surface),
+                None,
+            ))
+            .children(probe::region(&self.probe, "pluginContent", None))
+            .child(
+                row()
+                    .flex_none()
+                    .h(px(44.))
+                    .pl(px(16.))
+                    .pr(px(8.))
+                    .justify_between()
+                    .border_b_1()
+                    .border_color(palette.line.opacity(0.55))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::theme::scaled(13.))
+                            .child(
+                                self.native
+                                    .host
+                                    .plugin(&key.plugin)
+                                    .map(|p| p.name().to_owned())
+                                    .unwrap_or_else(|| "Plugin".to_owned()),
+                            ),
+                    )
+                    .child(
+                        button("native-pane-close", "", palette)
+                            .size(px(28.))
+                            .px_0()
+                            .justify_center()
+                            .child(crate::icons::icon("close", palette.muted, 14.))
+                            .tooltip(crate::shell_widgets::tooltip("Close pane", palette))
+                            .relative()
+                            .children(probe::region(&self.probe, "native-pane-close", None))
+                            .on_click(cx.listener(|app, _, window, cx| {
+                                if let Some(key) = app.native.pane.take() {
+                                    app.native.closed_docks.insert(key.plugin);
+                                }
+                                app.tile().draft.read(cx).focus.focus(window);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                column()
+                    .id("native-pane-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(16.))
+                    .child(self.render_native(key, palette, cx)),
+            );
         Some(
-            column()
-                .id("native-plugin-pane")
+            div()
                 .relative()
-                .w(px(self.native_pane_width()))
+                .w(px(width))
                 .flex_none()
-                .border_l_1()
-                .border_color(palette.line)
-                .h_full()
-                .bg(palette.panel)
+                .overflow_hidden()
                 .children(probe::region(&self.probe, "plugin-workspace", None))
-                .children(probe::region(
-                    &self.probe,
-                    format!("native-pane/{}/{}", key.plugin, key.surface),
-                    None,
-                ))
-                .children(probe::region(&self.probe, "pluginContent", None))
-                .child(
-                    row()
-                        .flex_none()
-                        .h(px(44.))
-                        .pl(px(16.))
-                        .pr(px(8.))
-                        .justify_between()
-                        .border_b_1()
-                        .border_color(palette.line.opacity(0.55))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(crate::theme::scaled(13.))
-                                .child(
-                                    self.native
-                                        .host
-                                        .plugin(&key.plugin)
-                                        .map(|p| p.name().to_owned())
-                                        .unwrap_or_else(|| "Plugin".to_owned()),
-                                ),
-                        )
-                        .child(
-                            button("native-pane-close", "", palette)
-                                .size(px(28.))
-                                .px_0()
-                                .justify_center()
-                                .child(crate::icons::icon("close", palette.muted, 14.))
-                                .tooltip(crate::shell_widgets::tooltip("Close pane", palette))
-                                .relative()
-                                .children(probe::region(&self.probe, "native-pane-close", None))
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    if let Some(key) = app.native.pane.take() {
-                                        app.native.closed_docks.insert(key.plugin);
-                                    }
-                                    app.tile().draft.read(cx).focus.focus(window);
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .child(
-                    column()
-                        .id("native-pane-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(16.))
-                        .child(self.render_native(key, palette, cx)),
-                )
+                .child(panel)
+                .when(self.native.pane.is_none(), |slot| {
+                    slot.child(div().absolute().inset_0().occlude())
+                })
                 .into_any_element(),
         )
     }

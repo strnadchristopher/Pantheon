@@ -1053,6 +1053,10 @@ impl Workspace {
         rows
     }
 
+    pub(crate) fn shows_session_stage(&self) -> bool {
+        self.opened_chat && matches!(self.boot, Boot::Ready | Boot::Reconnecting | Boot::Offline)
+    }
+
     pub(crate) fn stage(
         &self,
         palette: Palette,
@@ -1062,7 +1066,8 @@ impl Workspace {
         // While the board's panel holds the keys, the sessions keep showing
         // the chat the board set aside.
         let tile = self.stage_tile();
-        let tiled = self.layout_keys().len() > 1;
+        let use_tile_area =
+            self.shell.pane_layout.is_some() || (self.classic && self.layout_count() > 1);
         column()
             .relative()
             .min_w_0()
@@ -1079,11 +1084,11 @@ impl Workspace {
                     palette.stage
                 },
             )
-            .when(!tiled || self.classic, |stage| {
+            .when(self.classic || !use_tile_area, |stage| {
                 stage.child(self.band(palette, cx))
             })
             .child(match (self.opened_chat, self.boot) {
-                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if tiled => {
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if use_tile_area => {
                     self.tile_area(palette, size, cx).into_any_element()
                 }
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) => self
@@ -1098,7 +1103,7 @@ impl Workspace {
         &self,
         tile: &Tile,
         palette: Palette,
-        header: Option<(usize, f32, bool)>,
+        header: Option<(Option<usize>, f32, bool)>,
         header_only: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
@@ -1142,7 +1147,7 @@ impl Workspace {
             .when(key == self.active, |body| {
                 body.children(probe::region(&self.probe, "chat", None))
             })
-            .when_some(header, |body, (index, _, _)| {
+            .when_some(header.and_then(|(index, _, _)| index), |body, index| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
             .child(if let Some(child) = &tile.child_session {
@@ -1151,7 +1156,7 @@ impl Workspace {
             } else if has_thread {
                 self.conversation(tile, palette, cx).into_any_element()
             } else {
-                self.landing(tile, header.map(|(index, _, _)| index), palette, cx)
+                self.landing(tile, header.and_then(|(index, _, _)| index), palette, cx)
                     .into_any_element()
             })
             .when_some(
@@ -1175,11 +1180,9 @@ impl Workspace {
             .when_some(header, |tile_view, (index, height, caption_edge)| {
                 tile_view.child(
                     self.chat_header(tile, height, caption_edge, palette, cx)
-                        .children(probe::region(
-                            &self.probe,
-                            format!("tileHeader{index}"),
-                            None,
-                        )),
+                        .children(index.and_then(|index| {
+                            probe::region(&self.probe, format!("tileHeader{index}"), None)
+                        })),
                 )
             })
             .when(!header_only, |view| view.child(body))
@@ -3687,6 +3690,12 @@ impl Render for Workspace {
         }
         self.advance_sidebar(size, window);
         self.advance_board(window, cx);
+        let now = std::time::Instant::now();
+        let animate_docks = !self.classic && !crate::shell_widgets::reduced_motion();
+        let right_moving = self
+            .right_sidebar
+            .advance(now, animate_docks && self.right_sidebar.drag.is_none());
+        let plugin_moving = self.advance_native_pane(now, animate_docks);
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
@@ -3723,6 +3732,10 @@ impl Render for Workspace {
                     height: shell.stage_height + landing::CHAT_BAR_HEIGHT,
                 },
             );
+        let panes_moving = self.advance_panes(size, now);
+        if right_moving || plugin_moving || panes_moving {
+            window.request_animation_frame();
+        }
         if let Some(probe) = &self.probe {
             probe.begin();
         }
@@ -3787,10 +3800,13 @@ impl Render for Workspace {
                 });
             }
         }
-        let observation = self
-            .probe
-            .clone()
-            .map(|probe| (probe, self.render_state(palette.dark, window, cx)));
+        let observation = self.probe.clone().map(|probe| {
+            let mut state = self.render_state(palette.dark, window, cx);
+            state["motion"] = serde_json::json!({
+                "panes": panes_moving, "rightbar": right_moving, "plugin": plugin_moving,
+            });
+            (probe, state)
+        });
         if self.current_overlay() == Some(Overlay::History) {
             tint_editor(&self.search.clone(), palette, cx);
         }

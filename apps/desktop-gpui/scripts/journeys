@@ -89,6 +89,7 @@ src/optimistic_send.rs logic
 src/pages.rs logic
 src/paint_swatches.rs full
 src/palette_ui.rs PARITY_R5_ONLY=1,PARITY_STUDIO_ONLY=1
+src/pane_motion.rs logic
 src/pantheon_state.rs PARITY_R5_ONLY=1
 src/pantheon_ui.rs PARITY_R5_ONLY=1
 src/patch_notes.rs logic
@@ -204,3 +205,4 @@ scripts/studio_* PARITY_STUDIO_ONLY=1
 scripts/voiceux_* PARITY_VOICEUX_ONLY=1
 scripts/empty_tab_acceptance.py PARITY_EMPTY_TAB_ONLY=1
 scripts/five_* PARITY_FIVE_ONLY=1
+scripts/workspace_motion_fixture.py full

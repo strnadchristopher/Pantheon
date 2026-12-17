@@ -24,6 +24,7 @@ use hermes_desktop_gpui::{
     artifact_media::{self as media, Second, ThumbQueue, ThumbSource, Video},
     gateway::Reply,
     right_sidebar::*,
+    sidebar_motion::Motion,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -34,16 +35,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Closed means gone: the opener lives in the top-right chat header.
-const CLOSED: f32 = 0.;
 #[derive(Default)]
 pub struct State {
     pub prefs: Preferences,
     path: Option<PathBuf>,
     panels: BTreeMap<u64, Panel>,
     pub drag: Option<(Pixels, f32)>,
-    animation: Option<(Instant, f32, f32)>,
-    animation_task: Option<Task<()>>,
+    motion: Option<Motion>,
+    progress: f32,
     quota: quota::Quota,
     /// Proof of work and project decisions above the Artifacts list.
     evidence: evidence::Evidence,
@@ -149,20 +148,27 @@ mutation!(Revert, "/api/git/review/revert", { path: String, file: String });
 mutation!(Commit, "/api/git/review/commit", { path: String, message: String, push: bool });
 
 impl State {
-    pub fn width(&self, available: f32) -> f32 {
-        let target = if self.prefs.open {
-            self.prefs.width.min((available - 360.).max(280.))
-        } else {
-            CLOSED
-        };
-        if let Some((at, from, to)) = self.animation {
-            let t = (at.elapsed().as_secs_f32() / 0.18).min(1.);
-            if t < 1. {
-                return from + (to.min(target.max(CLOSED)) - from) * (1. - (1. - t).powi(3));
-            }
-        }
-        target
+    fn full_width(&self, available: f32) -> f32 {
+        self.prefs.width.min((available - 360.).max(280.))
     }
+
+    pub fn width(&self, available: f32) -> f32 {
+        (self.full_width(available) * self.progress).round()
+    }
+
+    pub(crate) fn advance(&mut self, now: Instant, animate: bool) -> bool {
+        let open = self.prefs.open;
+        let motion = self.motion.get_or_insert_with(|| Motion::new(open));
+        if !animate {
+            *motion = Motion::new(open);
+        } else if motion.open() != open {
+            motion.set(open, now, true);
+        }
+        self.progress = motion.progress(now);
+        motion.settle(now);
+        motion.moving(now)
+    }
+
     pub fn disconnect(&mut self) {
         for panel in self.panels.values_mut() {
             panel.revision += 1;
@@ -226,6 +232,12 @@ impl Workspace {
             self.right_sidebar.panels.clear();
         }
         self.right_sidebar.prefs = Preferences::load(&path);
+        self.right_sidebar.motion = None;
+        self.right_sidebar.progress = if self.right_sidebar.prefs.open {
+            1.
+        } else {
+            0.
+        };
         self.right_sidebar.path = Some(path);
     }
     /// Opens the active tile's panel. Shared entry point for the made-changes row.
@@ -240,11 +252,6 @@ impl Workspace {
         );
     }
     fn set_right_sidebar(&mut self, open: bool, tab: RightTab, cx: &mut Context<Self>) {
-        let from = if self.right_sidebar.prefs.open {
-            self.right_sidebar.prefs.width
-        } else {
-            CLOSED
-        };
         let changed = self.right_sidebar.prefs.open != open;
         let tab_changed = self.right_sidebar.prefs.tab != tab;
         if !open || tab != RightTab::Artifacts {
@@ -262,28 +269,6 @@ impl Workspace {
         self.right_sidebar.prefs.open = open;
         self.right_sidebar.prefs.tab = tab;
         self.right_sidebar.save();
-        if changed {
-            let to = if open {
-                self.right_sidebar.prefs.width
-            } else {
-                CLOSED
-            };
-            self.right_sidebar.animation = Some((Instant::now(), from, to));
-            self.right_sidebar.animation_task = Some(cx.spawn(async |app, cx| {
-                for _ in 0..13 {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(16))
-                        .await;
-                    if app.update(cx, |_, cx| cx.notify()).is_err() {
-                        return;
-                    }
-                }
-                let _ = app.update(cx, |app, cx| {
-                    app.right_sidebar.animation = None;
-                    cx.notify();
-                });
-            }));
-        }
         if open && tab == RightTab::Changes {
             self.refresh_right_sidebar(cx);
         }
@@ -1009,22 +994,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = &self.right_sidebar;
-        let width = state.width(available);
-        let open = state.prefs.open;
-        if !open && state.animation.is_none() {
+        let shown = state.width(available);
+        if self.classic || shown == 0. {
             return div().into_any_element();
         }
+        let width = state.full_width(available).round();
         let mut panel = column()
             .id("right-sidebar")
             .relative()
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
             .w(px(width))
-            .flex_none()
             .min_h_0()
             .overflow_hidden()
             .border_l_1()
             .border_color(palette.hairline)
             .bg(palette.sidebar)
-            .children(probe::region(&self.probe, "rightbar-panel", None))
             .on_click(cx.listener(|app, _, window, cx| {
                 let editing_commit = app
                     .right_sidebar
@@ -1120,7 +1107,10 @@ impl Workspace {
                         cx,
                     )
                     .children(probe::region(&self.probe, "rightbar-close", None))
-                    .on_click(cx.listener(|app, _, _, cx| app.toggle_right_sidebar(cx))),
+                    .on_click(cx.listener(|app, _, window, cx| {
+                        app.toggle_right_sidebar(cx);
+                        app.focus_draft(window, cx);
+                    })),
                 ),
         );
         let data = if tab == RightTab::Routines {
@@ -1164,27 +1154,38 @@ impl Workspace {
                 panel = panel.child(self.right_preview(preview, palette, cx));
             }
         }
-        panel
-            .child(
-                div()
-                    .id("rightbar-sash")
-                    .absolute()
-                    .left(px(-3.))
-                    .top_0()
-                    .bottom_0()
-                    .w(px(7.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .children(probe::region(&self.probe, "rightbar-sash", None))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|app, event: &MouseDownEvent, _, cx| {
-                            app.right_sidebar.animation = None;
-                            app.right_sidebar.drag =
-                                Some((event.position.x, app.right_sidebar.prefs.width));
-                            cx.stop_propagation();
-                        }),
-                    ),
-            )
+        div()
+            .relative()
+            .w(px(shown))
+            .flex_none()
+            .min_h_0()
+            .overflow_hidden()
+            .children(probe::region(&self.probe, "rightbar-panel", None))
+            .child(panel)
+            .when(!state.prefs.open, |slot| {
+                slot.child(div().absolute().inset_0().occlude())
+            })
+            .when(state.prefs.open && state.progress == 1., |slot| {
+                slot.child(
+                    div()
+                        .id("rightbar-sash")
+                        .absolute()
+                        .left(px(-3.))
+                        .top_0()
+                        .bottom_0()
+                        .w(px(7.))
+                        .cursor(CursorStyle::ResizeLeftRight)
+                        .children(probe::region(&self.probe, "rightbar-sash", None))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                                app.right_sidebar.drag =
+                                    Some((event.position.x, app.right_sidebar.prefs.width));
+                                cx.stop_propagation();
+                            }),
+                        ),
+                )
+            })
             .into_any_element()
     }
     fn open_right_file(&mut self, path: &str, reveal: bool, cx: &mut Context<Self>) {
