@@ -9,7 +9,7 @@
 //!   rolled back. The caller quits the old process once this returns `Ok`.
 //!
 //! Layout under the install root (`~/.local/share/pantheon-gpui` on Linux with symlinks,
-//! `%LOCALAPPDATA%\Hermes-Fork\gpui` on Windows with junctions):
+//! `%LOCALAPPDATA%\Pantheon\gpui` on Windows with junctions):
 //! `releases/<buildId>/`, `current -> releases/<buildId>`, `previous -> releases/<older>`.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -662,8 +662,54 @@ impl PreparedUpdate {
 
 pub fn windows_root() -> Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("Pantheon/gpui"))
+        .ok_or_else(|| "LOCALAPPDATA is unavailable".into())
+}
+
+/// Where Windows installs lived before the Pantheon rename. Nothing installs here any more;
+/// an existing install keeps running from it until its next update lands in [`windows_root`].
+pub fn legacy_windows_root() -> Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
         .map(|p| PathBuf::from(p).join("Hermes-Fork/gpui"))
         .ok_or_else(|| "LOCALAPPDATA is unavailable".into())
+}
+
+/// Finish a move from `legacy` to `root`: once `root` has a usable `current` and this process
+/// runs from it, drop the superseded tree. The directory is renamed first, which is atomic and
+/// fails untouched while any file in it is in use, so a still-running old build is never
+/// half-deleted. Returns true when the legacy tree is gone.
+pub fn retire_legacy_root(root: &Path, legacy: &Path, exe: &Path, platform: Platform) -> bool {
+    let (Ok(root_real), Ok(exe_real)) = (root.canonicalize(), exe.canonicalize()) else {
+        return false;
+    };
+    let ready =
+        exe_real.starts_with(&root_real) && root.join("current").join(platform.binary()).is_file();
+    // Only a real directory: a symlink or junction can point anywhere.
+    let is_dir = fs::symlink_metadata(legacy).is_ok_and(|meta| meta.is_dir());
+    if !ready || !is_dir || legacy.canonicalize().is_ok_and(|l| l == root_real) {
+        return false;
+    }
+    let retired = legacy.with_file_name("gpui.retired");
+    if fs::rename(legacy, &retired).is_err() {
+        return false;
+    }
+    let _ = fs::remove_dir_all(&retired);
+    true
+}
+
+/// Windows startup step: retire `%LOCALAPPDATA%\Hermes-Fork\gpui` once an update has moved this
+/// install to `%LOCALAPPDATA%\Pantheon\gpui`. Best effort; a failure only leaves the old tree.
+pub fn retire_legacy_windows_root() {
+    let Some(platform) = Platform::current() else {
+        return;
+    };
+    if let (Ok(root), Ok(legacy), Ok(exe)) = (
+        windows_root(),
+        legacy_windows_root(),
+        std::env::current_exe(),
+    ) {
+        retire_legacy_root(&root, &legacy, &exe, platform);
+    }
 }
 
 /// `$PANTHEON_GPUI_ROOT`, else `$XDG_DATA_HOME/pantheon-gpui`, else `~/.local/share/pantheon-gpui`.

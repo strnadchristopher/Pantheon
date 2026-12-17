@@ -123,9 +123,9 @@ mod tests {
 
     #[test]
     fn only_installed_builds_without_a_confirmed_stamp_rewrite_the_shortcut() {
-        let root = Path::new(r"C:\Users\c\AppData\Local\Hermes-Fork/gpui");
+        let root = Path::new(r"C:\Users\c\AppData\Local\Pantheon/gpui");
         let release = Path::new(
-            r"c:\users\c\appdata\local\hermes-fork\gpui\releases\b1\hermes-desktop-gpui.exe",
+            r"c:\users\c\appdata\local\pantheon\gpui\releases\b1\hermes-desktop-gpui.exe",
         );
         assert!(shortcut_needs_stamp(root, release, None));
         assert!(shortcut_needs_stamp(root, release, Some("old")));
@@ -136,7 +136,7 @@ mod tests {
         ));
         let dev = Path::new(r"C:\src\Pantheon\target\release\hermes-desktop-gpui.exe");
         assert!(!shortcut_needs_stamp(root, dev, None));
-        let sibling = Path::new(r"C:\Users\c\AppData\Local\Hermes-Fork\gpui-old\x.exe");
+        let sibling = Path::new(r"C:\Users\c\AppData\Local\Pantheon\gpui-old\x.exe");
         assert!(!shortcut_needs_stamp(root, sibling, None));
     }
 }

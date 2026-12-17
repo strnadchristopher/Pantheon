@@ -284,6 +284,7 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         hermes_desktop_gpui::windows_identity::adopt();
+        hermes_desktop_gpui::native_update::retire_legacy_windows_root();
         hermes_desktop_gpui::windows_identity::stamp_shortcut_in_background();
     }
     let fixture_label = match launch.mode {

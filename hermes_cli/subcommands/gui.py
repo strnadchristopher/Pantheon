@@ -11,7 +11,7 @@ def build_gui_parser(subparsers, *, cmd_gui: Callable) -> None:
     gui_parser = subparsers.add_parser(
         "desktop", aliases=["gui"], help="Launch the installed Pantheon desktop client",
         description="Launch the installed Pantheon GPUI desktop client (~/.local/share/pantheon-gpui on "
-            "Linux, %%LOCALAPPDATA%%\\Hermes-Fork\\gpui on Windows). Install or update it with the "
+            "Linux, %%LOCALAPPDATA%%\\Pantheon\\gpui on Windows). Install or update it with the "
             "install-gpui script from the fork's GitHub release; the client updates itself.")
     gui_parser.add_argument(
         "--print-path", action="store_true",

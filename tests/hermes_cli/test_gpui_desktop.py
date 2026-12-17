@@ -33,7 +33,7 @@ def test_install_root_follows_the_installers_layout(tmp_path):
     assert gpui_desktop.install_root({"PANTHEON_GPUI_ROOT": str(tmp_path)}, "linux") == tmp_path
     assert gpui_desktop.install_root({"XDG_DATA_HOME": str(tmp_path)}, "linux") == tmp_path / "pantheon-gpui"
     assert gpui_desktop.install_root({}, "linux") == Path.home() / ".local/share/pantheon-gpui"
-    assert gpui_desktop.install_root({"LOCALAPPDATA": str(tmp_path)}, "win32") == tmp_path / "Hermes-Fork" / "gpui"
+    assert gpui_desktop.install_root({"LOCALAPPDATA": str(tmp_path)}, "win32") == tmp_path / "Pantheon" / "gpui"
     assert gpui_desktop.install_root({}, "darwin") is None
 
 
@@ -45,6 +45,18 @@ def test_installed_executable_requires_an_executable_current_release(tmp_path):
     assert gpui_desktop.installed_executable(env, "linux") == exe
     exe.resolve().chmod(0o644)
     assert gpui_desktop.installed_executable(env, "linux") is None
+
+
+def test_windows_install_before_the_rename_is_still_found(tmp_path):
+    env = {"LOCALAPPDATA": str(tmp_path)}
+    legacy = tmp_path / "Hermes-Fork" / "gpui" / "current"
+    legacy.mkdir(parents=True)
+    (legacy / "hermes-desktop-gpui.exe").write_text("x", encoding="utf-8")
+    assert gpui_desktop.installed_executable(env, "win32") == legacy / "hermes-desktop-gpui.exe"
+    current = tmp_path / "Pantheon" / "gpui" / "current"
+    current.mkdir(parents=True)
+    (current / "hermes-desktop-gpui.exe").write_text("x", encoding="utf-8")
+    assert gpui_desktop.installed_executable(env, "win32") == current / "hermes-desktop-gpui.exe"
 
 
 def test_parser_has_no_build_options_and_forwards_client_arguments():

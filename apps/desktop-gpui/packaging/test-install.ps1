@@ -5,7 +5,7 @@ $installer = Join-Path $PSScriptRoot 'install-gpui.ps1'
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('pantheon-install-test-' + [Guid]::NewGuid())
 New-Item -ItemType Directory -Path $temp | Out-Null
 try {
-    $root = Join-Path $temp 'Hermes-Fork\gpui'
+    $root = Join-Path $temp 'Pantheon\gpui'
     $electron = Join-Path $temp 'Hermes-Fork\current'
     New-Item -ItemType Directory -Force $electron | Out-Null
     New-Item -ItemType Directory -Force $root | Out-Null
@@ -59,5 +59,24 @@ try {
     catch { if ($_.Exception.Message -ne 'injected restart failure') { throw } }
     if ((Get-GpuiLink (Join-Path $root 'current')) -ne $before -or (Get-GpuiLink (Join-Path $root 'previous')) -ne $older) { throw 'Failed restart did not restore both pointers' }
     if ((Get-Content (Join-Path $electron 'sentinel')) -ne 'Electron stays unchanged') { throw 'Electron install changed' }
-    Write-Output "PASS: install, update, checksum refusal, rollback, failed restart recovery, Electron isolation, legacy lock recovery$(if ($IdentityProbe) { ', runtime build id' }) ($checks checks); no GUI launch"
+    # Migration: an install from before the rename is retired only for the default root, and only
+    # once nothing runs from it. Electron's sibling and the new root are never touched.
+    $legacy = Join-Path $temp 'Hermes-Fork\gpui'
+    $legacyRelease = Join-Path $legacy 'releases\20261201.0900-bbbbbbbbbbbb'
+    New-Item -ItemType Directory -Force $legacyRelease | Out-Null
+    Set-Content (Join-Path $legacyRelease 'marker') 'old release'
+    New-Item -ItemType Junction -Path (Join-Path $legacy 'current') -Target $legacyRelease | Out-Null
+    $savedLocal = $env:LOCALAPPDATA
+    $env:LOCALAPPDATA = $temp
+    try {
+        Remove-GpuiLegacyRoot (Join-Path $temp 'custom-root')
+        if (!(Test-Path -LiteralPath $legacy)) { throw 'A custom root retired the legacy install' }
+        Remove-GpuiLegacyRoot $root
+    } finally { $env:LOCALAPPDATA = $savedLocal }
+    if (Test-Path -LiteralPath $legacy) { throw 'Legacy install was not retired' }
+    if (Test-Path -LiteralPath (Join-Path $temp 'Hermes-Fork\gpui.retired')) { throw 'Retired tree was left behind' }
+    if (!(Test-Path -LiteralPath (Join-Path $root 'current\hermes-desktop-gpui.exe'))) { throw 'Retiring legacy touched the new install' }
+    if ((Get-Content (Join-Path $electron 'sentinel')) -ne 'Electron stays unchanged') { throw 'Electron install changed by migration' }
+    $checks += 3
+    Write-Output "PASS: install, update, checksum refusal, rollback, failed restart recovery, Electron isolation, legacy lock recovery, legacy root retirement$(if ($IdentityProbe) { ', runtime build id' }) ($checks checks); no GUI launch"
 } finally { Remove-Item -LiteralPath $temp -Recurse -Force }

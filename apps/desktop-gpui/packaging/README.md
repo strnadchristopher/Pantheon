@@ -47,7 +47,7 @@ version resource and uses the Windows GUI subsystem in release builds.
 The Windows ZIP includes the Visual C++ runtime DLLs from the build runner's
 redistributable directory, so it does not depend on Electron's runtime files.
 
-Native files live exclusively under `%LOCALAPPDATA%\Hermes-Fork\gpui`:
+Native files live exclusively under `%LOCALAPPDATA%\Pantheon\gpui`:
 
 ```text
 gpui/
@@ -59,8 +59,11 @@ gpui/
   previous -> releases/<priorBuildId>
 ```
 
-A previously installed Electron build's sibling `Hermes-Fork\current`, releases and
-**Hermes** shortcut are independent and left untouched. Native updates never stop or replace a Hermes gateway.
+Installs made before the rename live in `%LOCALAPPDATA%\Hermes-Fork\gpui` and keep running from it. The next
+in-app update, or a rerun of the installer, installs into `Pantheon\gpui`, repoints the **Pantheon** shortcut,
+and then retires the old tree. The retire step renames the directory first, so it is skipped untouched while
+any file in it is still in use. It never runs for a custom `-Root`. A previously installed Electron build's
+sibling `Hermes-Fork\current`, releases and **Hermes** shortcut are independent and left untouched. Native updates never stop or replace a Hermes gateway.
 
 The window and the **Pantheon** Start menu shortcut share the AppUserModelID
 `ai.nous.hermes.gpui`, so a taskbar pin is the running window's button on every release.

@@ -8,7 +8,8 @@ Install roots (``current`` points at the active release):
 
 - Linux: ``$PANTHEON_GPUI_ROOT``, else ``$XDG_DATA_HOME/pantheon-gpui``, else
   ``~/.local/share/pantheon-gpui``; executable ``current/hermes-desktop-gpui``.
-- Windows: ``%LOCALAPPDATA%\\Hermes-Fork\\gpui``; executable ``current\\hermes-desktop-gpui.exe``.
+- Windows: ``%LOCALAPPDATA%\\Pantheon\\gpui``; executable ``current\\hermes-desktop-gpui.exe``. Installs made
+  before the rename live in ``%LOCALAPPDATA%\\Hermes-Fork\\gpui`` until their next update or reinstall moves them.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ def install_root(environ=None, platform: str | None = None) -> Path | None:
     platform = platform or sys.platform
     if platform == "win32":
         local = environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(local) / "Hermes-Fork" / "gpui"
+        return Path(local) / "Pantheon" / "gpui"
     if platform.startswith("linux"):
         if environ.get("PANTHEON_GPUI_ROOT"):
             return Path(environ["PANTHEON_GPUI_ROOT"]).expanduser()
@@ -37,16 +38,26 @@ def install_root(environ=None, platform: str | None = None) -> Path | None:
     return None
 
 
+def legacy_install_root(environ=None) -> Path:
+    """Where Windows installs lived before the Pantheon rename (``%LOCALAPPDATA%\\Hermes-Fork\\gpui``)."""
+    environ = os.environ if environ is None else environ
+    local = environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    return Path(local) / "Hermes-Fork" / "gpui"
+
+
 def installed_executable(environ=None, platform: str | None = None) -> Path | None:
     """The installed client's executable, or None when it is not installed."""
     platform = platform or sys.platform
     root = install_root(environ, platform)
     if root is None:
         return None
-    exe = root / "current" / ("hermes-desktop-gpui.exe" if platform == "win32" else "hermes-desktop-gpui")
-    if not exe.is_file() or (platform != "win32" and not os.access(exe, os.X_OK)):
-        return None
-    return exe
+    name = "hermes-desktop-gpui.exe" if platform == "win32" else "hermes-desktop-gpui"
+    roots = [root] + ([legacy_install_root(environ)] if platform == "win32" else [])
+    for candidate in roots:
+        exe = candidate / "current" / name
+        if exe.is_file() and (platform == "win32" or os.access(exe, os.X_OK)):
+            return exe
+    return None
 
 
 def _install_hint(platform: str) -> str:

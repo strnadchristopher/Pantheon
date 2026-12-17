@@ -52,7 +52,7 @@ To diagnose an unexpected short Windows path, use `-ShowResolvedPaths` first.
 
 Pantheon's Windows desktop is the native GPUI client, installed per user (no
 administrator rights) by `install-gpui.ps1` from this fork's GitHub release into
-`%LOCALAPPDATA%\Hermes-Fork\gpui`, with a **Pantheon** Start menu entry. It
+`%LOCALAPPDATA%\Pantheon\gpui`, with a **Pantheon** Start menu entry. It
 connects to the backend this page's script installs, or to a remote one. See
 [Desktop & Webapp](./desktop.md#install).
 
