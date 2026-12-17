@@ -330,56 +330,7 @@ impl Decoder {
                 });
                 Ok(Some(24 + len))
             }
-            State::Message => {
-                let Some(&kind) = b.first() else {
-                    return Ok(None);
-                };
-                match kind {
-                    0 => {
-                        if b.len() < 4 {
-                            return Ok(None);
-                        }
-                        let n = u16_at(b, 2);
-                        if n == 0 {
-                            events.push(Event::Frame);
-                        } else {
-                            self.state = State::Rects { left: n };
-                        }
-                        Ok(Some(4))
-                    }
-                    1 => {
-                        if b.len() < 6 || b.len() < 6 + 6 * u16_at(b, 4) as usize {
-                            return Ok(None);
-                        }
-                        Ok(Some(6 + 6 * u16_at(b, 4) as usize))
-                    }
-                    2 => {
-                        events.push(Event::Bell);
-                        Ok(Some(1))
-                    }
-                    3 => {
-                        if b.len() < 8 {
-                            return Ok(None);
-                        }
-                        let len = (u32_at(b, 4) as i32).unsigned_abs() as usize;
-                        if len > MAX_SERVER_TEXT {
-                            return err("clipboard message too large");
-                        }
-                        if b.len() < 8 + len {
-                            return Ok(None);
-                        }
-                        Ok(Some(8 + len))
-                    }
-                    150 => Ok(Some(1)),
-                    248 => {
-                        if b.len() < 9 || b.len() < 9 + b[8] as usize {
-                            return Ok(None);
-                        }
-                        Ok(Some(9 + b[8] as usize))
-                    }
-                    other => err(format!("unknown RFB server message {other}")),
-                }
-            }
+            State::Message => self.message(b, events),
             State::Rects { left } => {
                 if b.len() < 12 {
                     return Ok(None);
@@ -398,6 +349,62 @@ impl Decoder {
                 }
                 Ok(Some(12 + body))
             }
+        }
+    }
+
+    /// Parse one server message header at the front of `b`; `None` waits for more bytes.
+    fn message(
+        &mut self,
+        b: &[u8],
+        events: &mut Vec<Event>,
+    ) -> Result<Option<usize>, ProtocolError> {
+        let Some(&kind) = b.first() else {
+            return Ok(None);
+        };
+        match kind {
+            0 => {
+                if b.len() < 4 {
+                    return Ok(None);
+                }
+                let n = u16_at(b, 2);
+                if n == 0 {
+                    events.push(Event::Frame);
+                } else {
+                    self.state = State::Rects { left: n };
+                }
+                Ok(Some(4))
+            }
+            1 => {
+                if b.len() < 6 || b.len() < 6 + 6 * u16_at(b, 4) as usize {
+                    return Ok(None);
+                }
+                Ok(Some(6 + 6 * u16_at(b, 4) as usize))
+            }
+            2 => {
+                events.push(Event::Bell);
+                Ok(Some(1))
+            }
+            3 => {
+                if b.len() < 8 {
+                    return Ok(None);
+                }
+                let len = (u32_at(b, 4) as i32).unsigned_abs() as usize;
+                if len > MAX_SERVER_TEXT {
+                    return err("clipboard message too large");
+                }
+                if b.len() < 8 + len {
+                    return Ok(None);
+                }
+                Ok(Some(8 + len))
+            }
+            150 => Ok(Some(1)),
+            248 => {
+                if b.len() < 9 || b.len() < 9 + b[8] as usize {
+                    return Ok(None);
+                }
+                Ok(Some(9 + b[8] as usize))
+            }
+            other => err(format!("unknown RFB server message {other}")),
         }
     }
 

@@ -107,16 +107,7 @@ impl Workspace {
                         && let Some(pos) = screen_point(bounds.get(), source, event.position)
                     {
                         app.screen.pointer = pos;
-                        let delta = event.delta.pixel_delta(px(20.));
-                        let mut inputs = app.screen.sync_modifiers(event.modifiers);
-                        for (axis, positive, negative) in [(delta.y, 8, 16), (delta.x, 32, 64)] {
-                            let wheel = if axis > px(0.) { positive } else { negative };
-                            if axis != px(0.) {
-                                inputs.push(app.screen.pointer_event(app.screen.buttons | wheel));
-                                inputs.push(app.screen.pointer_event(app.screen.buttons));
-                            }
-                        }
-                        app.send_screen_input(inputs, cx);
+                        app.screen_scroll(event, cx);
                         cx.stop_propagation();
                     }
                 }
@@ -169,6 +160,20 @@ impl Workspace {
                 );
         }
         surface
+    }
+
+    /// One wheel event at the current pointer, as the button presses RFB scrolls with.
+    fn screen_scroll(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let delta = event.delta.pixel_delta(px(20.));
+        let mut inputs = self.screen.sync_modifiers(event.modifiers);
+        for (axis, positive, negative) in [(delta.y, 8, 16), (delta.x, 32, 64)] {
+            let wheel = if axis > px(0.) { positive } else { negative };
+            if axis != px(0.) {
+                inputs.push(self.screen.pointer_event(self.screen.buttons | wheel));
+                inputs.push(self.screen.pointer_event(self.screen.buttons));
+            }
+        }
+        self.send_screen_input(inputs, cx);
     }
 
     fn focus_screen_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
