@@ -26,6 +26,7 @@ pub mod mvp;
 pub mod project_board;
 pub mod quota_view;
 pub mod reveal;
+pub mod rfb;
 pub mod right_sidebar;
 pub mod routines;
 pub mod session_ref;

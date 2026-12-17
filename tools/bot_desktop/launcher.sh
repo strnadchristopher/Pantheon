@@ -21,7 +21,7 @@ set -euo pipefail
 : "${HERMES_BD_XAUTH:?}"        # Xauthority path
 : "${HERMES_BD_ENV_FILE:?}"     # where to publish DISPLAY/XAUTHORITY/DBUS_SESSION_BUS_ADDRESS
 : "${HERMES_BD_CONFIG_HOME:?}"  # per-profile XDG_CONFIG_HOME (xfconf lives here)
-GEOM="${HERMES_BD_GEOMETRY:-1440x900}"
+GEOM="${HERMES_BD_GEOMETRY:-1920x1080}"
 DEPTH=24
 
 export XDG_CONFIG_HOME="$HERMES_BD_CONFIG_HOME"

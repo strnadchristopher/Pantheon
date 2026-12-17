@@ -1,20 +1,9 @@
-//! Computer use: the agent's screen beside its chat.
-//!
-//! The header's monitor button (shown only when the gateway reports a Bot Screen for this profile)
-//! opens a view over the sessions area: the screen on the left, as large as it fits, and the active
-//! chat on the right, live (composer, approvals and Stop included), so the person can talk to the
-//! agent while they watch or drive.
-//!
-//! Authority stays with the gateway's existing screen control (`display.*`): the lease says who
-//! drives. "Take over" mints this connection's viewer id (`display.observe`) and acquires the lease
-//! (`display.lease.acquire`); the agent's screen tools wait while a human holds it. "Hand back"
-//! releases with the same id. Nothing here acquires anything on its own, and closing the view keeps
-//! a held lease (the person may be mid-login): only Hand back gives control away.
-//!
-//! While the agent drives, the view polls `display.thumbnail` (read-only) about once a second, and
-//! only while open. The gateway suppresses frames while a human holds the lease (they may be typing
-//! a password), so the native view then shows the takeover state; interactive input needs the RFB
-//! stream on `/api/display/ws` (see PARITY-STATUS.md, "Computer use").
+//! The agent's screen and live chat. The gateway owns the control lease and
+//! issues a fresh display ticket for every RFB connection.
+
+#[path = "screen_ui/input.rs"]
+mod input;
+
 use super::{Boot, Operation, Workspace};
 use crate::{
     probe,
@@ -23,69 +12,84 @@ use crate::{
     ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::{gateway::Reply, wire::Method};
+use hermes_desktop_gpui::{
+    gateway::Reply,
+    rfb::{self, Input},
+    wire::Method,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-const FRAME_EVERY: Duration = Duration::from_millis(1000);
-const STATUS_EVERY: u32 = 3;
+const STATUS_EVERY: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Lease {
-    pub holder: String,
-    pub viewer_hash: Option<String>,
-    pub epoch: i64,
-    pub reason: String,
+    holder: String,
+    viewer_hash: Option<String>,
+    epoch: i64,
+}
+
+impl Lease {
+    fn belongs_to(&self, id: &str) -> bool {
+        self.holder == "human"
+            && self.viewer_hash.as_deref()
+                == Some(&format!("{:x}", Sha256::digest(id.as_bytes()))[..12])
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub(crate) struct Status {
-    pub supported: bool,
-    pub installed: bool,
-    pub missing: Vec<String>,
-    pub running: bool,
-    pub geometry: String,
-    pub install_command: Option<String>,
-    pub blocker: Option<String>,
-    pub lease: Lease,
+    supported: bool,
+    installed: bool,
+    missing: Vec<String>,
+    running: bool,
+    geometry: String,
+    install_command: Option<String>,
+    blocker: Option<String>,
+    profile_key: String,
+    lease: Lease,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
-pub(crate) struct Thumbnail {
-    pub data_url: Option<String>,
-    pub suppressed: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
 pub(crate) struct Observed {
-    pub viewer_id: String,
-    pub lease: Lease,
+    viewer_id: String,
+    ticket: String,
+    path: String,
+    #[serde(flatten)]
+    status: Status,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Deserialize)]
+pub(crate) struct LeaseEvent {
+    profile_key: String,
+    lease: Lease,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct LeaseReply {
-    pub lease: Lease,
+    lease: Lease,
 }
 
 #[derive(Serialize)]
 struct Acquire {
     viewer_id: String,
-    reason: String,
+    reason: &'static str,
 }
 
 #[derive(Serialize)]
 struct Release {
     viewer_id: String,
+    epoch: i64,
     force: bool,
 }
 
-// `Method` is implemented on the params types: the call sends exactly what it is given.
 macro_rules! params_method {
     ($params:ty, $method:literal, $reply:ty) => {
         impl Method for $params {
@@ -99,112 +103,178 @@ macro_rules! params_method {
 struct ReadStatus {}
 params_method!(ReadStatus, "display.status", Status);
 #[derive(Serialize)]
-struct ReadThumbnail {}
-params_method!(ReadThumbnail, "display.thumbnail", Thumbnail);
-#[derive(Serialize)]
 struct StartScreen {}
 params_method!(StartScreen, "display.start", Status);
 #[derive(Serialize)]
-struct Observe {}
+struct Observe {
+    viewer_id: Option<String>,
+}
 params_method!(Observe, "display.observe", Observed);
 params_method!(Acquire, "display.lease.acquire", LeaseReply);
 params_method!(Release, "display.lease.release", LeaseReply);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum ScreenOp {
     Status,
-    Thumbnail,
+    Observe(u64),
     Start,
-    /// Observe, then acquire with the minted id.
     TakeOver,
-    Acquire,
     Release,
 }
 
 #[derive(Default)]
 pub(crate) struct Screen {
-    /// `display.status` answered: `Some(false)` hides the button (no screen, or an owner
-    /// without the methods).
-    pub supported: Option<bool>,
-    pub status: Option<Status>,
+    supported: Option<bool>,
+    status: Option<Status>,
     pub open: bool,
-    pub frame: Option<Arc<gpui::Image>>,
-    pub suppressed: Option<String>,
-    /// The viewer id can still release its own lease on a replacement connection.
+    frame: Option<Arc<RenderImage>>,
+    painted: rfb::Stats,
+    // Identity remains useful for an exact-holder release after RPC reattachment.
     viewer_id: Option<String>,
     viewer_reconnected: bool,
-    pub busy: Option<&'static str>,
-    pub error: Option<String>,
-    /// The poll that is running (a new open or connection replaces it).
+    busy: Option<&'static str>,
+    error: Option<String>,
     poll: u64,
-    reading_frame: bool,
+    view: u64,
+    reading_status: bool,
+    observing: bool,
+    stream: Option<rfb::Stream>,
+    closing: bool,
+    retry_at: Option<Instant>,
+    hand_back: Option<Release>,
+    focus: Option<FocusHandle>,
+    focus_observer: Option<Subscription>,
+    keys_interceptor: Option<Subscription>,
+    keys: BTreeMap<String, u32>,
+    modifiers: Modifiers,
+    pointer: (u16, u16),
+    buttons: u8,
 }
 
 impl Screen {
-    pub(crate) fn disconnect(&mut self) {
+    pub(crate) fn disconnect(&mut self, cx: &mut App) {
+        self.stop_stream(cx);
         self.viewer_reconnected = self.viewer_id.is_some();
         self.supported = None;
         self.status = None;
-        self.frame = None;
-        self.suppressed = None;
         self.busy = None;
         self.error = None;
-        self.reading_frame = false;
+        self.hand_back = None;
+        self.reading_status = false;
+        self.retry_at = None;
         self.poll += 1;
     }
 
-    /// The person holds the lease through this window.
-    pub(crate) fn mine(&self) -> bool {
-        let Some(viewer_id) = &self.viewer_id else {
-            return false;
-        };
-        self.status.as_ref().is_some_and(|status| {
-            status.lease.holder == "human"
-                && status.lease.viewer_hash.as_deref()
-                    == Some(&format!("{:x}", Sha256::digest(viewer_id.as_bytes()))[..12])
-        })
+    fn stop_stream(&mut self, cx: &mut App) {
+        self.stream = None;
+        self.closing = false;
+        self.observing = false;
+        self.view += 1;
+        self.clear_input();
+        self.clear_frame(cx);
+    }
+
+    fn clear_frame(&mut self, cx: &mut App) {
+        if let Some(frame) = self.frame.take() {
+            cx.drop_image(frame, None);
+        }
+        self.painted = rfb::Stats::default();
+    }
+
+    fn clear_input(&mut self) {
+        self.keys.clear();
+        self.modifiers = Modifiers::default();
+        self.buttons = 0;
+    }
+
+    fn releases(&mut self) -> Vec<Input> {
+        let mut inputs: Vec<_> = std::mem::take(&mut self.keys)
+            .into_values()
+            .map(|keysym| Input::Key {
+                keysym,
+                down: false,
+            })
+            .collect();
+        inputs.extend(self.sync_modifiers(Modifiers::default()));
+        if std::mem::take(&mut self.buttons) != 0 {
+            inputs.push(self.pointer_event(0));
+        }
+        inputs
+    }
+
+    fn mine(&self) -> bool {
+        self.status
+            .as_ref()
+            .zip(self.viewer_id.as_deref())
+            .is_some_and(|(status, id)| status.lease.belongs_to(id))
     }
 
     fn release_request(&self) -> Option<Release> {
-        self.viewer_id
-            .as_ref()
-            .filter(|_| self.mine())
-            .map(|id| Release {
-                viewer_id: id.clone(),
-                // Skip the connection's mint check after reconnect. The exact holder id
-                // still has to match under the gateway's lease lock.
-                force: self.viewer_reconnected,
-            })
+        let (status, id) = self.status.as_ref().zip(self.viewer_id.as_ref())?;
+        status.lease.belongs_to(id).then(|| Release {
+            viewer_id: id.clone(),
+            epoch: status.lease.epoch,
+            // RPC reattachment requires the mint-check bypass. The holder and
+            // epoch still have to match atomically on the gateway.
+            force: self.viewer_reconnected,
+        })
     }
 
-    pub(crate) fn human(&self) -> bool {
+    fn human(&self) -> bool {
         self.status
             .as_ref()
             .is_some_and(|status| status.lease.holder == "human")
     }
-}
 
-/// The JPEG inside a `data:` URL, if that is what it is.
-pub(crate) fn frame_bytes(data_url: &str) -> Option<Vec<u8>> {
-    use base64::Engine;
-    let (head, body) = data_url.split_once(',')?;
-    if !head.starts_with("data:image/") || !head.ends_with(";base64") {
-        return None;
+    fn can_drive(&self) -> bool {
+        self.open
+            && self.mine()
+            && !self.viewer_reconnected
+            && self.busy.is_none()
+            && !self.closing
+            && self.stream.is_some()
+            && self.frame.is_some()
     }
-    base64::engine::general_purpose::STANDARD
-        .decode(body.trim())
-        .ok()
+
+    fn can_watch(&self) -> bool {
+        self.open
+            && self.status.as_ref().is_some_and(|status| status.running)
+            && (!self.human() || (self.mine() && !self.viewer_reconnected))
+    }
+
+    fn sync_modifiers(&mut self, next: Modifiers) -> Vec<Input> {
+        let old = std::mem::replace(&mut self.modifiers, next);
+        [
+            (old.shift, next.shift, rfb::KEYSYM_SHIFT),
+            (old.control, next.control, rfb::KEYSYM_CONTROL),
+            (old.alt, next.alt, rfb::KEYSYM_ALT),
+            (old.platform, next.platform, rfb::KEYSYM_SUPER),
+        ]
+        .into_iter()
+        .filter_map(|(before, down, keysym)| {
+            (before != down).then_some(Input::Key { keysym, down })
+        })
+        .collect()
+    }
+
+    fn pointer_event(&self, buttons: u8) -> Input {
+        let (x, y) = self.pointer;
+        Input::Pointer { x, y, buttons }
+    }
 }
 
 impl Workspace {
-    /// Asked once per connection: is there a Bot Screen for this profile?
+    /// Asked once per connection to expose the existing Screen control.
     pub(crate) fn probe_screen(&mut self, cx: &mut Context<Self>) {
-        if self.screen.supported.is_some() || self.boot != Boot::Ready {
-            return;
+        if self.screen.supported.is_none() && self.boot == Boot::Ready {
+            self.read_screen_status(cx);
         }
-        self.screen.supported = Some(false);
-        if !self.call(Operation::Screen(ScreenOp::Status), ReadStatus {}, cx) {
-            self.screen.supported = None;
+    }
+
+    fn read_screen_status(&mut self, cx: &mut Context<Self>) {
+        if !self.screen.reading_status {
+            self.screen.reading_status =
+                self.call(Operation::Screen(ScreenOp::Status), ReadStatus {}, cx);
         }
     }
 
@@ -213,7 +283,6 @@ impl Workspace {
             self.close_screen(window, cx);
         } else {
             self.open_screen(cx);
-            // The live chat beside the screen takes the keys (Escape closes the view).
             if self.screen.open {
                 self.focus_draft(window, cx);
             }
@@ -221,21 +290,39 @@ impl Workspace {
     }
 
     pub(crate) fn open_screen(&mut self, cx: &mut Context<Self>) {
-        if self.screen.supported != Some(true) || self.boot != Boot::Ready {
+        if self.screen.open || self.screen.supported != Some(true) || self.boot != Boot::Ready {
             return;
         }
         self.screen.open = true;
+        self.screen.focus.get_or_insert_with(|| cx.focus_handle());
+        self.screen.retry_at = None;
         self.screen.error = None;
-        self.call(Operation::Screen(ScreenOp::Status), ReadStatus {}, cx);
+        self.read_screen_status(cx);
         self.poll_screen(cx);
         cx.notify();
     }
 
-    /// Closing keeps a held lease: only Hand back gives control away.
+    /// Closing the pane keeps control. Drain any input releases and drop the
+    /// viewer without a normal WebSocket close, which would give control away.
     pub(crate) fn close_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.screen.open = false;
         self.screen.poll += 1;
-        self.screen.frame = None;
+        if let Some(frame) = self.screen.frame.take() {
+            cx.drop_image(frame, Some(window));
+        }
+        if self.screen.hand_back.is_none() {
+            let inputs = self.screen.releases();
+            if self
+                .screen
+                .stream
+                .as_ref()
+                .is_some_and(|stream| stream.send(inputs) && stream.finish())
+            {
+                self.screen.closing = true;
+            } else {
+                self.screen.stop_stream(cx);
+            }
+        }
         self.focus_draft(window, cx);
         cx.notify();
     }
@@ -243,41 +330,166 @@ impl Workspace {
     fn poll_screen(&mut self, cx: &mut Context<Self>) {
         self.screen.poll += 1;
         let poll = self.screen.poll;
-        let generation = self.connection;
         cx.spawn(async move |app, cx| {
-            let mut tick = 0u32;
             loop {
                 let alive = app.update(cx, |app, cx| {
-                    if !app.screen.open || app.screen.poll != poll || app.connection != generation {
+                    if !app.screen.open || app.screen.poll != poll {
                         return false;
                     }
                     if app.boot == Boot::Ready {
-                        if tick % STATUS_EVERY == 0 && tick > 0 {
-                            app.call(Operation::Screen(ScreenOp::Status), ReadStatus {}, cx);
-                        }
-                        let running = app.screen.status.as_ref().is_some_and(|s| s.running);
-                        if running && !app.screen.reading_frame {
-                            app.screen.reading_frame = app.call(
-                                Operation::Screen(ScreenOp::Thumbnail),
-                                ReadThumbnail {},
-                                cx,
-                            );
-                        }
+                        app.read_screen_status(cx);
+                        app.ensure_screen_stream(cx);
                     }
                     true
                 });
                 if !matches!(alive, Ok(true)) {
                     break;
                 }
-                tick = tick.wrapping_add(1);
-                cx.background_executor().timer(FRAME_EVERY).await;
+                cx.background_executor().timer(STATUS_EVERY).await;
             }
         })
         .detach();
     }
 
-    /// A click on Start, Take over or Hand back. Each button is replaced by the next state's, so
-    /// the keys go back to the live chat's composer (Escape still closes, typing reaches the chat).
+    fn ensure_screen_stream(&mut self, cx: &mut Context<Self>) {
+        if !self.screen.can_watch()
+            || self.screen.observing
+            || self.screen.stream.is_some()
+            || self.screen.busy.is_some()
+            || self.boot != Boot::Ready
+            || self.screen.retry_at.is_some_and(|at| at > Instant::now())
+        {
+            return;
+        }
+        if self
+            .identity
+            .as_ref()
+            .and_then(|id| id.api_origin.as_ref())
+            .is_none()
+        {
+            self.screen.error = Some("The gateway's display endpoint is unavailable.".into());
+            return;
+        }
+        let params = Observe {
+            viewer_id: self
+                .screen
+                .viewer_id
+                .clone()
+                .filter(|_| !self.screen.viewer_reconnected),
+        };
+        let op = ScreenOp::Observe(self.screen.view);
+        self.screen.observing = self.call(Operation::Screen(op), params, cx);
+    }
+
+    fn watch_screen(&mut self, observed: Observed, cx: &mut Context<Self>) {
+        self.set_screen_status(observed.status, cx);
+        if !self.screen.can_watch() {
+            return;
+        }
+        let origin = self
+            .identity
+            .as_ref()
+            .and_then(|id| id.api_origin.as_deref());
+        let Some(url) = origin
+            .and_then(|origin| rfb::display_url(origin, &observed.path, &observed.ticket))
+            .filter(|_| !observed.viewer_id.is_empty())
+        else {
+            self.screen_retry("The gateway returned an invalid display ticket.");
+            return;
+        };
+        let Ok(stream) = rfb::open(url) else {
+            self.screen_retry("Could not start the screen stream.");
+            return;
+        };
+        self.screen.viewer_id = Some(observed.viewer_id);
+        self.screen.viewer_reconnected = false;
+        let notices = stream.notices.clone();
+        self.screen.stream = Some(stream);
+        let view = self.screen.view;
+        cx.spawn(async move |app, cx| {
+            loop {
+                match notices.recv().await {
+                    Ok(rfb::Notice::Frame) => {
+                        if !matches!(
+                            app.update(cx, |app, cx| app.paint_screen_frame(view, cx)),
+                            Ok(true)
+                        ) {
+                            break;
+                        }
+                    }
+                    Ok(rfb::Notice::Closed { code, reason }) => {
+                        let _ = app.update(cx, |app, cx| {
+                            app.screen_stream_ended(view, code, &reason, cx)
+                        });
+                        break;
+                    }
+                    Err(_) => {
+                        let _ = app.update(cx, |app, cx| {
+                            app.screen_stream_ended(view, None, "Screen connection lost", cx)
+                        });
+                        break;
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn paint_screen_frame(&mut self, view: u64, cx: &mut Context<Self>) -> bool {
+        if self.screen.view != view {
+            return false;
+        }
+        if !self.screen.can_watch() || self.screen.closing || self.screen.hand_back.is_some() {
+            return true;
+        }
+        if let Some((fb, stats)) = self
+            .screen
+            .stream
+            .as_ref()
+            .and_then(rfb::Stream::take_frame)
+            && let Some(pixels) =
+                ::image::RgbaImage::from_raw(fb.width.into(), fb.height.into(), fb.data)
+        {
+            self.screen.clear_frame(cx);
+            self.screen.frame = Some(Arc::new(RenderImage::new([::image::Frame::new(pixels)])));
+            self.screen.painted = stats;
+            if self.screen.busy.is_none() {
+                self.screen.error = None;
+            }
+            cx.notify();
+        }
+        true
+    }
+
+    fn screen_stream_ended(
+        &mut self,
+        view: u64,
+        code: Option<u16>,
+        reason: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.screen.view != view {
+            return;
+        }
+        let hand_back = self.screen.hand_back.take();
+        let closed = self.screen.closing;
+        self.screen.stop_stream(cx);
+        if let Some(release) = hand_back {
+            self.release_screen(release, cx);
+        } else if closed {
+            self.ensure_screen_stream(cx);
+        } else if self.screen.open {
+            self.screen_retry(match code {
+                Some(4000) => "Screen control changed.",
+                Some(4001) => "The screen stopped.",
+                Some(4401) => "The display ticket was refused.",
+                _ => reason,
+            });
+            self.read_screen_status(cx);
+        }
+        cx.notify();
+    }
+
     fn screen_button_act(&mut self, op: ScreenOp, window: &mut Window, cx: &mut Context<Self>) {
         self.screen_act(op, cx);
         self.focus_draft(window, cx);
@@ -288,120 +500,194 @@ impl Workspace {
             return;
         }
         self.screen.error = None;
-        let sent = match &op {
+        let sent = match op {
             ScreenOp::Start => {
                 self.screen.busy = Some("Starting the screen…");
-                self.call(Operation::Screen(op.clone()), StartScreen {}, cx)
+                self.call(Operation::Screen(op), StartScreen {}, cx)
             }
-            ScreenOp::TakeOver => {
+            ScreenOp::TakeOver
+                if !self.screen.human()
+                    && !self.screen.closing
+                    && self.screen.stream.is_some()
+                    && self.screen.frame.is_some()
+                    && !self.screen.viewer_reconnected =>
+            {
+                let Some(viewer_id) = self.screen.viewer_id.clone() else {
+                    return;
+                };
                 self.screen.busy = Some("Taking over…");
-                match self
-                    .screen
-                    .viewer_id
-                    .clone()
-                    .filter(|_| !self.screen.viewer_reconnected)
-                {
-                    Some(viewer_id) => self.call(
-                        Operation::Screen(ScreenOp::Acquire),
-                        Acquire {
-                            viewer_id,
-                            reason: "Taken over from Pantheon".into(),
-                        },
-                        cx,
-                    ),
-                    None => self.call(Operation::Screen(ScreenOp::TakeOver), Observe {}, cx),
-                }
+                self.call(
+                    Operation::Screen(op),
+                    Acquire {
+                        viewer_id,
+                        reason: "Taken over from Pantheon",
+                    },
+                    cx,
+                )
             }
             ScreenOp::Release => {
                 let Some(release) = self.screen.release_request() else {
                     return;
                 };
                 self.screen.busy = Some("Handing back…");
-                self.call(Operation::Screen(ScreenOp::Release), release, cx)
+                let inputs = self.screen.releases();
+                if self
+                    .screen
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| stream.send(inputs) && stream.finish())
+                {
+                    self.screen.hand_back = Some(release);
+                } else {
+                    self.screen.stop_stream(cx);
+                    self.release_screen(release, cx);
+                }
+                cx.notify();
+                return;
             }
             _ => return,
         };
         if !sent {
-            self.screen.busy = None;
-            self.screen.error = Some("Reconnect to control the screen.".into());
+            self.screen_failed("Reconnect to control the screen.");
         }
         cx.notify();
     }
 
+    fn release_screen(&mut self, release: Release, cx: &mut Context<Self>) {
+        if !self.call(Operation::Screen(ScreenOp::Release), release, cx) {
+            self.screen_failed("Reconnect to hand back control.");
+        }
+    }
+
+    fn screen_retry(&mut self, reason: &str) {
+        self.screen.retry_at = Some(Instant::now() + STATUS_EVERY);
+        self.screen.error = Some(reason.to_owned());
+    }
+
+    fn screen_failed(&mut self, reason: &str) {
+        self.screen.busy = None;
+        self.screen.error = reason.lines().next().map(str::to_owned);
+    }
+
+    fn set_screen_status(&mut self, mut status: Status, cx: &mut Context<Self>) {
+        let old_control = self.screen.release_request().map(|lease| lease.epoch);
+        if let Some(old) = &self.screen.status
+            && old.profile_key == status.profile_key
+            && status.lease.epoch < old.lease.epoch
+        {
+            status.lease = old.lease.clone();
+        }
+        self.screen.supported = Some(status.supported);
+        self.screen.open &= status.supported;
+        self.screen.status = Some(status);
+        self.screen_lease_changed(old_control, cx);
+    }
+
+    fn set_screen_lease(&mut self, lease: Lease, cx: &mut Context<Self>) {
+        let old_control = self.screen.release_request().map(|lease| lease.epoch);
+        if let Some(status) = &mut self.screen.status
+            && lease.epoch >= status.lease.epoch
+        {
+            status.lease = lease;
+            self.screen_lease_changed(old_control, cx);
+        }
+    }
+
+    fn screen_lease_changed(&mut self, old_control: Option<i64>, cx: &mut Context<Self>) {
+        // On eviction or any intervening epoch, abort the old input queue.
+        if self.screen.hand_back.is_none()
+            && (!self.screen.can_watch()
+                || (old_control.is_some()
+                    && old_control != self.screen.release_request().map(|lease| lease.epoch)))
+        {
+            self.screen.stop_stream(cx);
+        }
+    }
+
+    pub(super) fn screen_lease_event(&mut self, event: LeaseEvent, cx: &mut Context<Self>) {
+        if self
+            .screen
+            .status
+            .as_ref()
+            .is_some_and(|status| status.profile_key == event.profile_key)
+        {
+            self.set_screen_lease(event.lease, cx);
+            self.ensure_screen_stream(cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn finish_screen(&mut self, op: ScreenOp, reply: Reply, cx: &mut Context<Self>) {
-        let fail = |app: &mut Self, reason: String| {
-            let line = reason.lines().next().unwrap_or(&reason).to_owned();
-            app.screen.busy = None;
-            app.screen.error = Some(line);
-        };
         match op {
-            ScreenOp::Status => match reply.decode::<ReadStatus>() {
-                Ok(status) => {
-                    let resume_poll =
-                        self.screen.status.is_none() && self.screen.open && status.supported;
-                    self.screen.supported = Some(status.supported);
-                    if !status.supported {
-                        self.screen.open = false;
+            ScreenOp::Status => {
+                self.screen.reading_status = false;
+                match reply.decode::<ReadStatus>() {
+                    Ok(status) => {
+                        let resume =
+                            self.screen.status.is_none() && self.screen.open && status.supported;
+                        self.set_screen_status(status, cx);
+                        if resume {
+                            self.poll_screen(cx);
+                        }
+                        self.ensure_screen_stream(cx);
                     }
-                    self.screen.status = Some(status);
-                    if resume_poll {
-                        self.poll_screen(cx);
-                    }
-                }
-                Err(reason) => {
-                    if self.screen.status.is_none() {
-                        // An owner without the methods, or no screen for this profile.
+                    Err(reason) if self.screen.status.is_none() && !self.screen.open => {
                         self.screen.supported = Some(false);
-                        self.screen.open = false;
-                    } else {
-                        fail(self, reason);
+                        self.screen.error = Some(reason);
                     }
-                }
-            },
-            ScreenOp::Thumbnail => {
-                self.screen.reading_frame = false;
-                if let Ok(thumbnail) = reply.decode::<ReadThumbnail>() {
-                    self.screen.suppressed = thumbnail.suppressed.clone();
-                    if let Some(bytes) = thumbnail.data_url.as_deref().and_then(frame_bytes) {
-                        self.screen.frame = super::PastedImage::preview_of("jpg", &bytes);
-                    }
+                    Err(_) => {}
                 }
             }
             ScreenOp::Start => match reply.decode::<StartScreen>() {
                 Ok(status) => {
                     self.screen.busy = None;
-                    self.screen.status = Some(status);
+                    self.set_screen_status(status, cx);
+                    self.ensure_screen_stream(cx);
                 }
-                Err(reason) => fail(self, reason),
+                Err(reason) => self.screen_failed(&reason),
             },
-            ScreenOp::TakeOver => match reply.decode::<Observe>() {
-                Ok(observed) if !observed.viewer_id.is_empty() => {
-                    self.screen.viewer_id = Some(observed.viewer_id);
-                    self.screen.viewer_reconnected = false;
-                    self.screen.busy = None;
-                    self.screen_act(ScreenOp::TakeOver, cx);
-                    return;
+            ScreenOp::Observe(view) if view == self.screen.view => {
+                self.screen.observing = false;
+                match reply.decode::<Observe>() {
+                    Ok(observed) => self.watch_screen(observed, cx),
+                    Err(reason) => self.screen_retry(&reason),
                 }
-                Ok(_) => fail(self, "The gateway did not name a viewer".into()),
-                Err(reason) => fail(self, reason),
-            },
-            ScreenOp::Acquire | ScreenOp::Release => match reply.decode::<Acquire>() {
-                Ok(answer) => {
-                    self.screen.busy = None;
-                    if let Some(status) = &mut self.screen.status {
-                        status.lease = answer.lease;
-                    }
-                    if !self.screen.human() {
-                        // Back with the agent: frames resume on the next tick.
-                        self.screen.suppressed = None;
+            }
+            ScreenOp::Observe(_) => return,
+            ScreenOp::TakeOver => {
+                self.screen.busy = None;
+                match reply.decode::<Acquire>() {
+                    Ok(answer) => self.set_screen_lease(answer.lease, cx),
+                    Err(reason) => {
+                        self.screen_failed(&reason);
+                        self.read_screen_status(cx);
                     }
                 }
-                Err(reason) => fail(self, reason),
-            },
+            }
+            ScreenOp::Release => {
+                self.screen.busy = None;
+                match reply.decode::<Release>() {
+                    Ok(answer) => {
+                        if answer.lease.holder == "agent" {
+                            // Do not give a previous controller socket a capability for the next lease.
+                            self.screen.viewer_id = None;
+                            self.screen.viewer_reconnected = false;
+                        }
+                        self.set_screen_lease(answer.lease, cx);
+                    }
+                    Err(reason) => {
+                        self.screen_failed(&reason);
+                        self.read_screen_status(cx);
+                    }
+                }
+                self.ensure_screen_stream(cx);
+            }
         }
         cx.notify();
     }
+}
 
+impl Workspace {
     /// The header's button: only where the gateway reports a screen.
     pub(crate) fn screen_button(
         &self,
@@ -542,7 +828,11 @@ impl Workspace {
                             .map(|busy| muted(busy, palette).text_size(px(12.))),
                     )
                     .when(
-                        running && !human && screen.busy.is_none() && self.boot == Boot::Ready,
+                        running
+                            && !human
+                            && screen.frame.is_some()
+                            && screen.busy.is_none()
+                            && self.boot == Boot::Ready,
                         |r| {
                             r.child(
                                 button("screen-take-over", "Take over", palette)
@@ -663,37 +953,33 @@ impl Workspace {
                     )
                 })
                 .into_any_element(),
-            Some(_) => {
-                let frame = (!human).then(|| screen.frame.clone()).flatten();
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(8.))
-                    .overflow_hidden()
-                    .bg(gpui::black().opacity(if palette.dark { 0.35 } else { 0.06 }))
-                    .children(probe::region(&self.probe, "screen-frame", None))
-                    .child(match frame {
-                        Some(image) => img(ImageSource::Image(image))
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .into_any_element(),
-                        None => muted(
-                            if human {
-                                "Frames pause while a person has control."
-                            } else {
-                                "Waiting for the first frame…"
-                            },
-                            palette,
-                        )
-                        .into_any_element(),
-                    })
-                    .into_any_element()
-            }
+            Some(_) => div()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .bg(gpui::black().opacity(if palette.dark { 0.35 } else { 0.06 }))
+                .children(probe::region(&self.probe, "screen-frame", None))
+                .child(match screen.frame.clone() {
+                    Some(image) => self.screen_surface(image, cx).into_any_element(),
+                    None => muted(
+                        if human && !mine {
+                            "Someone else is using the screen."
+                        } else if mine && screen.viewer_reconnected {
+                            "Hand back control to reconnect the viewer."
+                        } else {
+                            "Waiting for the first frame…"
+                        },
+                        palette,
+                    )
+                    .into_any_element(),
+                })
+                .into_any_element(),
         };
         pane.child(body)
             .child(muted(holder, palette).text_size(px(12.)))
@@ -708,7 +994,10 @@ impl Workspace {
             "holder": status.map(|s| s.lease.holder.clone()),
             "mine": self.screen.mine(),
             "frame": self.screen.frame.is_some(),
-            "suppressed": self.screen.suppressed,
+            "size": [self.screen.painted.width, self.screen.painted.height],
+            "frames": self.screen.painted.frames,
+            "view": self.screen.view,
+            "driving": self.screen.can_drive(),
             "busy": self.screen.busy,
             "error": self.screen.error,
         })
@@ -717,18 +1006,18 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lease, Screen, Status, frame_bytes};
+    use super::{Input, Lease, Modifiers, Screen, Status, input::screen_point};
+    use gpui::{Bounds, point, px, size};
 
     #[test]
-    fn reconnect_can_hand_back_the_same_lease_but_leaves_a_new_holder_alone() {
-        // SHA-256 prefix for "viewer-1", as sent by display.status.
+    fn recovered_release_only_targets_the_matching_holder_and_epoch() {
         let mut status = Status {
             supported: true,
             running: true,
             lease: Lease {
                 holder: "human".into(),
                 viewer_hash: Some("63a9e8a8c2d8".into()),
-                ..Lease::default()
+                epoch: 7,
             },
             ..Status::default()
         };
@@ -738,28 +1027,64 @@ mod tests {
             ..Screen::default()
         };
         assert!(!screen.release_request().unwrap().force);
-
-        screen.disconnect();
-        assert!(screen.release_request().is_none());
-        screen.status = Some(status.clone());
-        let request = screen.release_request().expect("Hand back after reconnect");
+        screen.viewer_reconnected = true;
+        let request = screen.release_request().unwrap();
         assert_eq!(request.viewer_id, "viewer-1");
+        assert_eq!(request.epoch, 7);
         assert!(request.force);
-
+        assert!(!screen.can_watch());
         status.lease.viewer_hash = Some("another-viewer".into());
         screen.status = Some(status);
         assert!(screen.release_request().is_none());
     }
 
     #[test]
-    fn only_a_base64_image_data_url_is_a_frame() {
+    fn releases_keys_modifiers_and_pointer_buttons_once() {
+        let mut screen = Screen {
+            keys: [("a".into(), 97)].into(),
+            modifiers: Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+            buttons: 1,
+            pointer: (120, 80),
+            ..Screen::default()
+        };
         assert_eq!(
-            frame_bytes("data:image/jpeg;base64,/9j/"),
-            Some(vec![0xff, 0xd8, 0xff])
+            screen.releases(),
+            [
+                Input::Key {
+                    keysym: 97,
+                    down: false
+                },
+                Input::Key {
+                    keysym: super::rfb::KEYSYM_CONTROL,
+                    down: false
+                },
+                Input::Pointer {
+                    x: 120,
+                    y: 80,
+                    buttons: 0
+                },
+            ]
         );
-        assert_eq!(frame_bytes("data:text/html;base64,PGI+"), None);
-        assert_eq!(frame_bytes("data:image/jpeg,raw"), None);
-        assert_eq!(frame_bytes("not a url"), None);
-        assert_eq!(frame_bytes("data:image/jpeg;base64,***"), None);
+        assert!(screen.releases().is_empty());
+    }
+
+    #[test]
+    fn letterbox_is_excluded_and_remote_edges_are_clamped() {
+        let fitted = Bounds::new(point(px(20.), px(100.)), size(px(480.), px(270.)));
+        assert_eq!(
+            screen_point(fitted, (1920, 1080), point(px(20.), px(90.))),
+            None
+        );
+        assert_eq!(
+            screen_point(fitted, (1920, 1080), point(px(260.), px(235.))),
+            Some((960, 540))
+        );
+        assert_eq!(
+            screen_point(fitted, (1920, 1080), point(px(499.9), px(369.9))),
+            Some((1919, 1079))
+        );
     }
 }

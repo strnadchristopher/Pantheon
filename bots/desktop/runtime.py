@@ -624,7 +624,7 @@ def open_rfb_stream() -> subprocess.Popen:
 def geometry() -> str:
     from hermes_cli.config import load_config_readonly
     cfg = load_config_readonly().get("bot_desktop") or {}
-    return str(cfg.get("geometry") or "1440x900")
+    return str(cfg.get("geometry") or "1920x1080")
 
 
 def status(profile: Optional[str] = None) -> DesktopStatus:

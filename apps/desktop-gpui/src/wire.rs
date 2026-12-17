@@ -1645,6 +1645,8 @@ pub struct ReadReceipt {
 pub struct Identity {
     pub instance_id: String,
     pub profile_id: String,
+    #[serde(skip)]
+    pub api_origin: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

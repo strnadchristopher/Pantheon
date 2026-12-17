@@ -454,7 +454,8 @@ async fn run(
                                 };
                                 socket.send(prof_msg).await.map_err(|_| Failure::Network)?;
                             } else if value["id"] == "gpui-profile" && !identity {
-                                let id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
+                                let mut id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
+                                id.api_origin = Some(remote.base.clone());
                                 cached_profiles = Some(value["result"].clone());
                                 let profiles: crate::wire::ProfilePage = serde_json::from_value(value["result"].clone()).map_err(|_| Failure::InvalidResponse)?;
                                 profile_name = profiles.profiles.into_iter().find(|row| row.path.as_deref() == Some(&id.profile_id))

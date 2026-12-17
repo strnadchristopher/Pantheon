@@ -1628,7 +1628,7 @@ The quick brown fox jumps over the lazy dog.
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
-        self.screen.disconnect();
+        self.screen.disconnect(cx);
         self.system.disconnect();
         self.home_disconnected();
         self.gateway = None;
@@ -1754,7 +1754,7 @@ The quick brown fox jumps over the lazy dog.
         self.right_sidebar.disconnect();
         self.context_use.disconnect();
         self.next_prompts.disconnect();
-        self.screen.disconnect();
+        self.screen.disconnect(cx);
         self.system.disconnect();
         self.routines.disconnect();
         self.home_disconnected();
@@ -3112,6 +3112,12 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
+        if event.kind == "display.lease" {
+            if let Ok(event) = serde_json::from_value(event.payload) {
+                self.screen_lease_event(event, cx);
+            }
+            return;
+        }
         if event.kind == "upstream.changed" {
             self.refresh_upstream(cx);
             return;

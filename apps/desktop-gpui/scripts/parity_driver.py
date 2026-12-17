@@ -271,10 +271,17 @@ class X11:
         self.xtest.XTestFakeButtonEvent(self.display, number, down, 0)
         self.lib.XFlush(self.display)
 
+    def _keycode(self, name):
+        code = self.lib.XKeysymToKeycode(self.display, self.lib.XStringToKeysym(name.encode()))
+        require(code, f"X11 keysym not present: {name}")
+        return code
+
+    def key_edge(self, name, down):
+        self.xtest.XTestFakeKeyEvent(self.display, self._keycode(name), down, 0)
+        self.lib.XFlush(self.display)
+
     def key(self, name, *modifiers):
-        ids = [self.lib.XKeysymToKeycode(self.display, self.lib.XStringToKeysym(key.encode()))
-               for key in (*modifiers, name)]
-        require(all(ids), f"X11 keysym not present: {name}")
+        ids = [self._keycode(key) for key in (*modifiers, name)]
         for key in ids:
             self.xtest.XTestFakeKeyEvent(self.display, key, True, 0)
         for key in reversed(ids):

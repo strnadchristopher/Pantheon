@@ -151,6 +151,7 @@ method("display.lease.acquire", params=DisplayLeaseAcquireParams, result=Display
 class DisplayLeaseReleaseParams(ProfileParams):
     viewer_id: str | None = None
     force: bool | None = None
+    epoch: int | None = None  # release only this lease generation
 
 
 method("display.lease.release", params=DisplayLeaseReleaseParams, result=DisplayLeaseResult,

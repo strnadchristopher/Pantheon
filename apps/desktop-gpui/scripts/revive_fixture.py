@@ -5,9 +5,8 @@
   with no guess.
 - `complete.slash` / `command.dispatch`: two built-in commands (`/status` prints, `/explain` prefills),
   one that refuses (`/broken`) and a skill (`/release-notes`).
-- `display.*`: a Bot Screen that starts stopped, serves a tiny JPEG while the agent drives, withholds
-  frames while a human holds the lease, and refuses a release from a viewer it never minted.
-  `screen-missing` reports the screen as not installed.
+- `display.*`: a Bot Screen that starts stopped and issues tickets for a private synthetic RFB
+  WebSocket. `screen-missing` reports the screen as uninstalled.
 
 Every request it answers is appended to `revive-calls.jsonl` beside the quota log.
 """
@@ -17,11 +16,9 @@ import os
 import time
 from typing import Any
 
-# A 1×1 baseline JPEG (the widely used minimal one). The journey checks the decode and lease path;
-# Noah's run confirms it paints (see UI-ACCEPTANCE.md, "Revive features").
-TINY_JPEG = ("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8U"
-             "HRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAA"
-             "AAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==")
+if "SyntheticScreen" not in globals():
+    from revive_screen_fixture import SyntheticScreen
+
 SLASH_ITEMS = [
     {"text": "/status", "meta": "Show this chat's status", "kind": "command"},
     {"text": "/explain", "meta": "Explain the last reply", "kind": "command"},
@@ -48,6 +45,8 @@ class ReviveLane:
         self.lease: dict[str, Any] = {"holder": "agent", "viewer_hash": None, "since": time.time(), "epoch": 1,
                                       "reason": ""}
         self.running = False
+        self.holder = None
+        self.screen = SyntheticScreen(self) if os.environ.get("PARITY_REVIVE_ONLY") == "1" else None
         self.viewers: set[str] = set()
 
     def flag(self, name, keep=False):
@@ -133,7 +132,7 @@ class ReviveLane:
         installed = not self.flag("screen-missing", keep=True)
         return {"profile": "synthetic", "supported": True, "installed": installed,
                 "missing": [] if installed else ["xvnc", "xfce4"], "running": self.running and installed,
-                "geometry": "1280x800", "install_command": None if installed else "sudo apt install tigervnc",
+                "geometry": "1920x1080", "install_command": None if installed else "sudo apt install tigervnc",
                 "blocker": None, "lease": dict(self.lease), "profile_key": "synthetic"}
 
     def display(self, method, p):
@@ -143,25 +142,37 @@ class ReviveLane:
         if verb == "start":
             self.running = True
             return self.status()
-        if verb == "thumbnail":
-            if self.lease["holder"] == "human":
-                return {"data_url": None, "suppressed": "human"}
-            return {"data_url": TINY_JPEG if self.running else None, "suppressed": None}
+        if self.screen is None:
+            raise ValueError("screen_fixture_unavailable")
+        with self.screen.lock:
+            return self.viewer_request(verb, p)
+
+    def viewer_request(self, verb, p):
+        viewer = p.get("viewer_id")
         if verb == "observe":
-            viewer = f"viewer-{len(self.viewers) + 1}"
-            self.viewers.add(viewer)
-            return {**self.status(), "ticket": "synthetic-ticket", "path": "/api/display/ws", "viewer_id": viewer}
-        if verb == "lease.acquire":
-            if p.get("viewer_id") not in self.viewers:
-                raise ValueError("viewer_mismatch")
-            viewer_hash = hashlib.sha256(p["viewer_id"].encode()).hexdigest()[:12]
-            self.lease = {"holder": "human", "viewer_hash": viewer_hash, "since": time.time(),
-                          "epoch": self.lease["epoch"] + 1, "reason": p.get("reason") or ""}
+            if not self.running:
+                raise ValueError("screen_stopped")
+            if viewer not in self.viewers:
+                viewer = f"viewer-{len(self.viewers) + 1}"
+                self.viewers.add(viewer)
+            ticket = self.screen.ticket(viewer)
+            return {**self.status(), "ticket": ticket, "path": "/api/display/ws", "viewer_id": viewer}
+        if verb == "lease.acquire" and viewer in self.viewers:
+            if self.holder != viewer:
+                self.holder = viewer
+                self.set_lease("human", hashlib.sha256(viewer.encode()).hexdigest()[:12], p.get("reason") or "")
             return {"lease": dict(self.lease)}
-        if verb == "lease.release":
-            if p.get("viewer_id") not in self.viewers or self.lease["holder"] != "human":
-                raise ValueError("viewer_mismatch")
-            self.lease = {"holder": "agent", "viewer_hash": None, "since": time.time(),
-                          "epoch": self.lease["epoch"] + 1, "reason": ""}
+        if verb == "lease.release" and viewer in self.viewers:
+            self.release_viewer(viewer, p.get("epoch"))
             return {"lease": dict(self.lease)}
-        raise ValueError("invalid_params")
+        raise ValueError("viewer_mismatch")
+
+    def release_viewer(self, viewer, epoch=None):
+        if self.holder == viewer and (epoch is None or self.lease["epoch"] == epoch):
+            self.holder = None
+            self.set_lease("agent", None, "")
+
+    def set_lease(self, holder, viewer_hash, reason):
+        self.lease = {"holder": holder, "viewer_hash": viewer_hash, "since": time.time(),
+                      "epoch": self.lease["epoch"] + 1, "reason": reason}
+        self.fixture.screen_lease_event(dict(self.lease))

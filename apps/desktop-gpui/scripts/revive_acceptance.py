@@ -3,12 +3,14 @@
 Real controls through XTest, probe state checked after each step, `revive-*.png` paired with
 `revive-*.json`. Adversarial steps run beside the happy path: a typed draft outranks a suggestion,
 opting out stops the helper calls, an owner without the method is asked once, a refusing command
-keeps the typed text, closing the screen keeps a human's control, a stranger cannot hand back.
+keeps the typed text, the screen keeps streaming through takeover and reconnect.
 """
 import json
 import time
 
+from pane_paste_acceptance import pixel
 from parity_driver import apply_rect, require
+from revive_screen_fixture import SCREEN_COLORS, SCREEN_HEIGHT, SCREEN_WIDTH
 
 CHAT = "synthetic-096"
 GUESS = "Ship the synthetic notes"
@@ -72,6 +74,142 @@ def check_slash_like_electron(window, need, require, draft, shot):
     clear()
 
 
+def screen_journey(window, out, log, need, shot, inside):
+    def screen(frame):
+        return frame["state"]["screen"]
+
+    def ready(frame):
+        return screen(frame)["frame"] and "screen-image" in frame["anchors"]
+
+    def input_rows():
+        return [row["params"] for row in calls(log, "fixture.screen.input")]
+
+    def sample(name, revision):
+        frame = shot(name, settle=0, park=False)
+        inside(frame, "screen-image", "screen-frame")
+        left, top, right, bottom = apply_rect(frame["anchors"]["screen-image"])
+        w, h = right - left, bottom - top
+        require(abs(w - h * SCREEN_WIDTH / SCREEN_HEIGHT) < 2, "screen aspect ratio changed")
+        for quadrant, (x, y) in enumerate(((.25, .25), (.75, .25), (.25, .75), (.75, .75))):
+            actual = pixel(out / f"revive-{name}.png", left + x * w, top + y * h)
+            expected = SCREEN_COLORS[(quadrant + revision) % 4][::-1]  # RFB sends BGR.
+            require(len(actual) == 3 and max(abs(a - b) for a, b in zip(actual, expected)) < 16,
+                    f"screen revision {revision}, quadrant {quadrant}: {actual} != {expected}")
+
+    def change_frame(revision):
+        current = need(ready, "screen did not paint")
+        path = log.with_name("screen-revision")
+        temp = path.with_suffix(".next")
+        temp.write_text(str(revision), encoding="ascii")
+        temp.replace(path)
+        need(lambda f: ready(f) and screen(f)["view"] == screen(current)["view"]
+             and screen(f)["frames"] > screen(current)["frames"],
+             "an incremental RFB update did not paint")
+
+    def take_over():
+        window.click("screen-take-over")
+        return need(lambda f: ready(f) and screen(f)["driving"], "Take over did not enable RFB input")
+
+    def hand_back():
+        window.click("screen-hand-back")
+        need(lambda f: ready(f) and screen(f)["holder"] == "agent" and "screen-take-over" in f["anchors"],
+             "Hand back did not return control and restore watch")
+
+    need(lambda f: "screen-toggle" in f["anchors"], "no screen button in the header")
+    window.click("screen-toggle")
+    need(lambda f: "screen-layer" in f["anchors"] and "screen-chat" in f["anchors"],
+         "the screen view did not open beside the chat")
+    window.click("screen-start")
+    frame = need(ready, "the started screen showed no frame")
+    require(screen(frame)["size"] == [SCREEN_WIDTH, SCREEN_HEIGHT], "native framebuffer lost source pixels")
+    sample("screen-agent", 0)
+
+    # Watching sends neither buttons nor keys. The next painted update fences
+    # the check without an arbitrary delay.
+    window.click("screen-image")
+    window.ids.key("a")
+    change_frame(1)
+    require(not input_rows(), "watching sent input")
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+
+    frame = take_over()
+    change_frame(2)
+    sample("screen-human", 2)
+    acquire = calls(log, "display.lease.acquire")[-1]["params"]
+    require(acquire.get("viewer_id", "").startswith("viewer-"), "take over used no minted viewer")
+    left, top, right, bottom = apply_rect(frame["anchors"]["screen-image"])
+    window.ids.move_in_client(window.window, round(left + (right - left) * .25),
+                              round(top + (bottom - top) * .75))
+    window.ids.key_edge("F8", True)  # Not pressed in the viewer: don't forward its release.
+    window.ids.button(True)
+    window.ids.button(False)
+    window.ids.key_edge("F8", False)
+    # GPUI 0.2.2's X11 event coalescer drops all but the last consecutive
+    # KeyRelease in one batch. Observe A's release *while Control is held*.
+    def key_events():
+        return [(row["key"], row["down"]) for row in input_rows() if "key" in row]
+
+    window.ids.key_edge("Control_L", True)
+    try:
+        window.ids.key_edge("a", True)
+        need(lambda _: (97, True) in key_events(), "the focused viewer did not forward Ctrl+A")
+        window.ids.key_edge("a", False)
+        need(lambda _: (97, False) in key_events(),
+             "the focused viewer did not forward A's release while Control was held")
+        require(key_events() == [(0xffe3, True), (97, True), (97, False)],
+                "the viewer changed the Ctrl+A chord or released Control early")
+    finally:
+        window.ids.key_edge("Control_L", False)
+    rows = input_rows()
+    presses = [row for row in rows if row.get("buttons") == 1]
+    require(len(presses) == 1 and abs(presses[0]["x"] - 480) < 12 and abs(presses[0]["y"] - 810) < 12,
+            f"the contained image mapped to the wrong source coordinates: {presses}")
+    require(any(row.get("buttons") == 0 for row in rows[rows.index(presses[0]) + 1:]),
+            "pointer button-up was not forwarded")
+    need(lambda _: any(row.get("key") == 0xffe3 and not row["down"] for row in input_rows()),
+         "Control was left pressed")
+    require(any(row.get("key") == 0xffe3 and row["down"] for row in input_rows()),
+            "Control down was not forwarded")
+
+    # Escape from the focused screen releases pressed inputs but keeps the lease.
+    window.ids.button(True)
+    need(lambda _: sum(row.get("buttons") == 1 for row in input_rows()) == 2, "second pointer down missing")
+    window.ids.key("Escape")
+    need(lambda f: not screen(f)["open"] and f["state"]["draftFocused"], "Escape did not restore chat focus")
+    window.ids.button(False)
+    need(lambda _: input_rows()[-1].get("buttons") == 0, "closing the focused pane left a button pressed")
+    require(not calls(log, "display.lease.release"), "closing the pane released the lease")
+    window.click("screen-toggle")
+    frame = need(lambda f: ready(f) and screen(f)["driving"], "reopening did not keep the lease")
+
+    flag(log, "screen-drop")
+    need(lambda f: ready(f) and screen(f)["driving"] and screen(f)["view"] > screen(frame)["view"],
+         "a dropped RFB socket did not reconnect to the same lease")
+    require(len(calls(log, "display.lease.acquire")) == 1, "display reconnect acquired a new lease")
+    change_frame(3)
+    sample("screen-reconnected", 3)
+    hand_back()
+
+    take_over()
+    window.click("screen-image")
+    window.ids.key("b")
+    need(lambda _: any(row.get("key") == 98 and not row["down"] for row in input_rows()),
+         "second takeover did not forward input")
+    hand_back()
+    change_frame(4)
+    sample("screen-handed-back", 4)
+    require(all(row["allowed"] for row in input_rows()), "input was sent outside the viewer's lease")
+    acquires = calls(log, "display.lease.acquire")
+    require(len(acquires) == 2, "takeover cycle count changed")
+    require(acquires[0]["params"]["viewer_id"] != acquires[1]["params"]["viewer_id"],
+            "the next lease reused the detached stream's viewer identity")
+    require(len(calls(log, "display.lease.release")) == 2, "each hand-back must finish its lease RPC")
+    require(not calls(log, "display.thumbnail"), "streaming fell back to thumbnail polling")
+    window.click("screen-close")
+
+
 def journey(window, out, log):
     def need(condition, reason):
         try:
@@ -85,7 +223,8 @@ def journey(window, out, log):
     def shot(name, settle=0.3, park=True):
         if park:
             window.ids.move(0, 0)
-        time.sleep(settle)
+        if settle:
+            time.sleep(settle)
         frame = window.read()
         window.png(out / f"revive-{name}.png")
         (out / f"revive-{name}.json").write_text(json.dumps(
@@ -259,31 +398,7 @@ def journey(window, out, log):
          "Escape did not return to the list")
 
     # ── 6. Computer use ───────────────────────────────────────────────────────────────────────
-    need(lambda f: "screen-toggle" in f["anchors"], "no screen button in the header")
-    window.click("screen-toggle")
-    frame = need(lambda f: "screen-layer" in f["anchors"] and "screen-chat" in f["anchors"],
-                 "the screen view did not open beside the chat")
-    window.click("screen-start")
-    need(lambda f: (f["state"].get("screen") or {}).get("running") and (f["state"].get("screen") or {}).get("frame"),
-         "the started screen showed no frame")
-    frame = shot("screen-agent")
-    inside(frame, "screen-frame", "screen-layer")
-    window.click("screen-take-over")
-    need(lambda f: (f["state"].get("screen") or {}).get("holder") == "human"
-         and (f["state"].get("screen") or {}).get("mine"), "Take over did not take the lease")
-    acquired = calls(log, "display.lease.acquire")[-1]["params"]
-    observed = calls(log, "display.observe")
-    require(observed and acquired.get("viewer_id", "").startswith("viewer-"), "take over used no minted viewer id")
-    shot("screen-human")
-    # Closing keeps control: only Hand back gives it away.
-    window.ids.key("Escape")
-    need(lambda f: "screen-layer" not in f["anchors"], "Escape did not close the screen view")
-    require(not calls(log, "display.lease.release"), "closing the view released the lease")
-    window.click("screen-toggle")
-    window.click("screen-hand-back")
-    need(lambda f: (f["state"].get("screen") or {}).get("holder") == "agent", "Hand back did not return control")
-    shot("screen-handed-back")
-    window.click("screen-close")
+    screen_journey(window, out, log, need, shot, inside)
 
     # ── 7. Settings → System: health, logs, and a restart that asks first ─────────────────────
     window.click("sidebar-settings")

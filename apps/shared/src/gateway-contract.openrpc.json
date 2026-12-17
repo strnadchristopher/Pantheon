@@ -20593,6 +20593,18 @@
             ],
             "default": null,
             "title": "Force"
+          },
+          "epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Epoch"
           }
         },
         "title": "DisplayLeaseReleaseParams",
