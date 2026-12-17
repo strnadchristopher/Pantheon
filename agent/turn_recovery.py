@@ -354,9 +354,9 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
         from hermes_cli.anon_auth import is_anonymous_agent
         if is_anonymous_agent(agent):
             # The free tier has no credits, no agent key and no auth.json to inspect: its session
-            # ended and could not be replaced. The two doors are a sign-in or another provider.
+            # ended and could not be replaced. The one door is another provider.
             _plines(agent, "   Your session ended and Hermes couldn't start a new one.",
-                    "   Sign in with a Nous account (it's free), or switch providers with /model.")
+                    "   Choose a configured provider with /model.")
             return
     except Exception:
         pass
@@ -548,7 +548,7 @@ def _recover_welcome_tier(agent: Any, classified: Any, _retry: TurnRetryState) -
                 agent._nous_model_switch = (requested, target)
             except Exception:
                 return False
-            _vlines(agent, f"↪️  {requested} isn't available without signing in; using {target} for now. Retrying...")
+            _vlines(agent, f"↪️  {requested} isn't available on the free model; using {target} for now. Retrying...")
             logger.info("%sNous free tier: moved %s -> %s after model_not_free", agent.log_prefix, requested, target)
             return True
     route = ctx.get("welcome_route") if isinstance(ctx, dict) else None

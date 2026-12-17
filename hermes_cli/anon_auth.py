@@ -37,8 +37,8 @@ GUEST_MINT_TIMEOUT_SECONDS = 5.0
 FREE_TIER_LABEL = "Nous · free tier"
 UPGRADE_HINT = "Configure NOUS_API_KEY for Nous inference or choose another provider."
 FREE_TIER_NOT_SIGNED_IN = (
-    "You're not signed in. Free inference and connectors are always on. "
-    "Run `hermes auth` to sign in with a Nous account.")
+    "You're on the free model. Configure NOUS_API_KEY for Nous inference, "
+    "or run `hermes model` to choose another provider.")
 
 
 class AnonCredentialDead(AuthError):
@@ -70,10 +70,10 @@ def _anon_err(message: str, code: str, *, retry_after: Optional[float] = None) -
 #   404 ``unknown_token``         the credential was reaped or claimed (re-mint)
 #   403 ``account_locked``        the account is locked (dead; never re-mint from it)
 #   401                           an outstanding JWT whose account is gone (re-mint)
-ANON_GATE_CLOSED = "anon_gate_closed"          # not enabled here: sign in, or another provider
+ANON_GATE_CLOSED = "anon_gate_closed"          # not enabled here: another provider
 ANON_GATE_PAUSED = "anon_gate_paused"          # ops breaker: keep checking in the background
 ANON_RATE_LIMITED = "anon_rate_limited"        # too many sign-ups / exchanges: wait Retry-After
-ANON_POW_REQUIRED = "anon_pow_required"        # proof of work requested: deferred, sign in instead
+ANON_POW_REQUIRED = "anon_pow_required"        # proof of work requested: deferred, another provider instead
 ANON_ACCOUNT_LOCKED = "anon_account_locked"    # dead, and no replacement is minted from it
 ANON_CREDENTIAL_DEAD = "anon_credential_dead"  # reaped or claimed: replaced silently, once
 ANON_UNREACHABLE = "anon_unreachable"          # timeout, DNS, refused connection
@@ -87,19 +87,19 @@ ANON_TERMINAL_CODES = frozenset({
 # same service) cannot help either, so surfaces offer "try again" / "another provider" only.
 ANON_UNREACHABLE_CODES = frozenset({ANON_UNREACHABLE, ANON_SERVER_ERROR})
 
-# Copy per code: what happened, then the one honest way forward. The free MODEL is never "off":
-# what is unavailable is using Hermes without signing in, and signing in is free.
-_SIGNIN_IS_FREE = "Signing in is free."
+# Copy per code: what happened, then the one honest way forward. Account sign-in is retired, so the
+# way forward is always a configured provider.
+_CHOOSE_PROVIDER = "Choose a configured provider to continue."
 ANON_FAILURE_COPY = {
-    ANON_GATE_CLOSED: f"This version can't be used without a Nous account. {_SIGNIN_IS_FREE}",
-    ANON_GATE_PAUSED: f"Using Hermes without signing in is paused for a moment. {_SIGNIN_IS_FREE}",
-    ANON_RATE_LIMITED: "Lots of people are getting started right now. Try again in {wait}. "
-                       "Signing in is free and skips the wait.",
+    ANON_GATE_CLOSED: f"This version can't use the free model. {_CHOOSE_PROVIDER}",
+    ANON_GATE_PAUSED: f"The free model is paused for a moment. {_CHOOSE_PROVIDER}",
+    ANON_RATE_LIMITED: "Lots of people are getting started right now. Try again in {wait}, "
+                       "or choose a configured provider.",
     ANON_POW_REQUIRED: "The Nous server asked for a proof of work, but that isn't implemented in your "
-                       "Agent yet. Sign in with a Nous account to continue.",
+                       f"Agent yet. {_CHOOSE_PROVIDER}",
     ANON_CHALLENGE_REQUIRED: "Finish the quick check in your browser, then try again.",
-    ANON_SIGNIN_REQUIRED: "Free guest access isn't available here. Sign in with a Nous account to continue.",
-    ANON_ACCOUNT_LOCKED: f"This session can't continue without signing in. {_SIGNIN_IS_FREE}",
+    ANON_SIGNIN_REQUIRED: f"Free guest access isn't available here. {_CHOOSE_PROVIDER}",
+    ANON_ACCOUNT_LOCKED: f"This session can't continue on the free model. {_CHOOSE_PROVIDER}",
     ANON_CREDENTIAL_DEAD: "Your session ended. A new one starts on its own.",
     ANON_UNREACHABLE: "The Nous service couldn't be reached. Check your internet connection and try again.",
     ANON_SERVER_ERROR: "The Nous service had a hiccup. Try again in a moment.",
@@ -333,15 +333,15 @@ _WELCOME_ROUTE_COPY = {
     # Only reachable when the route heal (``turn_recovery._recover_welcome_tier``) could not move
     # the session: the one cause left is a user-set NOUS_INFERENCE_BASE_URL naming the paid host.
     "anon_on_paid_host": "This install is set to use a different Nous server (NOUS_INFERENCE_BASE_URL). "
-                         "Unset it to use the free model, or sign in. {signin}",
+                         "Unset it to use the free model, or choose a configured provider. {signin}",
     "named_on_welcome_host": "This Nous account needs to reconnect. {model_hint}",
-    "tier_disabled": "Using Hermes without signing in is switched off right now. "
-                     "Sign in to keep chatting, it's free. {signin}",
+    "tier_disabled": "The free model is switched off right now. "
+                     "Choose a configured provider to keep chatting. {signin}",
     # Only reachable when re-exchanging the free credential failed (``turn_recovery._recover_welcome_tier``).
     "session_expired": "Hermes couldn't renew its connection to the free model. "
-                       "Send your message again, or sign in to keep chatting, it's free. {signin}",
+                       "Send your message again, or choose a configured provider. {signin}",
 }
-# The sign-in door, phrased for a chat surface (slash command) and for a terminal.
+# The recovery door (the model picker), phrased for a chat surface (slash command) and for a terminal.
 _SIGNIN_CHAT = "Select a provider with /model."
 # Terminal commands name the failing profile: another terminal's bare `hermes` follows the sticky
 # profile, so setup there would leave this chat blocked.
@@ -381,8 +381,8 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     """User copy for a structured welcome-tier refusal: what happened and the one way forward.
 
     Use the model picker or explicit API-key configuration as the recovery path.
-    ``door=False`` leaves the "To sign in: …" tail off, for a surface that renders the sign-in as
-    a button beside the sentence (the desktop's error card)."""
+    ``door=False`` leaves the provider-picker tail off, for a surface that renders it as a button
+    beside the sentence (the desktop's error card)."""
     signin = (_SIGNIN_CHAT if in_chat else _signin_terminal()) if door else ""
     reason = str(refusal.get("reason") or "")
     alternates = refusal.get("alternates") or []
@@ -391,20 +391,20 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     wait = friendly_wait(retry) if retry > 0 else "a little while"
     if reason == "model_not_free":
         what = f"{model} isn't" if model else "That model isn't"
-        return (f"{what} available without signing in, so Hermes uses {serves} for now. "
-                f"Sign in for more models. {signin}").rstrip()
+        return (f"{what} available on the free model, so Hermes uses {serves} for now. "
+                f"Choose a configured provider for more models. {signin}").rstrip()
     if reason == "feature_not_free":
-        return f"That isn't available without signing in. Sign in to use it, it's free. {signin}".rstrip()
+        return f"That isn't available on the free model. Choose a configured provider to use it. {signin}".rstrip()
     if reason == "at_capacity":
-        return ("Chatting without signing in is really busy right now. Sign in to skip the queue, "
-                f"it's free, or try again in {wait}. {signin}").rstrip()
+        return ("The free model is really busy right now. Try again in "
+                f"{wait}, or choose a configured provider. {signin}").rstrip()
     if reason == "admission_closed":
-        return ("Chatting without signing in is full right now. Sign in to keep going, "
-                f"it's free, or try again in {wait}. {signin}").rstrip()
+        return ("The free model is full right now. Try again in "
+                f"{wait}, or choose a configured provider. {signin}").rstrip()
     if reason == "rate_limited":
         provider = free_tier_provider_door() if door else ""
         return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
-    return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
+    return f"The free model couldn't send that. {_CHOOSE_PROVIDER} {signin}".rstrip()
 
 
 def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Optional[str]:
