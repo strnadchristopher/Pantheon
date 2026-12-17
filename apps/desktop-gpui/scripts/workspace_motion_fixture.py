@@ -115,7 +115,7 @@ def main():
                     path = private / variable.lower()
                     path.mkdir()
                     os.environ[variable] = str(path)
-                os.environ.update(PANTHEON_REDUCE_MOTION=str(int(reduced)),
+                os.environ.update(PANTHEON_REDUCE_MOTION=str(int(reduced)),  # health: allow HX002 -- clears the existing alias shell_widgets.rs reads, so an inherited value cannot skew the run
                                   PANTHEON_REDUCED_MOTION="0", HERMES_GPUI_REDUCED_MOTION="0")
                 trace = private / "observed.motion.jsonl"
                 trace.touch()
