@@ -1,6 +1,7 @@
 """Home tool calls through real admissions, profile stores and native session routes."""
 import asyncio
 import json
+import re
 import threading
 from dataclasses import replace
 from types import SimpleNamespace
@@ -10,6 +11,7 @@ import pytest
 from gateway import project_board_sessions, session_home_dispatch as dispatch
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
+from gateway.session_controls import AuthorityConnection
 from gateway.session_local import create_local_session
 from gateway.session_policy import policy_for_source
 from gateway.session_results import execution_result
@@ -56,6 +58,61 @@ async def _stop(authority):
 
 def _notices(rows):
     return [row for row in rows if 'home_task' in (row.get('display_metadata') or {})]
+
+
+@pytest.mark.asyncio
+async def test_home_dispatch_session_link_resolves_and_opens_while_queued(tmp_path, monkeypatch):
+    schedule = SessionAuthority._schedule
+    runner, authority, _, actor = await _local(tmp_path, monkeypatch)
+    authority.profile_id = str(tmp_path)
+    viewer = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: True), {
+        'provider': 'local', 'user_id': actor.subject, 'profile_id': authority.profile_id,
+        'instance_id': authority.instance_id, 'capabilities': _PURPOSE_CAPABILITIES['interactive'],
+        'native_bootstrap': True,
+    })
+    monkeypatch.setattr(dispatch, 'host_owner_subject', lambda: actor.subject)
+
+    try:
+        parent = (await _resume(viewer))['session_id']
+
+        def schedule_home(self, ref):
+            if ref.session_id == parent:
+                schedule(self, ref)
+
+        monkeypatch.setattr(SessionAuthority, '_schedule', schedule_home)
+
+        async def model(event):
+            launch = await asyncio.to_thread(_tool, authority, runner, event,
+                                             dict(title='Merge 12 PRs', brief='Process the sample queue.'))
+            reply = f"I started a session to merge all 12 PRs: {launch['session_ref']}"
+            seed_messages(authority.persistence, parent, {'role': 'assistant', 'content': reply})
+            return reply
+
+        runner._handle_message = model
+        await rpc(viewer, 'prompt.submit', session_id=parent, input_id='launch', text='Do the work.')
+        await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=parent),
+                               what='Home reply settled')
+        snapshot = await _resume(viewer)
+        reply, = [row['text'] for row in snapshot['display_messages'] if row['role'] == 'assistant']
+        link = re.search(r'@session:(local-[0-9a-f]{64})$', reply)
+        assert link is not None, reply
+        sid = link[1]
+        admission, = authority.persistence.admissions.list(session_id=sid)
+        assert admission.status == 'queued'
+
+        # The GPUI link lookup and the sidebar picker send different requests.
+        picker = await rpc(viewer, 'session.list', scope='stored', picker=True, query=sid)
+        assert picker['sessions'] == []
+        page = await rpc(viewer, 'session.list', scope='stored', query=sid, limit=20, compact=True)
+        row, = page['sessions']
+        assert (row['session_id'], row['title']) == (sid, 'Merge 12 PRs')
+        resumed = await rpc(viewer, 'session.resume', session_id=row['session_id'], include_inventory=False)
+        assert resumed['session_id'] == sid
+        assert resumed['pending'][0]['status'] == 'queued'
+    finally:
+        await _stop(authority)
+        await viewer.close()
+        close_stores_under(tmp_path)
 
 
 @pytest.mark.asyncio

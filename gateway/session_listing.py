@@ -138,7 +138,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                            query=None, cursor=None, chats_only=False, archived='exclude'):
     """Offer legacy local rows only to the same native transport that may resume them.
 
-    Canonical sessions still open are in the live feed, so a plain stored listing leaves them out.
+    Canonical sessions still open are in the live feed. A stored query for their exact ID also
+    includes them so session links can resolve while a turn is queued or running.
     Old local rows have no policy receipt until explicit resume; listing them must not claim or restore
     anything. *workspace*: only the folder's rows (``hermes -c``'s rule). *picker*: each row carries the
     picker fields, from the columns the listing already read (``gateway/session_picker_fields.py``), and
@@ -212,8 +213,9 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
                 if len(sessions) == page_limit:
                     break
                 continue
+            include_open = picker or (query is not None and query == tip.chat_id)
             closed = _closed_local_session(
-                authority, actor, row, tip, include_open=picker, has_any_pending=has_any_pending,
+                authority, actor, row, tip, include_open=include_open, has_any_pending=has_any_pending,
                 prefetched_bindings=prefetched_bindings, prefetched_owners=prefetched_owners)
             if closed is not None:
                 if closed['id'] not in seen:
