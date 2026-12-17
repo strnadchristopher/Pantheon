@@ -93,15 +93,17 @@ def _delay(exc: Exception, attempt: int) -> float:
 def retry_network(
     operation: Callable[[], _T], *, wait: Callable[[float], None] | None = None,
     progress: Callable[[], int] | None = None, fallback_available: bool = False,
+    attempts: int | None = None,
 ) -> _T:
     """Retry the complete request and body read, never an install or publish.
 
     The caller resets attempt-local buffers and keeps any resumable bytes.
     A download supplies an interruptible wait so pause does not wait for backoff.
     Downloads supply ``progress``: durable forward progress renews their
-    budget. Metadata and non-resumable requests still get four attempts.
+    budget. Without a progress callback, the attempt budget is fixed.
     A resumable request yields to an available fallback before a long wait.
     """
+    attempts = _ATTEMPTS if attempts is None else attempts
     failures_since_progress = 0
     backoff = 0
     saved = progress() if progress is not None else 0
@@ -120,7 +122,7 @@ def retry_network(
                 saved = current
             else:
                 failures_since_progress += 1
-            if failures_since_progress >= _ATTEMPTS:
+            if failures_since_progress >= attempts:
                 raise
             delay = _delay(exc, backoff)
             if progress is None:
@@ -130,6 +132,6 @@ def retry_network(
             backoff += 1
             logging.getLogger(__name__).warning(
                 "network request failed (%s); retrying in %gs (%d/%d failures without progress)",
-                exc, delay, failures_since_progress, _ATTEMPTS,
+                exc, delay, failures_since_progress, attempts,
             )
             (wait or time.sleep)(delay)

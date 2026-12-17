@@ -322,10 +322,13 @@ class Download:
         connections: int = CONNECTIONS,
         partials_dir: Optional[Path] = None,
         pause_event: Optional[threading.Event] = None,
+        stall_timeout: float | None = None,
     ):
         self.sources = [Source(s.url, Path(s.dest), s.sha256, tuple(s.fallbacks), s.http_mirror) for s in sources]
         self.resume = resume
         self.connections = max(1, int(connections))
+        self.stall_timeout = stall_timeout
+        self._attempts = 3 if stall_timeout is not None else None
         if partials_dir:
             self.partials_dir = Path(partials_dir)
         else:
@@ -449,8 +452,10 @@ class Download:
 
             configured_connections = self.connections
             try:
-                size = retry_network(fetch, wait=self._wait_retry,
-                                     progress=(lambda: self._durable_done) if self.resume and resumable else None,
+                # Keep the saved ranges even with a fixed attempt budget.
+                renew = self._attempts is None and self.resume and resumable
+                size = retry_network(fetch, wait=self._wait_retry, attempts=self._attempts,
+                                     progress=(lambda: self._durable_done) if renew else None,
                                      fallback_available=bool(source.fallbacks))
             except (OSError, http.client.HTTPException) as exc:
                 if isinstance(exc, urllib.error.URLError) or is_transient(exc):
@@ -473,11 +478,21 @@ class Download:
         if self._paused.wait(delay):
             raise DownloadPaused("download paused during retry backoff")
 
+    def _read_chunk(self, response, size: int) -> bytes:
+        if self.stall_timeout is None:
+            return response.read(size)
+        try:
+            # A buffered read can wait for a whole megabyte. Keep any short
+            # read so it counts as progress and survives a subsequent stall.
+            return response.read1(size)
+        except TimeoutError as exc:
+            raise TimeoutError(f"no download bytes received for {self.stall_timeout:g}s") from exc
+
     def _probe(self, url: str, limit: int | None = None) -> _Remote:
         def request():
             self._check_pause()
             req = urllib.request.Request(url, headers={**_UA, "Range": "bytes=0-0"})
-            with _OPENER.open(req, timeout=60) as response:
+            with _OPENER.open(req, timeout=self.stall_timeout or 60) as response:
                 etag = _strong_etag(response)
                 if response.status == 206:
                     total = _validate_range(response, 0, 1)
@@ -491,7 +506,7 @@ class Download:
                     raise DownloadError(f"unexpected download probe status: {response.status}")
                 return _Remote(int(response.headers.get("Content-Length") or 0), False, etag)
         try:
-            remote = retry_network(request, wait=self._wait_retry)
+            remote = retry_network(request, wait=self._wait_retry, attempts=self._attempts)
         except (OSError, http.client.HTTPException) as exc:
             raise DownloadTransportError(url, exc) from exc
         except DownloadError:
@@ -585,7 +600,7 @@ class Download:
         if remote.etag:
             headers["If-Range"] = remote.etag
         request = urllib.request.Request(source.url, headers=headers)
-        with _OPENER.open(request, timeout=120) as response, part.open("r+b") as stream:
+        with _OPENER.open(request, timeout=self.stall_timeout or 120) as response, part.open("r+b") as stream:
             _validate_range(response, start, end, remote.total)
             if remote.etag and _strong_etag(response) != remote.etag:
                 raise _RangeError("remote representation changed during download")
@@ -594,7 +609,7 @@ class Download:
             while position < end:
                 if self._paused.is_set() or stop.is_set():
                     return
-                chunk = response.read(min(_CHUNK, end - position))
+                chunk = self._read_chunk(response, min(_CHUNK, end - position))
                 if not chunk:
                     raise http.client.IncompleteRead(b"", end - position)
                 stream.write(chunk)
@@ -698,7 +713,7 @@ class Download:
         covered: _Ranges = []
         request = urllib.request.Request(source.url, headers=_UA)
         try:
-            with _OPENER.open(request, timeout=120) as response, part.open("wb") as stream:
+            with _OPENER.open(request, timeout=self.stall_timeout or 120) as response, part.open("wb") as stream:
                 if response.status != 200:
                     raise DownloadError(f"unexpected download status: {response.status}")
                 if remote.etag and _strong_etag(response) != remote.etag:
@@ -713,7 +728,7 @@ class Download:
                 while True:
                     if self._paused.is_set():
                         raise DownloadPaused(source.url)
-                    chunk = response.read(_CHUNK if limit is None else min(_CHUNK, limit - position + 1))
+                    chunk = self._read_chunk(response, _CHUNK if limit is None else min(_CHUNK, limit - position + 1))
                     if not chunk:
                         break
                     if limit is not None and position + len(chunk) > limit:
