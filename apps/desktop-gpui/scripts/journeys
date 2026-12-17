@@ -197,6 +197,7 @@ scripts/plugins_acceptance.py PARITY_PLUGIN_FOCUS=1
 scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
 scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
 scripts/fixture.py full
+scripts/parity_driver.py full
 scripts/revive_* PARITY_REVIVE_ONLY=1
 scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
 scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1

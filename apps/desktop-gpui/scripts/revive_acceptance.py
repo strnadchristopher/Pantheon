@@ -142,11 +142,26 @@ def screen_journey(window, out, log, need, shot, inside):
     left, top, right, bottom = apply_rect(frame["anchors"]["screen-image"])
     window.ids.move_in_client(window.window, round(left + (right - left) * .25),
                               round(top + (bottom - top) * .75))
+    window.ids.key_edge("F8", True)  # Not pressed in the viewer: don't forward its release.
     window.ids.button(True)
     window.ids.button(False)
-    window.ids.key("a", "Control_L")
-    need(lambda _: any(row.get("key") == 97 and not row["down"] for row in input_rows()),
-         "the focused viewer did not forward Ctrl+A and its key-up")
+    window.ids.key_edge("F8", False)
+    # GPUI 0.2.2's X11 event coalescer drops all but the last consecutive
+    # KeyRelease in one batch. Observe A's release *while Control is held*.
+    def key_events():
+        return [(row["key"], row["down"]) for row in input_rows() if "key" in row]
+
+    window.ids.key_edge("Control_L", True)
+    try:
+        window.ids.key_edge("a", True)
+        need(lambda _: (97, True) in key_events(), "the focused viewer did not forward Ctrl+A")
+        window.ids.key_edge("a", False)
+        need(lambda _: (97, False) in key_events(),
+             "the focused viewer did not forward A's release while Control was held")
+        require(key_events() == [(0xffe3, True), (97, True), (97, False)],
+                "the viewer changed the Ctrl+A chord or released Control early")
+    finally:
+        window.ids.key_edge("Control_L", False)
     rows = input_rows()
     presses = [row for row in rows if row.get("buttons") == 1]
     require(len(presses) == 1 and abs(presses[0]["x"] - 480) < 12 and abs(presses[0]["y"] - 810) < 12,
