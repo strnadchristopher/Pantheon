@@ -27,6 +27,13 @@ USAGE_OFFER_ANCHORS = frozenset(("usage-offer", "usage-details", "usage-share", 
                                  "usage-later", "usage-review"))
 
 
+
+def at_rest(frame):
+    """Panes, the right sidebar and the plugin dock have stopped sliding, so a painted rect is where a
+    click lands. Builds without workspace motion report no "motion" field and are always settled."""
+    return not any(frame.get("state", {}).get("motion", {}).values())
+
+
 class Unavailable(RuntimeError):
     pass
 
@@ -390,7 +397,8 @@ class Window:
         self.wait(lambda frame: frame["viewport"] == self.viewport, "client viewport did not resize")
 
     def click(self, name, from_edge=None):
-        frame = self.wait(lambda frame: name in frame["anchors"], f"control {name} not painted")
+        frame = self.wait(lambda frame: name in frame["anchors"] and at_rest(frame),
+                          f"control {name} not painted at rest")
         left, top, right, bottom = apply_rect(frame["anchors"][name])
         if from_edge:
             x, y = left + from_edge[0], top + from_edge[1]
@@ -401,7 +409,8 @@ class Window:
         self.ids.button(False)
 
     def right_click(self, name):
-        frame = self.wait(lambda frame: name in frame["anchors"], f"control {name} not painted")
+        frame = self.wait(lambda frame: name in frame["anchors"] and at_rest(frame),
+                          f"control {name} not painted at rest")
         left, top, right, bottom = apply_rect(frame["anchors"][name])
         x, y = (left + right) / 2, (top + bottom) / 2
         self.ids.move_in_client(self.window, round(x), round(y))
