@@ -174,7 +174,33 @@ pub(super) fn rich(node: &Node, glyph: Option<&'static str>, palette: Palette) -
             now,
         } => weather(place, condition, temp, *high, *low, *now, palette),
         Kind::Note { tone } => note(&node.text, tone, palette),
-        _ => div(),
+        Kind::Column
+        | Kind::Row
+        | Kind::Heading
+        | Kind::Text
+        | Kind::Json
+        | Kind::Muted
+        | Kind::Callout
+        | Kind::Divider
+        | Kind::Metric
+        | Kind::Button
+        | Kind::Check(_)
+        | Kind::Swatch { .. }
+        | Kind::Input { .. }
+        | Kind::Image { .. }
+        | Kind::Progress { .. }
+        | Kind::Chart { .. }
+        | Kind::TableRow
+        | Kind::Cell
+        | Kind::Error
+        | Kind::Title
+        | Kind::Label
+        | Kind::Group
+        | Kind::Card
+        | Kind::TableHead
+        | Kind::Num
+        | Kind::Ghost
+        | Kind::Badge { .. } => div(),
     }
 }
 

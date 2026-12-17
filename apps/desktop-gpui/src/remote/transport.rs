@@ -184,7 +184,12 @@ impl Stats {
                     }
                 }
             }
-            _ => {}
+            Incoming::Connected(_)
+            | Incoming::Reply { .. }
+            | Incoming::ServerRequest { .. }
+            | Incoming::Disconnected(_)
+            | Incoming::SignInRequired
+            | Incoming::Audio(_) => {}
         }
     }
 }
@@ -667,7 +672,7 @@ async fn plugin_http(
             Failure::Http(405) => "plugin_route_unavailable",
                     Failure::Http(502) => "plugin_failed",
                     Failure::Http(504) => "plugin_timeout",
-            _ => "plugin_load_failed",
+            Failure::SignInRequired | Failure::Network | Failure::Http(_) | Failure::ImageAccessDenied | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "plugin_load_failed",
         }}}),
     };
     Ok((id, reply))
@@ -837,7 +842,7 @@ async fn workflow(
                 Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
                 Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
                 Failure::ImageAccessDenied => "http_403",
-                Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
+                Failure::Http(_) => "gateway_http_failed", Failure::SignInRequired | Failure::Network | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "gateway_read_failed",
             }}})
         }
     };
@@ -1232,7 +1237,12 @@ mod tests {
                 assert_eq!(method, "secret");
                 gateway.unsupported_request(&id).unwrap();
             }
-            other => panic!("unexpected: {other:?}"),
+            other @ Incoming::Connected(_)
+            | other @ Incoming::Event(..)
+            | other @ Incoming::Reply { .. }
+            | other @ Incoming::Disconnected(_)
+            | other @ Incoming::SignInRequired
+            | other @ Incoming::Audio(_) => panic!("unexpected: {other:?}"),
         }
         peer.await.unwrap();
         drop(gateway);

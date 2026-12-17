@@ -986,7 +986,14 @@ mod unix_impl {
                     Failure::Http(405) => "plugin_route_unavailable",
                     Failure::Http(502) => "plugin_failed",
                     Failure::Http(504) => "plugin_timeout",
-                    _ => "gateway_read_failed",
+                    Failure::SignInRequired
+                    | Failure::Network
+                    | Failure::Http(_)
+                    | Failure::ImageAccessDenied
+                    | Failure::InvalidResponse
+                    | Failure::CredentialStore
+                    | Failure::LoginTimeout
+                    | Failure::InvalidCallback => "gateway_read_failed",
                 };
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":msg}})
             }

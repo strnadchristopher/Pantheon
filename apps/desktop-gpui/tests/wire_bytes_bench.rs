@@ -482,7 +482,14 @@ fn call_raw<M: Method>(
                 meter.record_event(&ev);
                 events.push(ev);
             }
-            other => panic!("unexpected gateway frame during {}: {other:?}", M::NAME),
+            other @ Incoming::Connected(_)
+            | other @ Incoming::Reply { .. }
+            | other @ Incoming::ServerRequest { .. }
+            | other @ Incoming::Disconnected(_)
+            | other @ Incoming::SignInRequired
+            | other @ Incoming::Audio(_) => {
+                panic!("unexpected gateway frame during {}: {other:?}", M::NAME)
+            }
         }
     }
 }
@@ -858,7 +865,11 @@ fn benchmark_gpui_wire_bytes_workflow() {
                 turn_events.push(ev);
             }
             Incoming::Reply { .. } => {}
-            other => panic!("unexpected frame while streaming: {other:?}"),
+            other @ Incoming::Connected(_)
+            | other @ Incoming::ServerRequest { .. }
+            | other @ Incoming::Disconnected(_)
+            | other @ Incoming::SignInRequired
+            | other @ Incoming::Audio(_) => panic!("unexpected frame while streaming: {other:?}"),
         }
     }
     // workspace.rs on message.complete: resume the tile, refresh the list.
