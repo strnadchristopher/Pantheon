@@ -169,8 +169,7 @@ _EXTRA_KEYS = frozenset({
     "token_type", "scope", "client_id", "portal_base_url", "obtained_at",
     "expires_in", "agent_key_id", "agent_key_expires_in", "agent_key_reused",
     "agent_key_obtained_at", "tls", "secret_source", "secret_fingerprint",
-    # Nous guest identity (``auth_method: anonymous``): the anon_ credential is the refresh material.
-    "auth_method", "account_tier", "anon_token", "user_id", "org_id",
+    "auth_method", "account_tier", "user_id", "org_id",
     # Classified failure semantics for the last exhaustion (agent/error_classifier.py).
     # Providers return 403 for both an edge throttle and a spending limit, so the
     # raw status cannot size a cooldown; persisted so a restart doesn't downgrade
@@ -185,7 +184,7 @@ _EXTRA_KEYS = frozenset({
 _NOUS_EXTRA_STATE_KEYS = (
     "obtained_at", "expires_in", "agent_key_id",
     "agent_key_expires_in", "agent_key_reused", "agent_key_obtained_at",
-    "auth_method", "account_tier", "anon_token", "user_id", "org_id",
+    "auth_method", "account_tier", "user_id", "org_id",
 )
 
 # ``replace(entry, **_CLEAR_STATUS)`` returns an entry with no error state.
@@ -2410,9 +2409,9 @@ def _seed_nous_singleton(seed: _Seeder, auth_store: dict[str, Any]) -> None:
     if owned_profile_reads_root_state(auth_store, "nous", source_path):
         # e.g. an agent_key-only row surviving a fork strip/heal
         return
-    from hermes_cli.anon_auth import guest_without_free_tier  # kept for connectors only: no inference rows
-    has_runtime_material = not guest_without_free_tier(state) and bool(isinstance(state, dict) and (
-        str(state.get("access_token") or "").strip() or str(state.get("agent_key") or "").strip()))
+    has_runtime_material = isinstance(state, dict) and bool(
+        state.get("agent_key") or (state.get("access_token") and state.get("refresh_token"))
+    )
     if state and not has_runtime_material:
         seed.changed |= _retain_sources_not_in(seed.entries, {"device_code", "manual:device_code"})
     if not (state and has_runtime_material):

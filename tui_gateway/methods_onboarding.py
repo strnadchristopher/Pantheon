@@ -92,7 +92,7 @@ def _run_state(*, assume_fresh: bool = False) -> dict:
 
 def _due_now(*, assume_fresh: bool = False) -> dict[str, bool]:
     from hermes_cli.onboarding_run import should_run
-    from hermes_cli.free_tier_bootstrap import _provider_available
+    from hermes_cli.setup_bootstrap import _provider_available
 
     # Read in the default profile, where onboarding runs, not the launch profile.
     home = _profile_home("default")
@@ -127,12 +127,12 @@ def start_due_boot() -> None:
     """Work out the local Desktop's due answer off the RPC path, after the setup bootstrap has recorded
     a fresh install (``begin_local_desktop_boot``)."""
     from agent.memory_provider import spawn_context_thread
-    from hermes_cli import free_tier_bootstrap, onboarding_due
+    from hermes_cli import setup_bootstrap, onboarding_due
 
     finish = onboarding_due.begin_boot(_due_stamp)
 
     def compute() -> dict[str, bool]:
-        free_tier_bootstrap.wait_for_record()
+        setup_bootstrap.wait_for_record()
         return _due_now()
 
     # finish() marks the boot done even when compute raises, so no reader waits on a dead thread.
@@ -150,7 +150,7 @@ def begin_local_desktop_boot() -> None:
     left unsettled."""
     global _local_desktop_boot_started
     from agent.memory_provider import spawn_context_thread
-    from hermes_cli import free_tier_bootstrap
+    from hermes_cli import setup_bootstrap
     from hermes_cli.process_identity import serving_local_desktop
     from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
 
@@ -159,9 +159,9 @@ def begin_local_desktop_boot() -> None:
     # The record and the latch are the launch profile's; the connecting profile may be another one.
     with launch_profile_scope_if_multiplexed(), serving_local_desktop(True):  # threads copy this context
         if not first:
-            spawn_context_thread(free_tier_bootstrap.resettle_after_failed_boot, name="setup-resettle").start()
+            spawn_context_thread(setup_bootstrap.resettle_after_failed_boot, name="setup-resettle").start()
             return
-        free_tier_bootstrap.start_background_bootstrap()
+        setup_bootstrap.start_background_bootstrap()
         start_due_boot()
 
 
@@ -183,7 +183,7 @@ def _active_run() -> dict:
 
 
 def _prepare_first_run(rid, scope):
-    from hermes_cli.free_tier_bootstrap import _provider_available
+    from hermes_cli.setup_bootstrap import _provider_available
     from hermes_cli.onboarding_run import set_run
     from hermes_cli.process_identity import serves_local_desktop_now
 

@@ -282,7 +282,6 @@ def test_cli_setup_navigation_esc_cancels_and_back_resumes_one_flow(marks, monke
     ({"status": "denied"}, ("failed", "auth")),
     ({"status": "denied", "reason": "user_declined"}, ("abandoned", "none")),
     ({"status": "pending", "cancelled": True}, ("abandoned", "none")),
-    ({"status": "error", "reason": "anon_unreachable"}, ("failed", "network")),
 ])
 def test_oauth_session_endings(marks, monkeypatch, sess, ending):
     monkeypatch.setattr(setup_metrics, "web_setup_surface", lambda: "desktop")

@@ -89,7 +89,6 @@ def _vertex_cli_shell(monkeypatch, tmp_path, *, loadable: bool):
     shell.agent = shell.api_key = shell.base_url = shell.provider = shell.acp_command = None
     shell.api_mode, shell.acp_args = "chat_completions", []
     shell._normalize_model_for_provider = lambda _provider: False
-    shell._maybe_print_free_tier_available_notice = lambda: None
     return shell, mints
 
 

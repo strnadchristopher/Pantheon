@@ -10,8 +10,6 @@ from unittest.mock import patch, MagicMock
 from hermes_cli.nous_account import NousPortalAccountInfo
 from hermes_cli.models import (
     OPENROUTER_MODELS, fetch_openrouter_models, detect_provider_for_model,
-    partition_nous_models_by_tier,
-    check_nous_free_tier, union_with_portal_free_recommendations,
     union_with_portal_paid_recommendations,
 )
 import hermes_cli.models as _models_mod
@@ -123,125 +121,6 @@ class TestDetectProviderForModel:
         assert detect_provider_for_model("gpt-5.4", "custom:foo") is None
 
 
-class TestPartitionNousModelsByTier:
-    """Tests for partition_nous_models_by_tier — free vs paid tier model split."""
-
-    _PAID = {"prompt": "0.000003", "completion": "0.000015"}
-    _FREE = {"prompt": "0", "completion": "0"}
-
-    def test_paid_tier_all_selectable(self):
-        """Paid users get all models as selectable, none unavailable."""
-        models = ["anthropic/claude-opus-4.6", "xiaomi/mimo-v2-pro"]
-        pricing = {"anthropic/claude-opus-4.6": self._PAID, "xiaomi/mimo-v2-pro": self._FREE}
-        sel, unav = partition_nous_models_by_tier(models, pricing, free_tier=False)
-        assert sel == models
-        assert unav == []
-
-
-    def test_subscription_billed_model_is_selectable_on_free_tier(self):
-        """A row the gateway bills to a subscription costs no credits, whatever price it lists."""
-        models = ["anthropic/claude-opus-4.6", "openai/gpt-5.4"]
-        pricing = {"anthropic/claude-opus-4.6": self._PAID, "openai/gpt-5.4": {**self._PAID, "billing_mode": "subscription"}}
-        sel, unav = partition_nous_models_by_tier(models, pricing, free_tier=True)
-        assert (sel, unav) == (["openai/gpt-5.4"], ["anthropic/claude-opus-4.6"])
-
-    def test_free_tier_default_prefers_a_free_model_over_a_subscription_billed_one(self, monkeypatch):
-        import hermes_cli.models as m
-        from hermes_cli import models_pricing as mp
-        pricing = {"openai/gpt-5.4": {**self._PAID, "billing_mode": "subscription"}, "free/model": self._FREE}
-        monkeypatch.setattr(m, "get_curated_nous_model_ids", lambda: list(pricing))
-        monkeypatch.setattr(m, "check_nous_free_tier", lambda **kw: True)
-        monkeypatch.setattr(m, "union_with_portal_free_recommendations", lambda ids, pr, url="", **kw: (ids, pr))
-        monkeypatch.setattr(m, "get_preferred_silent_default_model", lambda provider="": "not/listed")
-        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: pricing)
-        monkeypatch.setattr(mp, "nous_policy_allowed_ids", lambda **kw: None)
-        assert m.recommended_nous_default_model()["model"] == "free/model"
-        del pricing["free/model"]
-        assert m.recommended_nous_default_model()["model"] == "openai/gpt-5.4"
-
-    def test_window_plan_default_is_the_plans_first_listed_recommendation(self, monkeypatch):
-        import hermes_cli.models as m
-        from hermes_cli import model_picker_usage as mpu
-        from hermes_cli import models_pricing as mp
-        ids = ["example/model-c", "example/model-b", "example/model-a"]
-        monkeypatch.setattr(m, "get_curated_nous_model_ids", lambda: list(ids))
-        monkeypatch.setattr(m, "check_nous_free_tier", lambda **kw: False)
-        monkeypatch.setattr(m, "union_with_portal_paid_recommendations", lambda i, pr, url="", **kw: (i, pr))
-        monkeypatch.setattr(m, "get_preferred_silent_default_model", lambda provider="": "example/model-b")
-        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {})
-        monkeypatch.setattr(mp, "nous_policy_allowed_ids", lambda **kw: None)
-        usage = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("not/listed", "example/model-a"))
-        monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage)
-        assert m.recommended_nous_default_model()["model"] == "example/model-a"
-        # No tier skips a pick: ``usage_level: top_tier`` on the first pick is ignored.
-        usage_c = mpu.PickerUsage(plan="Window Plan", gauges=(), featured_model_ids=("example/model-c", "example/model-a"))
-        monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: usage_c)
-        monkeypatch.setattr(mp, "get_pricing_for_provider", lambda slug, **kw: {"example/model-c": {"usage_level": "top_tier"}})
-        assert m.recommended_nous_default_model()["model"] == "example/model-c"
-        # Every other account (no window plan) keeps the silent default.
-        monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: None)
-        assert m.recommended_nous_default_model()["model"] == "example/model-b"
-
-    def test_all_paid_models(self):
-        """When all models are paid, free-tier users have none selectable."""
-        models = ["anthropic/claude-opus-4.6", "openai/gpt-5.4"]
-        pricing = {m: self._PAID for m in models}
-        sel, unav = partition_nous_models_by_tier(models, pricing, free_tier=True)
-        assert sel == []
-        assert unav == models
-
-
-class TestUnionWithPortalFreeRecommendations:
-    """Tests for union_with_portal_free_recommendations.
-
-    The Portal's freeRecommendedModels endpoint is the source of truth for
-    what's free *right now* — the in-repo curated list and docs-hosted
-    manifest can lag. This helper guarantees the picker still surfaces
-    Portal-flagged free models even when the rest of the catalog is stale.
-    """
-
-    _PAID = {"prompt": "0.000003", "completion": "0.000015"}
-    _FREE = {"prompt": "0", "completion": "0"}
-
-    def _payload(self, free_models: list[str]) -> dict:
-        return {
-            "freeRecommendedModels": [
-                {"modelName": mid, "displayName": mid} for mid in free_models
-            ],
-        }
-
-    def test_adds_portal_free_model_missing_from_curated(self):
-        """A Portal-advertised free model not in curated is appended + priced free."""
-        curated = ["anthropic/claude-opus-4.6"]
-        pricing = {"anthropic/claude-opus-4.6": self._PAID}
-        with patch(
-            "hermes_cli.models.fetch_nous_recommended_models",
-            return_value=self._payload(["qwen/qwen3.6-plus"]),
-        ):
-            ids, p = union_with_portal_free_recommendations(curated, pricing, "")
-
-        # Curated ("HA") models stay first; Portal-only picks follow.
-        assert ids[0] == "anthropic/claude-opus-4.6"
-        assert ids[-1] == "qwen/qwen3.6-plus"  # appended
-        # Synthetic free pricing entry created
-        assert p["qwen/qwen3.6-plus"] == self._FREE
-        # Existing pricing untouched
-        assert p["anthropic/claude-opus-4.6"] == self._PAID
-
-
-    def test_fetch_failure_returns_inputs(self):
-        """Network failures don't blow up the picker."""
-        curated = ["a"]
-        pricing = {"a": self._PAID}
-        with patch(
-            "hermes_cli.models.fetch_nous_recommended_models",
-            side_effect=RuntimeError("network down"),
-        ):
-            ids, p = union_with_portal_free_recommendations(curated, pricing, "")
-        assert ids == curated
-        assert p == pricing
-
-
 class TestUnionWithPortalPaidRecommendations:
     """Tests for union_with_portal_paid_recommendations.
 
@@ -278,84 +157,6 @@ class TestUnionWithPortalPaidRecommendations:
             "openai/gpt-5.4",
             "openai/gpt-5.5",
         ]
-
-
-class TestCheckNousFreeTierCache:
-    """Tests for the TTL cache on check_nous_free_tier()."""
-
-    def setup_method(self):
-        _models_mod._free_tier_cache.clear()
-
-    def teardown_method(self):
-        _models_mod._free_tier_cache.clear()
-
-    @patch("hermes_cli.nous_account.get_nous_portal_account_info")
-    def test_result_is_cached(self, mock_account):
-        """Second call within TTL returns cached result without account lookup."""
-        mock_account.return_value = NousPortalAccountInfo(
-            logged_in=True,
-            source="jwt",
-            fresh=False,
-            paid_service_access=False,
-        )
-        result1 = check_nous_free_tier()
-        result2 = check_nous_free_tier()
-
-        assert result1 is True
-        assert result2 is True
-        assert mock_account.call_count == 1
-
-    @patch("hermes_cli.nous_account.get_nous_portal_account_info")
-    def test_cache_only_cold_lookup_does_not_call_portal(self, mock_account):
-        assert check_nous_free_tier(cached_only=True) is False
-        mock_account.assert_not_called()
-
-    @patch("hermes_cli.nous_account.get_nous_portal_account_info")
-    def test_entitlement_cache_is_profile_scoped(self, mock_account, tmp_path):
-        from hermes_constants import (
-            hermes_home_key,
-            reset_hermes_home_override,
-            set_hermes_home_override,
-        )
-
-        def account_for_active_profile(*, force_fresh=False):
-            is_free = hermes_home_key() == hermes_home_key(tmp_path / "free")
-            return NousPortalAccountInfo(
-                logged_in=True,
-                source="jwt",
-                fresh=force_fresh,
-                paid_service_access=not is_free,
-            )
-
-        mock_account.side_effect = account_for_active_profile
-
-        def check_in(home):
-            token = set_hermes_home_override(str(home))
-            try:
-                return check_nous_free_tier()
-            finally:
-                reset_hermes_home_override(token)
-
-        assert check_in(tmp_path / "free") is True
-        assert check_in(tmp_path / "paid") is False
-        assert check_in(tmp_path / "free") is True
-        assert mock_account.call_count == 2
-
-
-    @patch("hermes_cli.nous_account.get_nous_portal_account_info")
-    def test_force_fresh_bypasses_cache(self, mock_account):
-        mock_account.return_value = NousPortalAccountInfo(
-            logged_in=True,
-            source="account_api",
-            fresh=True,
-            paid_service_access=True,
-        )
-
-        assert check_nous_free_tier() is False
-        assert check_nous_free_tier(force_fresh=True) is False
-
-        assert mock_account.call_count == 2
-        mock_account.assert_called_with(force_fresh=True)
 
 
 class TestNousRecommendedModels:
@@ -413,24 +214,10 @@ class TestNousRecommendedModels:
             "freeRecommendedVisionModel": {"modelName": "google/gemini-3-flash-preview"},
         }
         with patch("hermes_cli.models.fetch_nous_recommended_models", return_value=payload):
-            text = get_nous_recommended_aux_model(vision=False, free_tier=False)
-            vision = get_nous_recommended_aux_model(vision=True, free_tier=False)
+            text = get_nous_recommended_aux_model(vision=False)
+            vision = get_nous_recommended_aux_model(vision=True)
         assert text == "anthropic/claude-opus-4.7"
         assert vision == "openai/gpt-5.4"
-
-
-    def test_tier_detection_error_defaults_to_paid(self):
-        """If tier detection raises, assume paid so we don't downgrade silently."""
-        from hermes_cli.models import get_nous_recommended_aux_model
-        payload = {
-            "paidRecommendedCompactionModel": {"modelName": "paid-model"},
-            "freeRecommendedCompactionModel": {"modelName": "free-model"},
-        }
-        with (
-            patch("hermes_cli.models.fetch_nous_recommended_models", return_value=payload),
-            patch("hermes_cli.models.check_nous_free_tier", side_effect=RuntimeError("boom")),
-        ):
-            assert get_nous_recommended_aux_model(vision=False) == "paid-model"
 
 
 class TestCodexSoftAcceptPlausibilityGate:

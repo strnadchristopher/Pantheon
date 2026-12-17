@@ -41,7 +41,7 @@ def _write(root: Path, rel: str, text: str) -> None:
 
 
 DST_CONFIG = ("# Provisioned by Hermes Cloud\nmodel:\n  provider: nous  # host routing\n  default: Hermes-4\n"
-              "nous:\n  guest: false\ncron:\n  preflight: true\ndashboard:\n  oauth:\n    client_id: agent:abc\n"
+              "nous:\n  anthropic_wire: chat\ncron:\n  preflight: true\ndashboard:\n  oauth:\n    client_id: agent:abc\n"
               "display:\n  skin: mono  # my pick\n")
 
 

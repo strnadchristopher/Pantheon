@@ -117,7 +117,7 @@ def _choose_run(authority, request):
         plan['replaced'] = list(open_ids)
     plan['facts'] = read_facts(facts_source=request.facts_source.value, locale=request.locale)
     if not request.rerun:
-        from hermes_cli.free_tier_bootstrap import _provider_available
+        from hermes_cli.setup_bootstrap import _provider_available
         from hermes_cli.onboarding_run import set_run
         from hermes_cli.process_identity import serves_local_desktop_now
 

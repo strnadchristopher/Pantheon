@@ -19,10 +19,6 @@ class TurnRetryState:
     anthropic_auth_retry_attempted: bool = False
     nous_auth_retry_attempted: bool = False
     nous_paid_entitlement_refresh_attempted: bool = False
-    # Nous free tier: one model move onto the tier's own model after a ``model_not_free``
-    # refusal, and one route re-read after a wrong-host refusal (``anon_on_paid_host``).
-    welcome_model_switch_attempted: bool = False
-    welcome_route_heal_attempted: bool = False
     # Provider-profile runtime refresh (``refresh_runtime_credentials``): one 401 refresh, and a
     # separate one for a non-auth error the profile reads as a stale credential.
     provider_auth_refresh_attempted: bool = False

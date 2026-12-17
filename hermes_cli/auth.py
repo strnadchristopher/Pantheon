@@ -873,9 +873,7 @@ def _save_provider_state_to_source(
 ) -> None:
     """Persist provider state back to the auth store it was read from.
 
-    A token refresh rewrites credentials, not the user's choice of provider: ``active_provider`` is
-    left as it is (a Nous free-tier identity refreshed for a connector call must not become the
-    inference provider of an install that has its own key)."""
+    A token refresh preserves the user’s ``active_provider`` selection."""
     if source_path is None or _same_path(source_path, _auth_file_path()):
         _store_provider_state(auth_store, provider_id, state, set_active=False)
         _save_auth_store(auth_store)
@@ -1480,7 +1478,7 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
         return False
 
 
-def _logged_in_oauth_active_provider(*, skip_free_tier: bool = False) -> Optional[str]:
+def _logged_in_oauth_active_provider() -> Optional[str]:
     """auth.json ``active_provider`` when it is a registry provider that reports logged in."""
     try:
         _maybe = _load_auth_store().get("active_provider")
@@ -1501,7 +1499,7 @@ def _config_model_provider() -> tuple[Any, Optional[str]]:
     The normal chat/gateway path resolves config.provider upstream in resolve_requested_provider();
     this is the safety net for the direct ``resolve_provider("auto")`` callers. A configured custom
     endpoint is explicit intent like any registry pin: without this rung the boot inventory
-    (``free_tier_bootstrap``) read a llama.cpp/vLLM install as "nothing configured" and the
+    (``setup_bootstrap``) read a llama.cpp/vLLM install as "nothing configured" and the
     dashboard's Ink chat parked every session on Setup Required while ``hermes chat`` worked
     (#108383)."""
     try:
@@ -1579,7 +1577,7 @@ def resolve_provider(
     *,
     explicit_api_key: Optional[str] = None,
     explicit_base_url: Optional[str] = None,
-    skip_free_tier: bool = False) -> str:
+) -> str:
     """Resolve explicit selection, configured API credentials, then existing provider logins."""
     normalized = (requested or "auto").strip().lower()
     normalized = _plugin_aliases().get(normalized, normalized)
@@ -1607,7 +1605,7 @@ def resolve_provider(
 
     # Determined up front so the env-key tier can warn when an exported key preempts it; the actual
     # OAuth fallback still happens after the env-key tier.
-    _oauth_active = _logged_in_oauth_active_provider(skip_free_tier=skip_free_tier)
+    _oauth_active = _logged_in_oauth_active_provider()
     env_pid = _env_key_auto_detected(_scoped_key_env, _oauth_active)
     if env_pid:
         return env_pid
@@ -1629,8 +1627,8 @@ def resolve_provider(
     # below explicit keys and account selection.
     try:
         from agent.bedrock_adapter import has_aws_credentials
-        from hermes_cli.anon_auth import on_local_desktop_backend  # a laptop: no EC2 metadata lookup
-        if has_aws_credentials(instance_metadata=not on_local_desktop_backend()):
+        from hermes_cli.process_identity import serves_local_desktop_now  # a laptop: no EC2 metadata lookup
+        if has_aws_credentials(instance_metadata=not serves_local_desktop_now()):
             return "bedrock"
     except ImportError:
         pass  # boto3 not installed

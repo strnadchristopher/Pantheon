@@ -717,7 +717,7 @@ DESKTOP_FEATURE_AREAS = DESKTOP_SETTINGS_AREAS | {
 DESKTOP_NOTICE_IDS = frozenset({
     "artifacts_partial_load", "background_queue_stuck", "backend_skew", "billing_banner", "billing_block",
     "build_discontinued", "client_behind", "composer_queue_stuck", "credits",
-    "free_tier_notice", "gateway_error", "gui_skew", "install_method", "mcp_health", "model_warning",
+    "gateway_error", "gui_skew", "install_method", "mcp_health", "model_warning",
     "onboarding_handoff", "restored_draft", "runtime_not_ready", "session_compress", "terminal_backend", "tip",
     "update_available", "voice_live_unavailable", "voice_stop_hint", "other",
 })
@@ -740,9 +740,9 @@ DESKTOP_FRICTION_DETAILS: dict[str, frozenset[str]] = {
 DESKTOP_FRICTION_KINDS = frozenset(DESKTOP_FRICTION_DETAILS)
 DESKTOP_FRICTION_DETAIL_VALUES = frozenset().union(*DESKTOP_FRICTION_DETAILS.values())
 # The Desktop first-run flows: the classic provider overlay (store/onboarding.ts), the guided flow
-# (store/onboarding-gate.ts phases), free-tier sign-in, then the consent answer and the first message.
+# (store/onboarding-gate.ts phases), the consent answer and the first message.
 DESKTOP_ONBOARDING_STEPS = frozenset({
-    "choose_later", "consent", "first_message", "free_tier_ready", "guide", "guide_skip", "model_pick",
+    "choose_later", "consent", "first_message", "guide", "guide_skip", "model_pick",
     "provider_api_key", "provider_local", "provider_oauth", "provider_setup", "sign_in",
 })
 DESKTOP_ONBOARDING_EVENTS = frozenset({"abandoned", "completed", "reached"})
@@ -764,7 +764,7 @@ def desktop_active_minutes_bucket(active_ms: Any) -> str:
 # paths, checked against the live schema by shared_metrics_desktop and shape-checked here).
 DESKTOP_DISLIKE_MARK = DESKTOP_DISLIKE_METRIC = "hermes.desktop.dislike"
 DESKTOP_FLOW_IDS = frozenset({
-    "command_palette", "free_tier_sign_in", "keybind_capture", "model_picker", "project_create", "provider_oauth",
+    "command_palette", "keybind_capture", "model_picker", "project_create", "provider_oauth",
     "session_picker", "session_switcher", "other",
 })
 DESKTOP_FEATURE_TOGGLES = frozenset({

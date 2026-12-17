@@ -43,8 +43,11 @@ _ENDPOINT_DOWN_CLAIMS = ("not running", "not responding", "unreachable", "not st
 
 
 def _is_signin_reply(text):
-    """The credential-failure reply ("Sign-in to the AI model service failed" or the 401 hint)."""
-    return "sign-in to the ai model service" in str(text).lower()
+    """A credential-failure reply: the provider's 401 hint, or the unresolved-credentials reply
+    that sends the user to /model (never to a retired sign-in)."""
+    lowered = str(text).lower()
+    return "sign-in to the ai model service" in lowered or (
+        "couldn't connect to the ai model service" in lowered and "/model" in lowered)
 
 def _claims_the_endpoint_is_down(reply: str) -> bool:
     return any(claim in reply.lower() for claim in _ENDPOINT_DOWN_CLAIMS)

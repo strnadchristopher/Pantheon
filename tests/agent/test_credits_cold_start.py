@@ -79,7 +79,7 @@ class _FakeAgent:
     including the free-model suppression flag)."""
 
     def __init__(self, provider="nous", model="", base_url="", session_id="session-1"):  # session_id may be None
-        from agent.credits_tracker import evaluate_credits_notices, is_free_tier_model
+        from agent.credits_tracker import evaluate_credits_notices, is_credit_free_model
 
         self.provider = provider
         self.model = model
@@ -90,7 +90,7 @@ class _FakeAgent:
         self._credits_latch = {"active": set(), "seen_below_90": False, "usage_band": None}
         self.emitted: list = []
         self._eval = evaluate_credits_notices
-        self._is_free = is_free_tier_model
+        self._is_free = is_credit_free_model
         from agent.credits_tracker import _remember_shown_band
         self._remember_band = _remember_shown_band
 

@@ -1,15 +1,11 @@
 """A turn that fails on the session authority completes with the same ``error_surface`` the TUI
-path sends, so the Desktop renders the failure's own card (free tier at capacity, rate limit)
-instead of the generic one."""
-import io
+path sends, so the Desktop renders the specific provider failure."""
 from types import SimpleNamespace
 
 import pytest
 
 from gateway.config import Platform
 
-_FREE_TIER_FULL = {'free_tier': {'kind': 'at_capacity', 'message': 'The free tier is full right now.'},
-                   'failure_reason': 'rate_limit', 'failure_retryable': True, 'error': 'HTTP 429'}
 _RATE_LIMITED = {'failure_reason': 'rate_limit', 'failure_retryable': True, 'failure_resets_at': 1900000000.0,
                  'error': 'HTTP 429: slow down'}
 
@@ -21,6 +17,8 @@ def _authority_turn(platform, failure, identity=None):
     from gateway.session import SessionSource
     from gateway.session_results import execution_result
     from gateway.turn_context import TurnContext
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
     from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 
     class _FailingAgent(_RecordingAgent):
@@ -40,10 +38,15 @@ def _authority_turn(platform, failure, identity=None):
     captured = {}
     token = execution_result.set(captured)
     try:
-        turn = TurnRunner(_gateway_runner(), ctx)
-        turn._approval_owner = (SimpleNamespace(sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
-                                                profile_id='p', adopt_agent=lambda *a: None), 'sid', 1)
-        delivered = turn.run_sync()
+        with open_persistence(profile_scope(home=get_hermes_home()), eager=True) as store:
+            turn = TurnRunner(_gateway_runner(), ctx)
+            authority = SimpleNamespace(
+                sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
+                profile_id='p', adopt_agent=lambda *a: None,
+                persistence=store,
+            )
+            turn._approval_owner = (authority, 'sid', 1)
+            delivered = turn.run_sync()
     finally:
         execution_result.reset(token)
     return delivered['final_response'], captured
@@ -55,14 +58,6 @@ def _complete(response, captured):
     row = {'admission_id': 'a1', 'request_id': 'r1', 'payload': {'text': 'hi'}}
     outcome, _stored = prepare_result(row, response, 'completed', captured)
     return completion_payload(row, {'outcome': outcome}, response, captured)
-
-
-@pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_free_tier_at_capacity_turn_completes_with_its_own_surface(platform):
-    complete = _complete(*_authority_turn(platform, _FREE_TIER_FULL))
-    assert complete['status'] == 'error'
-    assert complete['error_surface']['code'] == 'free_tier_at_capacity'
-    assert complete['error_surface']['message'] == 'The free tier is full right now.'
 
 
 def test_rate_limited_turn_completes_with_rate_limit_and_reset_time():
@@ -96,18 +91,6 @@ def test_usage_window_refusal_completes_with_the_window_card():
     assert (surface['code'], surface['message'], surface['resets_at']) == (
         'usage_window', "You've hit your weekly limit.", 1900000000.0)
     assert surface['usage_limit'] == limit
-
-
-def test_a_managed_worker_turn_carries_the_free_tier_failure_to_the_owner():
-    from agent.managed_worker import accept_result, encode_frame, read_frame, result_frame
-
-    raw = {'final_response': '', 'failed': True, 'completed': False, 'provider': 'nous', 'model': 'free-model',
-           'messages': [], **_FREE_TIER_FULL}
-    wire = read_frame(io.BytesIO(encode_frame({'type': 'result', 'result': result_frame(raw)})))
-    accepted, usage = accept_result(wire['result'])
-    # The owner's projection of a finished worker turn (``session_managed_worker``).
-    complete = _complete('', {'result': {**accepted, 'local_viewer': True}, 'usage': usage})
-    assert complete['error_surface']['code'] == 'free_tier_at_capacity'
 
 
 _AUTH_FAILED = {'failure_reason': 'auth', 'failure_retryable': False, 'error': 'HTTP 401: invalid api key'}
@@ -193,6 +176,8 @@ def _resolution_failed_turn(platform, resolve_fn, *, monkeypatch=None, policy=No
     from gateway.session import SessionSource
     from gateway.session_results import execution_result
     from gateway.turn_context import TurnContext
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
     from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 
     runner = _gateway_runner()
@@ -210,8 +195,12 @@ def _resolution_failed_turn(platform, resolve_fn, *, monkeypatch=None, policy=No
     token = execution_result.set(captured)
     try:
         turn = TurnRunner(runner, ctx)
-        turn._approval_owner = (SimpleNamespace(sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
-                                                profile_id='p', adopt_agent=lambda *a: None), 'sid', 1)
+        authority = SimpleNamespace(
+            sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
+            profile_id='p', adopt_agent=lambda *a: None,
+            persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=get_hermes_home())),
+        )
+        turn._approval_owner = (authority, 'sid', 1)
         delivered = turn.run_sync()
     finally:
         execution_result.reset(token)

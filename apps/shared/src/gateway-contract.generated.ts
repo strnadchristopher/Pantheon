@@ -364,26 +364,20 @@ export interface McpServerStatus {
   error?: string | null
   [key: string]: unknown
 }
-/** ``provider_configured`` is the loose answer; the boot record's fields (``ready``, ``free_tier_account``, ``free_tier_route``, ``other_providers``, ``inference_provider``) ride along on the launch profile. An unknown ``profile`` answers ``ok=False`` + ``error``. */
+/** Loose provider readiness plus the launch profile’s bootstrap state. */
 export interface SetupStatusResult {
   provider_configured?: boolean | null
   ready?: boolean | null
-  free_tier_account?: boolean | null
-  free_tier_route?: boolean | null
-  other_providers?: boolean | null
   inference_provider?: string | null
   profile?: string | null
   ok?: boolean | null
   error?: string | null
-  error_code?: string | null
-  retryable?: boolean | null
-  retry_after?: number | null
 }
 export interface SetupRuntimeCheckParams {
   profile?: string | null
   provider?: string | null
 }
-/** ``ok=False`` + ``error`` when the resolved model can't be served; ``free_tier_route`` says the selected route is the welcome host. */
+/** ``ok=False`` + ``error`` when the resolved model cannot be served. */
 export interface SetupRuntimeCheckResult {
   ok: boolean
   provider?: string | null
@@ -391,7 +385,6 @@ export interface SetupRuntimeCheckResult {
   source?: string | null
   error?: string | null
   error_code?: string | null
-  free_tier_route?: boolean | null
   profile?: string | null
 }
 export interface DiagnosticsShareNousParams {
@@ -557,7 +550,7 @@ export interface ModelOptionsResult {
   etag?: string | null
   not_modified?: boolean | null
 }
-/** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path). */
+/** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` marks the cached-only path). */
 export interface ModelOptionProvider {
   slug: string
   name: string
@@ -576,9 +569,6 @@ export interface ModelOptionProvider {
   capabilities?: Record<string, ModelCapabilities> | null
   pricing?: Record<string, ModelPricing> | null
   pricing_pending?: boolean | null
-  free_tier?: boolean | null
-  free_tier_pending?: boolean | null
-  free_tier_row?: boolean | null
   unavailable_models?: string[] | null
   plan_usage?: PlanUsage | null
   usage_multipliers?: Record<string, number> | null
@@ -2178,7 +2168,7 @@ export interface OnboardingStateParams {
   assume_fresh?: boolean
   sessionless?: boolean
 }
-/** ``run``: onboarding opens on this launch (root config ``onboarding.run``, else a machine that never used Hermes). ``eligible``: this is the desktop's local backend and the welcome trial or a configured provider can carry the first chat. ``session_id``: the stored id of the onboarding chat still in progress, so a relaunch reopens it; ``run_id``: that run's id, which ``onboarding.ended`` names. */
+/** ``run``: onboarding opens on this launch (root config ``onboarding.run``, else a machine that never used Hermes). ``eligible``: this is the Desktop’s local backend and a configured provider can carry the first chat. ``session_id``: the stored id of the onboarding chat still in progress, so a relaunch reopens it; ``run_id``: that run's id, which ``onboarding.ended`` names. */
 export interface OnboardingRunStateResult {
   run: boolean
   eligible: boolean
@@ -2196,11 +2186,10 @@ export interface OnboardingSetRunParams {
   step?: 'preferences' | 'model' | null
   restart?: boolean
 }
-/** ``rerun``: start a new onboarding chat even when one is in progress (Settings, Run onboarding again; it never claims the welcome trial). ``fresh_launch``: the app's once-per-launch start; a run the app was closed on does not count, so its chat is deleted and the run starts over. ``facts_source``: whether the backend runs on the user's own computer. ``locale``: the desktop's UI language, preferred over the backend OS locale. ``assume_fresh``: as on ``onboarding.state``. A new run on a first install claims the welcome trial before its chat exists; a failed claim is error 5079 and leaves no guest and no chat. A claim that is blocked (another install took the trial) with no trial or provider to run on is error 5080 and opens no chat. */
+/** ``rerun``: start a new onboarding chat even when one is in progress (Settings, Run onboarding again). ``fresh_launch``: the app's once-per-launch start; a run the app was closed on does not count, so its chat is deleted and the run starts over. ``facts_source``: whether the backend runs on the user's own computer. ``locale``: the desktop's UI language, preferred over the backend OS locale. A first-run chat requires a configured provider. */
 export interface OnboardingStartParams {
   rerun?: boolean
   fresh_launch?: boolean
-  assume_fresh?: boolean
   facts_source?: OnboardingFactsSource
   locale?: string | null
 }
@@ -6458,18 +6447,10 @@ export interface OnboardingEndedPayload {
   outcome: OnboardingOutcome
 }
 export type OnboardingOutcome = 'done' | 'skipped' | 'replaced' | 'deleted'
-/** ``hermes_cli/free_tier_bootstrap.py::SetupRecord.as_payload``. */
+/** ``hermes_cli/setup_bootstrap.py::SetupRecord.as_payload``. */
 export interface SetupReadyPayload {
   provider_configured: boolean
   inference_provider: string
-  free_tier_account: boolean
-  free_tier_route: boolean
-  has_identity: boolean
-  other_providers: boolean
-  error?: string
-  error_code?: string | null
-  retryable?: boolean | null
-  retry_after?: number | null
   finished_at: number
   [key: string]: unknown
 }

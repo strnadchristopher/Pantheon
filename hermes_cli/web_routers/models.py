@@ -55,16 +55,6 @@ def _load_config_scoped(profile: Optional[str]) -> dict:
         return load_config()
 
 
-def _free_tier_pins_main_model(profile: Optional[str]) -> bool:
-    """On the free tier's route the agent build pins ``nous/welcome`` whatever ``model.default``
-    says (``anon_auth.pin_model_for_route``). A fresh install keeps the example config's
-    ``model.default``, so reporting that name painted a model no new session runs on."""
-    from hermes_cli.anon_auth import free_tier_route
-
-    with _config_profile_scope(profile):
-        return free_tier_route()
-
-
 # Blocking budget for /api/model/info's context-length resolution. The resolver
 # chain (agent.model_metadata.get_model_context_length) runs several sequential
 # provider probes, each with its own multi-second timeout, so an unreachable or
@@ -130,9 +120,6 @@ def get_model_info(profile: Optional[str] = None):
         model_cfg = _load_config_scoped(profile).get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
-        if _free_tier_pins_main_model(profile):
-            from hermes_cli.anon_auth import GUEST_MODEL
-            model_name, provider, base_url = GUEST_MODEL, "nous", ""
         config_ctx = model_cfg.get("context_length") if isinstance(model_cfg, dict) else None
 
         if not model_name:
@@ -212,7 +199,7 @@ def get_recommended_default_model(provider: str = "", profile: Optional[str] = N
     The provider gets the preferred silent default when its curated list carries it, else the first curated model —
     aggregator lists lead with the priciest Anthropic flagship, which must never be
     the model a user lands on without explicitly picking it.
-    Response: {"provider", "model", "free_tier": bool | None} where ``model`` may be empty (caller degrades gracefully)."""
+    Response: {"provider", "model"} where ``model`` may be empty (caller degrades gracefully)."""
     slug = (provider or "").strip().lower()
 
     try:
@@ -226,13 +213,13 @@ def get_recommended_default_model(provider: str = "", profile: Optional[str] = N
         for row in payload.get("providers", []):
             if str(row.get("slug", "")).lower() == slug:
                 models = [str(m) for m in (row.get("models") or [])]
-                return {"provider": slug, "model": pick_silent_default_model(models, provider=slug), "free_tier": None}
-        return {"provider": slug, "model": "", "free_tier": None}
+                return {"provider": slug, "model": pick_silent_default_model(models, provider=slug)}
+        return {"provider": slug, "model": ""}
     except HTTPException:
         raise  # an unknown ?profile= is the scope's 404, not an empty recommendation
     except Exception:
         _log.exception("GET /api/model/recommended-default failed")
-        return {"provider": slug, "model": "", "free_tier": None}
+        return {"provider": slug, "model": ""}
 
 
 @router.get("/api/model/auxiliary")

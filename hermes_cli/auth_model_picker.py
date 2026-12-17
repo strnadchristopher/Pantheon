@@ -9,7 +9,6 @@ from __future__ import annotations
 import logging
 import subprocess
 from typing import Dict, List, Optional
-from hermes_cli.auth_constants import DEFAULT_NOUS_PORTAL_URL
 
 logger = logging.getLogger("hermes_cli.auth")
 
@@ -228,7 +227,7 @@ def _picker_order(model_ids: list[str], current_model: str, window_usage) -> tup
     return ordered, sections, (ordered.index(current_model) if current_model in ordered else 0)
 
 
-def _print_numbered_rows(rows: _ModelPickerRows, menu_title: str, ordered: list[str], sections: dict[int, str]) -> int:
+def _print_numbered_rows(rows: _ModelPickerRows, menu_title: str, ordered: list[str], sections: dict[int, str]) -> None:
     """The no-curses fallback's title, numbered rows (+ custom / skip); returns the number width."""
     from hermes_cli.curses_ui import colorize_gauge_bars_ansi, format_radio_item_ansi
     from hermes_cli.colors import Colors, color
@@ -244,27 +243,23 @@ def _print_numbered_rows(rows: _ModelPickerRows, menu_title: str, ordered: list[
         print(f"  {i:>{num_width}}. {format_radio_item_ansi(rows.segments(mid))}")
     print(f"  {n + 1:>{num_width}}. {_CUSTOM_LABEL}")
     print(f"  {n + 2:>{num_width}}. {_SKIP_LABEL}")
-    return num_width
 
 
 def _prompt_model_selection(
     model_ids: list[str], current_model: str = "",
     pricing: Optional[dict[str, dict[str, str]]] = None,
-    unavailable_models: Optional[list[str]] = None, portal_url: str = "",
-    unavailable_message: str = "", confirm_provider: str = "", confirm_base_url: str = "",
+    confirm_provider: str = "", confirm_base_url: str = "",
     confirm_api_key: str = "", usage=None,
     notes: Optional[dict[str, str]] = None, title: str = "Select default model:",
 ) -> Optional[str]:
     """Interactive model picker; current_model listed first. Returns the chosen model ID or None. *title* heads
     the menu (a plugin picking a model for something other than the default says so).
 
-    With *pricing* (``{model_id: {prompt, completion}}``) a compact price column is shown; models in
-    *unavailable_models* render grayed out and unselectable with an upgrade link to *portal_url*.
+    With *pricing* (``{model_id: {prompt, completion}}``) a compact price column is shown.
     *usage* (``model_picker_usage.PickerUsage``, Nous only) swaps ``$/Mtok`` for plan gauges and the
     gateway's per-model usage word on a usage-window plan.
     """
     from hermes_cli.cli_output import line_input
-    _unavailable = unavailable_models or []
     # Sale chrome is Nous Portal-only, even if pricing.original is present for another provider.
     sale_chrome = (confirm_provider or "").strip().lower() == "nous"
 
@@ -285,18 +280,14 @@ def _prompt_model_selection(
             return None
         return _confirmed_selection(custom) if custom else None
 
-    # All models for column-width computation (selectable + unavailable). Plan usage is Nous-only chrome.
+    # Plan usage is Nous-only chrome.
     window_usage = usage if sale_chrome else None
     ordered, sections, start = _picker_order(model_ids, current_model, window_usage)
 
     rows = _ModelPickerRows(
-        ordered + list(_unavailable), pricing, current_model=current_model, sale_chrome=sale_chrome,
+        ordered, pricing, current_model=current_model, sale_chrome=sale_chrome,
         usage=window_usage, notes=notes)
-    _DIM = "\033[2m"
-    _RESET = "\033[0m"
-
     menu_title = rows.menu_title(title)
-    _upgrade_url = (portal_url or DEFAULT_NOUS_PORTAL_URL).rstrip("/")
     n = len(ordered)
 
     # Try arrow-key menu first, fall back to number input.
@@ -304,15 +295,7 @@ def _prompt_model_selection(
         from hermes_cli.curses_ui import curses_radiolist
         choices = [rows.segments(mid) for mid in ordered] + [_CUSTOM_LABEL, _SKIP_LABEL]
 
-        unavailable_footer = unavailable_message.strip()
-        if not unavailable_footer and _unavailable:
-            unavailable_footer = f"Upgrade at {_upgrade_url} for paid models"
-
-        # Header/legend/gauges + unavailable block go in the description so they survive the curses clear.
-        desc_lines: list[str] = rows.description_lines()
-        if _unavailable:
-            desc_lines.extend(f"   {rows.label(mid)}" for mid in _unavailable)
-            desc_lines.append(f"  ── {unavailable_footer} ──")
+        desc_lines = rows.description_lines()
 
         # Search haystack = label + aliases for brand-less wire ids (Kimi `k3` ↔ "kimi"); skip when
         # model_search_text adds nothing beyond the bare id.
@@ -345,16 +328,8 @@ def _prompt_model_selection(
         pass
 
     # Fallback: numbered list (ANSI colors for sale chrome / usage gauges)
-    num_width = _print_numbered_rows(rows, menu_title, ordered, sections)
+    _print_numbered_rows(rows, menu_title, ordered, sections)
 
-    if _unavailable:
-        unavailable_footer = unavailable_message.strip() or (
-            f"Unavailable models (requires paid tier — upgrade at {_upgrade_url})"
-        )
-        print()
-        print(f"  {_DIM}── {unavailable_footer} ──{_RESET}")
-        for mid in _unavailable:
-            print(f"  {'':>{num_width}}  {_DIM}{rows.label(mid)}{_RESET}")
     print()
 
     while True:

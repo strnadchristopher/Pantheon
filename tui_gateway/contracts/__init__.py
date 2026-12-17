@@ -5,7 +5,7 @@ from . import (
     billing_delegation_pets,
     common,
     cleanup,
-    config_free_tier_control,
+    config_control,
     connectors,
     connectors_operation,
     desktop_ui,

@@ -7,7 +7,7 @@ emitter it was typed from — that emitter is the source of truth, the hand-writ
 anything conditional is ``X | None = None``.
 
 A handful of payloads stay ``extra="allow"`` on purpose: their closed shape is owned by another
-module (the skin engine, the pet store, the goal/loop/heartbeat state files, the free-tier bootstrap
+module (the skin engine, the pet store, the goal/loop/heartbeat state files, the setup bootstrap
 record) or they are watcher signals whose payload is ``{}`` today and may grow. Everything else is
 closed, so a drifted emitter fails the suite (``registry.check_payload`` raises under
 ``HERMES_TEST_ISOLATION``).
@@ -21,7 +21,7 @@ from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
 from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
-from .config_free_tier_control import SessionControlSnapshot
+from .config_control import SessionControlSnapshot
 from .registry import event
 
 
@@ -80,19 +80,10 @@ event("skin.changed", SkinPayload,
 
 
 class SetupReadyPayload(OpenPayload):
-    """``hermes_cli/free_tier_bootstrap.py::SetupRecord.as_payload``."""
+    """``hermes_cli/setup_bootstrap.py::SetupRecord.as_payload``."""
 
     provider_configured: bool
     inference_provider: str
-    free_tier_account: bool
-    free_tier_route: bool
-    has_identity: bool
-    other_providers: bool
-    error: str = ""
-    # Legacy setup failure fields accepted on the wire.
-    error_code: str | None = None
-    retryable: bool | None = None
-    retry_after: int | None = None
     finished_at: float
 
 

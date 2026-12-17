@@ -7,6 +7,7 @@ server.py the same way (tests monkeypatching ``server.X`` still intercept)."""
 import contextlib
 
 from .method_ctx import HandlerRegistry, bind_module
+from .model_switch import _session_default_model
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -303,8 +304,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
         # name both so agent.log alone explains which model a new chat runs, and why (#107410).
         logger.info("session.create %s: model=%s provider=%s source=client override (profile default: %s)",
                     key, session_model_override["model"], session_model_override.get("provider") or "-",
-                    _session_default_route(_sessions[sid])[0])
-    # No DB row here (drafts left "Untitled" litter): created on the first prompt — except seeded sessions.
+                    _session_default_model(_sessions[sid]))
     # NOTE: we intentionally do NOT persist a DB row here. Every TUI/desktop launch (and every "New agent" /
     # draft) opens a session here just to paint the composer, so eagerly creating a row left an "Untitled"
     # empty session behind for every launch the user never typed into. The row is now created lazily on the

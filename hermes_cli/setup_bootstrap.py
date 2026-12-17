@@ -23,30 +23,10 @@ class SetupRecord:
 
     provider_configured: bool
     inference_provider: str        # ``resolve_provider("auto")``'s answer, "" when nothing resolves
-    free_tier_account: bool = False
-    has_identity: bool = False
-    other_providers: bool = False
-    error: str = ""                # why the last trial claim failed, when it did; "" otherwise
-    # Legacy setup failure fields:
-    # ``{error, error_code, retryable, retry_after}`` after a failed claim, else ``{}``.
-    # One wire shape: every status RPC spreads it as is.
-    failure: dict[str, Any] = field(default_factory=dict)
     finished_at: float = field(default_factory=time.time)
 
-    @property
-    def free_tier_route(self) -> bool:
-        return self.free_tier_account and self.inference_provider == "nous"
-
     def as_payload(self) -> dict[str, Any]:
-        # The broadcast carries the failure block flat, the same shape ``setup.status`` spreads,
-        # so a client keys on ``error_code`` identically whichever surface it read.
-        payload = asdict(self)
-        payload.update(payload.pop("failure"))
-        payload["free_tier_route"] = self.free_tier_route
-        return payload
-
-    def failure_fields(self) -> dict[str, Any]:
-        return dict(self.failure)
+        return asdict(self)
 
 
 _lock = threading.Lock()
@@ -82,7 +62,7 @@ def reconcile_record() -> Optional[SetupRecord]:
     """Let a provider configured AFTER boot count: a record that says ``provider_configured:
     false`` is re-inventoried once ``config.yaml`` / ``.env`` / ``auth.json`` moved since the
     inventory that built it, and replaced (+ ``setup.ready``) when something now carries
-    inference. The identity and failure block are kept as is. A record that already says ``True`` is never re-probed, so the answer
+    inference. A record that already says ``True`` is never re-probed, so the answer
     only moves false -> true here. Every write path that assigns the main model (the Models page,
     a picker key save) calls this for the immediate broadcast; ``setup.status`` calls it for
     writes this process never saw (``hermes setup`` / ``hermes model`` from a shell, a hand edit).
@@ -95,10 +75,9 @@ def reconcile_record() -> Optional[SetupRecord]:
     from hermes_constants import get_process_hermes_home, hermes_home_key
     if hermes_home_key() != hermes_home_key(get_process_hermes_home()) or _inventory_stamp == _config_stamp():
         return record
-    if not _inventory_other_providers():
+    if not (provider := _inventory_provider()):
         return _record
-    refreshed = replace(record, provider_configured=True, other_providers=True,
-                        inference_provider=_resolve_inference(), finished_at=time.time())
+    refreshed = replace(record, provider_configured=True, inference_provider=provider, finished_at=time.time())
     with _lock:
         if _record is not record:  # a retry replaced it meanwhile; its inventory is newer
             return _record
@@ -136,13 +115,17 @@ def _config_stamp() -> tuple:
     return tuple(stamp)
 
 
-def _inventory_other_providers() -> bool:
+def _inventory_provider() -> str:
     global _inventory_stamp
     _inventory_stamp = _config_stamp()
-    return _provider_available()
+    return _resolve_inference()
 
 
 def _provider_available() -> bool:
+    return bool(_resolve_inference())
+
+
+def _resolve_inference() -> str:
     from hermes_cli.auth import resolve_provider
 
     try:
@@ -151,26 +134,15 @@ def _provider_available() -> bool:
             from hermes_cli.auth_nous import public_api_credentials
 
             public_api_credentials()
-        return bool(provider)
+        return provider
     except Exception:
         logger.debug("setup bootstrap: no provider carries inference", exc_info=True)
-        return False
-
-
-def _resolve_inference() -> str:
-    from hermes_cli.auth import resolve_provider
-    try:
-        return str(resolve_provider("auto") or "")
-    except Exception:
         return ""
 
 
-def _build_record(*, other: bool) -> SetupRecord:
-    return SetupRecord(
-        provider_configured=other,
-        inference_provider=_resolve_inference() if other else "",
-        other_providers=other,
-    )
+def _build_record() -> SetupRecord:
+    provider = _inventory_provider()
+    return SetupRecord(provider_configured=bool(provider), inference_provider=provider)
 
 
 def run_bootstrap(*, announce: bool = True) -> SetupRecord:
@@ -187,7 +159,7 @@ def run_bootstrap(*, announce: bool = True) -> SetupRecord:
         _started = True
 
     settled = _settle_install()
-    record = _build_record(other=_inventory_other_providers())
+    record = _build_record()
     with _lock:
         _record, _settled = record, settled
         _done.set()
@@ -233,7 +205,7 @@ def refresh_record(*, announce: bool = True) -> Optional[SetupRecord]:
     global _record
     if _record is None:
         return None
-    record = _build_record(other=_inventory_other_providers())
+    record = _build_record()
     with _lock:
         _record = record
     _due_changed()

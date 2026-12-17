@@ -163,7 +163,7 @@ async def standalone_lifespan(app: "FastAPI"):
     # Records who carries inference for setup.status and broadcasts `setup.ready`
     # (no identity is created at boot). Off-thread; the desktop's first setup.status waits on the
     # record (bounded) instead.
-    from hermes_cli.free_tier_bootstrap import start_background_bootstrap
+    from hermes_cli.setup_bootstrap import start_background_bootstrap
 
     start_background_bootstrap()
 

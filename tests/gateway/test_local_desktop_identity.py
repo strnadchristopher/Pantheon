@@ -1,6 +1,6 @@
 """Who counts as the Desktop app on this machine, on the unified gateway.
 
-The welcome trial and first-run onboarding are offered only to the local Desktop. The proof is per
+First-run onboarding is offered only to the local Desktop. The proof is per
 connection: the Desktop says it is local (``client.capabilities
 {desktop_local}``), and that counts only on a connection that redeemed a native ticket.
 """
@@ -110,12 +110,12 @@ async def test_the_declaration_counts_only_on_a_native_ticket(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_a_desktop_chat_runs_its_turns_as_work_for_the_local_desktop(tmp_path, monkeypatch):
-    """The trial's free inference is resolved inside the turn, away from any request: the chat carries
+    """The turn runs away from its original request, so the chat carries
     the fact from its creation, and only a Desktop chat created on a declared connection does."""
     from contextlib import nullcontext
     from gateway.session_local_recovery import local_source
     from gateway.session_policy import local_desktop_turn
-    from hermes_cli.anon_auth import on_local_desktop_backend
+    from hermes_cli.process_identity import serves_local_desktop_now
 
     conn = await _connect(tmp_path, monkeypatch,
                           config="model:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\n")
@@ -128,11 +128,11 @@ async def test_a_desktop_chat_runs_its_turns_as_work_for_the_local_desktop(tmp_p
         def inside_turn(stored):
             source = local_source(conn.authority, stored, conn.connection.actor.subject)
             with local_desktop_turn(conn.runner, source, nullcontext()):
-                return on_local_desktop_backend()
+                return serves_local_desktop_now()
 
         assert inside_turn(desktop["stored_session_id"]) is True
         assert inside_turn(tui["stored_session_id"]) is False
-        assert on_local_desktop_backend() is False
+        assert serves_local_desktop_now() is False
     finally:
         await conn.connection.close()
 
@@ -140,21 +140,21 @@ async def test_a_desktop_chat_runs_its_turns_as_work_for_the_local_desktop(tmp_p
 
 @pytest.mark.asyncio
 async def test_the_first_local_desktop_connection_runs_the_desktop_boot_work(tmp_path, monkeypatch):
-    from hermes_cli import anon_auth, free_tier_bootstrap, onboarding_run
+    from hermes_cli import onboarding_run, process_identity, setup_bootstrap
     from tui_gateway import server
     seen = []
-    monkeypatch.setattr(onboarding_run, "latch_first_install", lambda: seen.append(anon_auth.on_local_desktop_backend()))
+    monkeypatch.setattr(onboarding_run, "latch_first_install", lambda: seen.append(process_identity.serves_local_desktop_now()))
     monkeypatch.setattr(server, "_local_desktop_boot_started", False)
-    free_tier_bootstrap.reset_for_tests()
+    setup_bootstrap.reset_for_tests()
     conn = await _connect(tmp_path, monkeypatch)
     try:
         await _request(conn, 1, "client.capabilities", {"desktop_local": True})
         await _request(conn, 2, "client.capabilities", {"desktop_local": True})
-        assert free_tier_bootstrap.wait_for_record(timeout=20) is not None
+        assert setup_bootstrap.wait_for_record(timeout=20) is not None
         assert seen == [True]
     finally:
         await conn.connection.close()
-        free_tier_bootstrap.reset_for_tests()
+        setup_bootstrap.reset_for_tests()
 
 
 def test_the_desktop_boot_work_runs_for_the_launch_profile_whichever_profile_connects_first(tmp_path, monkeypatch):
@@ -162,7 +162,7 @@ def test_the_desktop_boot_work_runs_for_the_launch_profile_whichever_profile_con
     gateway a Desktop connection runs in its own profile's scope, so a first connection for another
     profile must not build the launch record from that profile's home."""
     from agent import secret_scope
-    from hermes_cli import free_tier_bootstrap, onboarding_run
+    from hermes_cli import setup_bootstrap, onboarding_run
     from hermes_constants import get_hermes_home, get_process_hermes_home, set_hermes_home_override
     from tui_gateway import server
     launch = get_process_hermes_home()
@@ -172,15 +172,15 @@ def test_the_desktop_boot_work_runs_for_the_launch_profile_whichever_profile_con
     monkeypatch.setattr(onboarding_run, "latch_first_install", lambda: seen.append(get_hermes_home()))
     monkeypatch.setattr(server, "_local_desktop_boot_started", False)
     monkeypatch.setattr(secret_scope, "_MULTIPLEX_ACTIVE", True)
-    free_tier_bootstrap.reset_for_tests()
+    setup_bootstrap.reset_for_tests()
     token = set_hermes_home_override(secondary)
     try:
         server.begin_local_desktop_boot()
-        assert free_tier_bootstrap.wait_for_record(timeout=20) is not None
+        assert setup_bootstrap.wait_for_record(timeout=20) is not None
     finally:
         from hermes_constants import reset_hermes_home_override
         reset_hermes_home_override(token)
-        free_tier_bootstrap.reset_for_tests()
+        setup_bootstrap.reset_for_tests()
     assert seen == [launch]
 
 
@@ -192,7 +192,7 @@ async def test_an_exact_create_retry_from_a_socket_not_yet_declared_local_resume
     from contextlib import nullcontext
     from gateway.session_local_recovery import local_source
     from gateway.session_policy import local_desktop_turn
-    from hermes_cli.anon_auth import on_local_desktop_backend
+    from hermes_cli.process_identity import serves_local_desktop_now
 
     conn = await _connect(tmp_path, monkeypatch,
                           config="model:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\n")
@@ -208,7 +208,7 @@ async def test_an_exact_create_retry_from_a_socket_not_yet_declared_local_resume
 
         source = local_source(conn.authority, stored, conn.connection.actor.subject)
         with local_desktop_turn(conn.runner, source, nullcontext()):
-            assert on_local_desktop_backend() is True
+            assert serves_local_desktop_now() is True
         from gateway.session_local import local_session_info
         from gateway.session_contract import SessionRef
         info = local_session_info(conn.authority, SessionRef(conn.authority.profile_id, stored))
@@ -222,7 +222,7 @@ async def test_a_desktop_boot_that_could_not_record_the_install_tries_again_on_t
         tmp_path, monkeypatch):
     """The gateway outlives app launches. A first boot whose install record failed (a locked
     config.yaml) is retried when the Desktop next connects, as the per-launch ``hermes serve`` did."""
-    from hermes_cli import free_tier_bootstrap, onboarding_run
+    from hermes_cli import setup_bootstrap, onboarding_run
     from tui_gateway import server
     attempts = []
 
@@ -234,16 +234,16 @@ async def test_a_desktop_boot_that_could_not_record_the_install_tries_again_on_t
 
     monkeypatch.setattr(onboarding_run, "latch_first_install", latch)
     monkeypatch.setattr(server, "_local_desktop_boot_started", False)
-    free_tier_bootstrap.reset_for_tests()
+    setup_bootstrap.reset_for_tests()
     conn = await _connect(tmp_path, monkeypatch)
     try:
         await _request(conn, 1, "client.capabilities", {"desktop_local": True})
-        assert free_tier_bootstrap.wait_for_record(timeout=20) is not None
+        assert setup_bootstrap.wait_for_record(timeout=20) is not None
         await _request(conn, 2, "client.capabilities", {"desktop_local": True})
         await async_wait_until(lambda: len(attempts) == 2, timeout=20, what="the boot ran again")
     finally:
         await conn.connection.close()
-        free_tier_bootstrap.reset_for_tests()
+        setup_bootstrap.reset_for_tests()
 
 
 @pytest.mark.asyncio
@@ -257,7 +257,7 @@ async def test_a_desktop_chat_saved_before_the_mark_moved_still_resumes_and_runs
     from gateway.session_local import publish_local_policy
     from gateway.session_local_recovery import local_source
     from gateway.session_policy import local_desktop_turn
-    from hermes_cli.anon_auth import on_local_desktop_backend
+    from hermes_cli.process_identity import serves_local_desktop_now
 
     conn = await _connect(tmp_path, monkeypatch,
                           config="model:\n  provider: openrouter\n  default: anthropic/claude-sonnet-4\n")
@@ -286,6 +286,6 @@ async def test_a_desktop_chat_saved_before_the_mark_moved_still_resumes_and_runs
         assert retry["result"]["stored_session_id"] == stored
         source = local_source(conn.authority, stored, conn.connection.actor.subject)
         with local_desktop_turn(conn.runner, source, nullcontext()):
-            assert on_local_desktop_backend() is True
+            assert serves_local_desktop_now() is True
     finally:
         await conn.connection.close()

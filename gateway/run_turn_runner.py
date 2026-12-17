@@ -86,7 +86,7 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # so the authority's ``message.complete`` carries the same error card the TUI path builds;
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
-    "auth_kind", "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at",
+    "auth_kind", "free_plan_limit", "failure_retryable", "failure_resets_at",
     "usage_window_message", "primary_auth_failure")
 
 

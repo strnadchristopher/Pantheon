@@ -50,8 +50,6 @@ _OAUTH_REASONS = {
     "user_declined": ("abandoned", "none"),
     "superseded": ("abandoned", "none"),
     "timeout": ("abandoned", "none"),
-    "account_retired": ("failed", "auth"),
-    "anon_unreachable": ("failed", "network"),
 }
 
 

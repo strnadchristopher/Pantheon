@@ -83,23 +83,6 @@ class NousToolAccessInfo:
     coverage: dict[str, bool] = field(default_factory=dict)
 
 
-_ANON_ACCOUNT_TIER = "anonymous"
-# Every billing / top-up / entitlement surface says exactly this for the free tier (R-USR-1).
-FREE_TIER_NEEDS_ACCOUNT = "Use an explicitly configured provider or Tool Gateway token."
-FREE_TIER_NEEDS_ACCOUNT_CHAT = "Use /model to choose a configured provider."
-
-
-def _is_anonymous_tier(account_info: Optional[NousPortalAccountInfo]) -> bool:
-    return account_info is not None and account_info.is_anonymous_tier
-
-
-def _normalize_tier(value: object) -> str:
-    """Tier claims arrive verbatim from the JWT claim or the account payload, neither of which
-    strips or casefolds. Compare them normalized so casing or padding can never turn the
-    anonymous tier into a registered one."""
-    return value.strip().lower() if isinstance(value, str) else ""
-
-
 @dataclass(frozen=True)
 class NousPortalAccountInfo:
     logged_in: bool
@@ -130,8 +113,6 @@ class NousPortalAccountInfo:
     error: Optional[str] = None
     # Set with ``source="error"``: whether the failed lookup was a refused credential or an outage.
     failure: Optional[BillingLookupFailure] = None
-    # NAS account tier claim; ``"anonymous"`` is the free tier (no Nous account behind it).
-    account_tier: Optional[str] = None
     # Portal ``managed_tools`` (JWT claim and account API): the portal has enabled connectors for
     # this account. ``None`` = the portal did not say (a token minted before the claim shipped).
     managed_tools: Optional[bool] = None
@@ -139,16 +120,6 @@ class NousPortalAccountInfo:
     @property
     def is_paid(self) -> bool:
         return self.paid_service_access is True
-
-    @property
-    def is_anonymous_tier(self) -> bool:
-        """The free tier: no Nous account, so no billing, credits, or entitlement to speak of.
-        Compared case- and whitespace-insensitively — the claim is wire data."""
-        return _normalize_tier(self.account_tier) == _ANON_ACCOUNT_TIER
-
-    @property
-    def is_free_tier(self) -> bool:
-        return self.paid_service_access is False
 
     @property
     def tool_gateway_entitled(self) -> bool:
@@ -238,8 +209,6 @@ def format_nous_portal_entitlement_message(
     access doesn't fund it gets a neutral billing nudge, never an "exhausted" message. The
     pool-vs-paid distinction is never surfaced.
     """
-    if _is_anonymous_tier(account_info):
-        return FREE_TIER_NEEDS_ACCOUNT_CHAT if in_chat else FREE_TIER_NEEDS_ACCOUNT
     billing_url = nous_portal_billing_url(account_info)
 
     if account_info is not None:
@@ -297,8 +266,6 @@ def format_nous_portal_entitlement_message(
 def _no_paid_access_message(
     account_info: NousPortalAccountInfo, capability: str, billing_url: str, *, in_chat: bool = False,
 ) -> str:
-    if _is_anonymous_tier(account_info):
-        return FREE_TIER_NEEDS_ACCOUNT_CHAT if in_chat else FREE_TIER_NEEDS_ACCOUNT
     access = account_info.paid_service_access_info or NousPaidServiceAccessInfo()
     active, paid = access.has_active_subscription, access.active_subscription_is_paid
     labelled = (

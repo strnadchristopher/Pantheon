@@ -28,25 +28,17 @@ logger = logging.getLogger(__name__)
 # Reset windows shorter than this are transient upstream jitter, not a quota
 # exhaustion worth a cross-session breaker trip.
 _MIN_RESET_FOR_BREAKER_SECONDS = 60.0
-# The welcome tier's structured ``rate_limited`` refusal: a reset at or above this is an exhausted
-# allowance (stop, tell the user when it refreshes and that signing in lifts it); below it the
-# turn simply waits it out. The gateway's fairshare bucket names honest resets from a few seconds
-# up to a minute, so the split sits where a quiet wait stops being quiet.
-WELCOME_LONG_WAIT_SECONDS = 20.0
-
 format_remaining = _fmt_seconds
 
 
-def _state_path(*, anonymous: bool = False) -> str:
+def _state_path() -> str:
     """Path to the Nous rate limit state file."""
     try:
         from hermes_constants import get_hermes_home
         base = get_hermes_home()
     except ImportError:
         base = os.path.join(os.path.expanduser("~"), ".hermes")
-    # Signing in must not inherit the anonymous allowance's cooldown (or clear it for
-    # another anonymous session). Keep the existing named-account file unchanged.
-    return os.path.join(base, "rate_limits", "nous-anonymous.json" if anonymous else "nous.json")
+    return os.path.join(base, "rate_limits", "nous.json")
 
 
 @dataclass(frozen=True)
@@ -65,14 +57,17 @@ class NousCooldown:
 def _request_org(agent: Any) -> Optional[str]:
     key = getattr(agent, "api_key", None)
     claims = _decode_jwt_claims(key)
-    if not claims.get("sub") or claims.get("account_tier") == "anonymous":
+    if not claims.get("sub"):
         return None
     org = claims.get("org_id")
     if not org:
-        # Older invoke tokens omit the org. Only the *same* stored login may supply it.
-        from hermes_cli.anon_auth import current_nous_state
-        state = current_nous_state() or {}
-        org = state.get("org_id") if state.get("access_token") == key else None
+        # Older invoke tokens omit the org. Only the same stored login may supply it.
+        from hermes_cli.auth import _load_auth_store, _load_provider_state
+
+        with contextlib.suppress(Exception):
+            state = _load_provider_state(_load_auth_store(), "nous") or {}
+            if state.get("access_token") == key:
+                org = state.get("org_id")
     return org if isinstance(org, str) and org else None
 
 
@@ -94,14 +89,12 @@ def _parse_reset_seconds(headers: Optional[Mapping[str, str]]) -> Optional[float
 def record_nous_rate_limit(
     *, headers: Optional[Mapping[str, str]] = None, error_context: Optional[dict[str, Any]] = None,
     default_cooldown: float = 300.0,
-    anonymous: bool = False,
     free_plan: Optional[dict] = None,
 ) -> None:
     """Record that Nous Portal is rate-limited in the shared state file.
 
     Reset time comes from ``error_context["reset_at"]`` (the 429 body's own wait), then headers, then
-    ``default_cooldown``. The body wins: a welcome-tier refusal says when to retry (410 s), while the
-    hourly bucket's reset header is that window's end (about an hour) even with requests left in it.
+    ``default_cooldown``. The body can name a retry time independent of the hourly bucket window.
     """
     now = time.time()
     reset_at = None
@@ -116,15 +109,15 @@ def record_nous_rate_limit(
 
     state = {"reset_at": reset_at, "recorded_at": now, "reset_seconds": reset_at - now, **(free_plan or {})}
     try:
-        atomic_write_text(_state_path(anonymous=anonymous), json.dumps(state))
+        atomic_write_text(_state_path(), json.dumps(state))
         logger.info("Nous rate limit recorded: resets in %.0fs (at %.0f)", reset_at - now, reset_at)
     except Exception as exc:
         logger.debug("Failed to write Nous rate limit state: %s", exc)
 
 
-def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
+def active_nous_cooldown() -> Optional[NousCooldown]:
     """Active cooldown; old files have no plan attribution and retain plain rate-limit recovery."""
-    path = _state_path(anonymous=anonymous)
+    path = _state_path()
     try:
         with open(path, encoding="utf-8-sig") as f:
             state = json.load(f)
@@ -140,8 +133,8 @@ def active_nous_cooldown(*, anonymous: bool = False) -> Optional[NousCooldown]:
         return None
 
 
-def nous_rate_limit_remaining(*, anonymous: bool = False) -> Optional[float]:
-    cooldown = active_nous_cooldown(anonymous=anonymous)
+def nous_rate_limit_remaining() -> Optional[float]:
+    cooldown = active_nous_cooldown()
     return cooldown.reset_at - time.time() if cooldown else None
 
 
@@ -151,10 +144,10 @@ def clear_upgraded_free_plan_limit(org_id: str) -> None:
         clear_nous_rate_limit()
 
 
-def clear_nous_rate_limit(*, anonymous: bool = False) -> None:
+def clear_nous_rate_limit() -> None:
     """Clear the rate limit state (e.g., after a successful Nous request)."""
     try:
-        os.unlink(_state_path(anonymous=anonymous))
+        os.unlink(_state_path())
     except FileNotFoundError:
         pass
     except OSError as exc:
@@ -185,37 +178,6 @@ def is_genuine_nous_rate_limit(
     if _has_exhausted_bucket(_parse_buckets_from_headers(headers)):
         return True
     return last_known_state is not None and _has_exhausted_bucket_in_object(last_known_state)
-
-
-def is_long_welcome_rate_limit(error_context: Any) -> bool:
-    """True for a Nous welcome-tier ``rate_limited`` refusal whose reset is long enough to be an
-    exhausted allowance (``WELCOME_LONG_WAIT_SECONDS``), as parsed into ``error_context``
-    (``welcome_refusal`` from ``hermes_cli.anon_auth.parse_welcome_refusal``). Capacity refusals
-    (``at_capacity`` / ``admission_closed``) are never this: they are retried in place."""
-    if not isinstance(error_context, dict):
-        return False
-    refusal = error_context.get("welcome_refusal")
-    if not isinstance(refusal, dict) or refusal.get("reason") != "rate_limited":
-        return False
-    return _safe_float(refusal.get("retry_after"), 0.0) >= WELCOME_LONG_WAIT_SECONDS
-
-
-def welcome_refusal_from_headers(
-    headers: Optional[Mapping[str, str]], *, body_wait: Optional[float] = None,
-) -> dict[str, Any]:
-    """A free-tier 429 that carried no structured ``reason``, read from its headers (else the wait
-    its body named) into the ``parse_welcome_refusal`` shape. Long wait or an empty bucket =
-    ``rate_limited``; a short or unexplained one = ``at_capacity``. A missing wait stays 0 so the
-    breaker never trips on a guess."""
-    buckets = _parse_buckets_from_headers(headers).values()
-    # Only an empty bucket's reset is a wait; a healthy bucket's reset is just its window end.
-    exhausted_wait = max((reset for remaining, reset in buckets
-                          if remaining is not None and remaining <= 0 and (reset or 0) > 0), default=None)
-    wait = (exhausted_wait or parse_retry_after_seconds(lower_headers(headers).get("retry-after"))
-            or body_wait or 0.0)
-    empty = any(remaining is not None and remaining <= 0 for remaining, _reset in buckets)
-    reason = "rate_limited" if wait >= WELCOME_LONG_WAIT_SECONDS or empty else "at_capacity"
-    return {"reason": reason, "retry_after": max(0, int(wait)), "alternates": [], "upgrade_url": ""}
 
 
 def _parse_buckets_from_headers(

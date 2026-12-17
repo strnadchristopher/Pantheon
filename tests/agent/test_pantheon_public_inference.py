@@ -85,3 +85,69 @@ def test_explicit_public_nous_uses_selected_model_and_public_key_only(monkeypatc
         assert client.api_key == "fixture-public-key"
         assert client.base_url == DEFAULT_NOUS_INFERENCE_URL
         assert aux.resolve_provider_client("nous") == (None, None)
+
+
+@pytest.mark.parametrize(("status", "message", "code", "retryable"), [
+    (401, "Invalid API key", "auth", False),
+    (429, "Rate limit exceeded", "rate_limit", True),
+    (503, "The model is currently unavailable", "overloaded", True),
+    (500, "Internal server error", "server_error", True),
+])
+def test_public_nous_errors_use_standard_provider_surfaces(monkeypatch, status, message, code, retryable):
+    from agent.error_surface import build_error_surface_from_exception
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    monkeypatch.setenv("NOUS_API_KEY", "fixture-public-key")
+    runtime = resolve_runtime_provider(requested="nous", target_model="vendor/model")
+    assert runtime["source"] == "nous-public-api"
+    assert runtime["api_key"] == "fixture-public-key"
+
+    error = RuntimeError(message)
+    error.status_code = status
+    surface = build_error_surface_from_exception(error, provider=runtime["provider"], model="vendor/model")
+    assert surface["code"] == code
+    assert surface["retryable"] is retryable
+
+
+def test_public_nous_401_uses_api_key_recovery(monkeypatch):
+    from agent.credential_auth_recovery import refresh_after_401
+    from agent.turn_retry_state import TurnRetryState
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    def unexpected_portal_refresh(**_kwargs):
+        pytest.fail("Public API key tried to refresh a Portal credential")
+
+    monkeypatch.setenv("NOUS_API_KEY", "fixture-public-key")
+    runtime = resolve_runtime_provider(requested="nous")
+    assert runtime["provider"] == "custom"
+    agent = SimpleNamespace(
+        **runtime, _try_refresh_nous_client_credentials=unexpected_portal_refresh,
+    )
+    error = RuntimeError("Invalid API key")
+    outcome = refresh_after_401(agent, error, TurnRetryState(), 401)
+    assert not outcome.refreshed
+    assert outcome.notes == ()
+
+
+def test_a_rate_limit_with_a_long_retry_after_keeps_the_live_attempt_count():
+    from agent.turn_recovery import compute_error_backoff
+
+    immediate, buffered, live = [], [], []
+    agent = SimpleNamespace(
+        _client_log_context=lambda: "",
+        _emit_diagnostic_status=immediate.append,
+        _buffer_diagnostic_status=buffered.append,
+        _emit_diagnostic_wait=live.append,
+    )
+    error = RuntimeError("Rate limit exceeded")
+    error.status_code = 429
+    error.body = {"error": {"message": "Rate limit exceeded", "retry_after": 300}}
+
+    wait = compute_error_backoff(
+        agent, error, retry_count=1, max_retries=3, is_rate_limited=True,
+        is_zai_coding_overload=False, base_url="https://openrouter.ai/api/v1", model="vendor/model",
+    )
+
+    assert wait == 300
+    assert immediate == [] and len(buffered) == 1
+    assert "(attempt 1/3)" in live[0]

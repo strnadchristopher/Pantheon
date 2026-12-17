@@ -19,7 +19,6 @@ _PHRASINGS = [  # (message or error, status, reason, rotates credential, error_c
     ("RESOURCE_EXHAUSTED: project quota", 404, _R.billing, True, {}),
     ("Insufficient funds for this request", None, _R.billing, True, {}),
     ("This request requires more credits, but can only afford 7117", 402, _R.billing, True, {}),
-    ("model_not_supported_on_free_tier", 400, _R.billing, True, {}),
     ("Rate limit exceeded: insufficient credits for burst", 429, _R.rate_limit, True, {}),
     ("RESOURCE_EXHAUSTED: Worker local total request limit reached (32/32)", 429, _R.rate_limit, True, {}),
     ("RESOURCE_EXHAUSTED: You have reached your daily limit.", 429, _R.billing, True, {"quota_exhausted": True}),

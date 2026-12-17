@@ -19,14 +19,14 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 from urllib.parse import urlparse
-from hermes_cli.nous_session import _nous_jwt_deadline, _nous_status_from_state, _scoped_operator_override
+from hermes_cli.nous_session import _nous_jwt_deadline, _scoped_operator_override
 from hermes_cli.auth_codex import _pool_entries
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
-    DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
+    DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE,
     DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS, MODEL_RATE_LIMITED_CODE, NOUS_AUTH_PATH_INVOKE_JWT,
     NOUS_CLOUD_AGENTS_MANAGE_SCOPE, NOUS_DEVICE_CODE_SOURCE, NOUS_INFERENCE_INVOKE_SCOPE,
-    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
+    NOUS_INVOKE_JWT_MIN_TTL_SECONDS, _nous_err, httpx)
 from hermes_cli.auth_store_read import read_store_text
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
@@ -43,7 +43,6 @@ class NousDistributionPolicy:
     """Nous capabilities granted to the distribution, independent of profile settings."""
 
     oauth_client_ids: frozenset[str] = frozenset()
-    allow_guests: bool = False
     portal_inference: bool = False
 
     def approves_oauth_client(self, client_id: Any) -> bool:
@@ -207,10 +206,7 @@ def _migrate_stale_nous_portal_url(providers: dict[str, Any]) -> None:
 # else would leak. Consulted only for URLs from the NETWORK side (Portal refresh responses);
 # the NOUS_INFERENCE_BASE_URL env override bypasses it (documented dev/staging escape hatch, the
 # user set it themselves).
-_ALLOWED_NOUS_INFERENCE_HOSTS: frozenset[str] = frozenset({
-    "inference-api.nousresearch.com",
-    # Free-tier (anonymous) host: serves the single ``nous/welcome`` model.
-    "welcome-api.nousresearch.com"})
+_ALLOWED_NOUS_INFERENCE_HOSTS: frozenset[str] = frozenset({"inference-api.nousresearch.com"})
 
 def _nous_inference_host_allowed(hostname: Optional[str]) -> bool:
     """Production hosts always; otherwise only the host the operator named in
@@ -518,8 +514,7 @@ _NOUS_SHARED_STATE_KEYS = (
     "grant_obtained_at",
     # The Portal's refresh-session horizon from the last token response.
     "refresh_expires_at",
-    # Guest (``auth_method: anonymous``) identity: the ``anon_`` credential is the refresh material.
-    "auth_method", "account_tier", "anon_token", "user_id", "org_id")
+    "auth_method", "account_tier", "user_id", "org_id")
 # Shared-store key: an account's latest refresh, kept beside a different identity the store holds.
 _SHARED_RENEWAL_KEY = "renewal"
 
@@ -541,7 +536,7 @@ def _same_known_nous_identity(a: dict[str, Any], b: dict[str, Any]) -> bool:
     """True when *a* and *b* are provably the same identity. An account whose access token carries no
     JWT ``sub`` is UNKNOWN, never "the same" as another unknown one."""
     identity = _nous_identity(a)
-    return identity[1] not in (None, "") and identity == _nous_identity(b)
+    return identity not in (None, "") and identity == _nous_identity(b)
 
 
 def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
@@ -561,7 +556,7 @@ def _merge_shared_nous_oauth_state(state: dict[str, Any]) -> bool:
         return False
     shared_refresh = shared.get("refresh_token")
     if not _nonempty_str(shared_refresh):
-        return False  # a free-tier identity has no refresh token; nothing to merge into an OAuth state
+        return False  # nothing to merge without an OAuth refresh token
     refresh_changed = shared_refresh.strip() != str(state.get("refresh_token") or "").strip()
     order = _nous_state_order(shared, state)
     # A quarantined profile has no access token, so its identity reads as unknown: it must still
@@ -609,31 +604,21 @@ def _nous_shared_shape(src: dict[str, Any]) -> dict[str, Any]:
         "scope": src.get("scope") or DEFAULT_NOUS_SCOPE,
         "client_id": src.get("client_id") or DEFAULT_NOUS_CLIENT_ID,
         "portal_base_url": src.get("portal_base_url") or DEFAULT_NOUS_PORTAL_URL,
-        # A guest's route defaults to the welcome host: the paid host cross-refuses its JWT.
-        "inference_base_url": src.get("inference_base_url") or (
-            DEFAULT_NOUS_WELCOME_URL if src.get("auth_method") == "anonymous" else DEFAULT_NOUS_INFERENCE_URL),
+        "inference_base_url": src.get("inference_base_url") or DEFAULT_NOUS_INFERENCE_URL,
         "obtained_at": src.get("obtained_at"), "expires_at": src.get("expires_at"),
-        # WELCOME_CLAIM_FLAG travels too: an adopted connector guest that lost it would read as pre-trial.
         **{k: src[k] for k in ("grant_obtained_at", "refresh_expires_at", "auth_method", "account_tier",
-                               "anon_token", "user_id", "org_id", "connectors_token",
-                               WELCOME_CLAIM_FLAG)
-           if src.get(k) not in (None, "")}}
+                               "user_id", "org_id") if src.get(k) not in (None, "")}}
 
 
-def _nous_identity(state: dict[str, Any]) -> tuple[str, Any]:
-    """Who a Nous state is: the guest's ``anon_`` credential, else the account's JWT subject (which,
-    unlike the refresh token, survives a refresh)."""
-    from hermes_cli.anon_auth import is_guest_state
-    if is_guest_state(state):
-        return "guest", state.get("anon_token")
-    return "account", _decode_jwt_claims(state.get("access_token")).get("sub")
+def _nous_identity(state: dict[str, Any]) -> Any:
+    """The account’s JWT subject, which survives refresh."""
+    return _decode_jwt_claims(state.get("access_token")).get("sub")
 
 
 def _shared_copy_is_newer(held: Optional[dict[str, Any]], state: dict[str, Any], *, same: bool) -> bool:
     """True when the shared store already holds a NEWER copy of *state*'s account (a renewal never
     rolls it back to an older, possibly already-redeemed refresh token)."""
-    from hermes_cli.anon_auth import is_guest_state
-    if held is None or is_guest_state(state):
+    if held is None:
         return False
     copy = held if same else held.get(_SHARED_RENEWAL_KEY)
     if not isinstance(copy, dict) or not _same_known_nous_identity(copy, state):
@@ -644,18 +629,15 @@ def _shared_copy_is_newer(held: Optional[dict[str, Any]], state: dict[str, Any],
 def _write_shared_nous_state(state: dict[str, Any], *, renewal: bool) -> None:
     """Persist a minimal copy of the Nous OAuth state to the shared store.
 
-    The store holds one identity, which profiles adopt or import. Only a sign-in (or a mint) changes
-    it, so only a sign-in can replace a guest there. A *renewal* (a token refresh) of another
+    The store holds one identity, which profiles adopt or import. Only a sign-in changes
+    it. A *renewal* (a token refresh) of another
     identity is kept beside it under ``renewal``: siblings on that account read their next
     single-use refresh token from there (``_merge_shared_nous_oauth_state``).
     Best-effort: failures are logged and swallowed; per-profile auth.json stays the source of truth.
     """
     from hermes_cli.auth import _nonempty_str, _save_private_json
     refresh_token = state.get("refresh_token")
-    # Nothing worth sharing without refresh material: an OAuth refresh_token (with its access token),
-    # or a guest's anon_ credential, which is the whole identity and may not have been exchanged yet.
-    is_guest = _nonempty_str(state.get("anon_token"))
-    if not is_guest and not (_nonempty_str(refresh_token) and _nonempty_str(state.get("access_token"))):
+    if not (_nonempty_str(refresh_token) and _nonempty_str(state.get("access_token"))):
         return
     shared = {
         "_schema": 1, **_nous_shared_shape(state),
@@ -704,7 +686,7 @@ def _read_shared_nous_state() -> Optional[dict[str, Any]]:
         return None
     if not isinstance(payload, dict):
         return None
-    has_tokens = _nonempty_str(payload.get("anon_token")) or (
+    has_tokens = (
         _nonempty_str(payload.get("access_token")) and _nonempty_str(payload.get("refresh_token")))
     return payload if has_tokens else None
 
@@ -1063,13 +1045,9 @@ def _nous_effective_routing(state: dict[str, Any]) -> tuple[str, str, str, str]:
                 "(host %r or scheme not allowed), using default",
                 portal_url, portal_host)
             portal_url = DEFAULT_NOUS_PORTAL_URL
-    # A guest never falls back to the paid host: the gateway cross-refuses an anonymous JWT there
-    # (400 naming the welcome host), so an absent or disallowed URL heals to the welcome literal.
-    from hermes_cli.anon_auth import is_guest_state
     stored_inference_url = (
-        _validate_nous_inference_url_from_network(
-            _optional_base_url(state.get("inference_base_url")))
-        or (DEFAULT_NOUS_WELCOME_URL if is_guest_state(state) else DEFAULT_NOUS_INFERENCE_URL))
+        _validate_nous_inference_url_from_network(_optional_base_url(state.get("inference_base_url")))
+        or DEFAULT_NOUS_INFERENCE_URL)
     return (
         portal_url, stored_inference_url, _nous_inference_env_override() or stored_inference_url,
         str(state.get("client_id") or DEFAULT_NOUS_CLIENT_ID))
@@ -1085,7 +1063,7 @@ def public_api_credentials(*, api_key: str | None = None, base_url: str | None =
     base = normalize_route_base_url(base_url or _nous_inference_env_override() or DEFAULT_NOUS_INFERENCE_URL)
     if base != normalize_route_base_url(DEFAULT_NOUS_INFERENCE_URL):
         raise _nous_err("Use a named custom provider for a different Nous endpoint.", "nous_custom_endpoint_required")
-    if not key or key.startswith("anon_") or _decode_jwt_claims(key):
+    if not key or _decode_jwt_claims(key):
         raise _nous_err("Set NOUS_API_KEY for the credit-billed Nous public API.", "nous_public_key_required")
     return {"provider": "nous", "base_url": DEFAULT_NOUS_INFERENCE_URL, "api_key": key,
             "source": "nous-public-api"}

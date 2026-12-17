@@ -210,7 +210,7 @@ async def _settled(desktop, session_id):
 
 @pytest.mark.asyncio
 async def test_start_from_a_secondary_profile_claims_in_the_default_home(tmp_path, monkeypatch):
-    """Multiplexed host socket on a secondary profile: onboarding runs in ``default``, so the trial claim,
+    """Multiplexed host socket on a secondary profile: onboarding runs in ``default``, so its
     the provider check and the chat's policy read the default home, never the asking connection's."""
     from gateway.session_authorities import SessionAuthorities
     from gateway.session_authority import initialize_session_authority
@@ -227,7 +227,7 @@ async def test_start_from_a_secondary_profile_claims_in_the_default_home(tmp_pat
         probes.append(Path(get_hermes_home()))
         return True
 
-    monkeypatch.setattr("hermes_cli.free_tier_bootstrap._provider_available", provider_available)
+    monkeypatch.setattr("hermes_cli.setup_bootstrap._provider_available", provider_available)
     runner = desktop.authority.runner
     runner.config = SimpleNamespace(multiplex_profiles=True)
     secondary = await initialize_session_authority(runner, profile_id=str(work), instance_id="owner",

@@ -110,22 +110,14 @@ method("config.set", params=ConfigSetParams, result=ConfigSetResult,
 
 
 class SetupStatusResult(Result):
-    """``provider_configured`` is the loose answer; the boot record's fields (``ready``,
-    ``free_tier_account``, ``free_tier_route``, ``other_providers``, ``inference_provider``) ride along
-    on the launch profile. An unknown ``profile`` answers ``ok=False`` + ``error``."""
+    """Loose provider readiness plus the launch profile’s bootstrap state."""
 
     provider_configured: bool | None = None
     ready: bool | None = None
-    free_tier_account: bool | None = None
-    free_tier_route: bool | None = None
-    other_providers: bool | None = None
     inference_provider: str | None = None
     profile: str | None = None
     ok: bool | None = None
     error: str | None = None
-    error_code: str | None = None
-    retryable: bool | None = None
-    retry_after: int | None = None
 
 
 method("setup.status", params=ProfileParams, result=SetupStatusResult,
@@ -137,8 +129,7 @@ class SetupRuntimeCheckParams(ProfileParams):
 
 
 class SetupRuntimeCheckResult(Result):
-    """``ok=False`` + ``error`` when the resolved model can't be served; ``free_tier_route`` says the
-    selected route is the welcome host."""
+    """``ok=False`` + ``error`` when the resolved model cannot be served."""
 
     ok: bool
     provider: str | None = None
@@ -147,7 +138,6 @@ class SetupRuntimeCheckResult(Result):
     error: str | None = None
     #: ``local_runtime_unavailable``: the selected model is the managed local server and it is down.
     error_code: str | None = None
-    free_tier_route: bool | None = None
     profile: str | None = None
 
 
@@ -528,7 +518,7 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` marks the cached-only path)."""
 
     slug: str
     name: str
@@ -547,9 +537,6 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
-    free_tier: bool | None = None
-    free_tier_pending: bool | None = None
-    free_tier_row: bool | None = None
     unavailable_models: list[str] | None = None
     plan_usage: PlanUsage | None = None
     # Usage-window plans only: the gateway's cost multiplier per priced model (already rounded), the base

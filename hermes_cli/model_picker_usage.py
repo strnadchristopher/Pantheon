@@ -7,7 +7,7 @@ against one base model (``usage_multiplier`` on ``/v1/models``, already rounded)
 (``usage_basis``, shown as ``1× = <name> price``). Hermes
 only formats what the gateway sends: it never derives a multiplier or a tier from prices.
 
-Every other account (credit-grant, pay-as-you-go, free tier) gets nothing from here.
+Every other account (credit grants and pay-as-you-go) gets nothing from here.
 """
 
 from __future__ import annotations
@@ -380,7 +380,7 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
 
 def picker_usage_from_account(info: Any) -> Optional[PickerUsage]:
     """``NousPortalAccountInfo`` (or a dict shaped like one) → PickerUsage, or None when there is nothing to
-    gauge: only a usage-window plan has plan chrome (credit-grant, pay-as-you-go and free tier get
+    gauge: only a usage-window plan has plan chrome (credit grants and pay-as-you-go get
     None, as does an unreadable snapshot). Never raises."""
     try:
         if info is None or not _get(info, "logged_in", True):
@@ -489,20 +489,6 @@ def plan_gauge_lines(usage: PickerUsage) -> list[str]:
         f"{_gauge_name(g):<{label_w}}  {g.bar}  {g.percent_used + ' used':<9}  {format_resets_in(g.resets_at_ms)}"
         for g in usage.gauges
     )]
-
-
-def window_plan_default(model_ids: list[str]) -> str:
-    """A usage-window plan's first featured pick that is listed (the picker's top Recommended row), or
-    "" for every other account. Cache-only: the caller's fresh tier read just filled the snapshot. Never raises."""
-    try:
-        usage = nous_picker_usage(any_age=True)
-        if usage is None:
-            return ""
-        recommended, _other = split_recommended(model_ids, usage.featured_model_ids)
-        return recommended[0] if recommended else ""
-    except Exception:
-        logging.getLogger(__name__).debug("Window plan default unavailable", exc_info=True)
-        return ""
 
 
 def annotate_window_plan_rows(provider_data: dict, model_ids: list) -> tuple[list, Optional[str]]:

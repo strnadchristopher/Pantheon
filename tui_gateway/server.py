@@ -33,6 +33,7 @@ from hermes_cli.config_backend import Changes, ConfigBackendUnavailable, config_
 from hermes_cli.env_loader import load_hermes_dotenv
 # The slash-worker client (slash_worker_client.py) runs on these globals; tests patch them here.
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
+from tui_gateway.model_switch import _session_default_model
 from tui_gateway.pet_sheet import _clone_pet_payload, _pet_row_frame_counts, _pet_sheet_revision, _pet_state_rows
 from utils import is_truthy_value
 from session_rules.session_ids import new_session_id
@@ -1419,8 +1420,7 @@ def _live_session_identity(session: dict) -> tuple[str, str]:
     agent_provider = _scoped_session_provider(agent, session) if agent_provider == "custom" else agent_provider
     provider = (str(pending.get("display_provider") or "").strip() or mirror.get("provider")
                 or agent_provider or override.get("provider"))
-    default = ("", "") if model else _session_default_route(session)
-    return str(model or default[0]), str(provider or default[1])
+    return str(model or _session_default_model(session)), str(provider or "")
 
 
 def _fast_tier_applies(agent, model: str, provider: str, *, route_known: bool, tier: str | None = None) -> bool:

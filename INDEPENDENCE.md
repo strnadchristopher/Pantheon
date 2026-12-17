@@ -12,7 +12,7 @@ The two inherited `model_catalog.url` defaults are retired at read time. Pantheo
 
 A Claude seat uses its bound official CLI login. A Codex seat verifies its account and uses the bound access token. Maintain that login in the official client and rebind explicitly if the account changes. `claude-max`, `claude-1`, `claude-2`, and `fork-openai` retain their route identity. Concrete selections keep the chosen seat. `fork-auto` remains the quota-based global selection. Switchboard remains a separate local route.
 
-The Nous public OpenAI-compatible API at `https://inference-api.nousresearch.com/v1` is an optional credit-billed provider. Select it explicitly and supply your own existing `NOUS_API_KEY` setting. Pantheon does not exchange upstream Hermes or anonymous Nous credentials and does not convert a subscription into API credit billing. Existing auth records and shared/configured files stay in place. Select a working seat or a named API-key provider explicitly to migrate. Core setup and inference have no Nous Portal sign-in, guest trial, or billing flow. Google Workspace and Google Chat require operator-supplied Google credentials. See the fork notice in [LICENSE](LICENSE).
+The Nous public OpenAI-compatible API at `https://inference-api.nousresearch.com/v1` is an optional credit-billed provider. Select it explicitly and supply your own existing `NOUS_API_KEY` setting. Pantheon requires explicit API credentials for public inference. Existing auth records and shared/configured files stay in place. Select a working seat or a named API-key provider explicitly to migrate. Google Workspace and Google Chat require operator-supplied Google credentials. See the fork notice in [LICENSE](LICENSE).
 
 ## Remaining ownership boundaries
 
@@ -36,4 +36,4 @@ scripts/run_tests.sh \
   tests/gateway/test_fork_subscriptions.py tests/gateway/test_canonical_session_inventory.py
 ```
 
-Also exercise the affected Nous API key, bundled plugin catalog, default plugin install, and Skills Hub suites. The change retires inherited upstream-feed and guest-login behavior, so check legacy assertions that still expect those services. GPUI should consume the returned seat capabilities and submit the concrete route slug. Verify those flows on Archie and Windows, then run the adversarial UI gate and independent review.
+Also exercise the affected Nous API key, bundled plugin catalog, default plugin install, and Skills Hub suites. The change retires inherited upstream-feed behavior, so check legacy assertions that still expect those services. GPUI should consume the returned seat capabilities and submit the concrete route slug. Verify those flows on Archie and Windows, then run the adversarial UI gate and independent review.

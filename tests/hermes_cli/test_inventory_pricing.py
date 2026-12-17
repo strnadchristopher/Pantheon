@@ -1,9 +1,4 @@
-"""Tests for inventory._apply_pricing — the pricing/tier enrichment that
-
-feeds the desktop GUI model picker (and onboarding) so it can show $/Mtok
-columns + Free/Pro badges and gate paid models on free Nous accounts, the
-same way the `hermes model` CLI picker does.
-"""
+"""Model inventory pricing for the Desktop picker and onboarding."""
 
 from tests.usage_window_fixtures import usage_window
 from threading import Event
@@ -12,27 +7,17 @@ from time import monotonic
 import pytest
 
 import hermes_cli.inventory as inv
-import hermes_cli.models as models_mod
 from hermes_cli import models_pricing
 
 
-def _patch_pricing(monkeypatch, *, free_tier, pricing, unavailable=None):
+def _patch_pricing(monkeypatch, *, pricing):
     monkeypatch.setattr(models_pricing, "get_pricing_for_provider", lambda slug, **kw: pricing.get(slug, {}))
-    monkeypatch.setattr(models_mod, "check_nous_free_tier", lambda *, force_fresh=False: free_tier)
-    monkeypatch.setattr(
-        models_mod, "partition_nous_models_by_tier",
-        lambda ids, pr, free_tier: (
-            [m for m in ids if m not in (unavailable or [])],
-            list(unavailable or []),
-        ),
-    )
 
 
 def test_apply_pricing_formats_per_model_prices(monkeypatch):
     """Each model gets formatted input/output/cache + a free flag."""
     _patch_pricing(
         monkeypatch,
-        free_tier=False,
         pricing={
             "openrouter": {
                 "a/paid": {"prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003"},
@@ -53,7 +38,6 @@ def test_apply_pricing_free_models_get_flat_100_percent_sale(monkeypatch):
     """Free models show -100% chrome; was_* only when original was served."""
     _patch_pricing(
         monkeypatch,
-        free_tier=False,
         pricing={
             "nous": {
                 "a/free": {
@@ -89,7 +73,6 @@ def test_apply_pricing_free_models_get_flat_100_percent_sale(monkeypatch):
 def test_apply_pricing_omits_sale_when_original_not_cheaper(monkeypatch):
     _patch_pricing(
         monkeypatch,
-        free_tier=False,
         pricing={
             "nous": {
                 "a/eq": {
@@ -110,7 +93,7 @@ def test_apply_pricing_omits_sale_when_original_not_cheaper(monkeypatch):
 
 def test_apply_pricing_credit_grant_keeps_prices_and_stamps_plan_usage(monkeypatch):
     _patch_pricing(
-        monkeypatch, free_tier=False,
+        monkeypatch,
         pricing={"nous": {"a/m": {"prompt": "0.000001", "completion": "0.000005"}}},
     )
     monkeypatch.setattr(

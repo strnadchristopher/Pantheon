@@ -23,8 +23,7 @@ Env vars::
 
 No anonymous tier at Perplexity itself. The managed route serves search through
 ``perplexity-gateway.<TOOL_GATEWAY_DOMAIN>`` as ``search_type: "fast"``, which the
-gateway serves to any Nous identity (paid, unpaid or anonymous guest); a direct key
-takes precedence.
+gateway serves with a configured ``TOOL_GATEWAY_USER_TOKEN``. A direct key takes precedence.
 Managed extract stays on Firecrawl.
 
 Extract caveat: Perplexity's only supported page-content route returns the

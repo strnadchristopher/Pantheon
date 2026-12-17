@@ -32,7 +32,7 @@ class Evidence(enum.Enum):
     NAMED_PROFILE = "named-profile"        # a live profile someone created
     PROVIDER_CONFIG = "provider-config"    # config.yaml picks a provider other than auto
     PROVIDER_KEY = "provider-key"          # .env holds a provider, tool, messaging or skill key
-    PROVIDER_LOGIN = "provider-login"      # auth.json / nous_auth.json holds a login or a guest
+    PROVIDER_LOGIN = "provider-login"      # auth.json / nous_auth.json holds a login
     MESSAGES = "messages"                  # state.db holds a message
     UNREADABLE = "unreadable"              # a root we could not, or must not, read
 
@@ -91,7 +91,7 @@ def probe() -> InstallState:
         return InstallState((Finding(Evidence.MACHINE_MARKER, marker),))
     for root in candidate_roots(places):
         if finding := root_evidence(root, places):
-            if finding.evidence is not Evidence.UNREADABLE:  # doubt blocks the trial, never marks
+            if finding.evidence is not Evidence.UNREADABLE:  # doubt makes the install nonfresh without writing the marker
                 _write_marker({}, answer_moved=False)  # this probe is the answer; nothing to recompute
             return InstallState((finding,))
     return InstallState(())
@@ -347,8 +347,6 @@ def _provider_config(home: _Root) -> bool:
     return isinstance(provider, str) and provider.strip() not in ("", "auto")
 
 
-# A deployment secret, not something a user entered.
-_IGNORED_ENV_KEYS = frozenset({"HERMES_ANON_API_SECRET"})
 _USER_ENV_CATEGORIES = frozenset({"provider", "tool", "messaging", "skill"})
 
 
@@ -361,20 +359,18 @@ def _provider_key(home: _Root) -> bool:
     if not path.is_file():
         return False
     _read_text(path)  # too large or unreadable raises, so doubt counts as used; the tokenizer swallows both
-    return any(value and key not in _IGNORED_ENV_KEYS
-               and (OPTIONAL_ENV_VARS.get(key) or {}).get("category") in _USER_ENV_CATEGORIES
+    return any(value and (OPTIONAL_ENV_VARS.get(key) or {}).get("category") in _USER_ENV_CATEGORIES
                for key, value in load_env_file(path).items())
 
 
 def _provider_login(home: _Root) -> bool:
-    """A login, an active provider or a guest (only a connector action or a trial claim makes one),
-    or a credential the user added by hand. Pool rows Hermes seeds on its own (shell env keys, other
+    """A login, an active provider, or a credential the user added by hand. Pool rows Hermes seeds on its own (shell env keys, other
     tools' CLI logins) prove nothing."""
     for store in home.auth_stores:
         providers = store.get("providers")
         if store.get("active_provider") or (isinstance(providers, dict) and any(providers.values())):
             return True
-        if store.get("auth_method") or store.get("anon_token") or store.get("refresh_token"):
+        if store.get("refresh_token"):
             return True  # nous_auth.json holds one provider state at its top level
         pool = store.get("credential_pool")
         rows = (row for rows in (pool.values() if isinstance(pool, dict) else ()) if isinstance(rows, list)
@@ -400,7 +396,7 @@ def _messages(home: _Root) -> bool:
             return store.messages.has_any_message()
     except StoreContention:
         # Still locked after the reader's wait: a first boot is creating or healing this database
-        # right now. A lock is not a message, and reading it as "unreadable" would cost a new user the trial.
+        # right now. A lock is not a message, and an unreadable verdict would wrongly mark this install as already used.
         return False
 
 

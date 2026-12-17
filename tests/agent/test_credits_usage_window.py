@@ -1024,7 +1024,6 @@ class TestBlockedResponseCapture:
             provider="nous", _credits_state=_state(),
             _capture_rate_limits=lambda r: seen.append(("rl", r)),
             _capture_credits=lambda r: seen.append(("credits", r)),
-            _capture_nous_model_switch=lambda r: None,
             _check_openrouter_cache_status=lambda r: None,
         )
         parsed = SimpleNamespace(choices=[])
@@ -1068,7 +1067,6 @@ class TestBlockedResponseCapture:
         agent = SimpleNamespace(
             provider="nous", _credits_state=_state(),
             _capture_rate_limits=lambda r: seen.append("rl"), _capture_credits=lambda r: seen.append("credits"),
-            _capture_nous_model_switch=lambda r: seen.append("switch"),
             _check_openrouter_cache_status=lambda r: seen.append("or"),
         )
         parsed = SimpleNamespace(choices=[])
