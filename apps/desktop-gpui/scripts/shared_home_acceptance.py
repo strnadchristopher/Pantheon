@@ -3,7 +3,7 @@ import json
 import time
 
 from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_STOPPED, HOME_TASK,
-                                HOME_TASK_PR, HOME_TASK_PROMPT, HOME_TASK_RESULT)
+                                HOME_TASK_MODEL, HOME_TASK_PR, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
 from parity_driver import apply_rect, require
 
 
@@ -45,7 +45,27 @@ def reveal_in_transcript(window, name, unpainted_wheel=4):
     raise RuntimeError(f'{name} never scrolled into the transcript (top, bottom, view top, view bottom): {last}')
 
 
-def task_notice_cards(window, out):
+def check_task_model(window, model, provider, label):
+    frame = window.state(home=False, session=HOME_TASK, refreshing=False, composerModel=model, composerProvider=provider)
+    require(frame['anchors']['model-pill']['ax']['name'] == label, 'the composer pill has the wrong model label')
+    return frame
+
+
+def follow_up_on_task(window, calls_path, text, model, provider):
+    window.click('draft')
+    window.ids.type_ascii(text)
+    window.state(draft=text, running=False)
+    window.click('send')
+    window.wait(lambda f: not f['state']['running'] and ['assistant', f'Fixture reply: {text}'] in f['state']['messages'],
+                'the Thrall follow-up did not settle')
+    calls = [json.loads(line) for line in calls_path.read_text(encoding='utf-8-sig').splitlines()]
+    task_calls = [c for c in calls if c.get('session_id') == HOME_TASK]
+    require(not any(c['method'] == 'session.mutate' for c in task_calls), 'sending changed the Thrall route')
+    submit = next(c for c in reversed(task_calls) if c['method'] == 'prompt.submit')
+    require((submit['model'], submit['provider']) == (model, provider), 'the follow-up used a different route')
+
+
+def task_notice_cards(window, out, log):
     """The outcome cards: the PR opens in the browser and Open session reaches the task."""
     done, stopped = f'finished/{HOME_TASK}', f'finished/{HOME_STOPPED}'
     # The cards may sit above the fold and need not fit the viewport together, so each is
@@ -70,7 +90,21 @@ def task_notice_cards(window, out):
                 'the PR link did not open in the browser')
     reveal_in_transcript(window, f'task-notice-open/{done}', unpainted_wheel=5)
     window.click(f'task-notice-open/{done}')
-    window.state(home=False, session=HOME_TASK)
+    check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
+    calls_path = log.with_name('composer-calls.jsonl')
+    follow_up_on_task(window, calls_path, 'Check the packaging logs too.', HOME_TASK_MODEL, HOME_TASK_PROVIDER)
+    window.state(refreshing=False)
+    before_update = len(calls_path.read_text(encoding='utf-8-sig').splitlines())
+    log.with_name('home-task-model.release').touch()
+    window.click('model-pill')
+    window.state(overlay='model-picker')
+    check_task_model(window, 'second-model', 'mock', 'Second Model')
+    calls = calls_path.read_text(encoding='utf-8-sig').splitlines()[before_update:]
+    require(not any(json.loads(line)['method'] == 'session.resume' for line in calls),
+            'the Thrall picker needed a resume to show its changed model')
+    window.ids.key('Escape')
+    window.state(overlay=None)
+    follow_up_on_task(window, calls_path, 'Summarize the packaging logs.', 'second-model', 'mock')
     window.click('noah-home')
     window.wait(lambda f: f'task-notice/{done}' in f['anchors'], 'Home did not return to the outcome cards')
 
@@ -170,7 +204,8 @@ def journey(window, out, log):
             'an independent session offered a worker Stop')
     window.png(out / 'shared-home-thralls-roster.png')
     window.click(f'session-card/{HOME_TASK}')
-    child = window.state(home=False, session=HOME_TASK, running=True)
+    child = check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
+    require(child['state']['running'], 'the independent Thrall stopped when opened')
     require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
     log.with_name('home-task.release').touch()
     window.click('noah-home')
@@ -184,7 +219,7 @@ def journey(window, out, log):
     require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
     window.png(out / 'shared-home-task-outcome.png')
-    task_notice_cards(window, out)
+    task_notice_cards(window, out, log)
 
     window.click('sidebar-settings')
     window.click('settings-tab-1')

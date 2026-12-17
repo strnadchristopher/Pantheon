@@ -2404,7 +2404,7 @@ impl Workspace {
         let composer = json!({
             "composerRecording": tile.recorder.is_some() && !tile.transcribing,
             "composerTranscribing": tile.transcribing,
-            "composerModel": tile.draft_model.as_ref().map(|choice| choice.model.as_str()),
+            "composerModel": tile.composer_route().0,
             "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
         });
@@ -2458,7 +2458,7 @@ impl Workspace {
                 "manual": tile.draft_model.as_ref().map(|c| c.model.clone()),
             })
         };
-        state["composerProvider"] = json!(tile.draft_model.as_ref().map(|m| &m.provider));
+        state["composerProvider"] = json!(tile.composer_route().1);
         state["subscriptionPinned"] = tile.subscription_pinned.into();
         state["routing"] = tile.routing.into();
         state["favorites"] = json!(self.models.favorites);

@@ -1371,8 +1371,8 @@ class Fixture:
                 route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio or self.model_switch else {}
                 if self.model_switch:
                     route.update(operation=p.get("operation"), text=p.get("text"))
-                if (self.studio or self.model_switch) and method == "prompt.submit":
-                    row = self.sessions[p["session_id"]]
+                if (self.studio or self.model_switch or self.home_dispatch_fixture) and method == "prompt.submit":
+                    row = self.sessions.get(p["session_id"], {})
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
                 log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
 
