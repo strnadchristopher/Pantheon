@@ -81,49 +81,14 @@ def _free_model(agent: Any) -> bool:
     return model.endswith(":free") or is_free(model, cached_pricing())
 
 
-def _free_plan_fields(agent: Any) -> dict:
-    """The request org and the live subscription must agree. Credit balance/paid_access is not a plan."""
-    from agent.subscription_view import build_subscription_state, subscription_manage_url
-
-    org = _request_org(agent)
-    if not org or not _free_model(agent):
-        return {}
-    state = build_subscription_state()
-    if state.org_id != org or state.paid_plan is not False:
-        return {}
-    return {"org_id": org, "billing_url": subscription_manage_url(state)}
-
-
 def _parse_reset_seconds(headers: Optional[Mapping[str, str]]) -> Optional[float]:
-    """Best reset estimate (seconds from now) from hourly, per-minute, then retry-after headers."""
+    """Best reset estimate from hourly, per-minute, then retry-after headers."""
     lowered = lower_headers(headers)
     for key in ("x-ratelimit-reset-requests-1h", "x-ratelimit-reset-requests"):
         val = _safe_float(lowered.get(key), 0.0)
         if val > 0:
             return val
-    retry_after = parse_retry_after_seconds(lowered.get("retry-after"))
-    return retry_after if retry_after else None
-
-
-def record_turn_rate_limit(agent: Any, headers: Optional[Mapping[str, str]], context: dict,
-                           classified: Any, anonymous: bool) -> None:
-    # Last-known state can trip the breaker, but only this 429's own exhausted bucket proves
-    # it wasn't an upstream capacity failure. Don't schedule against a healthy bucket's reset.
-    plan = {}
-    if not anonymous and getattr(classified, "status_code", None) == 429:
-        wait = max((reset for remaining, reset in _parse_buckets_from_headers(headers).values()
-                    if _is_exhausted(remaining, reset)), default=None)
-        if wait:
-            reset_at = time.time() + wait
-            try:
-                plan = _free_plan_fields(agent)
-            except Exception:
-                logger.debug("Free subscription lookup unavailable", exc_info=True)
-            if plan:
-                # The classifier reads a Retry-After/body wait, not unrelated per-bucket headers.
-                explicit = _safe_float(classified.error_context.get("reset_at"), 0.0)
-                context = {**context, "reset_at": max(reset_at, explicit)}
-    record_nous_rate_limit(headers=headers, error_context=context, anonymous=anonymous, free_plan=plan)
+    return parse_retry_after_seconds(lowered.get("retry-after")) or None
 
 
 def record_nous_rate_limit(

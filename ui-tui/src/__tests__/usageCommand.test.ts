@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionCommands } from '../app/slash/commands/session.js'
 import { applyLocale, resetLocale, t } from '../i18n/runtime.js'
 
-const USAGE_CTA = 'Run /billing upgrade to change plan · /billing topup to add to your balance'
 
 const usageCommand = sessionCommands.find(cmd => cmd.name === 'usage')!
 
@@ -59,24 +58,23 @@ describe('/usage slash command', () => {
     vi.clearAllMocks()
   })
 
-  it('resolves the CTA at run time, so a locale pack applied after import is observed', async () => {
+  it('resolves the usage message at run time, so a locale pack applied after import is observed', async () => {
     applyLocale('xx', {
       lang: 'xx',
-      messages: { 'slashCmd.session.usage.cta': 'ZZ-CTA', 'slashCmd.session.usage.noCalls': 'ZZ-NOCALLS' },
+      messages: { 'slashCmd.session.usage.noCalls': 'ZZ-NOCALLS' },
       surface: 'tui'
     })
 
     try {
       const { run, sys } = buildCtx({ 'session.usage': baseUsage({ calls: 0, credits_lines: [] }) })
       await run('')
-      expect(printed(sys)).toContain('ZZ-CTA')
       expect(printed(sys)).toContain('ZZ-NOCALLS')
     } finally {
       resetLocale()
     }
   })
 
-  it('always shows the CTA; "no API calls yet" only when there is no balance', async () => {
+  it('shows "no API calls yet" only when there is no balance', async () => {
     const empty = buildCtx({ 'session.usage': baseUsage({ calls: 0, credits_lines: [] }) })
     await empty.run('')
     expect(printed(empty.sys)).toContain(t('slashCmd.session.usage.noCalls'))
@@ -104,8 +102,7 @@ describe('/usage slash command', () => {
     expect(sys.mock.calls.map(c => c[0])).toEqual([
       'Window Plan',
       'Today      [          ]  0% used  ·  resets in 23h',
-      'This week  [          ]  0% used  ·  resets in 6d 23h',
-      USAGE_CTA
+      'This week  [          ]  0% used  ·  resets in 6d 23h'
     ])
   })
 

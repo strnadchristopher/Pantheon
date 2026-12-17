@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ Перезапуск гейтвея вже виконується..."
     restarting: "♻ Перезапуск гейтвея. Якщо ви не отримаєте сповіщення протягом 60 секунд, перезапустіть із консолі командою `hermes gateway restart`."
+    force_idle: "♻ Виконується примусовий перезапуск гейтвея. Активних завдань не було."
+    force_interrupting: "♻ Виконується примусовий перезапуск гейтвея. Буде перервано активні ходи ({turns}) та фонові завдання ({background}). Перервані розмови продовжаться після запуску Hermes."
+    force_install_running: "⚠️ Триває встановлення оновлення. Після завершення встановлення програма оновлення перезапустить гейтвей."
   resume:
     db_unavailable: "База даних сеансів недоступна."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

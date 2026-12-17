@@ -377,6 +377,9 @@ gateway:
   restart:
     in_progress: "⏳ Redémarrage du gateway déjà en cours..."
     restarting: "♻ Redémarrage du gateway. Si vous n'êtes pas notifié dans les 60 secondes, redémarrez depuis la console avec `hermes gateway restart`."
+    force_idle: "♻ Redémarrage forcé du gateway. Aucune tâche n’était en cours."
+    force_interrupting: "♻ Redémarrage forcé du gateway. Interruption de {turns} tours actifs et de {background} tâches en arrière-plan. Les conversations interrompues reprendront au retour de Hermes."
+    force_install_running: "⚠️ Une mise à jour est en cours d’installation. Le programme de mise à jour redémarrera le gateway à la fin de l’installation."
   resume:
     db_unavailable: "Base de données des sessions indisponible."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

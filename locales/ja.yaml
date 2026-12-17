@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ ゲートウェイの再起動はすでに進行中です..."
     restarting: "♻ ゲートウェイを再起動しています。60 秒以内に通知が届かない場合は、コンソールで `hermes gateway restart` を実行してください。"
+    force_idle: "♻ ゲートウェイを強制的に再起動します。実行中の処理はありませんでした。"
+    force_interrupting: "♻ ゲートウェイを強制的に再起動します。実行中のターン {turns} 件とバックグラウンドジョブ {background} 件を中断します。中断した会話は Hermes の復帰後に再開します。"
+    force_install_running: "⚠️ 更新をインストール中です。インストールが完了すると、更新プログラムがゲートウェイを再起動します。"
   resume:
     db_unavailable: "セッションデータベースは利用できません。"
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

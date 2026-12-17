@@ -218,7 +218,7 @@ class TestIsGenuineNousRateLimit:
             "https://welcome-api.nousresearch.com/v1", monkeypatch
         )
         assert verdict.action == "return"
-        assert "/login" in statuses[0]
+        assert "hermes model" in statuses[0]
 
     def test_bare_429_with_no_headers_is_upstream(self):
         from agent.nous_rate_guard import is_genuine_nous_rate_limit
@@ -294,22 +294,6 @@ class TestWelcomeRouteCopy:
             api_call_count=0,
         )
         return verdict, buffered, statuses
-
-    def test_the_welcome_host_rate_limit_message_names_the_slash_command(self, monkeypatch):
-        from hermes_cli import anon_auth
-
-        verdict, buffered, statuses = self._drive_guard(
-            "https://welcome-api.nousresearch.com/v1", monkeypatch
-        )
-
-        expected = anon_auth.free_tier_rate_limit_chat()
-        assert verdict.action == "return"
-        assert statuses == [f"⏳ {expected}"]
-        assert expected in verdict.result["final_response"]
-        # Both ways on are named; no refresh time is promised (the 600 s reset is not in it).
-        assert "/login" in expected and "hermes model" in expected
-        assert "refresh" not in expected and "10 minutes" not in expected
-        assert buffered == [f"⏳ {expected} Trying fallback..."]
 
 
 

@@ -93,6 +93,13 @@ cannot override, via a system-level managed directory. See
 [Managed Scope](./managed-scope.md).
 :::
 
+## Audio and Video Input
+
+`agent.audio_input_mode` and `agent.video_input_mode` control how attachments reach the model.
+Each defaults to `auto`, which uses native input when the selected model supports it. Use
+`native` to prefer sending the attachment to the model, or `text` to use the surface's existing
+transcription or path-based handling.
+
 ## Runtime Limits
 
 Long-running Hermes server surfaces (including the gateway and

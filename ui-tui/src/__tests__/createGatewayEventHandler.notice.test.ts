@@ -11,10 +11,7 @@ import type { Msg } from '../types.js'
 
 // Split out of createGatewayEventHandler.test.ts (file-size budget); the mock,
 // ctx builder and beforeEach are duplicated from there unchanged.
-const openExternalUrlMock = vi.fn((_url: string) => true)
-vi.mock('../lib/openExternalUrl.js', () => ({
-  openExternalUrl: (url: string) => openExternalUrlMock(url)
-}))
+
 
 const ref = <T>(current: T) => ({ current })
 
@@ -356,36 +353,6 @@ describe('createGatewayEventHandler', () => {
 
       onEvent({ payload: { key: 'credits.90', level: 'warn' }, type: 'notification.show' } as any)
       expect(getUiState().notice).toBeNull()
-    })
-  })
-
-  describe('billing.step_up.verification', () => {
-    beforeEach(() => {
-      openExternalUrlMock.mockClear()
-    })
-
-    it('renders the verification link + code and opens the browser', () => {
-      const ctx = buildCtx([])
-      const onEvent = createGatewayEventHandler(ctx)
-
-      onEvent({
-        payload: { user_code: 'WXYZ-9999', verification_url: 'https://portal.example/device?code=WXYZ' },
-        type: 'billing.step_up.verification'
-      } as any)
-
-      const printed = (ctx.system.sys as ReturnType<typeof vi.fn>).mock.calls.map(c => c[0]).join('\n')
-      expect(printed).toContain('https://portal.example/device?code=WXYZ')
-      expect(printed).toContain('WXYZ-9999')
-      expect(openExternalUrlMock).toHaveBeenCalledWith('https://portal.example/device?code=WXYZ')
-    })
-
-    it('no-ops on a missing verification_url (never opens a browser)', () => {
-      const ctx = buildCtx([])
-      const onEvent = createGatewayEventHandler(ctx)
-
-      onEvent({ payload: { verification_url: '' }, type: 'billing.step_up.verification' } as any)
-
-      expect(openExternalUrlMock).not.toHaveBeenCalled()
     })
   })
 

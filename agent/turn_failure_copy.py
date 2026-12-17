@@ -518,9 +518,7 @@ def oauth_relogin_command(provider: Any) -> str:
     from hermes_constants import profile_cli_selector
 
     slug = str(provider or "").strip().lower()
-    if slug == "nous":
-        return f"hermes {profile_cli_selector()}portal"
-    if slug == QWEN_OAUTH_PROVIDER:
+    if slug in {"nous", QWEN_OAUTH_PROVIDER}:
         # `auth add` only re-reads the discontinued login's token file; `hermes model` picks a replacement.
         return f"hermes {profile_cli_selector()}model"
     return external_cli_relogin_command(slug) or f"hermes {profile_cli_selector()}auth add {slug} --type oauth"

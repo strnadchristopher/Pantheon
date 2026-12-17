@@ -819,7 +819,7 @@ export const sessionCommands: SlashCommand[] = [
         return canonicalUsage(ctx)
       }
 
-      // health: allow CC -- /usage: appends the plan allowance bars from billing.state for usage-window plans only; this handler was over target on main
+      // health: allow CC -- /usage: handles usage, plans and token totals; this handler was over target on main
       ctx.gateway.rpc<SessionUsageResponse>('session.usage', { session_id: ctx.sid }).then(r => {
         if (ctx.stale()) {
           return
@@ -892,22 +892,16 @@ export const sessionCommands: SlashCommand[] = [
           }
         }
 
-        // The /billing topup CTA belongs to a Nous route only (an older backend sends no flag).
-        const cta = () => r?.nous_route !== false && sys(t('slashCmd.session.usage.cta'))
-
         if (!r?.calls) {
           if (!showedBalance) {
             sys(t('slashCmd.session.usage.noCalls'))
           }
-
-          cta()
 
           return
         }
 
         ctx.transcript.panel(t('slashCmd.session.usage.usageTitle'), usageTotalsSections(r))
 
-        cta()
       })
     }
   }

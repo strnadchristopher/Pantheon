@@ -631,98 +631,15 @@ def prompt_enable_tool_gateway(config: dict[str, object], *, force_fresh: bool =
     return changed
 
 
-# Inline Nous Portal login for the Tool Gateway picker (`hermes tools`)
-
-
 def ensure_nous_portal_access(*, capability: str = "the Nous Tool Gateway", coverage_category: Optional[str] = None) -> bool:
-    """Make sure the user is entitled to the Nous Tool Gateway, logging in if needed.
-
-    Only performs the device-code OAuth (when not logged in) and refreshes entitlement — no model
-    or provider switch. Entitlement is paid access OR a live free pool; with ``coverage_category``
-    the pool must cover that category (a pool user selecting ``"fal-video"`` is denied).
-    """
-
-    def _entitled(account) -> bool:
-        if account is None:
-            return False
-        return account.tool_gateway_entitled_for(coverage_category) if coverage_category is not None else account.tool_gateway_entitled
-
+    """Check access for an operator-configured gateway."""
     info = _account_info_or_none(force_fresh=True)
-    if not _entitled(info) and (info is None or not info.logged_in):
-        if not _run_nous_portal_login_only(capability=capability):
-            return False
-        info = _account_info_or_none(force_fresh=True)
-    if _entitled(info):
-        return True
-    # Logged in but not entitled for this capability — neutral billing guidance, do not enable.
+    if info is not None:
+        entitled = (info.tool_gateway_entitled_for(coverage_category) if coverage_category is not None
+                    else info.tool_gateway_entitled)
+        if entitled:
+            return True
     message = format_nous_portal_entitlement_message(info, capability=capability, coverage_category=coverage_category)
     for line in (message or "").splitlines():
         print(f"  {line}")
     return False
-
-
-def _confirm(prompt: str) -> Optional[bool]:
-    """Y/n prompt: True on yes/blank, False on anything else, ``None`` on EOF/Ctrl-C."""
-    try:
-        return input(prompt).strip().lower() in {"", "y", "yes"}
-    except (EOFError, KeyboardInterrupt):
-        return None
-
-
-def _run_nous_portal_login_only(*, capability: str) -> bool:
-    """Run the Nous Portal device-code OAuth and persist credentials only (no model selection, no
-    provider switch, no Tool Gateway bulk prompt). ``False`` if the user declined or the flow failed."""
-    try:
-        from hermes_cli import auth
-    except Exception as exc:  # pragma: no cover - defensive
-        print(f"  Could not start Nous Portal login: {exc}")
-        return False
-    print()
-    print(f"  {capability} requires a Nous Portal login.")
-    proceed = _confirm("  Log in to Nous Portal now? [Y/n]: ")
-    if proceed is None:
-        print()
-        return False
-    if not proceed:
-        print("  Skipped Nous Portal login.")
-        return False
-    try:
-        # Snapshot active_provider so a tool-config login never silently switches inference to Nous.
-        with auth._auth_store_lock():
-            prior_active_provider = auth._load_auth_store().get("active_provider")
-        auth_state = None
-        # Interrupting the import question defaults to importing.
-        from hermes_cli.anon_auth import is_guest_state
-
-        shared = auth._read_shared_nous_state()
-        if shared and not is_guest_state(shared) and _confirm("  Found existing Nous OAuth credentials. Import them? [Y/n]: ") is not False:
-            auth_state = auth._try_import_shared_nous_state(timeout_seconds=15.0)
-        if auth_state is None:
-            auth_state = auth._nous_device_code_login()
-        from hermes_cli.anon_auth import settle_after_upgrade
-        from hermes_cli.guest_handoff import drain, result_lines
-        with auth._auth_store_lock():
-            auth_store = auth._load_auth_store()
-            auth._save_provider_state(auth_store, "nous", auth_state)
-            if prior_active_provider:
-                auth_store["active_provider"] = prior_active_provider
-            else:
-                auth_store.pop("active_provider", None)
-            auth._save_auth_store(auth_store)
-        auth._write_shared_nous_state(auth_state, renewal=False)
-        handoff = drain()  # a replaced free tier hands its apps over once both saves land
-        auth._sync_nous_pool_from_auth_store()
-        settle_after_upgrade(auth_state)  # a config left on the free tier's route moves to the account
-        print("  Nous Portal login successful.")
-        for line in (line for view in handoff for line in result_lines(view)):
-            print(f"  {line}")
-        return True
-    except KeyboardInterrupt:
-        print("\n  Login cancelled.")
-        return False
-    except SystemExit:
-        # _nous_device_code_login raises SystemExit on subscription_required (guidance already printed).
-        return False
-    except Exception as exc:
-        print(f"  Nous Portal login failed: {exc}")
-        return False

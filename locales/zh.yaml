@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ 网关重启已在进行中……"
     restarting: "♻ 正在重启网关。如果 60 秒内没有收到通知，请在控制台运行 `hermes gateway restart` 重启。"
+    force_idle: "♻ 正在强制重启网关。没有正在运行的任务。"
+    force_interrupting: "♻ 正在强制重启网关，将中断 {turns} 个正在运行的对话轮次和 {background} 个后台任务。Hermes 恢复后，中断的对话会继续。"
+    force_install_running: "⚠️ 正在安装更新。安装完成后，更新程序会重启网关。"
   resume:
     db_unavailable: "会话数据库不可用。"
     parse_error: "⚠️ 无法解析 `/resume` 参数：{error}。\n含空格的标题请加引号，例如：`/resume \"Project A Plan\"`。"

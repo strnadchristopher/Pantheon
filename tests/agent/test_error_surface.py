@@ -55,9 +55,9 @@ def test_auth_surface_names_oauth_vs_api_key_recovery():
     """The desktop's one-click fix differs by credential kind: an OAuth provider
     (Accounts tab) needs a re-login, an API-key provider a new key. The descriptor
     carries the kind + display label so the client never guesses from the slug."""
-    oauth = build_error_surface_from_result(_failed_result("auth"), provider="nous")
+    oauth = build_error_surface_from_result(_failed_result("auth"), provider="openai-codex")
     assert oauth["auth_kind"] == "oauth"
-    assert oauth["provider_label"] == "Nous Portal"
+    assert oauth["provider_label"]
 
     key = build_error_surface_from_result(_failed_result("auth"), provider="openrouter")
     assert key["auth_kind"] == "api_key"
@@ -246,8 +246,8 @@ def test_exception_auth_status_routes_to_auth_layer():
 def test_exception_auth_error_marks_provider_and_auth_kind():
     from hermes_cli.auth import AuthError
 
-    direct = AuthError("Hermes is not logged into Nous Portal.", provider="nous",
-                       code="nous_auth_missing", relogin_required=True)
+    direct = AuthError("Set NOUS_API_KEY for the Nous public API.", provider="nous",
+                       code="nous_public_key_required")
     surface = build_error_surface_from_exception(direct, model="google/gemini-4-neon")
     assert surface == {
         "layer": LAYER_AUTH,
@@ -255,8 +255,9 @@ def test_exception_auth_error_marks_provider_and_auth_kind():
         "retryable": False,
         "provider": "nous",
         "model": "google/gemini-4-neon",
-        "provider_label": "Nous Portal",
-        "auth_kind": "oauth",
+        "provider_label": "Nous Research API",
+        "auth_kind": "api_key",
+        "api_key_env": "NOUS_API_KEY",
     }
 
     try:
@@ -265,7 +266,7 @@ def test_exception_auth_error_marks_provider_and_auth_kind():
         wrapped_surface = build_error_surface_from_exception(wrapped)
     assert wrapped_surface["layer"] == LAYER_AUTH
     assert wrapped_surface["provider"] == "nous"
-    assert wrapped_surface["auth_kind"] == "oauth"
+    assert wrapped_surface["auth_kind"] == "api_key"
 
     api_key_err = AuthError("No usable credentials found for provider 'zai'.",
                             provider="zai", code="missing_api_key")
@@ -355,7 +356,6 @@ def test_rate_limit_reset_rides_the_surface():
 
 def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentials():
     import time
-    import types
     from hermes_cli.auth import AuthError
     from hermes_cli.auth_constants import CODEX_RATE_LIMITED_CODE, MODEL_RATE_LIMITED_CODE
 
@@ -409,28 +409,3 @@ def test_exception_rate_limited_and_transient_auth_errors_do_not_blame_credentia
         LAYER_PROVIDER, "overloaded", True
     )
     assert challenge_surface["provider"] == "nous" and "auth_kind" not in challenge_surface
-
-    # Real Nous token-refresh HTTP 429 boundary (plain 429 without x-vercel-mitigated).
-    from hermes_cli.auth import _refresh_access_token
-
-    class _RateLimitedRefreshClient:
-        def post(self, *args, **kwargs):
-            return types.SimpleNamespace(
-                status_code=429,
-                headers={"Retry-After": "45"},
-                json=lambda: {"code": "429", "message": "rate limited"},
-            )
-
-    with pytest.raises(AuthError) as exc_info:
-        _refresh_access_token(
-            client=_RateLimitedRefreshClient(),
-            portal_base_url="https://portal.nousresearch.com",
-            client_id="hermes-cli",
-            refresh_token="refresh-still-valid",
-        )
-    nous_429_surface = build_error_surface_from_exception(exc_info.value)
-    assert (nous_429_surface["layer"], nous_429_surface["code"], nous_429_surface["retryable"]) == (
-        LAYER_PROVIDER, "rate_limit", True
-    )
-    assert nous_429_surface["provider"] == "nous" and "auth_kind" not in nous_429_surface
-    assert before + 40 <= nous_429_surface["resets_at"] <= time.time() + 50

@@ -11,16 +11,6 @@ import socket
 import pytest
 
 
-def test_first_connector_action_in_a_test_home_mints_no_portal_guest():
-    from hermes_cli import anon_auth
-    from tools.connectors.gateway.config import ensure_guest_identity
-
-    failure = ensure_guest_identity()
-
-    assert failure and failure.startswith("Hosted connectors could not be set up.")
-    assert not anon_auth.has_guest()
-
-
 @pytest.mark.parametrize("host", [
     "portal.nousresearch.com", "inference-api.nousresearch.com", b"WELCOME-API.NOUSRESEARCH.COM.",
     "telemetry.staging-nousresearch.com", "openrouter.ai", "models.dev", "raw.githubusercontent.com",

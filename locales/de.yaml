@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ Gateway-Neustart läuft bereits..."
     restarting: "♻ Gateway wird neu gestartet. Falls Sie nicht innerhalb von 60 Sekunden benachrichtigt werden, starten Sie über die Konsole mit `hermes gateway restart` neu."
+    force_idle: "♻ Der Gateway-Neustart wird jetzt erzwungen. Es liefen keine Aufgaben."
+    force_interrupting: "♻ Der Gateway-Neustart wird jetzt erzwungen. {turns} laufende Gesprächsschritte und {background} Hintergrundaufgaben werden unterbrochen. Die Gespräche werden fortgesetzt, sobald Hermes wieder verfügbar ist."
+    force_install_running: "⚠️ Ein Update wird installiert. Ein erzwungener Neustart ist derzeit nicht möglich. Nach der Installation startet das Update-Programm das Gateway neu."
   resume:
     db_unavailable: "Sitzungsdatenbank nicht verfügbar."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

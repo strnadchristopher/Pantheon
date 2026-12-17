@@ -486,29 +486,6 @@ def _wire(handle, *, key, url="https://openrouter.ai/api/v1", is_async=False):
     return sdk_client(api_key=key, base_url=url, max_retries=0, http_client=http(transport=httpx.MockTransport(handle)))
 
 
-def test_refreshed_nous_stream_error_falls_back():
-    """401, Nous refresh, then the refreshed key's SSE ``error`` event: classified as itself (fallback)."""
-    sse = lambda request: httpx.Response(200, content=b'data: {"error": "backend worker failed"}\n\n',
-                                         headers={"content-type": "text/event-stream"}, request=request)
-    primary = _wire(lambda r: httpx.Response(401, json={"error": {"message": "bad key"}}, request=r), key="sk-old")
-    refreshed = _wire(sse, key="sk-fresh", url="https://inference-api.nousresearch.com/v1")
-    fallback = MagicMock(base_url="https://api.example.com/v1")
-    fallback.chat.completions.create = MagicMock(return_value=_ok())
-    with (
-        patch("agent.auxiliary_client._aux_progress_active", return_value=True),
-        patch("agent.auxiliary_client._resolve_task_provider_model", return_value=("nous", "m", None, None, None)),
-        patch("agent.auxiliary_client._get_cached_client", return_value=(primary, "m")),
-        patch("agent.auxiliary_client._refresh_nous_auxiliary_client", return_value=(refreshed, "m2")),
-        patch("agent.auxiliary_client._refresh_nous_recommended_model", return_value=None),
-        patch("agent.auxiliary_client._transient_retry_count", return_value=0),
-        patch("agent.auxiliary_client._recoverable_pool_provider", return_value=None),
-        patch("agent.auxiliary_client._mark_provider_unhealthy"),
-        patch("agent.auxiliary_client._try_configured_fallback_chain", return_value=(None, None, "")),
-        patch("agent.auxiliary_client._try_main_agent_model_fallback", return_value=(fallback, "fb", "fallback")),
-    ):
-        assert call_llm(task="title_generation", messages=_MESSAGES).choices[0].message.content == "fallback"
-
-
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 def test_refreshed_nous_client_under_auto_classifies_as_nous(monkeypatch, is_async):
     from agent import auxiliary_client as aux
@@ -815,10 +792,10 @@ _TEMPERATURE_400 = "Unsupported parameter: 'temperature' is not supported with t
 @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
 @pytest.mark.parametrize("third,answer", [(200, "ok"), (400, "fallback")], ids=["refreshed-request-answers",
                                                                                   "rejected-again-falls-back"])
-@pytest.mark.parametrize("second,provider", [(401, "openrouter"), (402, "openrouter"), (401, "nous"), (429, "openrouter")],
-                         ids=["refresh", "rotation", "nous-refresh", "rate-limit-backoff"])
+@pytest.mark.parametrize("second,provider", [(401, "openrouter"), (402, "openrouter"), (429, "openrouter")],
+                         ids=["refresh", "rotation", "rate-limit-backoff"])
 def test_a_parameter_repair_survives_a_credential_refresh(is_async, third, answer, second, provider):
-    """temperature 400 -> the repaired request 401s (refresh, Nous refresh), 402s (pool rotation) or 429s (backoff):
+    """temperature 400 -> the repaired request 401s (refresh), 402s (pool rotation) or 429s (backoff):
     the resent request still omits temperature. If the provider rejects it anyway, that is a parameter-named 400
     after a spent rung: model incompatible, fall back."""
     sent, statuses = [], iter([400, second, third])

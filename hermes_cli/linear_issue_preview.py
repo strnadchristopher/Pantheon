@@ -181,10 +181,10 @@ def _connector_ready() -> bool:
     """Whether the hosted Linear connector may be asked: a Nous identity is held and connectors
     are available. Cheapest checks first; none of them creates an identity."""
     try:
-        from tools.connectors.gateway.config import connectors_available, guest_identity_pending
+        from tools.connectors.gateway.config import connectors_available
         from tools.managed_tool_gateway import peek_nous_access_token
 
-        if not peek_nous_access_token() or guest_identity_pending():
+        if not peek_nous_access_token():
             return False
         return bool(connectors_available())
     except Exception:

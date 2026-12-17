@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ Gateway yeniden başlatma zaten sürüyor..."
     restarting: "♻ Gateway yeniden başlatılıyor. 60 saniye içinde bildirim almazsanız konsoldan `hermes gateway restart` ile yeniden başlatın."
+    force_idle: "♻ Ağ geçidi şimdi zorla yeniden başlatılıyor. Çalışan görev yoktu."
+    force_interrupting: "♻ Ağ geçidi şimdi zorla yeniden başlatılıyor. Devam eden {turns} konuşma turu ve {background} arka plan görevi kesintiye uğrayacak. Hermes yeniden çalıştığında konuşmalar kaldığı yerden devam edecek."
+    force_install_running: "⚠️ Bir güncelleme yükleniyor. Yükleme tamamlandığında güncelleyici ağ geçidini yeniden başlatacak."
   resume:
     db_unavailable: "Oturum veritabanı kullanılamıyor."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

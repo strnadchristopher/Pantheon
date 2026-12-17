@@ -9,7 +9,7 @@ from typing import Any, Callable, NoReturn
 
 _POLL_SECONDS = 2.0
 _DONE_STATES = frozenset({"connected", "skipped", "failed", "expired", "not_connected"})
-_SIGN_IN = "Run `hermes auth upgrade` to sign in."
+_SIGN_IN = "Configure an operator-provided TOOL_GATEWAY_USER_TOKEN to connect."
 
 
 class _CommandError(Exception):
@@ -60,7 +60,7 @@ def _match_named(app: str, rows: list[dict[str, Any]], name: str) -> dict[str, A
 def _list(args) -> int:
     from tools.connectors.managed import managed_client
 
-    rows = managed_client(creates_guest=True).list_connectors()
+    rows = managed_client().list_connectors()
     if not rows:
         print("No connectors are available.")
         return 0

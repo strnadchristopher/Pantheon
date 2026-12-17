@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ 閘道重新啟動已在進行中……"
     restarting: "♻ 正在重新啟動閘道。如果 60 秒內未收到通知，請在主控台執行 `hermes gateway restart` 重新啟動。"
+    force_idle: "♻ 正在強制重新啟動閘道。目前沒有執行中的工作。"
+    force_interrupting: "♻ 正在強制重新啟動閘道，將中斷 {turns} 個進行中的對話輪次及 {background} 個背景工作。Hermes 恢復後，中斷的對話會繼續。"
+    force_install_running: "⚠️ 正在安裝更新。安裝完成後，更新程式會重新啟動閘道。"
   resume:
     db_unavailable: "工作階段資料庫無法使用。"
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

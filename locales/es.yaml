@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ El reinicio del gateway ya está en curso..."
     restarting: "♻ Reiniciando el gateway. Si no recibes notificación en 60 segundos, reinicia desde la consola con `hermes gateway restart`."
+    force_idle: "♻ Forzando el reinicio del gateway. No había tareas en curso."
+    force_interrupting: "♻ Forzando el reinicio del gateway. Se interrumpen {turns} turnos activos y {background} tareas en segundo plano. Las conversaciones interrumpidas se reanudarán cuando vuelva Hermes."
+    force_install_running: "⚠️ Se está instalando una actualización. El actualizador reiniciará el gateway cuando termine la instalación."
   resume:
     db_unavailable: "Base de datos de sesiones no disponible."
     parse_error: "⚠️ No se pudo analizar los argumentos de `/resume`: {error}.\nUsa comillas alrededor de títulos con espacios, por ejemplo: `/resume \"Proyecto A Plan\"`."

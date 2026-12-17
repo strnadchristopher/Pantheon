@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ Перезапуск шлюза уже выполняется..."
     restarting: "♻ Перезапуск шлюза. Если уведомление не придёт в течение 60 секунд, перезапустите из консоли командой `hermes gateway restart`."
+    force_idle: "♻ Выполняется принудительный перезапуск шлюза. Активных задач не было."
+    force_interrupting: "♻ Выполняется принудительный перезапуск шлюза. Будут прерваны текущие ходы ({turns}) и фоновые задачи ({background}). Прерванные разговоры продолжатся после запуска Hermes."
+    force_install_running: "⚠️ Устанавливается обновление. По завершении установки программа обновления перезапустит шлюз."
   resume:
     db_unavailable: "База данных сеансов недоступна."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

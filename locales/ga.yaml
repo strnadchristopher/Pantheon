@@ -341,6 +341,9 @@ gateway:
   restart:
     in_progress: "⏳ Tá atosú gateway ar siúl cheana féin..."
     restarting: "♻ Ag atosú gateway. Mura gcuirfear in iúl duit laistigh de 60 soicind, atosaigh ón gconsól le `hermes gateway restart`."
+    force_idle: "♻ Tá atosú éigeantach an gateway ar siúl anois. Ní raibh aon obair ar siúl."
+    force_interrupting: "♻ Tá atosú éigeantach an gateway ar siúl anois. Cuirfear isteach ar {turns} babhta gníomhacha agus ar {background} tasc cúlra. Leanfar leis na comhráite nuair a fhillfidh Hermes."
+    force_install_running: "⚠️ Tá nuashonrú á shuiteáil. Atosóidh an nuashonraitheoir an gateway nuair a bheidh an tsuiteáil críochnaithe."
   resume:
     db_unavailable: "Níl bunachar sonraí na seisiún ar fáil."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."

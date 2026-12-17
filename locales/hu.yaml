@@ -344,6 +344,9 @@ gateway:
   restart:
     in_progress: "⏳ Az átjáró újraindítása már folyamatban van..."
     restarting: "♻ Átjáró újraindítása. Ha 60 másodpercen belül nem kapsz értesítést, indítsd újra a konzolból a `hermes gateway restart` paranccsal."
+    force_idle: "♻ Az átjáró kényszerített újraindítása most kezdődik. Nem futott feladat."
+    force_interrupting: "♻ Az átjáró kényszerített újraindítása megszakít {turns} aktív beszélgetési fordulót és {background} háttérfeladatot. A beszélgetések folytatódnak, amint Hermes ismét elérhető."
+    force_install_running: "⚠️ Frissítés telepítése zajlik. A frissítő a telepítés után újraindítja az átjárót."
   resume:
     db_unavailable: "A munkamenet-adatbázis nem érhető el."
     parse_error: "⚠️ Could not parse `/resume` arguments: {error}. Use quotes around titles with spaces, for example: `/resume \"Project A Plan\"`."
