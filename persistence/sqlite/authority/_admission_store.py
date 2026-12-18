@@ -144,13 +144,13 @@ def find_session_admission(holder, *, principal_id: str, session_id: str, reques
                                  'AND request_id=?', (principal_id, session_id, request_id)).fetchone())
 
 
-def list_session_admissions(holder, *, session_id: str, pending_only: bool = True) -> list[dict]:
+def list_session_admissions(holder, *, session_id: str, pending_only: bool = True, after_seq: int = 0) -> list[dict]:
     with holder._read_ctx() as conn:
         # Pending is an explicit index-range IN, not ``!='terminal'``: a negated status cannot
         # bound the (target, status, seq) index, so every probe scanned the session's history.
-        sql = ("SELECT * FROM session_admissions WHERE target_session_id=? "
+        sql = ("SELECT * FROM session_admissions WHERE target_session_id=? AND seq>? "
                + ("AND status IN ('queued','started','unknown') " if pending_only else "") + "ORDER BY seq")
-        return [_row(row) for row in conn.execute(sql, (session_id,))]
+        return [_row(row) for row in conn.execute(sql, (session_id, after_seq))]
 
 
 _ADMISSION_STATUSES = ('queued', 'started', 'unknown', 'terminal')  # the table's status CHECK

@@ -23,6 +23,19 @@ def assignment_digest(admission_id, project_id, brief):
     return hashlib.sha256(json.dumps((admission_id, project_id, ' '.join(brief.split()))).encode()).hexdigest()
 
 
+def bounded_facts(items, *, limit, chars):
+    """Keep the highest-priority facts in valid JSON within the prompt budget."""
+    encoded = []
+    size = 2
+    for item in items[:limit]:
+        entry = json.dumps(item, ensure_ascii=False, separators=(',', ':'))
+        size += len(entry) + bool(encoded)
+        if size > chars:
+            break
+        encoded.append(entry)
+    return '[' + ','.join(encoded) + ']'
+
+
 def check_claim(authority, ref, row, generation):
     require_serving(authority)
     authority._require_admission_open()

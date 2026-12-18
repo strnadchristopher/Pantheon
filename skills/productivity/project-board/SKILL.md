@@ -1,6 +1,6 @@
 ---
 name: project-board
-description: "Coordinate threads and manage a Pantheon project board."
+description: "Coordinate threads and manage a Pantheon project board from the Project Manager or Oracle."
 version: 0.1.0
 author: Christopher Strnad, Pantheon
 license: MIT
@@ -43,3 +43,11 @@ Let the gateway report finished and blocked work. Combine related outcomes in on
 Use `project_board add` for planned work and `start` when the user wants to begin. Choose distinct titles that describe an outcome. Mark a reviewed card Done when no action remains. Reopen a Done card when the same work needs another pass. Shelve a card to pause work and return it to To Do. Dismiss a Done card to remove it from the board while keeping its thread.
 
 Use `project_notes read` and `write` for standing preferences such as thread limits, when to post updates, and project conventions. Keep the notes concise. A write replaces the note, so preserve existing preferences the user still wants.
+
+## Oracle
+
+Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Include the returned manager `@session:` link when you confirm the handoff.
+
+Use `home_dispatch` for an independent assignment outside projects. Handle tiny requests in Oracle. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
+
+When answering an Oracle handoff as a Project Manager, give the outcome in one short line and include any decision the user needs to make or a relevant thread link. Keep later board updates in the board workflow so the gateway can relay them once.

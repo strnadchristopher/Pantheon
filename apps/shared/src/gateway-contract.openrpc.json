@@ -22725,6 +22725,192 @@
         "title": "HelperSetParams",
         "type": "object"
       },
+      "HomeOverviewParams": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "HomeOverviewParams",
+        "type": "object"
+      },
+      "HomeOverviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/HomeProjectOverview"
+            },
+            "maxItems": 50,
+            "title": "Projects",
+            "type": "array"
+          },
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/HomeOverviewThread"
+            },
+            "title": "Threads",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "threads"
+        ],
+        "title": "HomeOverviewResult",
+        "type": "object"
+      },
+      "HomeOverviewThread": {
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "title": "Session",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 80,
+            "title": "Title",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "started",
+              "blocked",
+              "stalled"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "activity": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Activity",
+            "type": "string"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "title",
+          "phase"
+        ],
+        "title": "HomeOverviewThread",
+        "type": "object"
+      },
+      "HomeProjectCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "needs_you": {
+            "title": "Needs You",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "pr_open": {
+            "title": "Pr Open",
+            "type": "integer"
+          },
+          "todo": {
+            "title": "Todo",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "needs_you",
+          "running",
+          "pr_open",
+          "todo"
+        ],
+        "title": "HomeProjectCounts",
+        "type": "object"
+      },
+      "HomeProjectNeed": {
+        "additionalProperties": false,
+        "properties": {
+          "card": {
+            "title": "Card",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session"
+          },
+          "title": {
+            "maxLength": 80,
+            "title": "Title",
+            "type": "string"
+          },
+          "detail": {
+            "maxLength": 160,
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card",
+          "session",
+          "title",
+          "detail"
+        ],
+        "title": "HomeProjectNeed",
+        "type": "object"
+      },
+      "HomeProjectOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "manager_session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manager Session"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/HomeProjectCounts"
+          },
+          "needs": {
+            "items": {
+              "$ref": "#/components/schemas/HomeProjectNeed"
+            },
+            "maxItems": 3,
+            "title": "Needs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "manager_session",
+          "counts",
+          "needs"
+        ],
+        "title": "HomeProjectOverview",
+        "type": "object"
+      },
       "HomeThrall": {
         "additionalProperties": false,
         "description": "One task Home dispatched that has not finished (``gateway.session_home_dispatch.roster``).",
@@ -44705,6 +44891,18 @@
             ],
             "default": null,
             "title": "Thralls Changed"
+          },
+          "overview_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Overview Changed"
           }
         },
         "title": "SessionUpdatedPayload",
@@ -54478,6 +54676,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/GroupsRetryResult"
+        }
+      }
+    },
+    {
+      "name": "home.overview",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HomeOverviewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HomeOverviewResult"
         }
       }
     },

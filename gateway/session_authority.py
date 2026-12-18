@@ -940,7 +940,8 @@ class SessionAuthority:
 
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
-                     resumes_hold=False, typed_style=False, home_dispatch=False, resume_interrupted=True):
+                     resumes_hold=False, typed_style=False, home_dispatch=False, resume_interrupted=True,
+                     _oracle_project=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -958,7 +959,8 @@ class SessionAuthority:
         ``resume_interrupted`` is enabled. Outbox replay admits the saved input behind that turn.
 
         ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
-        input. It is a server-side argument, never a field accepted from the prompt payload."""
+        input. ``_oracle_project`` binds an Oracle handoff to the receiving Project Manager.
+        Both are server-side arguments and are unavailable in prompt payloads."""
         self.authorize(actor, request.ref, 'session:submit')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
@@ -971,11 +973,11 @@ class SessionAuthority:
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
                                           api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
                                           typed_style=typed_style, home_dispatch=home_dispatch,
-                                          resume_interrupted=resume_interrupted)
+                                          resume_interrupted=resume_interrupted, _oracle_project=_oracle_project)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
                       api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False,
-                      resume_interrupted=True):
+                      resume_interrupted=True, _oracle_project=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1025,6 +1027,9 @@ class SessionAuthority:
                         from gateway.session_project_manager_tools import stamp_input as stamp_project_manager
                         stamp_input(store, actor, request.ref, payload, prior_admission)
                         stamp_project_manager(store, actor, request.ref, payload, prior_admission)
+                    if _oracle_project is not None:
+                        from gateway.session_project_manager_tools import stamp_oracle_input
+                        stamp_oracle_input(store, actor, request.ref, payload, _oracle_project)
                 row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
