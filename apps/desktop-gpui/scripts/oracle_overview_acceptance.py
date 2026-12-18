@@ -12,8 +12,10 @@ failed refresh keeps the last answer; the empty overview says so calmly; and the
 slides the pane over the conversation.
 """
 import json
+import subprocess
 import time
 
+from frame_capture import CaptureError
 from parity_driver import Unavailable, apply_rect, require
 
 HOME = "fixture-shared-home"
@@ -311,7 +313,8 @@ class Diagnosed:
             try:
                 self.window.png(self.out / "oracle-failed.png")
                 (self.out / "oracle-failed.json").write_text(json.dumps(frame), encoding="utf-8")
-            except Exception as error:  # the original failure is what matters
+            except (CaptureError, Unavailable, OSError, subprocess.SubprocessError) as error:
+                # The original failure is what matters; a capture that fails only says so.
                 print("oracle-overview: no failure capture:", error, flush=True)
             raise
 
