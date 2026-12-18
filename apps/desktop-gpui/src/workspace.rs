@@ -1149,8 +1149,7 @@ enum Operation {
     VoiceSubmit(u64, u64),
     VoiceSteer(u64, u64),
     Transcribe(u64),
-    /// `prompt.history.list` for the machine and profile scope it was asked for.
-    PromptHistory(String),
+    /// `prompt.history.add`: a sent prompt appended to the profile's shared history.
     PromptHistoryAdd,
     /// Settings → Voice: the profile's speech-to-text rows, and a pick of one by name.
     ReadStt,
@@ -1197,7 +1196,6 @@ pub struct Workspace {
     /// The composer's predicted next prompt, per chat.
     next_prompts: hermes_desktop_gpui::next_prompt::NextPrompts,
     voice: voice::Voice,
-    prompt_history: hermes_desktop_gpui::prompt_history::PromptHistory,
     stt: hermes_desktop_gpui::stt_settings::SttSettings,
     /// The machine and profile `stt` was read for.
     stt_scope: Option<String>,
@@ -1508,7 +1506,6 @@ impl Workspace {
             agent_name: None,
             profile_name: None,
             voice: Default::default(),
-            prompt_history: Default::default(),
             stt: Default::default(),
             stt_scope: None,
             stage_height: px(0.),
@@ -2058,7 +2055,6 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Submit(_)
                     | Operation::VoiceSubmit(..)
                     | Operation::VoiceSteer(..)
-                    | Operation::PromptHistory(_)
                     | Operation::PromptHistoryAdd
                     | Operation::ReadStt
                     | Operation::PickStt(_)
@@ -2186,7 +2182,6 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUpstream
                         | Operation::Slash(..)
                         | Operation::SlashCatalog
-                        | Operation::PromptHistory(_)
                         | Operation::PromptHistoryAdd
                         // Settings → Voice shows its own reasons beside the list.
                         | Operation::ReadStt
@@ -2642,7 +2637,6 @@ The quick brown fox jumps over the lazy dog.
                 attachments,
             } => self.busy_input_written(tile, &session, text, queued, attachments, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
-            Operation::PromptHistory(scope) => self.prompt_history_read(scope, reply, cx),
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
             Operation::ReadStt => self.stt_read(reply),

@@ -16,18 +16,67 @@ impl Method for Mutation {
     type Reply = serde_json::Value;
 }
 pub(super) enum Pending {
-    Rewind { key: u64, text: String, typed: bool },
-    Branch { key: u64 },
+    Rewind {
+        key: u64,
+        text: String,
+        typed: bool,
+    },
+    Branch {
+        key: u64,
+    },
+    /// `/new` in a chat: the same tile starts over, as the CLI's `/new` does.
+    Reset {
+        key: u64,
+        text: String,
+    },
 }
 impl Pending {
     fn key(&self) -> u64 {
         match self {
-            Self::Rewind { key, .. } | Self::Branch { key } => *key,
+            Self::Rewind { key, .. } | Self::Branch { key } | Self::Reset { key, .. } => *key,
         }
     }
 }
 
 impl Workspace {
+    /// `/new` typed in a chat: the gateway's `reset` gives the chat an empty
+    /// transcript, so the model forgets the old history, and the tile stays where
+    /// it is. Oracle, board threads and ordinary chats all take this path. A tile
+    /// with no session yet is already fresh. False when the reset could not be sent;
+    /// the tile's notice then says why and the typed text stays.
+    pub(super) fn reset_in_place(&mut self, key: u64, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(tile) = self.tile_ref(key) else {
+            return false;
+        };
+        if tile.session.is_none() {
+            return true;
+        }
+        if tile.running || tile.submission.pending().is_some() {
+            if let Some(tile) = self.tile_mut(key) {
+                tile.notice = Some("Stop the reply first, then /new starts over here.".into());
+            }
+            cx.notify();
+            return false;
+        }
+        let sent = self.message_mutation(
+            key,
+            "reset",
+            serde_json::json!({}),
+            Pending::Reset {
+                key,
+                text: text.to_owned(),
+            },
+            cx,
+        );
+        if !sent && let Some(tile) = self.tile_mut(key) {
+            tile.notice.get_or_insert_with(|| {
+                "Could not start over. Reconnect and try /new again.".into()
+            });
+            cx.notify();
+        }
+        sent
+    }
+
     pub(crate) fn edit_message(
         &mut self,
         key: u64,
@@ -239,6 +288,16 @@ impl Workspace {
                         tile.refreshing = sent;
                     }
                 }
+                Pending::Reset { key, .. } => {
+                    if let Some(tile) = self.tile_mut(key) {
+                        tile.editing_message = None;
+                        tile.notice = None;
+                        // The old transcript's fences describe a history that is gone.
+                        tile.transcript_etag = None;
+                        tile.prefix_etag = None;
+                    }
+                    self.resume(key, cx);
+                }
                 Pending::Branch { .. } => {
                     if let Some(id) = receipt.get("branched_session_id").and_then(|s| s.as_str()) {
                         self.next_tile += 1;
@@ -256,16 +315,22 @@ impl Workspace {
             },
             Err(reason) => {
                 if let Some(tile) = self.tile_mut(key) {
-                    if let Pending::Rewind { text, .. } = &pending {
+                    if let Pending::Rewind { text, .. } | Pending::Reset { text, .. } = &pending {
                         tile.draft.update(cx, |editor, cx| {
                             if editor.text.is_empty() {
                                 editor.set_text(text.clone(), cx);
                             }
                         });
                     }
-                    tile.notice = Some(format!(
-                        "Could not change this message: {reason}. Refreshing the chat; try the action again."
-                    ));
+                    tile.notice = Some(if matches!(pending, Pending::Reset { .. }) {
+                        format!(
+                            "Could not start over: {reason}. Refreshing the chat; try /new again."
+                        )
+                    } else {
+                        format!(
+                            "Could not change this message: {reason}. Refreshing the chat; try the action again."
+                        )
+                    });
                 }
                 // Refresh fences and history after a refusal; never replay the mutation automatically.
                 self.resume(key, cx);

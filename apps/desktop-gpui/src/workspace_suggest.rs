@@ -1,15 +1,16 @@
-//! The composer's past-prompt suggestion, the CLI's history auto-suggest:
-//! dim ghost text after the draft, taken with Right or End (see `Editor`).
-//! Candidates are this chat's own prompts, newest first, then the profile's
-//! shared prompt history. The cache is bound to one machine and profile.
+//! The composer's ghost text. A typed draft is never completed from past
+//! prompts: earlier sentences coming back as suggestions was unwanted, so a
+//! typed draft shows no ghost. An empty draft can show the predicted next
+//! prompt (Settings → Suggest my next message), and dictation's live words own
+//! the ghost while the microphone is on. Slash commands and skills complete in
+//! their own list (`slash_ui`).
+//!
+//! Sent prompts are still appended to the profile's shared prompt history
+//! (`.hermes_history`), so the CLI's and TUI's Up-arrow recall sees them.
 use super::{Operation, Workspace};
-use crate::editor::{Editor, Ghost};
+use crate::editor::Editor;
 use gpui::{Context, Entity};
-use hermes_desktop_gpui::{
-    gateway::Reply,
-    prompt_history::{AddPromptHistory, ListPromptHistory, suggest},
-};
-use std::time::Instant;
+use hermes_desktop_gpui::prompt_history::AddPromptHistory;
 
 impl Workspace {
     /// The machine and profile this connection serves, as the draft store keys it.
@@ -21,7 +22,7 @@ impl Workspace {
         })
     }
 
-    /// Re-derive a draft's suggestion after it changed.
+    /// Re-derive a draft's ghost after it changed.
     pub(super) fn suggestion_changed(&mut self, draft: &Entity<Editor>, cx: &mut Context<Self>) {
         let Some(tile) = self.tabs.iter().find(|tile| &tile.draft == draft) else {
             return;
@@ -32,36 +33,16 @@ impl Workspace {
             return;
         }
         let editor = draft.read(cx);
-        let text = editor.text.clone();
-        let active = !text.trim().is_empty() && !editor.is_composing() && !tile.slash.open();
-        let ghost = if active {
-            let chat: Vec<_> = tile
-                .messages
-                .iter()
-                .rev()
-                .filter(|row| row.role == "user" && row.display_kind.is_none() && !row.archived)
-                .map(|row| row.text_str())
-                .collect();
-            suggest(
-                &text,
-                chat.iter()
-                    .map(|text| text.as_ref())
-                    .chain(self.prompt_history.entries()),
-            )
-            .map(|rest| Ghost {
-                base: text,
-                text: rest.into(),
-                takeable: true,
-            })
-        } else if text.is_empty() && !editor.is_composing() && !tile.slash.open() && !tile.running {
-            // An emptied draft shows the predicted next prompt again, where the placeholder sits.
+        // Only an emptied draft shows a ghost: the predicted next prompt, where the placeholder sits.
+        let ghost = if editor.text.is_empty()
+            && !editor.is_composing()
+            && !tile.slash.open()
+            && !tile.running
+        {
             self.next_prompt_ghost(tile.session.as_ref().map(|s| s.session_id.as_str()))
         } else {
             None
         };
-        if active {
-            self.read_prompt_history(cx);
-        }
         draft.update(cx, |editor, cx| {
             if editor.ghost().is_none_or(|ghost| ghost.takeable) {
                 editor.set_ghost(ghost, cx);
@@ -69,53 +50,19 @@ impl Workspace {
         });
     }
 
-    fn read_prompt_history(&mut self, cx: &mut Context<Self>) {
-        let Some(scope) = self.prompt_scope() else {
-            return;
-        };
-        self.prompt_history.bind(&scope);
-        if !self.prompt_history.due(Instant::now()) {
-            return;
-        }
-        self.prompt_history.begin_read();
-        if !self.call(
-            Operation::PromptHistory(scope.clone()),
-            ListPromptHistory {},
-            cx,
-        ) {
-            self.prompt_history
-                .finish_read(&scope, None, Instant::now());
-        }
-    }
-
-    pub(super) fn prompt_history_read(
-        &mut self,
-        scope: String,
-        reply: Reply,
-        cx: &mut Context<Self>,
-    ) {
-        // An owner without the method (or a refused principal) leaves only this chat's prompts.
-        let entries = reply
-            .decode::<ListPromptHistory>()
-            .ok()
-            .map(|reply| reply.entries);
-        self.prompt_history
-            .finish_read(&scope, entries, Instant::now());
-        // The draft was typed before the history arrived: suggest from it now, not on the next key.
-        if let Some(draft) = self.tile_ref(self.active).map(|tile| tile.draft.clone()) {
-            self.suggestion_changed(&draft, cx);
-        }
-    }
-
-    /// A prompt the user sent: it completes at once here and lands in the
-    /// profile's shared history, as a CLI or TUI prompt does.
+    /// A prompt the user sent lands in the profile's shared history, as a CLI or
+    /// TUI prompt does. The composer never reads it back as a suggestion.
     pub(super) fn remember_prompt(&mut self, text: &str, cx: &mut Context<Self>) {
-        let Some(scope) = self.prompt_scope() else {
+        let text = text.trim();
+        if text.is_empty() || self.identity.is_none() {
             return;
-        };
-        self.prompt_history.bind(&scope);
-        if let Some(text) = self.prompt_history.remember(text) {
-            self.call(Operation::PromptHistoryAdd, AddPromptHistory { text }, cx);
         }
+        self.call(
+            Operation::PromptHistoryAdd,
+            AddPromptHistory {
+                text: text.to_owned(),
+            },
+            cx,
+        );
     }
 }

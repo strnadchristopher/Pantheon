@@ -1496,9 +1496,25 @@ class Fixture:
         self.event(sid, "session.updated", result)
         return result
 
+    def reset_fixture_session(self, sid, p):
+        """`/new`, as gateway/session_mutations.py's `reset`: the logical chat keeps its id and
+        resumes with an empty transcript; the receipt names a fresh physical target."""
+        row = self.sessions[sid]
+        revision = row.get("revision", 0)
+        if row["running"] or (p.get("expected_revision"), p.get("expected_generation")) != (revision, row["generation"]):
+            raise ValueError("revision_conflict")
+        if p.get("payload") != {}:
+            raise ValueError("invalid_params")
+        row.update(messages=[], revision=revision + 1, generation=row["generation"] + 1)
+        self.resets = getattr(self, "resets", 0) + 1
+        return {"session_id": sid, "operation": "reset", "revision": row["revision"],
+                "execution_generation": row["generation"], "target_session_id": f"{sid}-reset-{self.resets}"}
+
     def mutate_fixture_session(self, sid, p):
         if sid == "transcript-polish" and p.get("operation") in ("rewind", "branch"):
             return self.transcript_mutation(sid, p)
+        if p.get("operation") == "reset":
+            return self.reset_fixture_session(sid, p)
         if p.get("operation") != "reasoning":
             raise ValueError("unsupported_request")
         row = self.sessions[sid]
