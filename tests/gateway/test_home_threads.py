@@ -169,6 +169,30 @@ async def test_home_idle_override_only_compacts_substantial_enabled_history(tmp_
             assert events == evicted == []
 
 
+@pytest.mark.asyncio
+async def test_home_resumed_after_a_day_idle_replays_a_digest_not_yesterdays_thread(tmp_path, monkeypatch):
+    """An Oracle resumed after 30 idle hours replayed its whole ~7,700-token thread: the cache had expired, so
+    every token was resent at full price, and the stale checks read as current work."""
+    now = 1_800_000_000
+    monkeypatch.setattr('gateway.session_home_threads.time', SimpleNamespace(time=lambda: now))
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        runner, entry, _, evicted = _home(store)
+        sid = entry.session_id
+        yesterday = now - 30 * 3600
+        seed_messages(store, sid, *({**row, 'timestamp': yesterday} for row in (
+            {'role': 'user', 'content': 'Check that LT2 restarted cleanly.'},
+            {'role': 'assistant', 'content': 'LT2 is back. ' + 'Restart log line. ' * 400},
+            {'role': 'user', 'content': 'Review the Hermes v1.0.7 release notes.'},
+            {'role': 'assistant', 'content': 'Release reviewed. ' + 'Release note detail. ' * 400})))
+        history = conversation(store, sid)
+        assert 3_000 < estimate_messages_tokens_rough(history) < 16_000
+        resumed = await prepare_home_history(runner, entry, history, _IDLE_ONLY)
+        assert [row.get('display_kind') for row in resumed] == [HOME_HISTORY_DIGEST]
+        assert evicted == [entry.session_key] and 'LT2' in resumed[0]['api_content']
+        replay, _ = _build_gateway_agent_history(resumed)
+        assert estimate_messages_tokens_rough(replay) * 3 < estimate_messages_tokens_rough(history)
+
+
 def test_home_history_views_skip_active_and_archived_legacy_markers(tmp_path):
     with open_persistence(profile_scope(home=tmp_path)) as store:
         runner, entry, _, _ = _home(store)

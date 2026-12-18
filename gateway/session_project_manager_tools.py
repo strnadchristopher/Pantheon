@@ -21,6 +21,7 @@ from gateway.session_runtime_workers import tracked_write
 from hermes_cli import project_board as board
 from hermes_cli.sqlite_util import write_txn
 from persistence.authority.bindings import local_session_id
+from persistence.conversation.messages import ConversationRequest
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
 from tui_gateway.contracts.project_board import BoardActParams
 
@@ -116,11 +117,59 @@ def guidance(authority, sid, api_mode=None):
         notes = board.project_notes(db, pid)
     actor = SessionActor(host_owner_subject(), authority.profile_id, _CAPABILITIES, _TOOLSET)
     cards = [sessions.named_card(authority, board.card(row)) for row in rows if rpc._own(actor, row)]
-    return ('\n'.join((_GUIDANCE, f'Project name: {short_line(project.name, 200)}',
-                        f'Primary folder: {short_line(project.primary_path, 1000)}',
-                        f'Project instructions:\n{(project.instructions or "")[:2000]}',
-                        f'Project notes:\n{notes}',
-                        'Live board data: ' + json.dumps(board_snapshot(cards), ensure_ascii=False))))
+    context = '\n'.join((_GUIDANCE, f'Project name: {short_line(project.name, 200)}',
+                         f'Primary folder: {short_line(project.primary_path, 1000)}',
+                         f'Project instructions:\n{(project.instructions or "")[:2000]}',
+                         f'Project notes:\n{notes}'))
+    return _turn_guidance(_replayed_guidance(authority_persistence(authority), sid), context, board_snapshot(cards))
+
+
+_BOARD = 'Live board data: '
+_UNCHANGED_CONTEXT = ('Project guidance, instructions and notes: unchanged from the full copy earlier in this '
+                      'conversation.')
+
+
+def _replayed_guidance(store, sid):
+    """Newest-first ``api_content`` of the user turns the model replays in this context."""
+    rows = store.messages.read_conversation(sid, ConversationRequest())
+    return [row.api_content for row in reversed(rows)
+            if row.role == 'user' and isinstance(row.api_content, str) and _GUIDANCE in row.api_content]
+
+
+def _board_in(text):
+    start = text.find(_BOARD)
+    if start < 0:
+        return None
+    try:
+        snapshot = json.loads(text[start + len(_BOARD):].partition('\n')[0])
+    except ValueError:
+        return None
+    return {card['card']: card for card in snapshot if isinstance(card, dict) and 'card' in card} \
+        if isinstance(snapshot, list) else None
+
+
+def _turn_guidance(replayed, context, snapshot):
+    """Each turn's guidance rides the new user message and stays in the replayed history, so a full copy
+    is sent once per context (after a compaction, or when it changed) and later turns refer back to it.
+    Board changes are measured against the newest full board still in context, so each turn's note is
+    complete on its own and never depends on an earlier delta."""
+    head = _UNCHANGED_CONTEXT if any(context in text for text in replayed) else context
+    full = _BOARD + json.dumps(snapshot, ensure_ascii=False)
+    base = next((found for text in replayed if (found := _board_in(text)) is not None), None)
+    if base is None:
+        return f'{head}\n{full}'
+    fresh = {card['card']: card for card in snapshot}
+    # Ages advance every turn; a card whose other fields match has not changed.
+    changed = [card for key, card in fresh.items()
+               if key not in base or {**card, 'age': None} != {**base[key], 'age': None}]
+    gone = [key for key in base if key not in fresh]
+    if not changed and not gone:
+        return f'{head}\nLive board: unchanged since the full board earlier in this conversation.'
+    delta = json.dumps({'changed': changed, 'no_longer_listed': gone}, ensure_ascii=False)
+    if len(delta) * 2 > len(full):
+        return f'{head}\n{full}'
+    return (f'{head}\nBoard changes since the full board earlier in this conversation (other cards are '
+            f'unchanged; project_board list returns the whole board): {delta}')
 
 
 def _tool(name, description, model, operation):

@@ -525,6 +525,45 @@ async def test_manager_guidance_holds_its_caps_with_hostile_project_data(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_manager_sends_the_full_board_once_per_context_then_only_changes(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        parent = (await resolve(env))['session_id']
+        with sessions.database(env.authority) as db:
+            project_board.project_notes(db, env.pid, 'Prefer small PRs.')
+            for i in range(30):
+                project_board.save(db, env.owner, env.pid, f'card-{i}', None, f'Work item {i}. ' * 20)
+        monkeypatch.setattr(registry, 'get_entry', lambda name: object())  # as inside the manager's tool turn
+
+        async def turn(text):
+            # The turn's guidance rides its user message, which the next turn replays.
+            note = await asyncio.to_thread(tools.guidance, env.authority, parent)
+            seed_messages(env.store, parent, {'role': 'user', 'content': text, 'api_content': f'{text}\n\n{note}'},
+                          {'role': 'assistant', 'content': 'Noted.'})
+            return note
+
+        first = await turn('What is on the board?')
+        assert 'Prefer small PRs.' in first and len(json.loads(first.split('Live board data: ')[1])) == 30
+        quiet = await turn('Anything new?')
+        assert 'Prefer small PRs.' not in quiet and 'card-' not in quiet
+        assert len(quiet) * 10 < len(first)
+
+        with sessions.database(env.authority) as db:
+            with write_txn(db):
+                project_board.update(db, project_board.get(db, env.pid, 'card-7'), status='needs_you',
+                                     detail='Which branch?')
+            project_board.project_notes(db, env.pid, 'Prefer small PRs. Ship on Fridays.')
+        changed = await turn('And now?')
+        delta = json.loads(changed.split('unchanged; project_board list returns the whole board): ')[1])
+        assert [card['card'] for card in delta['changed']] == ['card-7'] and delta['changed'][0]['detail'] == 'Which branch?'
+        # Changed notes resend the guidance in full; the board stays a delta against the one full copy.
+        assert 'Ship on Fridays.' in changed and len(changed) * 3 < len(first)
+
+        # Once compaction archives the full copy, the next turn carries it again.
+        env.store.messages.compact(parent, [])
+        assert len(json.loads((await turn('Fresh start.')).split('Live board data: ')[1])) == 30
+
+
+@pytest.mark.asyncio
 async def test_replayed_notes_are_one_line_and_home_keeps_its_rollover_rules(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         parent = (await resolve(env))['session_id']
