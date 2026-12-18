@@ -1409,6 +1409,26 @@ def turn_activity_focus(window, out, log, mode):
         activity_journey(window, out, log)
 
 
+# Project journeys that run alone, by the flag that selects each.
+#   board: its own journey ends on a relaunched window it closes itself.
+#   manager: the project view, its Project Manager beside the board (`project-manager-v1`).
+PROJECT_JOURNEYS = {
+    "PARITY_PROJECT_BOARD_ONLY": "project_board_acceptance",
+    "PARITY_PROJECT_MANAGER_ONLY": "project_manager_acceptance",
+}
+
+
+def focused_project_journey(window, out, log):
+    """Run the one project journey its flag selects; false when none is selected."""
+    import importlib
+    for flag, module in PROJECT_JOURNEYS.items():
+        if os.environ.get(flag) == "1":
+            reset_journey_chat(window)
+            importlib.import_module(module).journey(window, out, log)
+            return True
+    return False
+
+
 def journey(window, out, log):
     ready_for_journey(window)
     if focused_update_journey(window, out):
@@ -1478,17 +1498,7 @@ def journey(window, out, log):
         turn_activity_focus(window, out, log, mode)
         window.png(out / "shell-quota-refreshed.png")
         return
-    if os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1":
-        # Project boards: its own journey ends on a relaunched window it closes itself.
-        from project_board_acceptance import journey as project_board_journey
-        reset_journey_chat(window)
-        project_board_journey(window, out, log)
-        return
-    if os.environ.get("PARITY_PROJECT_MANAGER_ONLY") == "1":
-        # The project view: its Project Manager beside the board (`project-manager-v1`).
-        from project_manager_acceptance import journey as project_manager_journey
-        reset_journey_chat(window)
-        project_manager_journey(window, out, log)
+    if focused_project_journey(window, out, log):
         return
     if os.environ.get("PARITY_R5_ONLY"):
         # Round 5 iteration: only its own journey (the full run still ends here too).
