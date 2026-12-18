@@ -315,13 +315,21 @@ pub enum Undelegated {
     Recover,
     /// The voice answered them itself.
     Voice,
+    /// It only acknowledged them ("Mm-hmm."): the user paused mid-request, so the words are
+    /// held and start the next utterance.
+    Listening,
 }
+
+/// How long acknowledged words wait to be joined to the rest of the request.
+pub const HELD_FOR: Duration = Duration::from_secs(30);
 
 pub fn judge_undelegated(reply: &str, quiet: bool, waited: Duration) -> Undelegated {
     if !(quiet && !reply.is_empty() || waited >= UNDELEGATED_WAIT) {
         Undelegated::Wait
     } else if promises_work(reply) {
         Undelegated::Recover
+    } else if backchannel(reply) {
+        Undelegated::Listening
     } else {
         Undelegated::Voice
     }
@@ -1450,6 +1458,15 @@ mod tests {
         assert_eq!(
             judge_undelegated("", true, UNDELEGATED_WAIT),
             Undelegated::Voice
+        );
+        // The recorded GTA take: "Mm." after half a request is listening, not an answer.
+        assert_eq!(
+            judge_undelegated("Mm.", true, Duration::from_secs(1)),
+            Undelegated::Listening
+        );
+        assert_eq!(
+            judge_undelegated("Mm-hmm.", false, UNDELEGATED_WAIT),
+            Undelegated::Listening
         );
     }
 
