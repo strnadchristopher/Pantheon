@@ -482,7 +482,9 @@ def session_projection(authority, row, link=None):
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
     summary = card_detail(result.get('error') or result.get('final_response')) or _UNFINISHED.get(
         admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
-    if not successful:
+    # A declaration covers the turn it was made on, however that turn ended: a person who marks a
+    # failed, interrupted or restart-stopped turn done has read it. A later turn decides afresh.
+    if not successful and not (declared and admission.seq <= (row['completed_seq'] or 0)):
         return dict(status='needs_you', detail=summary, **cleared)
     if declared:
         return dict(status='done', detail=summary)
