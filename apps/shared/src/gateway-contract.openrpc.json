@@ -6339,6 +6339,11 @@
             "title": "Pr Mode",
             "type": "string"
           },
+          "quick_check": {
+            "default": "",
+            "title": "Quick Check",
+            "type": "string"
+          },
           "open_prs": {
             "default": true,
             "title": "Open Prs",
@@ -6580,13 +6585,18 @@
             ],
             "title": "Pr Mode",
             "type": "string"
+          },
+          "quick_check": {
+            "title": "Quick Check",
+            "type": "string"
           }
         },
         "required": [
           "open_prs",
           "repo",
           "base_branch",
-          "pr_mode"
+          "pr_mode",
+          "quick_check"
         ],
         "title": "BoardSettings",
         "type": "object"

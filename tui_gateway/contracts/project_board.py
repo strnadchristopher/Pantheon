@@ -104,6 +104,8 @@ class BoardConfigureParams(BoardSettingsParams):
     repo: str = ''
     base_branch: str = ''
     pr_mode: PrMode = 'inherit'
+    # One line the agent is told to run before a pull request; the gateway never runs it.
+    quick_check: str = ''
     open_prs: bool = True
 
 
@@ -112,6 +114,7 @@ class BoardSettings(Result):
     repo: str
     base_branch: str
     pr_mode: PrMode
+    quick_check: str
 
 
 canonical_method('projects.board.list', params=BoardProjectParams, result=BoardListResult)
