@@ -49,6 +49,7 @@ async def _resolve(authority, actor, candidate):
     from gateway.session_local_adoption import adopt_before_restore
     from gateway.session_local_migration import resolve_local_target
     from gateway.session_local_recovery import restore_local_session
+    from gateway.session_project_manager import is_project_manager
     from gateway.session_runtime_workers import tracked_write
 
     lock = getattr(authority, '_home_resolve_lock', None)
@@ -73,7 +74,8 @@ async def _resolve(authority, actor, candidate):
                 continue
             row = store.sessions.get(session_id)
             eligible = LEGACY_LOCAL_SOURCES | {'local'} if session_id == configured else {'gui', 'desktop', 'local'}
-            if row is not None and not row.archived and row.source in eligible:
+            if (row is not None and not row.archived and row.source in eligible
+                    and not is_project_manager(store, session_id)):
                 try:
                     await adopt_before_restore(authority, row.chat_id or session_id)
                     ref = resolve_local_target(authority, actor, store.lineage.tip(session_id))

@@ -174,6 +174,8 @@ def _compact_list_row(row: dict) -> dict:
         out['pinned'] = True
     if row.get('project') is not None:
         out['project'] = row['project']
+    if row.get('project_manager') is not None:
+        out['project_manager'] = row['project_manager']
     if row.get('unread') is not None:
         out['unread'] = bool(row['unread'])
     if row.get('archived') is True:
@@ -755,7 +757,7 @@ class AuthorityConnection:
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
                                  'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
-                                 'outbox-replay-v1'],
+                                 'outbox-replay-v1', 'project-manager-v1'],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -819,6 +821,8 @@ class AuthorityConnection:
             store = authority_persistence(self.authority)
             row = store.sessions.get(found.session_id)
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
+            from gateway.session_project_manager import is_project_manager
+            project_manager = is_project_manager(store, found.session_id)
             return {'sessions': [{'session_id': found.session_id,
                                   'id': (root.session_id if root is not None else None) or found.session_id,
                                   'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
@@ -827,7 +831,8 @@ class AuthorityConnection:
                                   'started_at': row.started_at if row is not None else None,
                                   'message_count': row.message_count if row is not None else 0,
                                   'archived': bool(row.archived) if row is not None else False,
-                                  'running': found.session_id in self.authority.sessions}],
+                                  'running': found.session_id in self.authority.sessions,
+                                  **({'project_manager': project_manager} if project_manager else {})}],
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
         from gateway.session_live_listing import live_entries
@@ -1352,22 +1357,8 @@ class AuthorityConnection:
             self.actor, ref, params['admission_id'], params['execution_generation']))
 
     async def interrupt(self, ref, params):
-        from gateway.session_managed_worker import interrupt_managed
-        from gateway.session_queue_hold import hold
-        if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
-            handle = self.authority._handle(ref)
-        else:
-            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
-        # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
-        # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
-        if params.get('hold_queue') is True:
-            hold(self.authority, ref, params.get('execution_generation'))
-            # Durable before the stop settles: a process that dies first must not resume this turn.
-            from gateway.session_persistence import authority_persistence
-            from gateway.session_restart_resume import note_stop
-            await asyncio.to_thread(note_stop, authority_persistence(self.authority), ref.session_id,
-                                    params.get('execution_generation'))
-        return asdict(handle)
+        from gateway.session_busy_controls import interrupt_session
+        return await interrupt_session(self.authority, self.actor, ref, params)
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen

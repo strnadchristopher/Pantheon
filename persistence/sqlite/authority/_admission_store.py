@@ -404,7 +404,7 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
 
 
 def recover_session_inputs(holder, *, epoch: int) -> int:
-    """Fence lost work. Only Home notes can replay: their transcript insert is keyed by admission."""
+    """Fence lost work. Coordinator notes can replay: their transcript insert is keyed by admission."""
     def write(conn):
         _epoch(conn, epoch)
         from ..workers._runtime_workers import retire_stale_children
@@ -416,7 +416,7 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         conn.execute(
             """UPDATE session_admissions SET status='queued', owner_epoch=NULL, generation=NULL
                WHERE status='started' AND owner_epoch!=? AND principal_id LIKE 'automation:%'
-                 AND request_id LIKE '["cron",%'
+                 AND (request_id LIKE '["cron",%' OR request_id LIKE '["project-manager-note",%')
                  AND json_extract(payload_json, '$.local_automation_v1.home_result') = 1""",
             (epoch,),
         )

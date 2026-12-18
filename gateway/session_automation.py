@@ -14,6 +14,7 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session_contract import SessionRef
 from gateway.session_home import COMPLETION_PRODUCER
+from gateway.session_project_manager import NOTE_PRODUCER, UPDATE_PRODUCER
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
 from persistence.core.errors import AuthorityRefusal
@@ -600,7 +601,7 @@ def snapshot_automation(authority, adapter, event, identity):
 _IDENTITY_ORIGINS = {'async_delegation': 'delegation_result', 'completion': 'process_notification',
                      'watch_match': 'process_notification', 'watch_disabled': 'process_notification',
                      'heartbeat': 'process_notification', 'kanban-wake': 'kanban_wake',
-                     COMPLETION_PRODUCER: 'home_completion'}
+                     COMPLETION_PRODUCER: 'home_completion', UPDATE_PRODUCER: 'project_manager_update'}
 
 
 def _identity_origin(descriptor):
@@ -672,6 +673,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
             descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase', 'outcome',
                                                                   'recap', 'pr')
                                        if isinstance(task.get(key), str)}
+            if identity.startswith(f'["{NOTE_PRODUCER}",'):
+                descriptor['home_task'].update({key: task[key] for key in ('card', 'question', 'pr') if key in task})
         reference = event.metadata.get('home_routine')
         if isinstance(reference, dict):
             descriptor['home_routine'] = {key: reference[key] for key in ('job', 'session')
@@ -739,7 +742,7 @@ def restore_local_automation(authority, ref, row):
     if descriptor.get('heartbeat'):
         event._heartbeat_session_id = descriptor['heartbeat']
     restore_origin(event, descriptor)
-    if event.turn_origin() == 'home_completion':
+    if event.turn_origin() in {'home_completion', 'project_manager_update'}:
         event.reply_expected = True
     return event
 

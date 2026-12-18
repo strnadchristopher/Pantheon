@@ -4951,6 +4951,14 @@ export interface BoardConfigureParams {
   quick_check?: string
   open_prs?: boolean
 }
+export interface ManagerResolveParams {
+  profile?: string | null
+  project_id: string
+}
+export interface ManagerResolveResult {
+  session_id: string
+  created: boolean
+}
 export interface DecisionsListParams {
   profile?: string | null
   project_id: string
@@ -5713,6 +5721,7 @@ export interface CanonicalSessionListRow {
   last_active_at?: number | null
   pinned?: boolean | null
   project?: SessionProjectBadge | null
+  project_manager?: string | null
   unread?: boolean | null
 }
 export interface CanonicalInterruptParams {
@@ -7800,6 +7809,7 @@ export interface CanonicalRpcMethods {
   'projects.decisions.list': { params: DecisionsListParams; result: DecisionsListResult }
   /** Record a decision with its rationale, or correct an active one at its revision. */
   'projects.decisions.save': { params: DecisionSaveParams; result: DecisionResult }
+  'projects.manager.resolve': { params: ManagerResolveParams; result: ManagerResolveResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
@@ -7917,6 +7927,7 @@ export const CANONICAL_RPC_METHODS = [
   'projects.decisions.act',
   'projects.decisions.list',
   'projects.decisions.save',
+  'projects.manager.resolve',
   'prompt.cancel',
   'prompt.history.add',
   'prompt.history.list',

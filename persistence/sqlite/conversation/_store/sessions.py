@@ -1836,8 +1836,10 @@ def delete_session_if_empty(holder: StoreHolder, session_id: str, sessions_dir: 
         # Same BEGIN IMMEDIATE transaction as the check above: retire the ledger rows
         # (ON DELETE RESTRICT) and delete without re-evaluating eligibility. Housekeeping, not
         # a user delete: its fence ages out at the horizon (an untitled row is never a Bot Chat).
-        from persistence.sqlite.conversation._store.retirement import includes_shared_home, retire_sessions
-        if includes_shared_home(conn, [session_id]):
+        from persistence.sqlite.conversation._store.retirement import (
+            includes_project_manager, includes_shared_home, retire_sessions,
+        )
+        if includes_shared_home(conn, [session_id]) or includes_project_manager(conn, [session_id]):
             return False
         retire_sessions(conn, [session_id], expiring=[session_id], media_root=media_root)
         conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))

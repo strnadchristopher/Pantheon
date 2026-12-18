@@ -1,6 +1,8 @@
 """Native Projects on the canonical session authority."""
 from typing import Literal
 
+from pydantic import Field
+
 from .base import Result
 from .common import ProfileParams
 from .registry import canonical_method
@@ -49,6 +51,15 @@ class ProjectCard(Result):
 
 class BoardProjectParams(ProfileParams):
     project_id: str
+
+
+class ManagerResolveParams(ProfileParams):
+    project_id: str = Field(min_length=1, max_length=200, pattern=r'\S')
+
+
+class ManagerResolveResult(Result):
+    session_id: str
+    created: bool
 
 
 class BoardListResult(Result):
@@ -128,3 +139,4 @@ canonical_method('projects.board.delete', params=BoardDeleteParams, result=Board
                  doc='Delete a To Do card. A chat it was linked to is kept.')
 canonical_method('projects.board.settings', params=BoardSettingsParams, result=BoardSettings)
 canonical_method('projects.board.configure', params=BoardConfigureParams, result=BoardSettings)
+canonical_method('projects.manager.resolve', params=ManagerResolveParams, result=ManagerResolveResult)
