@@ -1490,6 +1490,11 @@ def journey(window, out, log):
         reset_journey_chat(window)
         project_manager_journey(window, out, log)
         return
+    if os.environ.get("PARITY_ORACLE_OVERVIEW_ONLY") == "1":
+        # Oracle as orchestrator: its conversation beside the overview (`home-overview-v1`).
+        from oracle_overview_acceptance import journey as oracle_overview_journey
+        oracle_overview_journey(window, out, log)
+        return
     if os.environ.get("PARITY_R5_ONLY"):
         # Round 5 iteration: only its own journey (the full run still ends here too).
         from r5_acceptance import journey as r5_journey, focused
@@ -1826,6 +1831,7 @@ def main():
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PROJECT_MANAGER_ONLY",
+                 "PARITY_ORACLE_OVERVIEW_ONLY",
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
                  "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
