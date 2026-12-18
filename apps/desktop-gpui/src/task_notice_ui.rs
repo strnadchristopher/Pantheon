@@ -138,7 +138,8 @@ impl Workspace {
             .bg(palette.elevated)
             .when(manager, |card| {
                 let opens = opens.clone();
-                card.cursor_pointer()
+                card.w(px(self.boards.pm.note_width(CARD_MAX_WIDTH)))
+                    .cursor_pointer()
                     .hover(move |style| style.border_color(palette.ink.opacity(0.24)))
                     .on_click(cx.listener(move |app, _, window, cx| opens(app, window, cx)))
                     .children(probe::region(&self.probe, format!("pm-note/{key}"), None))

@@ -181,8 +181,9 @@ pub fn clip(text: &str, max: usize) -> String {
 
 // --- the split ------------------------------------------------------------------------
 
-/// The pane's share of the project view until the person drags the divider.
-pub const DEFAULT_RATIO: f32 = 0.44;
+/// The pane's share of the project view until the person drags the divider: in a common
+/// window, room for what needs the person and what is in progress side by side.
+pub const DEFAULT_RATIO: f32 = 0.48;
 /// The board needs about two lanes and a rail; the conversation a readable measure.
 pub const PANE_MIN: f32 = 340.;
 pub const STAGE_MIN: f32 = 380.;
@@ -382,7 +383,7 @@ mod tests {
     fn the_split_keeps_both_sides_readable() {
         assert!(side_by_side(PANE_MIN + STAGE_MIN));
         assert!(!side_by_side(PANE_MIN + STAGE_MIN - 1.));
-        assert_eq!(pane_width(1000., DEFAULT_RATIO), 440.);
+        assert_eq!(pane_width(1000., DEFAULT_RATIO), 480.);
         // Neither side is squeezed below its minimum, whatever the ratio.
         assert_eq!(pane_width(1000., 0.2), PANE_MIN);
         assert_eq!(pane_width(1000., 0.8), 1000. - STAGE_MIN);

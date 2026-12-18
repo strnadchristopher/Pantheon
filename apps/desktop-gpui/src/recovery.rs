@@ -84,7 +84,7 @@ impl Checkpoint {
             .rev()
             .find(|message| message.role != "system" && !message.archived)?;
         // A machine notice (a failed turn, a model switch) already told the person what happened.
-        if crate::transcript::is_machine_notice(last) {
+        if crate::transcript::is_machine_notice(last) || reacted(messages) {
             return None;
         }
         let open = match last.role.as_str() {
@@ -109,6 +109,24 @@ impl Checkpoint {
             ),
         })
     }
+}
+
+/// The agent answered the person's last message with a reaction: the emoji is the reply.
+fn reacted(messages: &[Message]) -> bool {
+    const REACTION_TOOL: &str = "react_to_message";
+    let Some(user) = messages.iter().rposition(|message| message.role == "user") else {
+        return false;
+    };
+    crate::message_reactions::reactions(&messages[user])
+        .iter()
+        .any(|reaction| reaction.author == "agent")
+        || messages[user + 1..].iter().any(|message| {
+            message.name.as_deref() == Some(REACTION_TOOL)
+                || message
+                    .tool_calls
+                    .iter()
+                    .any(|call| call["function"]["name"] == REACTION_TOOL)
+        })
 }
 
 /// The last durable row id, else the row count: stable across restarts for the same tail.
@@ -255,6 +273,23 @@ mod tests {
             "a command's output is not a missing reply"
         );
         assert_eq!(Checkpoint::unanswered("s", &[]), None);
+    }
+
+    #[test]
+    fn a_reaction_alone_answers_the_message() {
+        let reacted = rows(json!([{"role": "user", "content": "Thanks", "row_id": 1,
+            "display_metadata": {"reactions": [{"emoji": "👍", "author": "agent", "at": 1.0}]}}]));
+        assert_eq!(Checkpoint::unanswered("s", &reacted), None);
+        // The person's own tapback is not an answer.
+        let own = rows(json!([{"role": "user", "content": "Thanks", "row_id": 1,
+            "display_metadata": {"reactions": [{"emoji": "👍", "author": "user", "at": 1.0}]}}]));
+        assert!(Checkpoint::unanswered("s", &own).is_some());
+        // Stored before the reaction reached the row: the call itself is the answer.
+        let called = rows(json!([{"role": "user", "content": "Thanks", "row_id": 1},
+            {"role": "assistant", "content": "", "row_id": 2, "tool_calls": [
+                {"id": "r", "function": {"name": "react_to_message", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "r", "content": "{}", "row_id": 3}]));
+        assert_eq!(Checkpoint::unanswered("s", &called), None);
     }
 
     #[test]

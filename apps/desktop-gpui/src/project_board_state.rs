@@ -618,7 +618,7 @@ impl Workspace {
             self.close_board_panel(window, cx);
             // Each project has its own Project Manager.
             self.drop_manager_tile(cx);
-            self.boards.pm.expanded.clear();
+            self.boards.pm.switch_project();
             self.boards.scroll = ScrollHandle::new();
             self.boards.project = Some(project.clone());
             // An unconfirmed Merge all belonged to the board the person was looking at.

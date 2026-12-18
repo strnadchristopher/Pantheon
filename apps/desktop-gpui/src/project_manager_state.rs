@@ -4,7 +4,7 @@
 //! board, or one thread's chat in its place. Drawing lives in `project_manager_ui.rs`, the pure
 //! pieces in `hermes_desktop_gpui::project_manager`.
 use super::{Operation, Tile, Workspace, board::BoardOp};
-use gpui::{Context, Window};
+use gpui::{Context, ScrollHandle, Window};
 use hermes_desktop_gpui::{
     gateway::Reply,
     project_board::{self as model, Status},
@@ -54,6 +54,8 @@ pub(crate) struct Manager {
     pub width: Cell<f32>,
     /// Empty lanes the person opened.
     pub expanded: BTreeSet<Status>,
+    /// Each lane's own scroll, kept while a thread covers the board.
+    pub lanes: Vec<ScrollHandle>,
     /// Board re-reads a `threads_changed` update started (for the probe).
     pub threads_changed: u64,
 }
@@ -77,12 +79,36 @@ impl Default for Manager {
             divider: None,
             width: Cell::new(0.),
             expanded: BTreeSet::new(),
+            lanes: lane_scrolls(),
             threads_changed: 0,
         }
     }
 }
 
+fn lane_scrolls() -> Vec<ScrollHandle> {
+    pm::PANE_LANES.iter().map(|_| ScrollHandle::new()).collect()
+}
+
 impl Manager {
+    /// Another project's board: its lanes start folded as their cards say, scrolled to the top.
+    pub(crate) fn switch_project(&mut self) {
+        self.expanded.clear();
+        self.lanes = lane_scrolls();
+    }
+
+    /// A thread note's width in the conversation: its cap, or the stage's reading width when
+    /// that is narrower. GPUI measures wrapped text before a max width applies, so a note gets
+    /// a definite width rather than a full width capped.
+    pub(crate) fn note_width(&self, cap: f32) -> f32 {
+        let total = self.width.get();
+        let pane = if pm::side_by_side(total) {
+            self.pane_width(total) * self.progress + 1.
+        } else {
+            0.
+        };
+        (total - pane - 2. * (16. + crate::theme::CONTENT_PAD)).clamp(220., cap)
+    }
+
     pub(crate) fn ratio(&self) -> f32 {
         pm::clean_ratio(self.permille.map(|permille| f32::from(permille) / 1000.))
     }

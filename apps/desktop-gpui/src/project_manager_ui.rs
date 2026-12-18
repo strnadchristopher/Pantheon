@@ -20,13 +20,16 @@ use hermes_desktop_gpui::{
 };
 use std::time::Duration;
 
-/// An open lane never gets narrower than a card title and its line need.
-const LANE_MIN: f32 = 236.;
+/// An open lane never gets narrower than a card title and its line need. Two fit the default
+/// pane of a common window: what needs the person beside what is in progress.
+const LANE_MIN: f32 = 208.;
 /// A folded lane: wide enough for its dot and its name spelled down the rail.
 const RAIL: f32 = 34.;
 const PANE_PAD: f32 = 12.;
 /// The thread layer travels this far as it slides in over the board.
 const THREAD_TRAVEL: f32 = 28.;
+/// In the pane the conversation starts work; the board's own composer files a To Do item.
+const PANE_COMPOSER_HINT: &str = "Add a task to To Do";
 
 impl Workspace {
     // --- the header ------------------------------------------------------------------------
@@ -120,54 +123,74 @@ impl Workspace {
         let shown = (full * state.progress).round();
         let mut body = div().flex().flex_1().min_h_0().relative();
         body.style().align_items = Some(AlignItems::Stretch);
-        body.child(self.manager_stage(palette, cx))
-            .when(beside && shown > 0., |body| {
-                body.child(self.manager_divider(palette, cx)).child(
-                    // The pane keeps its full width and travels in from the right edge.
-                    div()
-                        .relative()
-                        .flex_none()
-                        .h_full()
-                        .w(px(shown))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(px(full))
-                                .child(self.manager_pane(palette, full, cx)),
-                        ),
-                )
-            })
-            .when(!beside && shown > 0., |body| {
-                // Narrow: the board slides over the conversation, which stays put underneath.
-                body.child(
-                    div()
-                        .id("pm-pane-over")
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .right_0()
-                        .w(px(shown))
-                        .overflow_hidden()
-                        .occlude()
-                        .child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .bottom_0()
-                                .left_0()
-                                .w(px(full))
-                                .child(self.manager_pane(palette, full, cx)),
-                        ),
-                )
-            })
+        // Narrow: the conversation fades under the board sliding over it, and is not drawn
+        // once covered (the surfaces are translucent over the window's backdrop).
+        let covered = !beside && state.progress >= 1. && !state.moving;
+        body.map(|body| {
+            if covered {
+                body.child(div().flex_1().min_w_0())
+            } else if !beside && state.progress > 0. {
+                body.child(self.manager_stage(palette, cx).opacity(1. - state.progress))
+            } else {
+                body.child(self.manager_stage(palette, cx))
+            }
+        })
+        .when(beside && shown > 0., |body| {
+            body.child(self.manager_divider(palette, cx)).child(
+                // The pane keeps its full width and travels in from the right edge.
+                div()
+                    .relative()
+                    .flex_none()
+                    .h_full()
+                    .w(px(shown))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(px(full))
+                            .child(self.manager_pane(palette, full, cx)),
+                    ),
+            )
+        })
+        .when(!beside && shown > 0., |body| {
+            // Narrow: the board slides over the conversation, which stays put underneath.
+            body.child(
+                div()
+                    .id("pm-pane-over")
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(px(shown))
+                    .overflow_hidden()
+                    .occlude()
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(px(full))
+                            .child(self.manager_pane(palette, full, cx)),
+                    ),
+            )
+        })
     }
 
     fn manager_stage(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let tile = self.boards.pm.shown.and_then(|key| self.tile_ref(key));
+        // A Project Manager with nothing said yet introduces itself above the composer.
+        let fresh = tile
+            .is_some_and(|tile| !tile.refreshing && tile.session.is_some() && !tile.has_thread());
+        let project = self
+            .boards
+            .project
+            .as_deref()
+            .and_then(|id| self.pantheon.project(id))
+            .map(|project| project.name.clone());
         column()
             .id("pm-stage")
             .relative()
@@ -180,6 +203,43 @@ impl Workspace {
                     .chat_surface(tile, palette, None, false, cx)
                     .into_any_element(),
                 None => self.manager_waiting(palette, cx),
+            })
+            .when(fresh, |stage| {
+                stage.child(
+                    column()
+                        .absolute()
+                        .top(px(72.))
+                        .left_0()
+                        .right_0()
+                        .px(px(40.))
+                        .items_center()
+                        .gap(px(10.))
+                        .children(probe::region(&self.probe, "pm-intro", None))
+                        .child(
+                            div()
+                                .text_size(crate::theme::scaled(20.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(palette.ink)
+                                .child("What needs doing?"),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(400.))
+                                .text_center()
+                                .text_size(crate::theme::scaled(14.))
+                                .line_height(crate::theme::scaled(21.))
+                                .text_color(palette.muted)
+                                .child(match &project {
+                                    Some(name) => format!(
+                                        "Work you describe for {name} becomes threads on the \
+                                         board. I post here when one finishes or needs you."
+                                    ),
+                                    None => "Work you describe becomes threads on the board. I \
+                                             post here when one finishes or needs you."
+                                        .to_owned(),
+                                }),
+                        ),
+                )
             })
     }
 
@@ -302,6 +362,17 @@ impl Workspace {
     fn manager_pane(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
         let thread = (self.boards.panel.is_some() || self.boards.closing.is_some())
             && self.boards.panel_progress > 0.;
+        // Surfaces are translucent over the window's backdrop: once a thread has fully covered
+        // the board, the board is not drawn under it. Its scroll handles keep its place.
+        let covered = self.boards.panel.is_some() && self.boards.panel_progress >= 1.;
+        if let Some(editor) = &self.boards.composer
+            && editor.read(cx).placeholder.as_ref() != PANE_COMPOSER_HINT
+        {
+            editor.update(cx, |editor, cx| {
+                editor.placeholder = PANE_COMPOSER_HINT.into();
+                cx.notify();
+            });
+        }
         column()
             .relative()
             .size_full()
@@ -310,9 +381,11 @@ impl Workspace {
                 pane.border_l_1().border_color(palette.hairline)
             })
             .children(probe::region(&self.probe, "pm-pane", None))
-            .children(self.board_error(palette, cx))
-            .child(self.pane_lanes(palette, width, cx))
-            .children(self.board_composer(palette, cx))
+            .when(!covered, |pane| {
+                pane.children(self.board_error(palette, cx))
+                    .child(self.pane_lanes(palette, width, cx))
+                    .children(self.board_composer(palette, cx))
+            })
             .when(thread, |pane| {
                 pane.child(self.pane_thread(palette, width, cx))
             })
@@ -324,6 +397,9 @@ impl Workspace {
             .map(|(project, board)| board.views(project))
             .unwrap_or_default();
         let loaded = current.is_some_and(|(_, board)| board.loaded);
+        if loaded && views.is_empty() && self.boards.drag.is_none() {
+            return self.pane_empty(palette);
+        }
         let lanes: Vec<(Status, Vec<&CardView>, bool)> = pm::PANE_LANES
             .iter()
             .map(|status| {
@@ -374,6 +450,49 @@ impl Workspace {
                             self.pane_lane(index, status, &cards, loaded, lane_width, palette, cx)
                         }
                     }),
+            )
+    }
+
+    /// Nothing on the board yet: say where its cards will come from, not six empty rails.
+    fn pane_empty(&self, palette: Palette) -> Stateful<Div> {
+        column()
+            .id("pm-lanes")
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .justify_center()
+            .px(px(32.))
+            .gap(px(8.))
+            .children(probe::region(&self.probe, "pm-board-empty", None))
+            .child(
+                div()
+                    .size(px(40.))
+                    .mb(px(4.))
+                    .rounded(px(12.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(column_fill(palette))
+                    .child(crate::icons::icon("layout-columns", palette.muted, 18.)),
+            )
+            .child(
+                div()
+                    .text_size(crate::theme::scaled(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink)
+                    .child("Nothing on the board yet"),
+            )
+            .child(
+                div()
+                    .max_w(px(280.))
+                    .text_center()
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(19.))
+                    .text_color(palette.muted)
+                    .child(
+                        "Threads the Project Manager starts appear here. A task you add below \
+                         waits in To Do.",
+                    ),
             )
     }
 
@@ -614,6 +733,9 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .map(axis_locked)
+                    .when_some(self.boards.pm.lanes.get(index), |list, scroll| {
+                        list.track_scroll(scroll)
+                    })
                     .px(px(6.))
                     .pb(px(6.))
                     .gap(px(6.))
