@@ -49,8 +49,15 @@ def test_decorate_rows_uses_the_resolved_compression_tip(tmp_path, monkeypatch):
             seen.append(list(ids))
             return {'tip': ('p', True), 'plain': (None, False)}
 
-    monkeypatch.setattr(session_assist, 'authority_persistence', lambda authority: SimpleNamespace(sessions=Sessions()))
+        def get(self, sid):
+            return SimpleNamespace(chat_id='root' if sid == 'tip' else sid)
+
+    # The root is a Project Manager; its marker follows the listing to the compression tip.
+    meta = SimpleNamespace(list_prefix=lambda prefix: [SimpleNamespace(key=prefix + 'proj-1', value='root')])
+    monkeypatch.setattr(session_assist, 'authority_persistence',
+                        lambda authority: SimpleNamespace(sessions=Sessions(), state_meta=meta))
     monkeypatch.setattr(session_assist, '_home', lambda authority: tmp_path)
     out = session_assist.decorate_rows(object(), [dict(r) for r in rows])
     assert seen == [['tip', 'plain']]
-    assert [(r['unread'], r.get('project')) for r in out] == [(True, None), (False, None)]
+    assert [(r['unread'], r.get('project'), r.get('project_manager')) for r in out] == [
+        (True, None, 'proj-1'), (False, None, None)]
