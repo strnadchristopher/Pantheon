@@ -87,6 +87,7 @@ src/native_update_lock.rs logic
 src/native_update_tests.rs logic
 src/next_prompt.rs logic
 src/optimistic_send.rs logic
+src/oracle_overview.rs logic
 src/pages.rs logic
 src/paint_swatches.rs full
 src/palette_ui.rs PARITY_R5_ONLY=1,PARITY_STUDIO_ONLY=1
