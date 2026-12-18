@@ -19,9 +19,9 @@ while (($#)); do
 done
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "full commit sha required" >&2; exit 2; }
 [[ ${GITHUB_REF:-} == refs/heads/beta ]] || { echo "Beta builds publish only from refs/heads/beta" >&2; exit 2; }
-for gate in RELEASE_GPUI_TESTS RELEASE_PACKAGES; do
-  [[ ${!gate:-} == success ]] || { echo "$gate is '${!gate:-}', not success" >&2; exit 2; }
-done
+# The packages and their install rehearsals gate beta. GPUI tests report there and gate main.
+[[ ${RELEASE_PACKAGES:-} == success ]] ||
+  { echo "RELEASE_PACKAGES is '${RELEASE_PACKAGES:-}', not success" >&2; exit 2; }
 [[ -n $artifacts && -d $artifacts && $sha == "${GITHUB_SHA:-}" ]] ||
   { echo "The beta workflow's verified native packages and commit are required" >&2; exit 2; }
 repo=$GITHUB_REPOSITORY

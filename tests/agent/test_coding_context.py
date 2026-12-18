@@ -157,6 +157,23 @@ class TestProjectFacts:
         assert facts.verify_commands == ["pnpm run test"]  # dev excluded
         assert facts.context_files == []
 
+    def test_cargo_manifest_offers_cargo_check_and_test(self, tmp_path):
+        (tmp_path / "Cargo.toml").write_text("[package]\nname = \"x\"\n")
+        facts = cc.detect_project_facts(tmp_path)
+        assert facts.manifests == ["Cargo.toml"]
+        assert facts.verify_commands == ["cargo check", "cargo test"]
+
+    def test_repo_quick_check_leads_the_verify_line(self, tmp_path):
+        _git_init(tmp_path)
+        (tmp_path / "scripts").mkdir()
+        (tmp_path / "scripts" / "run_tests.sh").write_text("#!/bin/sh\n")
+        (tmp_path / "scripts" / "quick-check").write_text("#!/bin/sh\n")
+        (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+        facts = cc.detect_project_facts(tmp_path)
+        assert facts.verify_commands[:2] == ["scripts/quick-check", "scripts/run_tests.sh"]
+        verify_line = cc.build_coding_workspace_block(tmp_path).split("Verify:")[1].splitlines()[0]
+        assert verify_line.index("scripts/quick-check") < verify_line.index("scripts/run_tests.sh")
+
     def test_project_facts_for_matches_prompt_block(self, tmp_path):
         # Invariant: the structured facts the UI consumes must not drift from the
         # commands the prompt snapshot renders — one detector feeds both.
