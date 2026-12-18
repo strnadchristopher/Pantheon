@@ -6,6 +6,7 @@ The fork backend at `e1db5c312d2541c8634f3b4d231553a6a787517c` reports 0.20.3 fr
 
 The fork adds to the upstream plugin (the README and changelog stay upstream's):
 
+- **The `app` block**: a small live tool the model writes as data. It holds up to 8 named numbers, with controls bound to them (number, stepper, slider, choice, toggle). Results are worked out from formulas. Buttons `set` numbers with formulas or `send` a message. Notes show while a formula holds, and text takes `{formula}` holes. Formulas use the calculator's bounded grammar, which now includes `floor`, `ceil`, `clamp` and `mod`. Pantheon Desktop draws the block natively and saves the reader's numbers with the board. Text surfaces get the starting values worked out (`blocks/app.py`, `blocks/formula.py`).
 - **One-call drawing**: the menu guide sends the model straight to `show_blocks`. It asks `block_guide` only for a block it hasn't used in the conversation. A refusal carries each refused type's fields and example once, at most 4,000 characters in all.
 
 | Generated Desktop module | SHA-256 |

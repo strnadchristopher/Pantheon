@@ -29,6 +29,7 @@ Interactive
 - calculator: sliders with live results and chart (EMI, SIP, what-ifs). Never do this maths in text.
 - simulate: a formula played over time as dots or a line.
 - form: ask 2+ key unknowns in ONE prefilled form before a big answer.
+- app: a small live tool with its own state: steppers, choices, toggles, buttons that set it, live results (bill splitter, counter, quiz, converter, game).
 - actions: up to 3 buttons that send a message; tiles: 2-8 cover cards to explore.
 Text
 - callout: a warning, tip or verdict; one per reply.
