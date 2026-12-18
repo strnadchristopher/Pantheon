@@ -198,29 +198,35 @@ def _task_phase(task):
     return 'stalled' if task.get('stalled') else 'started'
 
 
+_PHASE_ORDER = {'blocked': 0, 'stalled': 1, 'started': 2}
+
+
 def loose_roster(authority, principal, linked, *, limit=None):
-    from gateway.project_board_sessions import named_card
+    """Oracle's active assignments outside projects. A cap keeps those waiting on the person."""
     store = authority_persistence(authority)
-    threads = []
+    loose = []
     for sid, task in _active(store).items():
         if sid in linked or task['phase'] == 'finished' or not same_owner(task['principal'], principal):
             continue
         row = store.sessions.get(sid)
-        if row is None or row.project_id or row.archived:
-            continue
-        phase = _task_phase(task)
-        thread = {'session': sid, 'title': short_line(row.title or task['title'], 80), 'phase': phase}
-        if phase == 'blocked':
-            thread['detail'] = short_line(task.get('detail'), 160) or 'Waiting for you.'
-        elif phase == 'stalled':
-            thread['detail'] = 'No recent activity.'
-        card = named_card(authority, {'session_id': sid, 'status': 'running', 'title': thread['title']})
-        if activity := short_line(card.get('activity'), 120):
-            thread['activity'] = activity
-        threads.append(thread)
-        if len(threads) == limit:
-            break
-    return threads
+        if row is not None and not row.project_id and not row.archived:
+            loose.append((sid, task, row))
+    loose.sort(key=lambda item: _PHASE_ORDER[_task_phase(item[1])])
+    return [_loose_thread(authority, *item) for item in loose[:limit]]
+
+
+def _loose_thread(authority, sid, task, row):
+    from gateway.project_board_sessions import named_card
+    phase = _task_phase(task)
+    thread = {'session': sid, 'title': short_line(row.title or task['title'], 80), 'phase': phase}
+    if phase == 'blocked':
+        thread['detail'] = short_line(task.get('detail'), 160) or 'Waiting for you.'
+    elif phase == 'stalled':
+        thread['detail'] = 'No recent activity.'
+    card = named_card(authority, {'session_id': sid, 'status': 'running', 'title': thread['title']})
+    if activity := short_line(card.get('activity'), 120):
+        thread['activity'] = activity
+    return thread
 
 
 def _mark_stall(store, sid, task, row, now):
@@ -467,7 +473,7 @@ async def _announce_completions(authority, store, active):
         await tracked_write(authority, partial(store.state_meta.set, _ACTIVE, json.dumps(active)))
     batch = {sid: task for sid, task in finished.items() if task.get('batch') == batch_id}
     facts = [task['completion'] for task in batch.values()]
-    text = _COMPLETION_PROMPT + bounded_facts(facts, limit=12, chars=6000)
+    text = _COMPLETION_PROMPT + bounded_facts(facts, limit=12, chars=6000, more='additional_assignments')
     if await admit_completion(authority, batch_id, text) and not authority.retiring:
         for sid in batch:
             del active[sid]

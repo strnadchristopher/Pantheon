@@ -12,6 +12,7 @@ from persistence.core.errors import AuthorityRefusal
 
 CAPABILITY = 'home-overview-v1'
 _MAX_PROJECTS = 50
+_MAX_THREADS = 50
 _MAX_NEEDS = 3
 _COUNTS = ('needs_you', 'running', 'pr_open', 'todo')
 
@@ -24,7 +25,8 @@ def _needs(authority, db, pid, principal):
         if not same_owner(row['owner'], principal):
             continue
         card = sessions.named_card(authority, board.card(row))
-        needs.append({'card': card['id'], 'session': card['session_id'], 'title': short_line(card['title'], 80),
+        needs.append({'card': short_line(card['id'], 160), 'session': card['session_id'],
+                      'title': short_line(card['title'], 80),
                       'detail': short_line(card['detail'], 160) or 'Waiting for you.'})
         if len(needs) == _MAX_NEEDS:
             break
@@ -60,7 +62,7 @@ def _projects(authority, db, bindings, principal, limit):
     return selected
 
 
-def snapshot(authority, principal, *, project_limit=_MAX_PROJECTS, thread_limit=None):
+def snapshot(authority, principal, *, project_limit=_MAX_PROJECTS, thread_limit=_MAX_THREADS):
     from gateway.session_home_dispatch import loose_roster
     store = authority_persistence(authority)
     projects, linked = [], set()

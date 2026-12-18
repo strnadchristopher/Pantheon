@@ -1,7 +1,6 @@
 """Project reports to Oracle, delivered through the coordinator notice outbox and Home FIFO."""
 import asyncio
 from functools import partial
-from itertools import groupby
 import json
 import time
 
@@ -101,6 +100,14 @@ def _note_key(row):
     return row['project_id'], kind, row['id'] if kind == 'reply' else ''
 
 
+def _groups(rows):
+    """One group per note, in the order the first of each was observed."""
+    groups = {}
+    for row in rows:
+        groups.setdefault(_note_key(row), []).append(row)
+    return groups.items()
+
+
 def _line(rows):
     suffix = f' (+{len(rows) - 1} more)' if len(rows) > 1 else ''
     return short_line(json.loads(rows[0]['facts'])['line'], 280 - len(suffix)) + suffix
@@ -109,8 +116,7 @@ def _line(rows):
 async def flush(authority, actor, managers, digest):
     read = partial(rpc._read, authority)
     batch, rows = await tracked_write(authority, partial(read, partial(_batch, digest=digest, notes=True)))
-    for (pid, kind, key), group in groupby(sorted(rows, key=_note_key), _note_key):
-        group = list(group)
+    for (pid, kind, key), group in _groups(rows):
         sid = managers.get(pid)
         if sid is None:
             sid = (await resolve(authority, actor, pid))['session_id']
@@ -125,14 +131,14 @@ async def flush(authority, actor, managers, digest):
     if not rows:
         return
     facts = []
-    for (pid, kind, _), group in groupby(sorted(rows, key=_note_key), _note_key):
+    for (pid, kind, _), group in _groups(rows):
         sid = managers.get(pid)
         live = authority.sessions.get(sid)
         if sid is None or (kind == 'needs_you' and live and live.subscribers):
             continue
-        group = list(group)
         facts.append({'name': short_line(group[0]['name'], 80), 'kind': kind,
                       'line': short_line(_line(group), 200), 'session_ref': '@session:' + sid})
     facts.sort(key=lambda fact: fact['kind'] != 'reply')
-    if not facts or await admit_completion(authority, batch, _PROMPT + bounded_facts(facts, limit=8, chars=3000)):
+    text = _PROMPT + bounded_facts(facts, limit=8, chars=3000, more='additional_project_updates')
+    if not facts or await admit_completion(authority, batch, text):
         await tracked_write(authority, partial(read, partial(_mark, notes=False), rows))

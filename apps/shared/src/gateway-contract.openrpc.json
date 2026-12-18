@@ -22749,6 +22749,7 @@
             "items": {
               "$ref": "#/components/schemas/HomeOverviewThread"
             },
+            "maxItems": 50,
             "title": "Threads",
             "type": "array"
           }
@@ -22835,6 +22836,7 @@
         "additionalProperties": false,
         "properties": {
           "card": {
+            "maxLength": 160,
             "title": "Card",
             "type": "string"
           },

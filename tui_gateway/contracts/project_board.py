@@ -82,7 +82,7 @@ class HomeProjectCounts(Result):
 
 
 class HomeProjectNeed(Result):
-    card: str
+    card: str = Field(max_length=160)
     session: str | None
     title: str = Field(max_length=80)
     detail: str = Field(max_length=160)
@@ -106,7 +106,7 @@ class HomeOverviewThread(Result):
 
 class HomeOverviewResult(Result):
     projects: list[HomeProjectOverview] = Field(max_length=50)
-    threads: list[HomeOverviewThread]
+    threads: list[HomeOverviewThread] = Field(max_length=50)
 
 
 class BoardListResult(Result):

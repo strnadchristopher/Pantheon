@@ -23,16 +23,20 @@ def assignment_digest(admission_id, project_id, brief):
     return hashlib.sha256(json.dumps((admission_id, project_id, ' '.join(brief.split()))).encode()).hexdigest()
 
 
-def bounded_facts(items, *, limit, chars):
-    """Keep the highest-priority facts in valid JSON within the prompt budget."""
+def bounded_facts(items, *, limit, chars, more=None):
+    """Keep the highest-priority facts in valid JSON within the prompt budget. With ``more``, a
+    final ``{more: n}`` entry counts the facts left out, so a summary never reads as complete."""
     encoded = []
-    size = 2
+    # Room for the count entry is kept back, so the JSON stays within ``chars`` with it.
+    size = 2 + (len(json.dumps({more: len(items)})) + 1 if more else 0)
     for item in items[:limit]:
         entry = json.dumps(item, ensure_ascii=False, separators=(',', ':'))
         size += len(entry) + bool(encoded)
         if size > chars:
             break
         encoded.append(entry)
+    if more and len(encoded) < len(items):
+        encoded.append(json.dumps({more: len(items) - len(encoded)}, separators=(',', ':')))
     return '[' + ','.join(encoded) + ']'
 
 
