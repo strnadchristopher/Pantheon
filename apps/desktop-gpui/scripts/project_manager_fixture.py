@@ -42,7 +42,8 @@ class ProjectManagerLane:
         if method != "projects.manager.resolve" or not self.on:
             return None
         pid = p.get("project_id")
-        if set(p) != {"project_id"} or pid not in self.fixture.projects:
+        # The gateway's params: the project, and the optional profile every canonical call takes.
+        if not {"project_id"} <= set(p) <= {"project_id", "profile"} or pid not in self.fixture.projects:
             raise ValueError("not_found")
         if self.flag("pm-resolve-fail"):
             raise ValueError("Synthetic resolve failed")
@@ -64,11 +65,14 @@ class ProjectManagerLane:
         board = self.fixture.board
         return next((cid for cid in board.order if board.cards[cid]["title"] == title), None)
 
-    def note(self, title, session, phase, text, **extra):
+    def note(self, title, session, phase, **extra):
+        """A thread note as the gateway's supervisor writes it: its text is the one line the
+        Project Manager's model replays (`note_line`), its metadata Home's task shape."""
         task = {"session": session, "title": title, "phase": phase, **extra}
         if (card := self.card_id(title)) is not None:
             task["card"] = card
-        return self.row("assistant", f"{title}: {text}", home_task=task)
+        context = " ".join((extra.get("question") or extra.get("recap") or "").split())
+        return self.row("assistant", f"{title} ({phase})" + (f" - {context}" if context else ""), home_task=task)
 
     def seed(self, pid, sid):
         messages = []
@@ -78,11 +82,11 @@ class ProjectManagerLane:
                                  "and pick the icon set."),
                 self.row("assistant", "On it. That is three pieces of work, so I started a thread for each and "
                                       "put them on the board. I will post here when one finishes or needs you."),
-                self.note("Fix the login timeout", "board-login", "started", "started"),
-                self.note("Tune the cache", "board-cache", "started", "started"),
-                self.note("Set up CI", "board-ci", "finished", "finished", outcome="completed",
+                self.note("Fix the login timeout", "board-login", "started"),
+                self.note("Tune the cache", "board-cache", "started"),
+                self.note("Set up CI", "board-ci", "finished", outcome="completed",
                           recap="CI runs on every push now"),
-                self.note("Choose the icon set", "board-icons", "blocked", "needs your answer",
+                self.note("Choose the icon set", "board-icons", "blocked", recap="Both icon sets are ready",
                           question="Which icon set should ship with the release: Outline or Filled? "
                                    "Both are ready and MIT licensed."),
             ]
