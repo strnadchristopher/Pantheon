@@ -66,8 +66,12 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
         sid = entry.session_id
         store.sessions.patch_model_config(sid, {'codex_thread_id': 'old-provider-thread', '_usage_anchor': 100})
         topic = 'The zephyr migration finished with a successful rollback.'
+        # The bulk sits in a user-originated turn: a notification turn replays only its outcome line.
         rows = (
             {'role': 'user', 'content': 'Task: finish the Zephyr migration.'},
+            {'role': 'assistant', 'content': 'TOOL COMMENTARY', 'tool_calls': [
+                {'id': 'build', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}]},
+            {'role': 'tool', 'content': 'PRIVATE BUILD OUTPUT ' * 4000, 'tool_call_id': 'build'},
             {'role': 'assistant', 'content': 'Decision: use the shadow table.\nNext step: verify replicas.'},
             {'role': 'user', 'content': 'Can you review the rollout?'},
             {'role': 'assistant', 'content': 'The review is ready.'},
@@ -76,9 +80,6 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
             {'role': 'user', 'display_kind': 'hidden', 'content': 'Internal widget instructions.'},
             {'role': 'user', 'display_kind': 'internal_notification', 'content': 'Internal process tick.'},
             {'role': 'assistant', 'content': 'Internal process acknowledgement.'},
-            {'role': 'assistant', 'content': 'TOOL COMMENTARY', 'tool_calls': [
-                {'id': 'build', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}]},
-            {'role': 'tool', 'content': 'PRIVATE BUILD OUTPUT ' * 4000, 'tool_call_id': 'build'},
         )
         seed_messages(store, sid, *({**row, 'timestamp': now - 4000} for row in rows))
         # A durable model start after the last reply controls the clock, including a failed call.
@@ -258,6 +259,7 @@ async def test_oracle_rolls_over_busy_history_with_hundreds_of_project_and_task_
                 }}, role='assistant')
 
         history = conversation(store, sid)
+        displayed = transcript_rows(store, sid, TranscriptRead(view=TranscriptView.DISPLAY))
         config = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1}}
         replay = await prepare_home_history(runner, entry, history, config)
         assert [row['display_kind'] for row in replay] == [HOME_HISTORY_DIGEST]
@@ -268,7 +270,8 @@ async def test_oracle_rolls_over_busy_history_with_hundreds_of_project_and_task_
         assert 'original manager contents' not in replay[0]['api_content']
         assert evicted == [entry.session_key] and events[0][0] == (sid, {'transcript_changed': True})
         shown = transcript_rows(store, sid, TranscriptRead(view=TranscriptView.DISPLAY))
-        assert [row['content'] for row in shown] == [row['content'] for row in history]
+        assert [row['content'] for row in shown] == [row['content'] for row in displayed]
+        assert len(shown) == 1400
 
 
 @pytest.mark.asyncio

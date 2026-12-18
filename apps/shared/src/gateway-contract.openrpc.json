@@ -9048,7 +9048,10 @@
           "display_kind": {
             "anyOf": [
               {
-                "const": "hidden",
+                "enum": [
+                  "hidden",
+                  "oracle_handoff"
+                ],
                 "type": "string"
               },
               {

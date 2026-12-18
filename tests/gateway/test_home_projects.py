@@ -229,16 +229,25 @@ async def test_overview_and_guidance_order_projects_and_bound_payloads(tmp_path,
         clock = SimpleNamespace(value=1.0)
         monkeypatch.setattr(overview, 'time', SimpleNamespace(monotonic=lambda: clock.value))
 
-        def changes():
-            return [frame for frame in env.frames if frame.get('params', {}).get('payload', {}).get('overview_changed')]
+        def count(key):
+            return sum(bool(frame.get('params', {}).get('payload', {}).get(key)) for frame in env.frames)
+
+        async def changes():
+            # Each peer's mailbox is ordered and written by its own thread: a marker published
+            # after the overview events arrives after them.
+            marked = count('transcript_changed')
+            env.authority.sessions[home].event_stream.publish(home, {'transcript_changed': True},
+                                                              event_type='session.updated')
+            await async_wait_until(lambda: count('transcript_changed') > marked, what='events delivered')
+            return count('overview_changed')
 
         await overview.publish_change(env.authority, home, env.owner.subject)
         await rpc(env.viewer, 'projects.board.save', project_id=env.pid, id='another', body='A second To Do')
         await overview.publish_change(env.authority, home, env.owner.subject)
-        assert len(changes()) == 1
+        assert await changes() == 1
         clock.value += 1
         await overview.publish_change(env.authority, home, env.owner.subject)
-        assert len(changes()) == 2
+        assert await changes() == 2
         clock.value += 1
         await overview.publish_change(env.authority, home, env.owner.subject)
-        assert len(changes()) == 2
+        assert await changes() == 2
