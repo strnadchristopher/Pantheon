@@ -32,6 +32,31 @@ def flag(log, name, on=True):
         path.unlink(missing_ok=True)
 
 
+def check_new_starts_over_in_place(window, need, require, draft, send, shot):
+    """`/new` is the CLI's: the same tile starts over with no history, never a new tile."""
+    frame = window.read()
+    sid, tabs = frame["state"].get("session"), frame["state"]["tabs"]
+    require(sid == CHAT and frame["state"]["messages"], f"/new needs a chat with history first: {sid}")
+    window.click("draft")
+    window.ids.type_ascii("/new")
+    # As `command()`: Enter before the lookup settles is queued for the completion, not run.
+    need(lambda f: draft(f) == "/new" and f["state"]["slash"]["answered"] == "/new",
+         "the /new lookup did not settle")
+    window.ids.key("Return")
+    frame = need(lambda f: not f["state"]["messages"] and draft(f) == ""
+                 and not f["state"].get("refreshing"),
+                 "/new did not empty this chat in place")
+    require(frame["state"]["tabs"] == tabs, f"/new opened a tile: {tabs} -> {frame['state']['tabs']}")
+    require(frame["state"].get("session") == sid, f"/new left the chat: {frame['state'].get('session')}")
+    require("composer-notice" not in frame["anchors"], "/new reported a failure")
+    shot("slash-new")
+    # The tile keeps working: the next prompt is the first message of the fresh conversation.
+    send("First prompt after a fresh start")
+    frame = need(lambda f: not f["state"]["running"], "the turn after /new did not settle")
+    users = [text for role, text in frame["state"]["messages"] if role == "user"]
+    require(users == ["First prompt after a fresh start"], f"old history came back after /new: {users}")
+
+
 def check_slash_like_electron(window, need, require, draft, shot):
     """Electron's `/` rules: gated commands, arrow picks, inline skill-only refs, Space takes."""
     def names(frame):
@@ -381,6 +406,7 @@ def journey(window, out, log):
     window.ids.key("BackSpace")
     shot("slash-refused")
     check_slash_like_electron(window, need, require, draft, shot)
+    check_new_starts_over_in_place(window, need, require, draft, send, shot)
 
     # ── 4. The composer's context meter ───────────────────────────────────────────────────────
     frame = need(lambda f: "composer-context" in f["anchors"], "no context meter beside Live voice")

@@ -8,7 +8,8 @@
 //! keys. Tab takes the highlight. Sending `/skill args` resolves through `command.dispatch`,
 //! exactly as Electron does, and submits the expanded skill body while the
 //! bubble keeps the typed invocation. A built-in command never becomes a
-//! message: `/new` and a bare `/model` run the window's own New chat and model
+//! message: `/new` (and its alias `/reset`) starts the chat over in the same
+//! tile, as the CLI's `/new` does, and a bare `/model` opens the window's model
 //! picker (one action, one home); every other command goes to `command.dispatch`
 //! and its directive is followed (output shown as a quiet row, `send`/`skill`
 //! submitted, `prefill` put in the draft).
@@ -70,7 +71,7 @@ impl SlashItem {
 }
 
 /// Commands the window runs itself, so palette, key and `/` share one handler.
-const CLIENT_COMMANDS: &[&str] = &["new", "model"];
+const CLIENT_COMMANDS: &[&str] = &["new", "reset", "model"];
 
 /// `/name rest` → (name, rest) when the first token names a known built-in
 /// command (and not a skill, which expands instead).
@@ -1042,9 +1043,11 @@ impl Workspace {
             });
         };
         match (name.as_str(), arg.is_empty()) {
-            ("new", _) => {
-                clear(cx);
-                self.new_chat(window, cx);
+            // Starts over in this tile, the CLI's `/new`: never a new tile or window.
+            ("new" | "reset", _) => {
+                if self.reset_in_place(key, &text, cx) {
+                    clear(cx);
+                }
                 return true;
             }
             ("model", true) => {

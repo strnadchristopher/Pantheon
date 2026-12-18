@@ -1,5 +1,5 @@
-"""PARITY_VOICEUX_ONLY=1: Settings → Voice speech-to-text rows, the composer's past-prompt
-suggestion, dictation's live words, a refused transcription's reason, Talk taking the mic from
+"""PARITY_VOICEUX_ONLY=1: Settings → Voice speech-to-text rows, no past-prompt ghost text in
+the composer, dictation's live words, a refused transcription's reason, Talk taking the mic from
 dictation, and the Live voice meter.
 
 Synthetic fixture only (`voiceux_fixture.py`, `voice_fixture.py`): the microphone is the fixture
@@ -12,7 +12,6 @@ from parity_driver import apply_rect, require
 
 READY = ["Gemini Transcribe 1", "Local Whisper"]
 NOT_READY = ["Groq Whisper", "Nous Subscription", "OpenAI Whisper", "Parity Scribe (plugin)"]
-SUGGESTED = "Summarize the open pull requests and flag anything blocking the release"
 
 
 def ghost(frame):
@@ -62,18 +61,20 @@ def journey(window, out, log):
     window.ids.key("Escape")
     window.ready()
 
-    # The past-prompt suggestion: dim text after the draft, taken with Right; nothing moves.
+    # Past prompts never come back as ghost text: the fixture's shared history holds "Summarize…",
+    # yet typing its start shows nothing after the draft and Right takes nothing.
     clear()
     resting = composer_rect()
     window.ids.type_ascii("Summ")
     window.state(draft="Summ")
-    frame = window.wait(lambda f: ghost(f)[0] == SUGGESTED[4:], "no past-prompt suggestion for the draft")
-    require(ghost(frame)[1] is True, "the past-prompt suggestion is not takeable")
-    require(apply_rect(frame["anchors"]["composer"]) == resting, "the suggestion moved the composer")
-    shot("composer-suggestion.png")
+    time.sleep(1.0)
+    frame = window.read()
+    require(ghost(frame) == (None, None), f"a past prompt came back as ghost text: {ghost(frame)}")
+    require(apply_rect(frame["anchors"]["composer"]) == resting, "typing moved the composer")
+    shot("composer-no-history-ghost.png")
     window.ids.key("Right")
-    window.state(draft=SUGGESTED)
-    shot("composer-suggestion-taken.png")
+    time.sleep(0.3)
+    window.state(draft="Summ")
     clear()
 
     # Dictate on: the words arrive as dim, untakeable text while the mic is live; off: they land.
