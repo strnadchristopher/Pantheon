@@ -766,6 +766,10 @@ pub struct SessionRow {
     /// Round 5: activity no client has marked read. Absent on older backends.
     #[serde(default)]
     pub unread: Option<bool>,
+    /// `project-manager-v1`: the project this session manages. It is opened from its
+    /// project, never listed as an ordinary chat.
+    #[serde(default)]
+    pub project_manager: Option<String>,
 }
 
 /// A project as a session row or info carries it. `title` never contains
@@ -1233,6 +1237,9 @@ pub struct Message {
     /// `compact-wire-v2`: index into `display_messages` carrying this assistant row's text.
     #[serde(default)]
     pub display_ref: Option<usize>,
+    /// When a live `message.reaction` put a new reaction here (client only): it pops in once.
+    #[serde(skip)]
+    pub reacted_at: Option<std::time::Instant>,
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -1340,6 +1347,7 @@ impl Message {
             original_text: None,
             enhanced: None,
             display_ref: None,
+            reacted_at: None,
         }
     }
 
