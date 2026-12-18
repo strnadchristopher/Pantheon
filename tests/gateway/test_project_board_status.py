@@ -441,6 +441,43 @@ def test_mark_done_is_done_until_the_user_writes_again(env):
     run(go(), env)
 
 
+@pytest.mark.parametrize('ending', ['failed', 'interrupted', 'unknown'])
+def test_mark_done_holds_for_a_turn_that_ended_badly(env, ending):
+    """A card whose turn failed (an HTTP 429), was interrupted, or stopped when the backend
+    restarted stays Done once marked, by the person or the Project Manager, until a new turn."""
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        claimed = start(env, sid, 'Review the UX')
+        write(env, sid, {'role': 'user', 'content': 'Review the UX'})
+        if ending == 'unknown':
+            authority = env['authority']
+            authority_persistence(authority).admissions.mark_unknown(
+                epoch=authority.epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+        else:
+            finish(env, claimed, 'HTTP 429: usage credits exhausted', outcome=ending)
+        card = await listed(env, pid)
+        assert card['status'] == 'needs_you', card
+        done = (await rpc(env, 'projects.board.act', project_id=pid, id='task', action='complete',
+                          revision=card['revision']))['card']
+        assert done['status'] == 'done'
+        env['authority'].__dict__.pop('_board_questions', None)
+        for _ in range(2):
+            assert (await listed(env, pid))['status'] == 'done'
+        assert stored(env, pid)['completed_by'] == 'user'
+        if ending == 'unknown':
+            # Settling the restart-stopped turn is not new work either.
+            authority = env['authority']
+            authority_persistence(authority).admissions.resolve_unknown(
+                epoch=authority.epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+            assert (await listed(env, pid))['status'] == 'done'
+        # New work in the chat decides again, and a failure after the move still surfaces.
+        failed = start(env, sid, 'Try once more')
+        assert (await listed(env, pid))['status'] == 'running'
+        finish(env, failed, 'Provider error', outcome='failed')
+        assert ((await listed(env, pid))['status'], stored(env, pid)['completed_by']) == ('needs_you', None)
+    run(go(), env)
+
+
 def test_a_linked_pull_request_still_decides(env, monkeypatch):
     async def go():
         pid, sid = await board_chat(env)
