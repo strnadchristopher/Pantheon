@@ -33,6 +33,10 @@ mod image_viewer;
 mod machines;
 #[path = "management_ui.rs"]
 mod management;
+#[path = "project_manager_state.rs"]
+pub(crate) mod manager;
+#[path = "project_manager_ui.rs"]
+mod manager_ui;
 #[path = "message_actions.rs"]
 mod message_actions;
 #[path = "model_picker.rs"]
@@ -134,6 +138,7 @@ use workflow::WorkflowRead;
 
 /// The palette field's placeholder and its accessible name: one string, so they cannot drift.
 pub(crate) const PALETTE_SEARCH_LABEL: &str = "Search chats, views, and actions";
+pub(crate) use manager::MANAGER_HINT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -3132,6 +3137,7 @@ The quick brown fox jumps over the lazy dog.
         let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
         let voice_active = self.voice.has_call(key);
         let home = self.home.saved.owns(key);
+        let manager = self.boards.open && self.is_manager_tile(key);
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -3162,6 +3168,19 @@ The quick brown fox jumps over the lazy dog.
             tile.sequence = seq;
         }
         if home && hermes_desktop_gpui::transcript::home_activity_noise(&event.kind) {
+            return;
+        }
+        // The open project's board changed (`project-manager-v1`): read it now.
+        if event.kind == "session.updated"
+            && event.payload["threads_changed"].as_bool() == Some(true)
+            && manager
+        {
+            self.manager_threads_changed(key, cx);
+            return;
+        }
+        if event.kind == "message.reaction" {
+            self.apply_reaction(key, &event.payload);
+            cx.notify();
             return;
         }
         if event.kind == "session.updated"

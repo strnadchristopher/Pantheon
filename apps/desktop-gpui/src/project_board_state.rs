@@ -69,6 +69,11 @@ pub(crate) enum BoardOp {
         project: String,
         id: String,
     },
+    /// `projects.manager.resolve` for the project view.
+    Manager {
+        project: String,
+        token: u64,
+    },
 }
 
 /// The right-click menu on a card: Delete on To Do, Mark done on Needs You.
@@ -145,6 +150,8 @@ enum FocusNext {
     Draft,
     Card(String),
     Board,
+    /// The Project Manager's composer.
+    Manager,
 }
 
 /// Settings → a project's repository and base branch fields.
@@ -195,13 +202,14 @@ pub(crate) struct Boards {
     /// took it: parked again, it is listed again.
     listed: Vec<u64>,
     /// Earlier panel tiles still holding attachments or waiting to park.
-    retired: Vec<u64>,
+    pub(super) retired: Vec<u64>,
     /// The tile the panel shows: its own, or a workspace tile already showing that chat.
     pub shown: Option<u64>,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     dropped_at: Option<Instant>,
-    pub column_bounds: Rc<RefCell<[Option<Bounds<Pixels>>; model::LANES]>>,
+    /// Each lane's drop target as last painted.
+    pub column_bounds: Rc<RefCell<Vec<(Status, Bounds<Pixels>)>>>,
     pub card_bounds: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
     pub scroll: ScrollHandle,
     pub focus: Option<FocusHandle>,
@@ -232,6 +240,8 @@ pub(crate) struct Boards {
     swept_at: Option<Instant>,
     /// Merge all: the open PRs the person confirmed, merged one at a time.
     pub merge_all: Option<MergeAll>,
+    /// The project view's conversation and pane (`project-manager-v1`).
+    pub pm: super::manager::Manager,
 }
 
 /// Merge all, after its one confirmation: each card is merged at the head and base the
@@ -310,7 +320,7 @@ impl Boards {
             press: None,
             drag: None,
             dropped_at: None,
-            column_bounds: Rc::new(RefCell::new([None; model::LANES])),
+            column_bounds: Rc::default(),
             card_bounds: Rc::default(),
             scroll: ScrollHandle::new(),
             focus: None,
@@ -334,7 +344,13 @@ impl Boards {
             picks: BTreeMap::new(),
             swept_at: None,
             merge_all: None,
+            pm: Default::default(),
         }
+    }
+
+    /// The Project Manager's composer takes the keys on the next frame.
+    pub(super) fn focus_manager(&mut self) {
+        self.focus_next = Some(FocusNext::Manager);
     }
 
     fn next_token(&mut self) -> u64 {
@@ -409,12 +425,15 @@ impl Boards {
             drafts,
             seen,
             unread,
+            pane_permille: self.pm.permille,
+            pane_hidden: self.pm.hidden,
         }
     }
 
     pub(crate) fn remember(&mut self, memory: Memory) {
         self.menu_open = memory.menu_open;
         self.project = memory.project;
+        self.pm.remember(memory.pane_permille, memory.pane_hidden);
         self.restore = memory
             .drafts
             .into_iter()
@@ -486,7 +505,9 @@ impl Workspace {
     }
 
     pub(crate) fn is_board_tile(&self, key: u64) -> bool {
-        self.boards.tile == Some(key) || self.boards.retired.contains(&key)
+        self.boards.tile == Some(key)
+            || self.boards.pm.tile == Some(key)
+            || self.boards.retired.contains(&key)
     }
 
     /// The tiles the layout arranges: the board's own chat is never one.
@@ -595,6 +616,9 @@ impl Workspace {
         }
         if self.boards.project.as_deref() != Some(project.as_str()) {
             self.close_board_panel(window, cx);
+            // Each project has its own Project Manager.
+            self.drop_manager_tile(cx);
+            self.boards.pm.expanded.clear();
             self.boards.scroll = ScrollHandle::new();
             self.boards.project = Some(project.clone());
             // An unconfirmed Merge all belonged to the board the person was looking at.
@@ -614,6 +638,10 @@ impl Workspace {
         self.list_board(cx);
         self.read_board_settings(Some(project), cx);
         self.boards.focus_next = Some(FocusNext::Board);
+        if self.manager_supported() {
+            // The project view: its Project Manager conversation, with the board beside it.
+            self.resolve_manager(cx);
+        }
         self.schedule_save(cx);
         cx.notify();
     }
@@ -625,6 +653,9 @@ impl Workspace {
             return;
         }
         self.close_board_panel(window, cx);
+        self.drop_manager_tile(cx);
+        self.boards.pm.narrow_board = false;
+        self.boards.pm.divider = None;
         self.boards.closing = None;
         self.boards.panel_motion = Motion::new(false);
         self.boards.panel_progress = 0.;
@@ -683,7 +714,9 @@ impl Workspace {
     fn settle_active(&mut self) {
         if self.tabs.iter().any(|tile| {
             tile.key == self.active
-                && (!self.is_board_tile(tile.key) || self.boards.shown == Some(tile.key))
+                && (!self.is_board_tile(tile.key)
+                    || self.boards.shown == Some(tile.key)
+                    || self.manager_key() == Some(tile.key))
         }) {
             return;
         }
@@ -719,6 +752,10 @@ impl Workspace {
         // Opening a card is reading it: its unread mark (and the project's) goes.
         if self.boards.board(&project).mark_read(&id) {
             self.schedule_save(cx);
+        }
+        // The project view opens a thread in its pane, so the pane comes into view.
+        if self.manager_view() {
+            self.reveal_board_pane(cx);
         }
         if self.boards.panel.as_ref() == Some(&panel) {
             self.focus_board_panel();
@@ -1097,8 +1134,10 @@ impl Workspace {
     fn board_unshow_tile(&mut self, cx: &mut Context<Self>) {
         self.boards.shown = None;
         self.drop_board_tile(cx);
-        // The keys go back to the chat the board set aside.
-        if let Some(saved) = &self.boards.saved
+        // The keys go back to the Project Manager, else to the chat the board set aside.
+        if let Some(key) = self.manager_key() {
+            self.active = key;
+        } else if let Some(saved) = &self.boards.saved
             && self
                 .tabs
                 .iter()
@@ -1122,7 +1161,7 @@ impl Workspace {
     }
 
     /// Keep attachments on their live tile. Only text and sends can be parked.
-    fn retire_board_tiles(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn retire_board_tiles(&mut self, cx: &mut Context<Self>) {
         let retired = std::mem::take(&mut self.boards.retired);
         let mut changed = false;
         for key in retired {
@@ -2280,6 +2319,7 @@ impl Workspace {
                     Err(reason) => self.configure_failed(key, token, reason, cx),
                 }
             }
+            BoardOp::Manager { project, token } => self.finish_manager(project, token, reply, cx),
             BoardOp::Attach { project, id } => self.finish_board_attach(project, id, reply, cx),
             BoardOp::Detach { project, id } => self.finish_board_detach(project, id, reply),
             BoardOp::Delete { project, id } => {
@@ -2303,6 +2343,7 @@ impl Workspace {
 
     /// The connection dropped: nothing in flight will answer.
     pub(super) fn board_disconnected(&mut self) {
+        self.manager_disconnected();
         self.boards.listing = None;
         self.boards.files.disconnected();
         self.boards.relist = false;
@@ -2335,6 +2376,9 @@ impl Workspace {
             self.list_board(cx);
             let project = self.boards.project.clone();
             self.read_board_settings(project, cx);
+            if self.manager_supported() && self.boards.pm.shown.is_none() {
+                self.resolve_manager(cx);
+            }
         }
         if let Some(project) = self
             .boards
@@ -2393,8 +2437,9 @@ impl Workspace {
         if !self.boards.retired.is_empty() {
             self.retire_board_tiles(cx);
         }
+        self.advance_manager(window);
         // Drop targets are measured again as this frame paints them.
-        *self.boards.column_bounds.borrow_mut() = [None; model::LANES];
+        self.boards.column_bounds.borrow_mut().clear();
         if self.boards.drag.is_none() {
             self.boards.card_bounds.borrow_mut().clear();
         }
@@ -2455,6 +2500,10 @@ impl Workspace {
                     .and_then(|key| self.tile_ref(key))
                     .map(|tile| tile.draft.read(cx).focus.clone()),
                 FocusNext::Card(id) => self.boards.card_focus.get(&id).cloned(),
+                FocusNext::Manager => self
+                    .manager_key()
+                    .and_then(|key| self.tile_ref(key))
+                    .map(|tile| tile.draft.read(cx).focus.clone()),
                 FocusNext::Board => None,
             }
             .or_else(|| self.boards.focus.clone());
@@ -2715,16 +2764,14 @@ impl Workspace {
             "savedActive": boards.saved.as_ref().map(|saved| saved.active),
             "layoutTiles": self.layout_keys().len(),
             "boardParked": self.parked_drafts.iter().filter(|draft| draft.board).count(),
+            "manager": self.manager_observation(cx),
         })
     }
 }
 
-fn column_at(
-    columns: &[Option<Bounds<Pixels>>; model::LANES],
-    point: Point<Pixels>,
-) -> Option<Status> {
+fn column_at(columns: &[(Status, Bounds<Pixels>)], point: Point<Pixels>) -> Option<Status> {
     columns
         .iter()
-        .position(|bounds| bounds.is_some_and(|bounds| bounds.contains(&point)))
-        .map(|index| Status::COLUMNS[index])
+        .find(|(_, bounds)| bounds.contains(&point))
+        .map(|(status, _)| *status)
 }

@@ -880,6 +880,8 @@ impl Workspace {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
             })
+            // A Project Manager is opened from its project, never listed as a chat.
+            .filter(|session| session.project_manager.is_none())
             // A chat parked in a board's To Do is the person's own list item.
             .filter(|session| {
                 history
@@ -1579,10 +1581,11 @@ impl Workspace {
                         self.thread_row_tight(line)
                     };
                 }
-                if self.is_home(tile)
+                let manager = self.is_manager_tile(tile.key);
+                if (manager || self.is_home(tile))
                     && let Some(task) = transcript::TaskNotice::from_message(item)
                 {
-                    let card = self.task_notice_card(msg_ix, task, palette, cx);
+                    let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
                 // Thinking reads as its own row (open per the Expand thinking
@@ -3516,6 +3519,7 @@ pub(crate) fn render_message(
             if blocks.is_empty() {
                 return div();
             }
+            let reactions = reaction_chips(message, palette, probe);
             row()
                 .justify_end()
                 .py(px(if running || palette.classic {
@@ -3523,6 +3527,11 @@ pub(crate) fn render_message(
                 } else {
                     landing::PROMPT_CLEARANCE
                 }))
+                // A reaction hangs off the bubble's lower corner: room below so it never
+                // touches the next message.
+                .when(reactions.is_some(), |row| {
+                    row.pb(px(landing::PROMPT_CLEARANCE + 6.))
+                })
                 .child(
                     column()
                         .min_w_0()
@@ -3568,6 +3577,9 @@ pub(crate) fn render_message(
                                 false,
                                 text_binding(selection, ix, palette),
                             )
+                        }))
+                        .children(reactions.map(|chips| {
+                            div().absolute().left(px(-8.)).bottom(px(-16.)).child(chips)
                         })),
                 )
         }
@@ -3601,6 +3613,10 @@ pub(crate) fn render_message(
             column()
                 .w_full()
                 .child(body)
+                .children(
+                    reaction_chips(message, palette, probe)
+                        .map(|chips| row().pt(px(6.)).child(chips)),
+                )
                 .when_some(message.duration_s, |turn, duration| {
                     turn.child(
                         row()
@@ -3634,6 +3650,86 @@ pub(crate) fn render_message(
             ),
         _ => div(),
     }
+}
+
+/// How long after a live reaction arrives it still pops in (a later paint shows it settled).
+const REACTION_POP: std::time::Duration = std::time::Duration::from_millis(900);
+
+/// The reactions on a message, as small emoji chips. One that just arrived pops in: a quick
+/// overshoot and settle, still for reduced motion.
+fn reaction_chips(
+    message: &Message,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+) -> Option<Div> {
+    use hermes_desktop_gpui::message_reactions as reactions;
+    let chips = reactions::chips(&reactions::reactions(message));
+    if chips.is_empty() {
+        return None;
+    }
+    let row_key = message
+        .row_id
+        .map_or_else(|| format!("live-{}", message.role), |id| id.to_string());
+    let fresh = message
+        .reacted_at
+        .is_some_and(|at| at.elapsed() < REACTION_POP)
+        && !crate::shell_widgets::reduced_motion();
+    Some(
+        row()
+            .gap(px(4.))
+            .children(chips.into_iter().map(|(emoji, count)| {
+                let chip = row()
+                    .relative()
+                    .h(px(24.))
+                    .px(px(7.))
+                    .gap(px(3.))
+                    .rounded_full()
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.line)
+                    .shadow(vec![BoxShadow {
+                        color: gpui::black().opacity(if palette.dark { 0.3 } else { 0.08 }),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(3.),
+                        spread_radius: px(0.),
+                    }])
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(16.))
+                    .children(
+                        probe
+                            .map(|p| p.region(format!("message-reaction/{row_key}/{emoji}"), None)),
+                    )
+                    .child(div().child(emoji.clone()))
+                    .when(count > 1, |chip| {
+                        chip.child(
+                            div()
+                                .text_size(crate::theme::scaled(11.))
+                                .text_color(palette.muted)
+                                .child(count.to_string()),
+                        )
+                    });
+                if !fresh {
+                    return chip.into_any_element();
+                }
+                chip.with_animation(
+                    SharedString::from(format!("reaction-pop-{row_key}-{emoji}")),
+                    Animation::new(std::time::Duration::from_millis(220)),
+                    |chip, t| {
+                        // Up to 112 % in the first 60 % of the time, then settle back to size.
+                        let scale = if t < 0.6 {
+                            0.55 + 0.57 * ease_out_quint()(t / 0.6)
+                        } else {
+                            1.12 - 0.12 * ((t - 0.6) / 0.4)
+                        };
+                        chip.opacity((t * 3.).min(1.))
+                            .h(px(24. * scale))
+                            .px(px(7. * scale))
+                            .text_size(crate::theme::scaled(13. * scale))
+                    },
+                )
+                .into_any_element()
+            })),
+    )
 }
 
 impl Workspace {
@@ -3787,10 +3883,14 @@ impl Workspace {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
             let compact = self.composer_compact(tile, cx);
-            if tile.draft.read(cx).placeholder != draft_hint
+            let hint = if self.is_manager_tile(tile.key) && self.boot != Boot::Reconnecting {
+                SharedString::from(crate::workspace::MANAGER_HINT)
+            } else {
+                draft_hint.clone()
+            };
+            if tile.draft.read(cx).placeholder != hint
                 || tile.draft.read(cx).compact_landing != compact
             {
-                let hint = draft_hint.clone();
                 tile.draft.update(cx, |editor, cx| {
                     editor.placeholder = hint;
                     editor.compact_landing = compact;
