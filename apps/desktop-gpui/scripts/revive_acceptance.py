@@ -39,7 +39,9 @@ def check_new_starts_over_in_place(window, need, require, draft, send, shot):
     require(sid == CHAT and frame["state"]["messages"], f"/new needs a chat with history first: {sid}")
     window.click("draft")
     window.ids.type_ascii("/new")
-    need(lambda f: draft(f) == "/new", "the /new draft did not land")
+    # As `command()`: Enter before the lookup settles is queued for the completion, not run.
+    need(lambda f: draft(f) == "/new" and f["state"]["slash"]["answered"] == "/new",
+         "the /new lookup did not settle")
     window.ids.key("Return")
     frame = need(lambda f: not f["state"]["messages"] and draft(f) == ""
                  and not f["state"].get("refreshing"),
