@@ -28,6 +28,7 @@ _TOOLSET = 'project_manager'
 _INPUT = 'project_manager_v1'
 _CAPABILITIES = frozenset({'session:create', 'session:read', 'session:submit', 'session:control'})
 THREAD_REQUEST_PREFIX = 'project-thread:'
+SEND_REQUEST_PREFIX = 'project-send:'
 _input = ContextVar('project_manager_input', default=None)
 _update = ContextVar('project_manager_update', default=False)
 
@@ -225,7 +226,7 @@ async def send(authority, parent, row, generation, request):
     async with async_owner_scope(authority):
         pid, actor = await _authorize(authority, parent, row, generation)
         sid = request.session_id.removeprefix('@session:')
-        request_id = 'project-send:' + assignment_digest(row['admission_id'], sid, request.text)
+        request_id = SEND_REQUEST_PREFIX + assignment_digest(row['admission_id'], sid, request.text)
         card = await asyncio.to_thread(rpc._read, authority, _thread_card, pid, sid)
         if not card or not rpc._own(actor, card) or sid == parent.session_id:
             raise AuthorityRefusal('not_found', detail='Choose a thread from this project.')

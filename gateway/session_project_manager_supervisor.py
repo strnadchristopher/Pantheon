@@ -15,6 +15,7 @@ from gateway.session_home_dispatch import recap
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import (NOTE_PRODUCER, UPDATE_PRODUCER, get_project, managers,
                                              short_line, sync_workspace)
+from gateway.session_project_manager_tools import SEND_REQUEST_PREFIX, THREAD_REQUEST_PREFIX
 from gateway.session_runtime_workers import tracked_write
 from hermes_cli import project_board as board
 from hermes_cli.sqlite_util import write_txn
@@ -44,22 +45,24 @@ def note_line(task):
 
 
 def _card_transitions(authority, row, card):
+    """``(facts, announce, turn)`` per note the card's state calls for. ``turn`` scopes an outcome to
+    the thread turn that produced it, so follow-up work handed to the same thread reports again."""
     sid, status = card['session_id'], card['status']
     if not sid:
         return
-    if status == 'running':
-        # The manager already has the tool receipt and shows its link in the same turn.
-        request = row['attempt'] or ''
-        store = authority_persistence(authority)
-        turn = store.admissions.latest_admission(session_id=sid, payload_marker='text')
-        if not request.startswith('project-thread:') or (turn and turn.request_id != request):
-            yield {'phase': 'started'}, False
-    if status == 'pr_open' and card['pr']:
-        yield {'phase': 'finished', 'outcome': 'completed', 'recap': 'Pull request opened.', 'pr': card['pr']}, True
-    if status not in {'needs_you', 'done'}:
-        return
     store = authority_persistence(authority)
     admission = store.admissions.latest_admission(session_id=sid, payload_marker='text')
+    turn = admission.admission_id if admission else None
+    if status == 'running':
+        # The manager already has the tool receipt for work it launched or sent, and links it itself.
+        request = (admission.request_id if admission else row['attempt']) or ''
+        if not request.startswith((THREAD_REQUEST_PREFIX, SEND_REQUEST_PREFIX)):
+            yield {'phase': 'started'}, False, None
+    if status == 'pr_open' and card['pr']:
+        yield ({'phase': 'finished', 'outcome': 'completed', 'recap': 'Pull request opened.', 'pr': card['pr']},
+               True, turn)
+    if status not in {'needs_you', 'done'}:
+        return
     if admission is None and (status != 'needs_you' or not card['detail']):
         return  # a newly created chat's card has no turn to report
     result = sessions._settled(store, admission) if admission else {}
@@ -69,7 +72,7 @@ def _card_transitions(authority, row, card):
         facts = {'phase': 'finished', 'outcome': 'completed', 'recap': summary or 'Work completed.'}
         if card['pr']:
             facts['pr'] = card['pr']
-        yield facts, True
+        yield facts, True, turn
         return
     live = authority.sessions.get(sid)
     generation = authority.executing.get(sid)
@@ -83,7 +86,7 @@ def _card_transitions(authority, row, card):
     facts = {'phase': 'blocked', 'outcome': 'attention', 'recap': summary or 'Review the thread.'}
     if question:
         facts['question'] = short_line(question, 280)
-    yield facts, True
+    yield facts, True, turn
 
 
 def _record(db, authority, pid, sid, rows, cards):
@@ -95,9 +98,9 @@ def _record(db, authority, pid, sid, rows, cards):
             thread = authority.sessions.get(card['session_id'])
             reading = bool(sid in authority.executing and thread
                            and any(actor.transport_id in viewers for actor in thread.subscribers.values()))
-            for extra, announce in _card_transitions(authority, saved[card['id']], card):
+            for extra, announce, turn in _card_transitions(authority, saved[card['id']], card):
                 task = {'card': card['id'], 'session': card['session_id'], 'title': short_line(card['title'], 80), **extra}
-                identity = _digest((card['id'], task['phase'], task.get('question')))
+                identity = _digest((card['id'], task['phase'], task.get('question'), turn))
                 facts = dict(task, structured=bool(thread and thread.controls.waiting_kinds()))
                 db.execute("""INSERT OR IGNORE INTO project_manager_notices
                               (project_id,id,facts,observed_at,noted,announce) VALUES(?,?,?,?,?,?)""",
