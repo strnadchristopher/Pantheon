@@ -23,6 +23,12 @@ ORACLE_LOOSE = [
      "detail": "Two venues hold Friday. Should I book the harbour hall or the garden room?"},
 ]
 ORACLE_NOTE_LINE = "Choose the icon set: Outline or Filled? Both are ready and MIT licensed."
+ORACLE_PHASE_ORDER = {"blocked": 0, "stalled": 1, "started": 2}
+
+
+def oracle_line(value, limit):
+    """gateway/session_project_manager.py::short_line: whitespace collapsed, then clipped."""
+    return " ".join((value or "").split())[:limit]
 
 
 class OracleOverviewLane:
@@ -85,7 +91,7 @@ class OracleOverviewLane:
                 "model": "mock-model",
             }
 
-    # --- home.overview -------------------------------------------------------------------
+    # --- home.overview: what gateway/session_home_overview.py answers -------------------
     def project(self, pid, project):
         board = self.fixture.board
         cards = [board.shown(board.cards[cid]) for cid in board.order
@@ -94,25 +100,34 @@ class OracleOverviewLane:
         def count(*statuses):
             return sum(1 for card in cards if card["status"] in statuses)
 
-        waiting = [card for card in cards if card["status"] == "needs_you"]
+        # Newest first, as the gateway lists a project's Needs You cards.
+        waiting = sorted((card for card in cards if card["status"] == "needs_you"),
+                         key=lambda card: card.get("moved_at") or card.get("created_at") or 0, reverse=True)
         manager = f"pm-{pid}"
         return {
-            "id": pid, "name": project["name"],
+            "id": pid, "name": oracle_line(project["name"], 200),
             "manager_session": manager if manager in self.fixture.sessions else None,
+            # A card in Triage is starting its thread: the gateway counts it as running.
             "counts": {"needs_you": count("needs_you"), "running": count("running", "triage"),
                        "pr_open": count("pr_open"), "todo": count("todo")},
-            "needs": [{"card": card["id"], "session": card["session_id"], "title": card["title"],
-                       "detail": (card.get("detail") or "")[:160]} for card in waiting[:3]],
-        }
+            "needs": [{"card": oracle_line(card["id"], 160), "session": card["session_id"],
+                       "title": oracle_line(card["title"], 80),
+                       "detail": oracle_line(card.get("detail"), 160) or "Waiting for you."}
+                      for card in waiting[:3]],
+        }, max([card.get("moved_at") or card.get("created_at") or 0 for card in cards], default=0)
 
     def overview(self):
         if self.flag("oracle-overview-empty", consume=False):
             return {"projects": [], "threads": []}
-        projects = [self.project(pid, project) for pid, project in self.fixture.projects.items()
-                    if not project.get("archived")]
+        rows = [self.project(pid, project) for pid, project in self.fixture.projects.items()
+                if not project.get("archived")]
         # What needs the person first, then what is running, then by recent activity.
-        projects.sort(key=lambda p: (0 if p["counts"]["needs_you"] else 1 if p["counts"]["running"] else 2))
-        return {"projects": projects[:50], "threads": [dict(thread) for thread in self.threads]}
+        rows.sort(key=lambda row: (0 if row[0]["counts"]["needs_you"] else 1 if row[0]["counts"]["running"] else 2,
+                                   -row[1], row[0]["id"]))
+        # Oracle's own threads: those waiting on the person first, as the gateway caps them.
+        threads = sorted(({**thread, "title": oracle_line(thread["title"], 80)} for thread in self.threads),
+                         key=lambda thread: ORACLE_PHASE_ORDER[thread["phase"]])
+        return {"projects": [project for project, _ in rows[:50]], "threads": threads[:50]}
 
     def request(self, method, p):
         if method != "home.overview" or not self.on:

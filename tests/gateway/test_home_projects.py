@@ -196,6 +196,7 @@ async def test_overview_and_guidance_order_projects_and_bound_payloads(tmp_path,
                     _card(db, env, env.pid, f'Need {i}', 'needs_you', at=at + i)
                 _card(db, env, env.pid, 'Next', 'todo')
                 _card(db, env, env.pid, 'Review', 'pr_open')
+                _card(db, env, env.pid, 'Starting', 'triage')  # a thread starting counts as running
                 linked = create_local_session(env.authority, env.owner, {'source': 'gui', 'request_id': 'project-thread',
                                                                         'project_id': running, 'model': 'fixture'})
                 _card(db, env, running, 'Active', 'running', session=linked.session_id, at=at + 100)
@@ -213,7 +214,7 @@ async def test_overview_and_guidance_order_projects_and_bound_payloads(tmp_path,
         assert len(projects) == 50 and projects[1]['id'] == running
         assert projects[0]['id'] == env.pid and projects[0]['manager_session'] == sid
         assert projects[1]['manager_session'] is None
-        assert projects[0]['counts'] == {'needs_you': 5, 'running': 0, 'pr_open': 1, 'todo': 1}
+        assert projects[0]['counts'] == {'needs_you': 5, 'running': 1, 'pr_open': 1, 'todo': 1}
         assert [n['card'] for n in projects[0]['needs']] == ['Need 4', 'Need 3', 'Need 2']
         assert all(n['session'] is None and len(n['title']) <= 80 and len(n['detail']) <= 160 for n in projects[0]['needs'])
         assert len(threads) == 35 and {thread['phase'] for thread in threads} == {'started', 'blocked', 'stalled'}

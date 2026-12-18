@@ -15,6 +15,8 @@ _MAX_PROJECTS = 50
 _MAX_THREADS = 50
 _MAX_NEEDS = 3
 _COUNTS = ('needs_you', 'running', 'pr_open', 'todo')
+# A card in Triage is starting its thread: it counts as running.
+_COUNTED = {'needs_you': 'needs_you', 'triage': 'running', 'running': 'running', 'pr_open': 'pr_open', 'todo': 'todo'}
 
 
 def _needs(authority, db, pid, principal):
@@ -46,8 +48,8 @@ def _projects(authority, db, bindings, principal, limit):
         if same_owner(row['owner'], principal):
             pid, status = row['project_id'], row['status']
             recent[pid] = max(recent[pid], row['recent'])
-            if status in _COUNTS:
-                projects[pid]['counts'][status] += row['count']
+            if status in _COUNTED:
+                projects[pid]['counts'][_COUNTED[status]] += row['count']
     for pid in projects.keys() & bindings.keys():
         recent[pid] = max(recent[pid], authority_persistence(authority).sessions.last_active(bindings[pid]) or 0)
 
