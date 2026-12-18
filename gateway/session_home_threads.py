@@ -28,8 +28,10 @@ from session_rules.turns import (
     sanitize_context, steer_display_text, user_originated_turn_view,
 )
 
-_MIN_REPLAY_TOKENS = 16_000
 _DIGEST_BYTES = 4096
+# A cold resume misses the prompt cache, so its whole replay is sent at full price. Any history worth more
+# than about two full digests is cheaper, and less stale, as one digest.
+_MIN_REPLAY_TOKENS = _DIGEST_BYTES // 2
 _EXCERPT_BYTES = 320
 _SCAN_CHARS = 4000
 _CONTEXT_CUES = {
