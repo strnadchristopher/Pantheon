@@ -74,6 +74,9 @@ struct Call {
     /// Words the voice answered without a delegation, waiting on its reply to be judged
     /// (voice::judge_undelegated): their input range and when judging began.
     undelegated: Option<((u64, u64), Instant)>,
+    /// Words the voice only acknowledged ("Mm-hmm."), and when: the start of a request the
+    /// user paused in, joined to the next utterance (voice::Undelegated::Listening).
+    held: Option<(String, Instant)>,
     replies: Replies,
     steering: Option<Steering>,
 }
@@ -431,6 +434,7 @@ impl Workspace {
             task: None,
             settled: None,
             undelegated: None,
+            held: None,
             replies: Replies::default(),
             steering: None,
         });
@@ -534,6 +538,7 @@ impl Workspace {
         call.can_interrupt = false;
         call.conversation = Conversation::default();
         call.undelegated = None;
+        call.held = None;
         call.captions.restart();
         call.speech = Speech::default();
         // The wire does not identify which output a PCM chunk belongs to. Even after
@@ -855,6 +860,20 @@ impl Workspace {
             }
             return;
         };
+        // Words the voice only acknowledged ("Mm.") start this utterance: one request said in
+        // pieces. A cancel or a private aside stands alone.
+        let text = match call
+            .held
+            .as_ref()
+            .filter(|(_, at)| now.duration_since(*at) <= voice::HELD_FOR)
+        {
+            Some((held, _))
+                if !matches!(voice::intent(&text), Intent::Cancel | Intent::Private) =>
+            {
+                format!("{held} {text}")
+            }
+            _ => text,
+        };
         let intent = voice::intent(&text);
         let onset = call.speech.started_at.expect("finalized speech onset");
         let owned = call.task.as_ref().is_some_and(|task| {
@@ -896,6 +915,13 @@ impl Workspace {
                 voice::Undelegated::Wait => return,
                 voice::Undelegated::Voice => {
                     call.undelegated = None;
+                    call.held = None;
+                    call.conversation.consume(&call.speech);
+                    return;
+                }
+                voice::Undelegated::Listening => {
+                    call.undelegated = None;
+                    call.held = Some((text, now));
                     call.conversation.consume(&call.speech);
                     return;
                 }
@@ -910,6 +936,7 @@ impl Workspace {
             }
         }
         let recovering = recovered.is_some();
+        call.held = None;
         call.conversation.consume(&call.speech);
         let route = call
             .conversation
