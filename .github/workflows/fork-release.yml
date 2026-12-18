@@ -2,7 +2,7 @@ name: Pantheon stable release
 # Only main produces versioned releases. Every beta push publishes via beta-release.yml.
 on:
   schedule:
-    - cron: '0 9 * * *' # 03:00 America/Chicago (CST)
+    - cron: '0 9 * * *' # 03:00 America/Chicago (CST); schedule-only, so edits to this file re-register it
   workflow_dispatch:
     inputs:
       force:
