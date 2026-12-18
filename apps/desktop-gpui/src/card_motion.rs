@@ -107,6 +107,9 @@ pub struct CardMotion {
     flights: BTreeMap<String, Flight>,
     entering: BTreeMap<String, Instant>,
     leaving: Vec<Leaving>,
+    /// Observed a change this frame that its cards have not been placed for yet: until they
+    /// are, nobody knows which will travel, so the board is not at rest.
+    changed: bool,
     /// Freezes every motion this long after it starts (a test fixture's mid-motion capture).
     hold: Option<Duration>,
 }
@@ -139,6 +142,7 @@ impl CardMotion {
         now: Instant,
     ) {
         self.frame += 1;
+        self.changed = false;
         let frame = self.frame;
         // A card not drawn last frame (a folded lane, a covered board) has no place to travel from.
         self.painted.retain(|_, painted| painted.frame + 1 >= frame);
@@ -195,6 +199,7 @@ impl CardMotion {
             }
         }
         self.armed = Some(now);
+        self.changed = true;
     }
 
     /// The person let go of `id` with it drawn at `at`: it travels to wherever it lands
@@ -293,7 +298,10 @@ impl CardMotion {
 
     /// Anything in motion: keep frames coming.
     pub fn moving(&self) -> bool {
-        !self.flights.is_empty() || !self.entering.is_empty() || !self.leaving.is_empty()
+        self.changed
+            || !self.flights.is_empty()
+            || !self.entering.is_empty()
+            || !self.leaving.is_empty()
     }
 
     /// Ids travelling now, for the test probe.
@@ -335,6 +343,8 @@ mod tests {
         );
 
         motion.observe(Some("p"), cards(&[("a", "running")]), true, ms(start, 16));
+        // Not yet placed, but not at rest: a click now would land where the card is leaving.
+        assert!(motion.moving());
         let first = motion.place("a", rect(250., 40.), ms(start, 16));
         // The first frame in the new lane is still drawn exactly where it was.
         assert_eq!(first.offset, Point::new(-240., 60.));
