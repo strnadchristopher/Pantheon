@@ -193,12 +193,14 @@ src/workspace_voice.rs PARITY_PRAXIS_VOICE=1
 src/workspace_voice_settings.rs PARITY_VOICEUX_ONLY=1
 # Journey scripts, fixtures and plugins: the journey that runs them.
 scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1
+scripts/test_project_board_fixture.py PARITY_PROJECT_BOARD_ONLY=1
 plugins/* PARITY_PLUGIN_FOCUS=1
 scripts/plugins_acceptance.py PARITY_PLUGIN_FOCUS=1
 scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
 scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
 scripts/fixture.py full
 scripts/parity_driver.py full
+scripts/shell_acceptance.py full
 scripts/revive_* PARITY_REVIVE_ONLY=1
 scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
 scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1
