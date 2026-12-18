@@ -20,6 +20,7 @@ from gateway.run import _build_gateway_agent_history
 from gateway.session_coordinator_tools import reaction_scope
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
+from gateway.session_controls import AuthorityConnection
 from gateway.session_home_threads import prepare_home_history
 from gateway.session_local import create_local_session
 from gateway.session_policy import policy_for_source
@@ -34,7 +35,7 @@ from tests.fixtures.storage_read import conversation, transcript_rows
 from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_board_status import finish, start
-from tests.gateway.test_shared_home import _local, _resume, _viewer, synthetic_owner
+from tests.gateway.test_shared_home import _local, _resume, synthetic_owner
 from tests.waiting import async_wait_until
 from tools.registry import registry
 from tools.react_to_message_tool import check_react_requirements
@@ -54,7 +55,15 @@ async def project_gateway(tmp_path, monkeypatch):
     # Tests control each observation without a wall-clock poll.
     monkeypatch.setattr(supervisor, 'start_supervisor', lambda authority: None)
     frames = []
-    viewer = _viewer(authority, owner, frames)
+
+    def write(frame):
+        frames.append(frame)
+        return True
+
+    # The native desktop's bootstrap identity, so stored link lookups list the owner's sessions.
+    viewer = AuthorityConnection(authority, SimpleNamespace(write=write), {
+        'provider': 'local', 'user_id': owner.subject, 'profile_id': authority.profile_id,
+        'instance_id': authority.instance_id, 'capabilities': owner.capabilities, 'native_bootstrap': True})
     folder = tmp_path / 'workspace'
     folder.mkdir()
     with projects_db.connect_closing(tmp_path / 'projects.db') as db:
@@ -105,6 +114,10 @@ async def test_manager_identity_is_owned_recoverable_and_excluded_from_the_board
         assert await rpc(env.viewer, 'projects.board.list', project_id=env.pid) == {'cards': []}
         marked, = (await rpc(env.viewer, 'session.list', scope='stored', query=sid, compact=True))['sessions']
         assert marked['project_manager'] == env.pid
+        # The sidebar's live feed is where the client drops it from ordinary chats.
+        live = (await rpc(env.viewer, 'session.list'))['sessions']
+        assert {row['session_id']: row.get('project_manager') for row in live}[sid] == env.pid
+        assert not any(row.get('project_manager') for row in live if row['session_id'] != sid)
         assert (await _resume(env.viewer, sid))['session_id'] != sid
         with pytest.raises(AuthorityRefusal, match='permission_denied'):
             await manager.resolve(env.authority, replace(env.owner, subject='another-person'), env.pid)
