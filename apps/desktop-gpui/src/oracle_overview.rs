@@ -395,6 +395,24 @@ impl Counts {
     }
 }
 
+/// A labelled chip's frame around its text: its side padding and the gap to the next chip. A
+/// labelled chip has no dot; its words and tone say what it counts.
+const CHIP_FRAME: f32 = 14. + 8.;
+
+/// Whether every chip on a row fits with its label ("2 running") in `room` pixels, text
+/// `char_width` wide per character. A row that cannot fit them all shows the counts alone, so
+/// the chips never push the project's name out.
+pub fn chips_labelled(chips: &[(Chip, u32)], room: f32, char_width: f32) -> bool {
+    let needed: f32 = chips
+        .iter()
+        .map(|(chip, count)| {
+            let chars = count.to_string().len() + 1 + chip.label().len();
+            CHIP_FRAME + chars as f32 * char_width
+        })
+        .sum();
+    needed <= room
+}
+
 // --- the conversations ----------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -607,6 +625,23 @@ mod tests {
         );
         assert_eq!(short.projects[0].counts.needs_you, 1);
         assert_eq!(Chip::PrOpen.label(), "PR open");
+    }
+
+    #[test]
+    fn chips_carry_their_labels_only_when_all_fit() {
+        let busy = sample().project("p_busy").unwrap().counts.chips();
+        // "2 running", "1 PR open", "3 to do" at 7px a character: 9 + 9 + 7 characters.
+        let needed = 3. * CHIP_FRAME + 25. * 7.;
+        assert!(chips_labelled(&busy, needed, 7.));
+        assert!(!chips_labelled(&busy, needed - 1., 7.));
+        assert!(
+            chips_labelled(&[], 0., 7.),
+            "a quiet row has nothing to label"
+        );
+        // "120 to do": a wider count needs more room.
+        let many = [(Chip::Todo, 120)];
+        assert!(chips_labelled(&many, CHIP_FRAME + 9. * 7., 7.));
+        assert!(!chips_labelled(&many, CHIP_FRAME + 9. * 7. - 1., 7.));
     }
 
     #[test]

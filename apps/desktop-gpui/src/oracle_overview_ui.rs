@@ -24,6 +24,9 @@ const PANE_PAD: f32 = 12.;
 const SECTION_GAP: f32 = 22.;
 /// A project note reads as a notice, not a reply: no wider than a task notice.
 const NOTE_MAX_WIDTH: f32 = 460.;
+/// The most room a project's name claims before its chips may take their labels: a longer
+/// name truncates rather than costing the chips their words.
+const PROJECT_NAME_MIN: f32 = 120.;
 
 fn chip_status(chip: Chip) -> Status {
     match chip {
@@ -90,7 +93,9 @@ impl Workspace {
                 pane.border_l_1().border_color(palette.hairline)
             })
             .children(probe::region(&self.probe, "oracle-pane", None))
-            .when(!covered, |pane| pane.child(self.overview_body(palette, cx)))
+            .when(!covered, |pane| {
+                pane.child(self.overview_body(palette, width, cx))
+            })
             .when(thread, |pane| {
                 pane.child(self.oracle_thread_layer(palette, width, cx))
             })
@@ -98,7 +103,7 @@ impl Workspace {
 
     // --- the overview ------------------------------------------------------------------------
 
-    fn overview_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn overview_body(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let overview = &self.home.overview;
         let Some(read) = &overview.read else {
             return match &overview.error {
@@ -161,7 +166,7 @@ impl Workspace {
                     .when(!working.is_empty(), |body| {
                         body.child(self.working_section(&working, palette, cx))
                     })
-                    .child(self.projects_section(read, palette, cx)),
+                    .child(self.projects_section(read, palette, width, cx)),
             )
             .into_any_element()
     }
@@ -664,8 +669,14 @@ impl Workspace {
         &self,
         read: &model::Overview,
         palette: Palette,
+        width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        // What a row leaves its chips: the pane less its padding, the row's own padding, the
+        // project's mark, the chevron and their gaps, and its name (up to a readable minimum).
+        let row_room = width - 2. * PANE_PAD - 10. - 6. - 6. - 8. - 12.;
+        let char_width = f32::from(crate::theme::scaled(11.5)) * 0.6;
+        let name_char = f32::from(crate::theme::scaled(13.)) * 0.56;
         column()
             .gap(px(2.))
             .child(
@@ -685,22 +696,26 @@ impl Workspace {
                     palette,
                 ))
             })
-            .children(
-                read.projects
-                    .iter()
-                    .map(|project| self.project_row(project, palette, cx)),
-            )
+            .children(read.projects.iter().map(|project| {
+                let chips = project.counts.chips();
+                let name =
+                    (project.name.chars().count() as f32 * name_char + 4.).min(PROJECT_NAME_MIN);
+                let labelled = model::chips_labelled(&chips, row_room - name, char_width);
+                self.project_row(project, chips, labelled, palette, cx)
+            }))
     }
 
-    /// Every project: its name and small count chips; the row opens the project view.
+    /// Every project: its name and small count chips, labelled when the row has room for every
+    /// label (the tooltip names a bare count); the row opens the project view.
     fn project_row(
         &self,
         project: &model::Project,
+        chips: Vec<(Chip, u32)>,
+        labelled: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = project.id.clone();
-        let chips = project.counts.chips();
         row()
             .id(SharedString::from(format!("oracle-project:{}", project.id)))
             .group("oracle-project")
@@ -756,15 +771,33 @@ impl Workspace {
                         format!("oracle-chip:{}:{}", project.name, chip.id()),
                         None,
                     ))
-                    .child(div().flex_none().size(px(5.)).rounded_full().bg(tone))
+                    // A bare count keeps its dot; a labelled chip's words say what it counts.
+                    .when(!labelled, |chip_row| {
+                        chip_row.child(div().flex_none().size(px(5.)).rounded_full().bg(tone))
+                    })
                     .child(
                         div()
+                            .relative()
+                            .whitespace_nowrap()
+                            .when(labelled, |text| {
+                                text.children(probe::region(
+                                    &self.probe,
+                                    format!("oracle-chip-label:{}:{}", project.name, chip.id()),
+                                    None,
+                                ))
+                            })
                             .text_size(crate::theme::scaled(11.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(tone)
-                            .child(count.to_string()),
+                            .child(if labelled {
+                                format!("{count} {}", chip.label())
+                            } else {
+                                count.to_string()
+                            }),
                     )
-                    .tooltip(tooltip(format!("{count} {}", chip.label()), palette))
+                    .when(!labelled, |chip_row| {
+                        chip_row.tooltip(tooltip(format!("{count} {}", chip.label()), palette))
+                    })
             }))
             .child(
                 div()

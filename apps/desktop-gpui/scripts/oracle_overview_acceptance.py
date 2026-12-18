@@ -122,6 +122,10 @@ def open_oracle(window, out):
     require(project(frame, "Finances")["chips"] == [], "a quiet project shows counts")
     require(f"oracle-chip:{PROJECT}:needs_you" in frame["anchors"] and "oracle-project:Finances" in frame["anchors"],
             "the project rows did not paint")
+    # With room to spare, each chip says what it counts, and the row stays inside the pane.
+    for chip in chips:
+        require(f"oracle-chip-label:{PROJECT}:{chip}" in frame["anchors"], f"Gimme's {chip} chip has no label")
+    require(rect(frame, f"oracle-chip:{PROJECT}:todo")[2] <= pane[2], "Gimme's chips spill out of the pane")
     shot(window, out, "oracle-default")
 
 
