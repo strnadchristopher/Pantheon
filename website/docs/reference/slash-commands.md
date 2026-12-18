@@ -130,8 +130,6 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/version` | Show Hermes Agent version, build, and environment info. |
 | `/whoami` | Show your slash command access level (admin / user). |
 | `/usage` | Show token usage, cost breakdown, session duration, and — when available from the active provider — an **Account limits** section with remaining quota / credits / plan usage pulled live from the provider's API. |
-| `/billing [topup\|upgrade]` | Your Nous balance and plan. `/billing topup` shows your balance and manages billing on the portal; `/billing upgrade` views your plan and changes it in the browser. |
-| `/login` | Sign in with a Nous account. Runs off-turn: the consent link and code arrive in the session, and the sign-in settles when you approve it in the browser. |
 | `/insights` | Show usage insights and analytics (last 30 days) |
 | `/update` | Update Hermes Agent to the latest version. |
 | `/platforms [list\|pause <name>\|resume <name>]` | Bare `/platforms` (or `list`) shows messaging platform status on every surface. In a chat, `pause <name>` stops the reconnect watcher of an adapter that is already failing and `resume <name>` re-queues it; neither acts on a connected adapter. In the CLI and TUI, `pause`/`resume` point you to a messaging chat. |
@@ -256,8 +254,6 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/title [name]` | Set or show the session title. |
 | `/resume [all] [full] [search <query> \| <number\|name\|id>]` | Bare `/resume` lists this chat's named sessions ranked by most recent activity, the active one marked `(current)`; `/resume <number>` resumes that row (with the same `all`/`full` words), `/resume <name or id>` resumes it directly. `full` includes unnamed sessions, `search <query>` (alias `find`) filters by title/id match, `all` lists across origins (admin only — non-admins get a notice and the chat-scoped list). |
 | `/usage` | Show token usage, estimated cost breakdown (input/output), context window state, session duration, and — when available from the active provider — an **Account limits** section with remaining quota / credits pulled live from the provider's API. |
-| `/billing [topup\|upgrade]` | Your Nous balance; `/billing topup` is the same view, `/billing upgrade` links the plan page on the portal (Slack: `/hermes billing`). |
-| `/login` | Sign in with a Nous account. **Paired direct messages only** — in a group, channel, or broadcast-shaped platform Hermes refuses. On Slack use `/hermes login`. |
 | `/whoami` | Show your slash command access level (admin / user). |
 | `/insights [days]` | Show usage analytics. |
 | `/reasoning [level\|show\|hide\|full\|clamp] [--global]` | Change reasoning effort (levels up to `max` / `ultra`) or toggle reasoning display (`full` / `clamp` included). `--global` persists to config. |
@@ -309,8 +305,8 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 - `/verbose focus` and the `/verbose` modes share one suppression path (`display.tool_progress`), so they can never contradict each other: `/verbose focus on` pins tool progress to `off` and stashes your mode under `display.focus_saved_tool_progress`; `/verbose focus off` restores it; cycling `/verbose` while focus is on takes the mode back and clears the focus badge. Focus view is display-only — it never changes conversation history, the system prompt, or anything sent to the model, so it has zero prompt-cache impact.
 - `/sethome`, `/restart`, `/approve`, `/deny`, `/topic`, `/mute`, and `/start` are **messaging-only** commands. Typed in the CLI, they answer that they run in messaging chats instead of suggesting a different command. The TUI and Desktop do not offer them, except `/approve` and `/deny` (they answer a pending approval there too).
 - `/discard` works in the CLI (`/discard <admission_id>`) and in messaging chats (bare `/discard`).
-- The TUI and Desktop offer only the commands they run. The TUI does not suggest the classic-CLI-only `/handoff`, `/worktree`, `/backup`, `/pet hatch` or `/palette`; Desktop does not offer `/prompt`, `/statusbar battery`, `/verbose focus`, `/tools` or `/billing upgrade` (Settings shows the plan).
-- `/status`, `/version`, `/whoami`, `/bg`, `/btw`, `/queue`, `/steer`, `/voice`, `/reload mcp`, `/reload skills`, `/rollback`, `/diff`, `/debug`, `/fast`, `/approvals`, `/busy`, `/footer`, `/curator`, `/kanban`, `/billing`, `/login`, `/suggestions`, `/blueprint`, `/learn`, `/init`, `/resume`, `/loop`, `/pause`, and `/yolo` work in **both** the CLI and the messaging gateway.
+- The TUI and Desktop offer only the commands they run. The TUI does not suggest the classic-CLI-only `/handoff`, `/worktree`, `/backup`, `/pet hatch` or `/palette`; Desktop does not offer `/prompt`, `/statusbar battery`, `/verbose focus` or `/tools` (Settings shows the plan).
+- `/status`, `/version`, `/whoami`, `/bg`, `/btw`, `/queue`, `/steer`, `/voice`, `/reload mcp`, `/reload skills`, `/rollback`, `/diff`, `/debug`, `/fast`, `/approvals`, `/busy`, `/footer`, `/curator`, `/kanban`, `/suggestions`, `/blueprint`, `/learn`, `/init`, `/resume`, `/loop`, `/pause`, and `/yolo` work in **both** the CLI and the messaging gateway.
 - `/voice join`, `/voice channel`, and `/voice leave` are only meaningful on Discord.
 - `/connectors` is **TUI-only**.
 - In the TUI, bare `/resume` opens the session switcher (live sessions in this TUI process plus saved ones). `hermes --tui --resume <id-or-title>` opens a saved transcript at launch.
@@ -355,8 +351,6 @@ A renamed command runs nothing: typing the old name answers one line pointing at
 | `/hatch`, `/generate-pet` | `/pet hatch` |
 | `/subgoal` | `/goal add` (`/subgoal` → `/goal subgoals`, `/subgoal remove <N>` → `/goal remove <N>`, `/subgoal clear` → `/goal remove all`) |
 | `/commands` | `/help` (`/commands <page>` → `/help <page>`) |
-| `/topup` | `/billing topup` |
-| `/subscription`, `/upgrade` | `/billing upgrade` |
 | `/details`, `/detail` (TUI) | `/verbose details` |
 | `/density` (TUI) | `/verbose density` |
 | `/heartbeat`, `/hb` | `/loop … --later --forever` (`/heartbeat every 10m <prompt>` → `/loop 10m <prompt> --later --forever`; `/heartbeat clear` → `/loop stop`) |

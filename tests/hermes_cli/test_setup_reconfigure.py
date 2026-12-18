@@ -176,8 +176,6 @@ class TestFreshInstall:
         with ExitStack() as stack:
             m = _enter_fresh_install_patches(
                 stack,
-                rows=("hermes_cli.setup_quick.first_run_power_rows",
-                      {"return_value": [("portal", "Sign in"), ("own", "Own key")]}),
                 prompt=("hermes_cli.setup.prompt_choice", {"return_value": 0}),
                 first="hermes_cli.setup_quick._run_first_time_quick_setup",
             )
@@ -192,6 +190,7 @@ class TestFreshInstall:
 
         m["prompt"].assert_called_once()
         m["first"].assert_called_once()
+        assert m["first"].call_args.args[-1] == "own"
         assert section_indexes == [0]
 
     def test_blank_slate_runs_inside_navigation_step(self, fresh_install):
@@ -200,9 +199,7 @@ class TestFreshInstall:
         with ExitStack() as stack:
             m = _enter_fresh_install_patches(
                 stack,
-                rows=("hermes_cli.setup_quick.first_run_power_rows",
-                      {"return_value": [("portal", "Sign in"), ("own", "Own key")]}),
-                prompt=("hermes_cli.setup.prompt_choice", {"return_value": 3}),  # Blank Slate, after Full
+                prompt=("hermes_cli.setup.prompt_choice", {"return_value": 2}),  # Blank Slate, after Full
                 blank="hermes_cli.setup_quick._run_blank_slate_setup",
             )
             from hermes_cli import setup as setup_mod

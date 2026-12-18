@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from .method_ctx import bind_module
+from .model_switch import _session_default_model
 
 def _wait_agent(session: dict, rid: str, timeout: float = 30.0) -> dict | None:
     ready = session.get("agent_ready")
@@ -456,12 +457,10 @@ def _with_checkpoints(session, fn):
 
 def _lazy_resume_info(cwd: str, *, model: str = "", provider: str = "", profile: str | None = None) -> dict:
     """session.info for a not-yet-built session (session.create's shape); tools/skills land with the deferred build."""
-    if not model:
-        model, default_provider = _session_default_route({"profile_home": _profile_home(profile)})
-        provider = provider or default_provider
+    model = model or _session_default_model({"profile_home": _profile_home(profile)})
     return {
         "cwd": cwd, "branch": git_probe.branch(cwd), "project": _project_info_for_cwd(cwd),
-        **_lazy_info_route({"profile_home": _profile_home(profile)}, {"model": model, "provider": provider} if model else {}),
+        "model": model, **({"provider": provider} if model and provider else {}),
         "tools": {}, "skills": {}, "lazy": True,
         "desktop_contract": DESKTOP_BACKEND_CONTRACT, "profile_name": _response_profile_name(profile),
     }

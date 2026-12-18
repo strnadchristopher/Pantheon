@@ -9,6 +9,5 @@ def legacy_nous_policy(monkeypatch):
 
     monkeypatch.setattr(auth_nous, "NOUS_DISTRIBUTION_POLICY", auth_nous.NousDistributionPolicy(
         oauth_client_ids=frozenset({auth_nous.DEFAULT_NOUS_CLIENT_ID}),
-        allow_guests=True,
         portal_inference=True,
     ))

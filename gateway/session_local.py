@@ -320,7 +320,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     that client is also the Desktop app (``process_identity.local_desktop_client``); a Desktop chat
     records it so its turns run as work for the local Desktop (``session_policy.local_desktop_turn``)."""
     _authorize_local_create(authority, actor, params)
-    from gateway.session_policy import build_policy, BYPASS_FIELDS, FOLLOW_ADOPTED, LOCAL_DESKTOP_CHAT
+    from gateway.session_policy import build_policy, BYPASS_FIELDS, LOCAL_DESKTOP_CHAT
     from gateway.run import _resolve_gateway_model
     from dataclasses import replace
     private_secrets = dict(trusted_secrets or {})
@@ -350,13 +350,9 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
                 sort_keys=True))
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
-            from hermes_cli.anon_auth import GUEST_MODEL
             # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
             entry_model = entry_default_model(params, config)
             policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
-            if not entry_model and policy.model == GUEST_MODEL:
-                # Follows its profile, so the provider the user connects later replaces the trial model.
-                marks[FOLLOW_ADOPTED] = True
         if marks:
             policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), **marks}))
     request_id = params.get('request_id', uuid.uuid4().hex)
@@ -451,20 +447,6 @@ def publish_local_policy(authority, session_id, *, evict=True):
     adapter.policies[live.source.chat_id] = restore_policy(authority_persistence(authority).bindings.receipt(session_id).policy)
     if evict:
         authority.runner._evict_cached_agent(live.route)
-
-
-def _lazy_model(authority, policy):
-    """The model a not-yet-built session will run: with no provider pinned, the free tier's agent
-    build pins ``nous/welcome`` (``pin_model_for_route``), so the configured default is not it."""
-    import json
-    model = policy.current_model(authority) if policy else None
-    if (policy is None or json.loads(policy.request_json).get('model')
-            or str(policy.provider or '').strip().lower() not in {'', 'auto'}):
-        return model
-    from gateway.session_authorities import owner_scope
-    from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
-    with owner_scope(authority):
-        return GUEST_MODEL if free_tier_route() else model
 
 
 def _resolved_provider_identity(provider, requested_provider, base_url, model, *, config=None):
@@ -628,9 +610,9 @@ def local_session_info(authority, ref):
         source = authority_persistence(authority).sessions.get(ref.session_id).source
     else:
         source = policy.source if policy else live.source.platform.value
+    model = policy.current_model(authority) if policy else None
     info = {'source': source,
-            'model': (getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
-                      else _lazy_model(authority, policy)),
+            'model': getattr(agent, 'model', model),
             'provider': _session_provider(authority, agent, policy),
             'lazy': agent is None,
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,

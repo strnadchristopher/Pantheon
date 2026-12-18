@@ -17,7 +17,7 @@ from hermes_cli.profile_provision import ProfileCreateReceipt
 
 from .base import JsonValue, Params, Result, WireEnum
 from .common import OpenModel, ProfileParams, SessionParams, SubagentStatus
-from .config_free_tier_control import ModelOptionProvider
+from .config_control import ModelOptionProvider
 from .registry import method
 
 # ── completions / paste / model keys (methods_complete) ───────────────────────────────────────
@@ -377,8 +377,7 @@ class OnboardingStateParams(ProfileParams):
 
 class OnboardingRunStateResult(Result):
     """``run``: onboarding opens on this launch (root config ``onboarding.run``, else a machine that
-    never used Hermes). ``eligible``: this is the desktop's local backend and the welcome trial or a
-    configured provider can carry the first chat.
+    never used Hermes). ``eligible``: this is the Desktop’s local backend and a configured provider can carry the first chat.
     ``session_id``: the stored id of the onboarding chat still in progress, so a relaunch reopens it;
     ``run_id``: that run's id, which ``onboarding.ended`` names."""
 
@@ -416,17 +415,13 @@ class OnboardingFactsSource(WireEnum):
 
 class OnboardingStartParams(Params):
     """``rerun``: start a new onboarding chat even when one is in progress (Settings, Run onboarding
-    again; it never claims the welcome trial). ``fresh_launch``: the app's once-per-launch start; a run
+    again). ``fresh_launch``: the app's once-per-launch start; a run
     the app was closed on does not count, so its chat is deleted and the run starts over.
     ``facts_source``: whether the backend runs on the user's own computer. ``locale``: the desktop's UI
-    language, preferred over the backend OS locale. ``assume_fresh``: as on ``onboarding.state``. A new
-    run on a first install claims the welcome trial before its chat exists; a failed claim is error
-    5079 and leaves no guest and no chat. A claim that is blocked (another install took the trial) with
-    no trial or provider to run on is error 5080 and opens no chat."""
+    language, preferred over the backend OS locale. A first-run chat requires a configured provider."""
 
     rerun: bool = False
     fresh_launch: bool = False
-    assume_fresh: bool = False
     facts_source: OnboardingFactsSource = OnboardingFactsSource.local
     locale: str | None = None
 

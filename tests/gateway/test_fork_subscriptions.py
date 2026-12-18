@@ -292,7 +292,7 @@ def switchboard_inventory(fork_config, monkeypatch):
 
 
 def test_switchboard_catalog_preserves_controls_for_exact_ids(fork_config, switchboard_inventory):
-    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+    from tui_gateway.contracts.config_control import ModelOptionsResult
 
     catalog = ModelOptionsResult.model_validate(subscriptions.catalog(fork_config)).model_dump(mode="json")
     row = catalog["providers"][-1]
@@ -471,7 +471,7 @@ async def test_gateway_options_effort_selects_the_concrete_seat(fork_config, tmp
     from gateway.session_authority import initialize_session_authority
     from gateway.session_controls import AuthorityConnection
     from gateway.session_policy import restore_policy
-    from tui_gateway.contracts.config_free_tier_control import ModelOptionsResult
+    from tui_gateway.contracts.config_control import ModelOptionsResult
 
     home = tmp_path / "home"
     home.mkdir()

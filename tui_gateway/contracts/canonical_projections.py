@@ -4,7 +4,7 @@ from typing import Literal
 from .base import JsonValue, Params, Result
 from .common import ProfileParams
 from .canonical_sessions import CanonicalSessionParams
-from .config_free_tier_control import ConfigGetParams, ConfigGetResult, ConfigSetResult
+from .config_control import ConfigGetParams, ConfigGetResult, ConfigSetResult
 from .groups_bot_relay import (
     BotRelayDeliverResult, GroupsApproveResult, GroupsCreateResult, GroupsRetryResult, RoomMemberInput, RoomParams,
 )

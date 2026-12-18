@@ -160,10 +160,10 @@ async def standalone_lifespan(app: "FastAPI"):
 
     threading.Thread(target=_boot_local_runtime, daemon=True, name="local-runtime-boot").start()
 
-    # Records who carries inference for setup.status / free_tier.status and broadcasts `setup.ready`
+    # Records who carries inference for setup.status and broadcasts `setup.ready`
     # (no identity is created at boot). Off-thread; the desktop's first setup.status waits on the
     # record (bounded) instead.
-    from hermes_cli.free_tier_bootstrap import start_background_bootstrap
+    from hermes_cli.setup_bootstrap import start_background_bootstrap
 
     start_background_bootstrap()
 
@@ -211,17 +211,6 @@ async def standalone_lifespan(app: "FastAPI"):
             _terminate_desktop_managed_gateway()
 
 
-def _list_cloud_machines_at_boot() -> None:
-    """List the install's Hermes Cloud machines once, so an existing Nous sign-in saves them with no
-    Machines page open. Signed out, it makes no portal call. Never raises: the gateway serves on."""
-    from hermes_cli.cloud_agents import machines
-
-    try:
-        machines.list_in_background()  # binds the default profile's scope itself (the login is global)
-    except Exception:
-        logger.warning("Hermes Cloud machines were not listed at boot", exc_info=True)
-
-
 @asynccontextmanager
 async def http_lifespan(app: FastAPI):
     """The gateway already owns schema, rooms, scheduler and model services."""
@@ -241,8 +230,6 @@ async def http_lifespan(app: FastAPI):
         asyncio.create_task(_dashboard_selftest_loop(), name="gateway-api-selftest"),
     ]
     # Off the loop: resolving the Nous login may refresh it over the network.
-    threading.Thread(target=contextvars.copy_context().run, args=(_list_cloud_machines_at_boot,),
-                     name="cloud-list-at-boot", daemon=True).start()
     try:
         async with AsyncExitStack() as surface:
             if policy(app.state).host_terminal:

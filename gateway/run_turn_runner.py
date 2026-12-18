@@ -86,7 +86,7 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # so the authority's ``message.complete`` carries the same error card the TUI path builds;
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
-    "auth_kind", "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at",
+    "auth_kind", "free_plan_limit", "failure_retryable", "failure_resets_at",
     "usage_window_message", "primary_auth_failure")
 
 
@@ -506,7 +506,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             try:
                 line = render_notice_line(notice)
                 if key.startswith("credits."):
-                    # Window plans (e.g. a paused plan's line): a chat's /topup has no credits settings.
+                    # Translate legacy billing guidance before sending a paused plan's line.
                     from agent.plan_limits import portal_wording
                     line = portal_wording(line)
             except Exception:

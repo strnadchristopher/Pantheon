@@ -11,7 +11,14 @@ from tui_gateway import server
 from agent.onboarding import PROFILE_BUILD_FLAG
 from hermes_cli import profiles
 from hermes_cli.config import read_user_config_raw
-from tests.hermes_cli.anon_portal import as_local_desktop_backend
+
+
+def as_local_desktop_backend(monkeypatch) -> None:
+    """Run as the local Desktop, including work on threads."""
+    from contextvars import ContextVar
+    from hermes_cli import process_identity
+
+    monkeypatch.setattr(process_identity, "_SERVING_LOCAL_DESKTOP", ContextVar("serving_local_desktop_test", default=True))
 
 
 @pytest.fixture
@@ -36,7 +43,7 @@ def _onboarding(home: Path) -> dict:
 def test_state_answers_run_and_eligible(launched_under_work, monkeypatch):
     root, _work = launched_under_work
     # The user's own "work" profile is install history, so an unset flag is not due, and on the
-    # desktop's local backend nothing carries a first chat: the trial is never claimed on a used machine.
+    # desktop's local backend, a configured provider is required for the first chat.
     as_local_desktop_backend(monkeypatch)
     for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "NOUS_API_KEY"):
         monkeypatch.delenv(var, raising=False)

@@ -52,19 +52,6 @@ class RateLimitCreditsMixin:
         """Return the last captured RateLimitState, or None."""
         return self._rate_limit_state
 
-    def _capture_nous_model_switch(self, http_response: Any) -> None:
-        """Record the Nous gateway's ``x-nous-model-switch`` header (a named account asked for the
-        free tier's model; the gateway served its backing model and named it). Applied between
-        calls by ``hermes_cli.anon_auth.apply_model_switch``. Fail-open."""
-        headers = _response_headers(http_response)
-        if not headers:
-            return
-        try:
-            from hermes_cli.anon_auth import note_model_switch
-            note_model_switch(self, headers)
-        except Exception:
-            pass  # Never let header parsing break the agent loop
-
     def _capture_anthropic_response_headers(self, http_response: Any) -> None:
         """Capture rate-limit + credits state from Anthropic Messages response headers (the SDK's
         aggregated ``Message`` drops them). Fail-open."""
@@ -125,13 +112,6 @@ class RateLimitCreditsMixin:
             import dataclasses
             state = dataclasses.replace(state, unmetered=True)  # admitted but not metered: no limit stop from it
         _adopt_credits_state(self, state)
-        try:
-            # A reply that contradicts the cached plan (upgrade, cancel, a limit filled or reset)
-            # refreshes it once in the background, so pickers catch up without a new session.
-            from agent.plan_snapshot_sync import sync_plan_snapshot
-            sync_plan_snapshot(state)
-        except Exception:
-            logger.debug("Plan snapshot sync failed", exc_info=True)
         if dev:
             # HERMES_DEV_CREDITS streams each capture to agent.log (`hermes logs -f`, grep 'credits ▸').
             spent = self.get_credits_spent_micros()
@@ -156,13 +136,13 @@ class RateLimitCreditsMixin:
         try:
             from agent.credits_tracker import (
                 _remember_shown_band,
-                evaluate_credits_notices, notice_clear_scopes, is_free_tier_model, new_credits_latch, rewarm_pricing_before_depleted_notice,
+                evaluate_credits_notices, notice_clear_scopes, is_credit_free_model, new_credits_latch, rewarm_pricing_before_depleted_notice,
             )
             latch = getattr(self, "_credits_latch", None)
             if latch is None:
                 latch = self._credits_latch = new_credits_latch()
             # Free-model gate: a depleted account can still inference on a free model. Local data only.
-            model_is_free = is_free_tier_model(getattr(self, "model", "") or "", getattr(self, "base_url", "") or "")
+            model_is_free = is_credit_free_model(getattr(self, "model", "") or "", getattr(self, "base_url", "") or "")
             # Any blocking state (depleted, or a used-up window / large-model allowance) needs a warm catalog to
             # tell a model billed elsewhere apart once the 300s pricing cache lapses.
             blocking = state.depleted or state.window_exhausted or state.top_tier_exhausted

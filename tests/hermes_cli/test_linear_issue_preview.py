@@ -247,21 +247,17 @@ def test_unconfigured_profile_fails_fast_without_network(monkeypatch):
     assert not lp._buckets  # nothing charged
 
 
-def test_connector_ready_requires_a_nous_token_and_no_pending_guest(monkeypatch):
+def test_connector_ready_requires_a_configured_token(monkeypatch):
     from tools.connectors.gateway import config
     import tools.managed_tool_gateway as mtg
 
     calls = []
     monkeypatch.setattr(config, "connectors_available", lambda: calls.append("available") or True)
-    monkeypatch.setattr(config, "guest_identity_pending", lambda: False)
     monkeypatch.setattr(mtg, "peek_nous_access_token", lambda: None)
     real_ready = _REAL_CONNECTOR_READY  # the autouse fixture stubs lp._connector_ready
     assert real_ready() is False
     assert calls == []  # token check first: no availability scan without an identity
     monkeypatch.setattr(mtg, "peek_nous_access_token", lambda: "tok")
-    monkeypatch.setattr(config, "guest_identity_pending", lambda: True)
-    assert real_ready() is False
-    monkeypatch.setattr(config, "guest_identity_pending", lambda: False)
     assert real_ready() is True
     monkeypatch.setattr(config, "connectors_available", lambda: False)
     assert real_ready() is False

@@ -536,7 +536,7 @@ def _authority_connection(ws: Any, transport: WSTransport, auth_identity: dict |
 
 async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any, transport: WSTransport) -> Any:
     """One request through the authority when attached, else the legacy dispatcher. A request from the
-    local Desktop runs as work for it (the welcome trial and onboarding key on that), and so do the
+    local Desktop runs in its own context for onboarding, and so do the
     threads it hands off to: ``to_thread`` and the legacy pool copy this context."""
     from hermes_cli.process_identity import serving_local_desktop
     from tui_gateway.server_requests import resolve_pinned_response

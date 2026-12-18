@@ -42,7 +42,7 @@ USE = {
     Evidence.PROVIDER_CONFIG: lambda r: (r / "config.yaml").write_text("model:\n  provider: openrouter\n", encoding="utf-8"),
     Evidence.PROVIDER_KEY: lambda r: (r / ".env").write_text("OPENROUTER_API_KEY=sk-test\n", encoding="utf-8"),
     Evidence.PROVIDER_LOGIN: lambda r: (r / "auth.json").write_text(json.dumps(
-        {"providers": {"nous": {"auth_method": "anonymous", "anon_token": "anon_x"}}}), encoding="utf-8"),
+        {"providers": {"openai-codex": {"tokens": {"refresh_token": "fixture-token"}}}}), encoding="utf-8"),
     Evidence.MESSAGES: lambda r: _state_db(r, {"role": "user", "content": "hi"}),
 }
 
@@ -194,7 +194,7 @@ def test_a_gateway_started_by_a_scheduled_task_or_the_startup_fallback_names_its
 @pytest.mark.platforms("posix")
 def test_a_gateway_service_counts_only_for_the_account_it_runs_as(tmp_path, monkeypatch):
     """A machine-wide unit is another account's install unless it runs as this one (``User=``, root
-    when it names none): that account's gateway must not cost a new desktop user the trial."""
+    when it names none): that account's gateway does not count as this user's prior use."""
     import getpass
 
     from hermes_platform.resolver import known_dirs

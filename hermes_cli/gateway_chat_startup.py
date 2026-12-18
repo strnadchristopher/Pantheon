@@ -21,7 +21,7 @@ def ensure_launch_provider(args) -> bool:
         or getattr(args, "api_key", None)
     ):
         return True
-    from hermes_cli.free_tier_bootstrap import run_bootstrap
+    from hermes_cli.setup_bootstrap import run_bootstrap
 
     run_bootstrap(announce=False)
     if _has_any_provider_configured():

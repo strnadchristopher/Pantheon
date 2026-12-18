@@ -32,7 +32,7 @@ def _chat_completion_capturing_headers(agent, client, api_kwargs: dict):
     if not response_is_usage_window(raw):
         return raw.parse()
     for capture in (agent._capture_rate_limits, agent._capture_credits,
-                    agent._capture_nous_model_switch, agent._check_openrouter_cache_status):
+                    agent._check_openrouter_cache_status):
         try:
             capture(raw)
         except Exception:

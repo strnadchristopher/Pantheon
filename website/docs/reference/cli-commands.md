@@ -82,7 +82,6 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes backup` | Back up Hermes home directory to a zip file. |
 | `hermes checkpoints` | Inspect / prune / clear `~/.hermes/checkpoints/` (the shadow store used by `/rollback`). Run with no args for a status overview. |
 | `hermes import` | Restore a Hermes backup from a zip file. |
-| `hermes cloud` | List your Hermes Cloud agents and move this Hermes into one (replace it or create a new one). |
 | `hermes logs` | View, tail, and filter agent/gateway/error log files. |
 | `hermes config` | Show, edit, migrate, and query configuration files. |
 | `hermes skin` | List, switch, and tweak display skins. |
@@ -97,7 +96,6 @@ The install also ships `hermes-agent`, a minimal runner that sends one query and
 | `hermes mcp` | Manage MCP server configurations. Running Hermes as an MCP server is the [mcp-serve plugin](../user-guide/features/mcp.md#running-hermes-as-an-mcp-server). |
 | `hermes connectors` | List, connect, rename and disconnect hosted connector accounts. |
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
-| `hermes portal` | Nous Portal status, subscription link, and Tool Gateway routing. See [Tool Gateway](../user-guide/features/tool-gateway.md). |
 | `hermes tools` | Configure enabled tools per platform. |
 | `hermes computer-use` | Install or check the Computer Use (cua-driver) backend (macOS/Windows/Linux). |
 | `hermes pets` | Browse, install, and select [petdex](../user-guide/features/pets.md) animated pets shown across the CLI, TUI, and desktop app. Subcommands: `list`, `install`, `select`, `show`, `off`, `scale`, `remove`, `doctor`. |
@@ -426,10 +424,9 @@ the full guide, supported languages, and configuration knobs.
 ## `hermes setup`
 
 ```bash
-hermes setup [model|tts|terminal|gateway|tools|agent] [--non-interactive] [--reset] [--quick] [--reconfigure] [--portal]
+hermes setup [model|tts|terminal|gateway|tools|agent] [--non-interactive] [--reset] [--quick] [--reconfigure]
 ```
 
-**Easiest path:** `hermes setup --portal` — OAuth into Nous Portal and opt into the [Tool Gateway](../user-guide/features/tool-gateway.md) in one shot.
 
 **First run:** launches the first-time wizard.
 
@@ -455,23 +452,6 @@ Options:
 | `--non-interactive` | Use defaults / environment values without prompts. |
 | `--reset` | Reset configuration to defaults before setup. |
 | `--reconfigure` | Backwards-compat alias — bare `hermes setup` on an existing install now does this by default. |
-| `--portal` | One-shot Nous Portal setup: log in via OAuth, set Nous as the inference provider, and opt into the [Tool Gateway](../user-guide/features/tool-gateway.md). Skips the rest of the wizard. |
-
-## `hermes portal`
-
-```bash
-hermes portal [status|open|tools]
-```
-
-Inspect Nous Portal auth, Tool Gateway routing, and reach the subscription page. Subcommand-less invocation runs `status`.
-
-| Subcommand | Description |
-|------------|-------------|
-| `status` (default) | Portal auth state + per-tool Tool Gateway routing summary. Also shown when no subcommand is given. |
-| `open` | Open `portal.nousresearch.com/manage-subscription` in your default browser. |
-| `tools` | List every Tool Gateway partner (Firecrawl, FAL, OpenAI TTS, Browser Use, Modal) and which are routed via Nous. |
-
-For configuration of the gateway itself, see [Tool Gateway](../user-guide/features/tool-gateway.md). For the one-shot setup path, see `hermes setup --portal` above.
 
 ## `hermes whatsapp`
 
@@ -1158,7 +1138,7 @@ Create a zip archive of your Hermes configuration, skills, sessions, and data. T
 | `-q`, `--quick` | Quick snapshot: only critical state files (config.yaml, state.db, .env, auth, cron jobs). Much faster than a full backup. |
 | `-l`, `--label <name>` | Label for the snapshot (only used with `--quick`). |
 | `-k`, `--keep <N>` | After a full backup, delete older `hermes-backup-*.zip` files in the output directory beyond the newest N (default 3; `0` keeps everything). Custom-named zips are never touched. |
-| `--routines-paused` | Every scheduled job in the archive is paused the way `hermes cron pause` pauses it (its first resume starts at its next run); this machine's own jobs keep running. Ends with `Routines paused: <count>`. The Hermes Cloud transfer (Desktop and `hermes cloud transfer`) passes it, so a cloud agent never runs a routine this machine also runs, whatever version it is on. |
+| `--routines-paused` | Every scheduled job in the archive is paused the way `hermes cron pause` pauses it (its first resume starts at its next run); this machine's own jobs keep running. Ends with `Routines paused: <count>`. Use it for transfers where the destination should begin with routines paused. |
 
 The backup uses SQLite's `backup()` API for safe copying, so it works correctly even when Hermes is running (WAL-mode safe).
 
@@ -1285,34 +1265,6 @@ Importing an older backup over newer work is still allowed, but it is no longer 
 hermes import ~/hermes-backup-20260423.zip           # Prompts before overwriting existing config
 hermes import ~/hermes-backup-20260423.zip --force   # Overwrite without prompting
 hermes import ~/hermes-backup-20260423.zip --keep-host --messaging-off --routines-paused   # Replace a cloud agent, keep its Nous sign-in, bots arrive off, jobs paused
-```
-
-## `hermes cloud`
-
-```bash
-hermes cloud [list|transfer|undo]
-```
-
-Moves this Hermes into a Hermes Cloud agent from the command line, the way Settings ▸ [Backup & Transfer](../user-guide/backup-and-transfer.md) does in Desktop. It uses this install's Nous Portal sign-in. That sign-in must carry the Cloud permission: run `hermes auth add nous` and keep **Open, create and start your Hermes Cloud machines** ticked (a sign-in from before that permission existed needs this once).
-
-| Subcommand | What it does |
-|---|---|
-| `list` (default) | Your team's Hermes Cloud agents: name, status, id. |
-| `transfer` | Backs up this Hermes, copies it to a cloud agent and restores it there with `hermes import --keep-host --messaging-off --routines-paused`. With no flag it asks which agent to replace, or whether to create a new one. |
-| `undo` | Restores a cloud agent from the undo point a transfer printed. |
-
-| Option | Description |
-|--------|-------------|
-| `transfer --agent <name or id>` | Replace this cloud agent. A stopped or sleeping one is started first. |
-| `transfer --new [name]` | Create a new cloud agent (named after this machine by default) and move into it. Nous Portal checks your team can create one first, and the command waits for it to be running. |
-| `undo --agent <name or id> --archive <path>` | The cloud agent and the undo point to restore it from. |
-| `--yes`, `-y` | Do not ask for confirmation (`transfer`, `undo`). Required when not in a terminal. |
-
-The cloud agent backs itself up before it changes anything; the command prints that undo point, and on a restore that fails part-way it prints the `hermes cloud undo` line. The local backup it sends is deleted once copied. Messaging bots arrive switched off and scheduled jobs paused on the cloud agent, as in Desktop.
-
-```bash
-hermes cloud transfer --new my-agent --yes
-hermes cloud undo --agent my-agent --archive <the undo point the transfer printed>
 ```
 
 ## `hermes logs`
@@ -2137,7 +2089,7 @@ without one it reports the page unavailable while its API and WebSocket routes k
 
 Register the Webapp with Nous Portal for remote sign-in. Stores the Webapp's own OAuth client in
 `<gateway_home>/webapp/sign-in-registration.json` (never touching `HERMES_DASHBOARD_OAUTH_CLIENT_ID`
-in `.env`). Requires being logged into Nous Portal (`hermes auth add nous` or `hermes setup --portal`).
+in `.env`).
 See [Webapp Authentication → Nous Research](../user-guide/features/webapp-auth.md#nous-research).
 
 | Option | Description |

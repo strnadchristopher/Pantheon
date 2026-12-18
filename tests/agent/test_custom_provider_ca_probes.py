@@ -58,7 +58,7 @@ def test_public_endpoint_calls_seam_without_ssl_context_kwarg(clean_env):
         def __exit__(self, exc_type, exc, tb):
             return False
 
-        def read(self):
+        def read(self, size=-1):
             return b'{"data": [{"id": "local-model"}]}'
 
     calls = []

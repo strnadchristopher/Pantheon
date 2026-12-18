@@ -1,14 +1,6 @@
-"""The Nous plane credential resolves under its own profile's secret scope when the gateway multiplexes.
-
-The Remote Config poller is a bare thread with no profile scope. Without a binding, the resolver's
-read of ``HERMES_PORTAL_BASE_URL`` fails closed, the override counts as absent, the stored
-non-production ``portal_base_url`` fails the host allowlist and the refresh token is sent to the
-production Portal (``invalid_grant`` -> the login is quarantined).
-"""
+"""Remote Config binds the owning profile before invoking its legacy credential resolver."""
 from __future__ import annotations
 
-import json
-import logging
 import threading
 from pathlib import Path
 
@@ -24,11 +16,6 @@ OTHER = "https://portal.other-nousresearch.com"
 def _profile(home: Path, portal: str) -> Path:
     home.mkdir(parents=True, exist_ok=True)
     (home / ".env").write_text(f"HERMES_PORTAL_BASE_URL={portal}\n", encoding="utf-8")
-    nous = {"access_token": "expired-access", "refresh_token": f"refresh-for-{portal}",
-            "client_id": "hermes-cli-vps", "portal_base_url": portal,
-            "expires_at": "2000-01-01T00:00:00+00:00"}
-    (home / "auth.json").write_text(json.dumps(
-        {"version": 1, "active_provider": "nous", "providers": {"nous": nous}}), encoding="utf-8")
     return home
 
 
@@ -43,19 +30,20 @@ def launch_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def refreshes(monkeypatch):
-    from hermes_cli import auth, auth_nous
+def resolutions(monkeypatch):
+    from agent.secret_scope import get_secret
+    from hermes_cli import auth
+    from hermes_constants import get_hermes_home
 
-    seen: list[tuple[str, str]] = []
+    seen = []
 
-    def fake_refresh(*, client, portal_base_url, client_id, refresh_token, scope=None):
-        seen.append((portal_base_url, refresh_token))
-        return {"access_token": f"access-from-{portal_base_url}", "refresh_token": refresh_token,
-                "expires_in": 3600}
+    def resolve():
+        home = get_hermes_home()
+        portal = get_secret("HERMES_PORTAL_BASE_URL")
+        seen.append((home, portal))
+        return f"test-bearer-for-{home.name}"
 
-    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
-    monkeypatch.setattr(auth, "_refresh_access_token", fake_refresh)
-    monkeypatch.setattr(auth_nous, "_refresh_access_token", fake_refresh)
+    monkeypatch.setattr(auth, "resolve_nous_access_token", resolve)
     return seen
 
 
@@ -78,43 +66,30 @@ def _in_fresh_thread(fn):
     return out["value"]
 
 
-def _no_unscoped_warning(caplog) -> None:
-    text = caplog.text
-    assert "unreadable" not in text, text
-    assert "ignoring invalid portal_base_url" not in text, text
-
-
-def test_poller_thread_refreshes_launch_profile_against_its_own_portal(launch_home, refreshes, caplog):
+def test_poller_thread_resolves_launch_profile_under_its_own_scope(launch_home, resolutions):
     set_multiplex_active(True)
-    caplog.set_level(logging.WARNING)
 
     token = _in_fresh_thread(lambda: credentials.plane_token(launch_home))
 
-    assert refreshes == [(STAGING, f"refresh-for-{STAGING}")]
-    assert token == f"access-from-{STAGING}"
-    _no_unscoped_warning(caplog)
+    assert resolutions == [(launch_home, STAGING)]
+    assert token == "test-bearer-for-hermes"
 
 
-def test_poller_thread_refreshes_secondary_profile_against_its_own_portal(launch_home, refreshes, caplog):
+def test_poller_thread_resolves_secondary_profile_under_its_own_scope(launch_home, resolutions):
     secondary = _profile(launch_home / "profiles" / "work", OTHER)
     set_multiplex_active(True)
-    caplog.set_level(logging.WARNING)
 
     token = _in_fresh_thread(lambda: credentials.plane_token(secondary))
 
-    assert refreshes == [(OTHER, f"refresh-for-{OTHER}")]
-    assert token == f"access-from-{OTHER}"
-    _no_unscoped_warning(caplog)
+    assert resolutions == [(secondary, OTHER)]
+    assert token == "test-bearer-for-work"
 
 
-def test_another_profiles_bound_scope_does_not_route_this_profiles_token(launch_home, refreshes, caplog):
-    """A caller bound to the launch profile resolving the secondary's token routes on the
-    secondary's override, never the bound one; the caller's scope is back afterwards."""
+def test_another_profiles_bound_scope_does_not_route_this_profiles_token(launch_home, resolutions):
     from agent.secret_scope import current_secret_scope_home
 
     secondary = _profile(launch_home / "profiles" / "work", OTHER)
     set_multiplex_active(True)
-    caplog.set_level(logging.WARNING)
 
     bound = set_secret_scope({"HERMES_PORTAL_BASE_URL": STAGING}, profile_home=str(launch_home))
     try:
@@ -123,8 +98,7 @@ def test_another_profiles_bound_scope_does_not_route_this_profiles_token(launch_
     finally:
         reset_secret_scope(bound)
 
-    assert refreshes == [(OTHER, f"refresh-for-{OTHER}")]
-    _no_unscoped_warning(caplog)
+    assert resolutions == [(secondary, OTHER)]
 
 
 def test_scope_is_reset_when_resolution_fails(launch_home, monkeypatch):
@@ -171,7 +145,7 @@ def test_home_and_scope_are_restored_when_the_scope_build_fails(launch_home, mon
         reset_hermes_home_override(home_token)
 
 
-def test_launch_profile_keeps_its_env_only_override_frozen_at_activation(tmp_path, monkeypatch, refreshes):
+def test_launch_profile_keeps_its_env_only_override_frozen_at_activation(tmp_path, monkeypatch, resolutions):
     """A launch Portal override with no .env line (systemd / ``op run``) is the launch profile's
     own: it survives later live-env mutation because the launch scope reads the frozen env."""
     home = _profile(tmp_path / "hermes", STAGING)
@@ -185,10 +159,10 @@ def test_launch_profile_keeps_its_env_only_override_frozen_at_activation(tmp_pat
 
     _in_fresh_thread(lambda: credentials.plane_token(home))
 
-    assert refreshes == [(STAGING, f"refresh-for-{STAGING}")]
+    assert resolutions == [(home, STAGING)]
 
 
-def test_secondary_never_borrows_the_launch_profiles_env_override(launch_home, monkeypatch, refreshes):
+def test_secondary_never_borrows_the_launch_profiles_env_override(launch_home, monkeypatch, resolutions):
     """A secondary with no Portal override of its own routes on its stored (allowlisted) URL, never
     on the launch profile's process-env override."""
     secondary = _profile(launch_home / "profiles" / "work", "https://portal.nousresearch.com")
@@ -198,10 +172,10 @@ def test_secondary_never_borrows_the_launch_profiles_env_override(launch_home, m
 
     _in_fresh_thread(lambda: credentials.plane_token(secondary))
 
-    assert refreshes == [("https://portal.nousresearch.com", "refresh-for-https://portal.nousresearch.com")]
+    assert resolutions == [(secondary, None)]
 
 
-def test_single_profile_binds_nothing(launch_home, refreshes, monkeypatch):
+def test_single_profile_binds_nothing(launch_home, resolutions, monkeypatch):
     """Not multiplexing: no scope is bound and the process env still routes (unchanged behaviour)."""
     from agent.secret_scope import current_secret_scope
     from hermes_cli import auth
@@ -217,4 +191,4 @@ def test_single_profile_binds_nothing(launch_home, refreshes, monkeypatch):
     monkeypatch.setattr(auth, "resolve_nous_access_token", spy)
     credentials.plane_token(launch_home)
     assert scopes == [None]
-    assert refreshes[0][0] == OTHER
+    assert resolutions == [(launch_home, OTHER)]

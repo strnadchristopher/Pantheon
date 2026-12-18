@@ -34,14 +34,13 @@ RESULT_FIELDS = ('final_response', 'failed', 'interrupted', 'completed', 'partia
                  'cache_read_tokens', 'cache_write_tokens', 'reasoning_tokens',
                  'estimated_cost_usd', 'cost_status', 'cost_source', 'service_tier', 'failure_reason',
                  'session_id', 'requested_model', 'served_model', '_turn_input_tokens', '_turn_output_tokens',
-                 'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_tier', 'free_plan_limit', 'usage_window_message',
+                 'failure_retryable', 'failure_resets_at', 'auth_kind', 'billing_block', 'free_plan_limit', 'usage_window_message',
                  'refused_turn_boundary_row_id')
 # The structured fields and their allowed keys: ``billing_block`` (``agent/billing_links.BillingBlock``
-# plus ``unverified``) and ``free_tier`` (``agent/turn_recovery._stamp_free_tier``). With
-# ``failure_reason``, ``failure_retryable`` and ``failure_resets_at`` they are what
+# plus ``unverified``). With ``failure_reason``, ``failure_retryable`` and ``failure_resets_at`` they are what
 # ``agent.error_surface.build_error_surface_from_result`` reads for the owner's error card.
 BILLING_FIELDS = ('provider', 'provider_label', 'model', 'billing_url', 'is_nous', 'message', 'unverified')
-STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'message'),
+STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS,
                      'free_plan_limit': ('org_id', 'billing_url')}
 
 
@@ -75,7 +74,7 @@ def accept_result(result):
     accepted = dict(result)
     for key in STRUCTURED_FIELDS:
         if accepted.get(key) is None:
-            # A failure other than a billing wall or a free-tier refusal carries no block.
+            # Omit absent structured error details.
             accepted.pop(key, None)
     turn_in, turn_out = accepted.pop('_turn_input_tokens', None), accepted.pop('_turn_output_tokens', None)
     if any(value is not None and (type(value) is not int or value < 0) for value in (turn_in, turn_out)):

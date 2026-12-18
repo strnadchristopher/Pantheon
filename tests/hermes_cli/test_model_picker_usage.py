@@ -440,12 +440,6 @@ def test_catalog_parse_keeps_the_multiplier_for_nous_only(monkeypatch):
     assert not {"usage_multiplier", "usage_basis"} & (set(other["a/m"]) | set(other["base/m"]))
 
 
-def test_account_payload_parses_featured_ids():
-    from hermes_cli import nous_account as na
-    info = na._coerced_dataclass(na.NousUsageWindowInfo, usage_window(featured_model_ids=["a/b", "c/d"]))
-    assert info.featured_model_ids == ("a/b", "c/d")
-
-
 def _stub_account_cache(monkeypatch, stale, fetched):
     """Fresh cache empty, last snapshot ``stale``; a fetch records its force_fresh and fills the cache."""
     from hermes_cli import nous_account as na
@@ -521,52 +515,6 @@ def test_the_in_chat_cli_picker_shows_multiplier_and_free_chips_on_window_plans_
 _MULTIPLIERS = {"example/model-b": {"prompt": "0.000005", "completion": "0.000025", "usage_multiplier": 15},
                 "example/model-a": {"prompt": "0.0000003", "completion": "0.0000006", "usage_multiplier": 1}}
 _MULTIPLIER_BASIS = {"model_id": "example/model-a", "name": "example/model-a"}
-
-
-def test_messaging_pickers_get_multiplier_chips_and_the_limit_line(monkeypatch):
-    from hermes_cli import model_picker_usage as mpu
-    from hermes_cli import model_switch_providers as msp
-    from agent import plan_limits as pl
-
-    monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: _window_usage(week_used_bp=10_000))
-    monkeypatch.setattr(pl, "cached_pricing", lambda base_url="": dict(_MULTIPLIERS))
-    providers = [{"slug": "nous", "api_url": "https://x/v1", "models": ["example/model-b", "example/model-a"]},
-                 {"slug": "example", "models": ["example/model-b"]}]
-    msp._attach_window_model_notes(providers)
-    nous = providers[0]
-    assert nous["model_labels"] == {"example/model-b": "15×", "example/model-a": "1×"}
-    assert nous["plan_line"].startswith("Weekly limit reached")
-    assert "model_notes" not in nous
-    assert mpu.picker_row_suffix(nous, "example/model-b") == "15×"
-    assert mpu.picker_row_suffix(nous, "example/model-c") == ""
-    assert not {"model_labels", "plan_line"} & set(providers[1])
-    # Nothing spent: chips only. Not a window plan: no field at all (pickers unchanged).
-    quiet = [{"slug": "nous", "api_url": "https://x/v1", "models": ["example/model-b"]}]
-    monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: _window_usage())
-    msp._attach_window_model_notes(quiet)
-    assert quiet[0].get("model_labels") == {"example/model-b": "15×"}
-    assert "plan_line" not in quiet[0]
-    plain = [{"slug": "nous", "api_url": "https://x/v1", "models": ["example/model-b"]}]
-    monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: None)
-    msp._attach_window_model_notes(plain)
-    assert plain == [{"slug": "nous", "api_url": "https://x/v1", "models": ["example/model-b"]}]
-    assert mpu.picker_row_suffix(plain[0], "example/model-b") == ""
-
-
-def test_catalog_reads_never_answer_from_another_profiles_cache(monkeypatch):
-    """One process, several profiles: chips read only this profile's catalog, never the newest catalog
-    cached for any credential (another plan's catalog carries its own multipliers)."""
-    import hermes_cli.models_pricing as mp
-    from agent import plan_limits as pl
-    from hermes_cli import model_picker_usage as mpu
-    from hermes_cli import model_switch_providers as msp
-    monkeypatch.setattr(mp, "peek_cached_pricing", lambda base_url: dict(_MULTIPLIERS))  # another profile's catalog
-    monkeypatch.setattr(mp, "get_pricing_for_provider", lambda provider, **kw: {})  # this profile: cold
-    monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: _window_usage())
-    assert pl.cached_pricing("https://inference-api.nousresearch.com/v1") == {}
-    providers = [{"slug": "nous", "api_url": "https://x/v1", "models": ["example/model-b"]}]
-    msp._attach_window_model_notes(providers)
-    assert "model_labels" not in providers[0]
 
 
 def test_picker_words_follow_the_display_language(monkeypatch):
@@ -666,16 +614,3 @@ def test_the_in_chat_cli_picker_leaves_subscription_billed_rows_unchipped(monkey
            "usage_free_models": ["example/model-sub", "gift/m:free"]}
     rows, _line = mpu.annotate_window_plan_rows(row, ["example/model-sub", "gift/m:free"])
     assert [r.split() for r in rows] == [["example/model-sub"], ["gift/m:free", "Free"]]
-
-
-def test_messaging_pickers_leave_subscription_billed_rows_untagged(monkeypatch):
-    from hermes_cli import model_picker_usage as mpu
-    from hermes_cli import model_switch_providers as msp
-    from agent import plan_limits as pl
-
-    monkeypatch.setattr(mpu, "nous_picker_usage", lambda **kw: _window_usage())
-    monkeypatch.setattr(pl, "cached_pricing", lambda base_url="": dict(_SUBSCRIPTION_BILLED))
-    providers = [{"slug": "nous", "api_url": "https://x/v1", "models": list(_SUBSCRIPTION_BILLED)}]
-    msp._attach_window_model_notes(providers)
-    assert providers[0]["model_labels"] == {"gift/m:free": "Free", "example/model-b": "15×"}
-    assert mpu.picker_row_suffix(providers[0], "example/model-sub") == ""

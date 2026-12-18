@@ -186,25 +186,8 @@ tools:
                     # behaves exactly as if the feature didn't exist
 ```
 
-Connectors need a Nous identity. You do not have to sign in for one: if you
-have no Nous account, the first `manage_connections` action (or connecting an
-app from the desktop Connectors page) creates a free Nous identity for you, on
-every surface. Opening the Connectors page creates none: until an identity
-exists it lists the hosted apps from the Nous Portal's public catalog, which
-needs no sign-in.
-It does not change your model provider: outside builds that ship
-the Nous free tier it is used for connectors and managed tools only. Until it exists, `tool_search` sends nothing to the
-gateway and its result says that hosted connectors are not set up yet and
-that `manage_connections` sets them up. To opt out, set:
-
-```yaml
-nous:
-  guest: false
-```
-
-With that setting, or when the gateway does not serve connectors for a
-signed-in account, everything above is invisible: local search behaves exactly
-as described in the rest of this page, with no errors shown to the model.
+Hosted connectors use an operator-supplied `TOOL_GATEWAY_USER_TOKEN`. Local tool search remains
+available when the gateway token is absent or `tool_gateway.enabled` is off.
 
 A connector call that needs an account you haven't linked returns a
 `CONNECTION_REQUIRED` error. The `manage_connections` tool lists connectors and
@@ -212,8 +195,7 @@ their connection state and starts an authorization: in the desktop app the call
 shows a card, blocks until each app is connected or skipped, and reports the
 outcomes; elsewhere it returns a connect link per app for the user to open.
 Disconnecting an account is done by the user in the Portal. The same tool also installs, enables and authorizes
-local MCP servers from the catalog (targets with `mcp: true`); those actions
-never create a Nous identity.
+local MCP servers from the catalog (targets with `mcp: true`).
 
 You can link more than one account of the same app, each with its own name
 (see [Multiple connector accounts](./tool-gateway.md#multiple-connector-accounts)).

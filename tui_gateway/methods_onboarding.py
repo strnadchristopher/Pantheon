@@ -1,7 +1,11 @@
 import threading
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # bind_module uses the server's globals at runtime.
+    def _err(rid, code: int, msg: str, data=None) -> dict: ...
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -30,11 +34,11 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, _sessionless_state(retire=False) if params.get("sessionless") else _run_state())
 
 def _sessionless_state(*, assume_fresh=False, retire=True):
-    from hermes_cli.anon_auth import on_local_desktop_backend
+    from hermes_cli.process_identity import serves_local_desktop_now
     from hermes_cli.onboarding_run import guide_progress, should_run
     if retire:
         _retire_conversational_runs()
-    return {"run": should_run(assume_fresh=assume_fresh), "eligible": on_local_desktop_backend(),
+    return {"run": should_run(assume_fresh=assume_fresh), "eligible": serves_local_desktop_now(),
             **guide_progress()}
 
 
@@ -73,14 +77,14 @@ def _has_conversational_runs(db, persistence) -> bool:
 def _run_state(*, assume_fresh: bool = False) -> dict:
     """``run``: the root config says so, else this OS user never used Hermes (or the unpackaged
     desktop's ``--fresh-install`` says to assume that). ``eligible``: this is the desktop's local
-    backend and something can carry the first chat (the welcome trial or a configured provider);
+    backend and something can carry the first chat (a configured provider);
     remote backends answer at once and run onboarding only from Settings. On the local backend the
     answer comes from the boot computation (``onboarding_due``); ``--fresh-install`` asks live."""
     from hermes_cli import onboarding_due
-    from hermes_cli.anon_auth import on_local_desktop_backend
+    from hermes_cli.process_identity import serves_local_desktop_now
     from hermes_cli.onboarding_run import should_run
 
-    if not on_local_desktop_backend():
+    if not serves_local_desktop_now():
         return {"run": should_run(assume_fresh=assume_fresh), "eligible": False, **_active_run()}
     due = _due_now(assume_fresh=True) if assume_fresh else onboarding_due.read(_due_now, stamp=_due_stamp)
     return {**due, **_active_run()}
@@ -88,36 +92,27 @@ def _run_state(*, assume_fresh: bool = False) -> dict:
 
 def _due_now(*, assume_fresh: bool = False) -> dict[str, bool]:
     from hermes_cli.onboarding_run import should_run
-    from hermes_cli.welcome_trial import inference_available
+    from hermes_cli.setup_bootstrap import _provider_available
 
     # Read in the default profile, where onboarding runs, not the launch profile.
     home = _profile_home("default")
     with _session_profile_runtime_scope({"profile_home": str(home) if home else None}):
-        eligible = inference_available(assume_fresh=assume_fresh)
+        eligible = _provider_available()
     return {"run": should_run(assume_fresh=assume_fresh), "eligible": eligible}
 
 
 def _due_stamp() -> tuple:
     """The files the due answer reads, by their config-cache signature: the root config
     (``onboarding.run``), the default profile's config, ``.env`` and ``auth.json`` (what carries a
-    first chat), the shared Nous store (another profile's sign-in or connector guest) and the managed
+    first chat) and the managed
     layer's ``config.yaml`` and ``.env`` (an admin's onboarding or provider policy)."""
     from hermes_cli import managed_scope
     from hermes_constants import get_default_hermes_root
     home = Path(_profile_home("default") or get_default_hermes_root())
     managed = managed_scope.get_managed_dir()
     paths = (get_default_hermes_root() / "config.yaml", home / "config.yaml", home / ".env", home / "auth.json",
-             *_shared_nous_store(), *((managed / "config.yaml", managed / ".env") if managed else ()))
+             *((managed / "config.yaml", managed / ".env") if managed else ()))
     return tuple(_version(path) for path in paths)
-
-
-def _shared_nous_store() -> tuple[Path, ...]:
-    """The shared Nous store as ``_read_shared_nous_state`` finds it: none when the test seat belt trips."""
-    from hermes_cli.auth_nous import _nous_shared_store_path
-    try:
-        return (_nous_shared_store_path(),)
-    except RuntimeError:
-        return ()
 
 
 def _version(path):
@@ -132,12 +127,12 @@ def start_due_boot() -> None:
     """Work out the local Desktop's due answer off the RPC path, after the setup bootstrap has recorded
     a fresh install (``begin_local_desktop_boot``)."""
     from agent.memory_provider import spawn_context_thread
-    from hermes_cli import free_tier_bootstrap, onboarding_due
+    from hermes_cli import setup_bootstrap, onboarding_due
 
     finish = onboarding_due.begin_boot(_due_stamp)
 
     def compute() -> dict[str, bool]:
-        free_tier_bootstrap.wait_for_record()
+        setup_bootstrap.wait_for_record()
         return _due_now()
 
     # finish() marks the boot done even when compute raises, so no reader waits on a dead thread.
@@ -149,13 +144,13 @@ _local_desktop_boot_started = False
 
 
 def begin_local_desktop_boot() -> None:
-    """An accepted local Desktop connection to this process: record a fresh install, settle an
-    interrupted claim, the setup record and the due answer, once, as work for that Desktop. This
+    """An accepted local Desktop connection to this process: record a fresh install,
+    the setup record and the due answer, once, as work for that Desktop. This
     process outlives app launches, so a later connection retries the install steps a failed boot
     left unsettled."""
     global _local_desktop_boot_started
     from agent.memory_provider import spawn_context_thread
-    from hermes_cli import free_tier_bootstrap
+    from hermes_cli import setup_bootstrap
     from hermes_cli.process_identity import serving_local_desktop
     from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
 
@@ -164,9 +159,9 @@ def begin_local_desktop_boot() -> None:
     # The record and the latch are the launch profile's; the connecting profile may be another one.
     with launch_profile_scope_if_multiplexed(), serving_local_desktop(True):  # threads copy this context
         if not first:
-            spawn_context_thread(free_tier_bootstrap.resettle_after_failed_boot, name="free-tier-resettle").start()
+            spawn_context_thread(setup_bootstrap.resettle_after_failed_boot, name="setup-resettle").start()
             return
-        free_tier_bootstrap.start_background_bootstrap()
+        setup_bootstrap.start_background_bootstrap()
         start_due_boot()
 
 
@@ -187,27 +182,18 @@ def _active_run() -> dict:
                 "run_id": (load(db, session_id, persistence=persistence) or {}).get("run_id") if session_id else None}
 
 
-class _NoModelForTheRun(Exception):
-    """The claim was blocked and nothing else can carry the run's first chat."""
-
-
-def _claim_before_run(scope: dict, *, assume_fresh: bool):
-    """Claim the welcome trial with ``onboarding.run: true`` already on disk, so a crash after the claim
-    makes this machine read as used still opens onboarding next launch. The run's chat comes after:
-    a refused claim (error 5079) leaves no guest and no chat, and the install still due. A blocked claim
-    (another install took the trial since the due check) with no trial or provider to run on is error
-    5080, with no chat either: the desktop lands on provider setup and sign-in, not a chat that fails."""
-    from hermes_cli import anon_auth
+def _prepare_first_run(rid, scope):
+    from hermes_cli.setup_bootstrap import _provider_available
     from hermes_cli.onboarding_run import set_run
-    from hermes_cli.welcome_trial import claim_desktop_free_tier, provider_configured
-    if not anon_auth.on_local_desktop_backend():  # gateway/session_onboarding.py::_claim_before_run
-        raise _NoModelForTheRun("First-run onboarding starts only in the Desktop app on this machine.")
-    set_run(True)
+    from hermes_cli.process_identity import serves_local_desktop_now
+
+    if not serves_local_desktop_now():
+        return _err(rid, 5080, "First-run onboarding starts only in the Desktop app on this machine.")
     with _session_profile_runtime_scope(scope):
-        claimed = claim_desktop_free_tier(assume_fresh=assume_fresh)
-        if claimed is None and not (anon_auth.free_inference_active() or provider_configured()):
-            raise _NoModelForTheRun("The welcome trial is not available here, and no provider is set up.")
-    return claimed
+        if not _provider_available():
+            return _err(rid, 5080, "No model is set up to run onboarding on.")
+    set_run(True)
+    return None
 
 
 @method("onboarding.start")
@@ -216,8 +202,6 @@ def _(rid, params: dict) -> dict:
     from session_rules.onboarding_flow import End, Facts
     from agent.onboarding_record import advance, load, open_session_ids, start
     from agent.onboarding_text import CHAT_TITLE, opening_prompt
-    from hermes_cli.auth_constants import AuthError
-    from hermes_cli import free_tier_bootstrap
     from persistence.conversation.sessions import NewSession
     # The app's once-per-launch start: closing the app mid-run does not count, so that run's chat goes
     # and the run starts over. A second window or a reconnect sends no flag and gets the run back.
@@ -227,7 +211,6 @@ def _(rid, params: dict) -> dict:
     with _onboarding_start_lock:
         # A classic run opened here is legacy to the next sessionless state call.
         _sessionless_setup_migrated = False
-        claimed = None
         try:
             with _profile_db(_ONBOARDING_PROFILE, writer=True) as db, _persistence_for(db) as persistence:
                 if db is None:
@@ -241,8 +224,8 @@ def _(rid, params: dict) -> dict:
                     scope = {"profile_home": str(home) if home else None}
                     with _session_profile_runtime_scope(scope, hydrate_secrets=False):
                         facts = read_facts(facts_source=params.get("facts_source") or "local", locale=params.get("locale"))
-                    if not params.get("rerun"):  # a rerun never claims: it runs on the configured model
-                        claimed = _claim_before_run(scope, assume_fresh=bool(params.get("assume_fresh")))
+                    if not params.get("rerun") and (error := _prepare_first_run(rid, scope)):
+                        return error
                     stored = persistence.sessions.create(NewSession(session_id=new_session_id(), source="desktop"))
                     # The record exists before the agent is built, so the build folds the onboarding toolset in.
                     start(db, stored, facts, persistence=persistence)
@@ -265,20 +248,9 @@ def _(rid, params: dict) -> dict:
                     persistence.sessions.set_title(stored, persistence.sessions.next_title_in_lineage(CHAT_TITLE))
                 # A chat with no messages never got its opening (a restart between start and the first turn).
                 opening = None if getattr(persistence.sessions.get(stored), "message_count", None) else opening_prompt(facts)
-        except AuthError as e:
-            # The trial claim failed (portal down, rate limited): no guest and no chat, so the next
-            # launch is still a first install and tries again.
-            logger.info("onboarding.start: welcome trial not claimed: %s", e)
-            return _err(rid, 5079, str(e))
-        except _NoModelForTheRun as e:
-            logger.info("onboarding.start: no chat opened: %s", e)
-            return _err(rid, 5080, str(e))
         except Exception as e:
             logger.exception("onboarding.start failed")
             return _err(rid, 5078, str(e))
-        if claimed is not None:
-            # Outside the default-profile scope: setup.status serves the launch profile's record.
-            free_tier_bootstrap.refresh_record()
         _withdraw_setup_cards([] if fresh_launch else replaced)
         resumed = _methods["session.resume"](rid, {**_ONBOARDING_PROFILE, "session_id": stored, "source": "desktop"})
         if "error" in resumed:

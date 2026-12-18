@@ -106,8 +106,10 @@ async def probe(peer, creator):
             # Bounded, benign invalid requests: restricted bootstrap purpose is not an operator.
             restricted = await native('worker-adoption')
             await rpc(restricted, 'session.resume', error='permission_denied', session_id=sid)
-            await rpc(restricted, 'prompt.submit', error='permission_denied', session_id=sid,
-                      input_id='restricted', text='not admitted')
+            refused = await rpc(restricted, 'prompt.submit', error='permission_denied', session_id=sid,
+                                input_id='restricted', text='not admitted')
+            assert refused['data']['field'] == 'subscription', refused
+            assert refused['data']['detail'] == 'resume required', refused
             for changed in ({'profile_id': str(home / 'other')}, {'instance_id': 'another-instance'}):
                 try:
                     await asyncio.to_thread(control, home, 'session-ticket', {**binding, **changed})
@@ -124,12 +126,12 @@ async def probe(peer, creator):
             assert attached['stored_session_id'] == sid
             assert attached['replay_epoch'] == initial['replay_epoch']
             assert attached['subscription_id'] != initial['subscription_id']
-            listing = await rpc(viewer, 'session.list')
-            assert sid in {row['session_id'] for row in listing['sessions']}
-
             first = await rpc(owner, 'prompt.submit', session_id=sid, input_id='first',
                               text='BLOCK_FIFO WS_SHARED')
             assert first['status'] == 'queued', first
+            # An untitled GUI draft enters the default live listing once a prompt is admitted.
+            listing = await rpc(viewer, 'session.list')
+            assert sid in {row['session_id'] for row in listing['sessions']}
             assert await asyncio.to_thread(peer.blocked.wait, 25), 'real inference never started'
             followup = dict(session_id=sid, input_id='followup', text='WS_SHARED followup')
             accepted = await rpc(viewer, 'prompt.submit', **followup)
@@ -151,10 +153,18 @@ async def probe(peer, creator):
             assert (await rpc(viewer, 'session.resume', session_id=sid))['stored_session_id'] == sid
             assert await rpc(viewer, 'prompt.submit', **followup) == accepted
             peer.release.set()
-            def settled():
-                rows = [admission_row(record) for record in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
-                return rows if len(rows) == 2 and all(row['status'] == 'terminal' for row in rows) else None
-            rows = await async_wait_until(settled, timeout=45, what='both admissions terminal')
+
+            async def settled():
+                # The public receipt becomes terminal after the completion is available to replay.
+                for admission in (first, accepted):
+                    receipt = await rpc(viewer, 'prompt.receipt', session_id=sid, admission_id=admission['admission_id'])
+                    if receipt['status'] != 'terminal':
+                        return False
+                return True
+
+            await async_wait_until(settled, timeout=45, what='both terminal receipts')
+            rows = [admission_row(record) for record in authority.persistence.admissions.list(session_id=sid, pending_only=False)]
+            assert all(row['status'] == 'terminal' for row in rows), rows
             assert [row['principal_id'] for row in rows] == attribution
             assert authority.persistence.bindings.receipt(sid).principal_id == original_owner
             messages = conversation(authority.persistence, sid)

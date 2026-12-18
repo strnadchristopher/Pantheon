@@ -1,14 +1,4 @@
-"""Record of who carries inference, for ``setup.status`` and ``setup.ready``.
-
-It runs once per process on a daemon thread: at ``hermes serve`` boot, and on the gateway when the
-local Desktop first connects (``tui_gateway.methods_onboarding.begin_local_desktop_boot``). It never
-creates an identity: the desktop's welcome-trial claim (``hermes_cli.welcome_trial``) and the first
-hosted connector action are the only creators. For the desktop's local backend it first records a
-fresh install's onboarding decision (``onboarding_run.latch_first_install``) and settles a claim cut
-off before its marker write (``welcome_trial.settle_interrupted_claim``). Then it inventories
-credentials cheap-first, resolves which provider carries inference, records the answer in process
-memory, and tells every connected client with one ``setup.ready`` event. ``free_tier.status`` and
-``setup.status`` read the record; provider resolution never reaches the portal.
+"""Record the launch profile’s inference provider for ``setup.status`` and ``setup.ready``.
 """
 
 from __future__ import annotations
@@ -31,39 +21,19 @@ class SetupRecord:
     """What the bootstrap found. One shape for every reader; no version field (renderer and backend
     ship together)."""
 
-    provider_configured: bool      # some provider can carry inference (free tier included)
+    provider_configured: bool
     inference_provider: str        # ``resolve_provider("auto")``'s answer, "" when nothing resolves
-    free_tier_account: bool        # the identity that exists is a guest that carries inference here
-    has_identity: bool             # a Nous identity (free tier or account) is on disk
-    other_providers: bool          # the inventory found something usable BESIDES the free tier
-    error: str = ""                # why the last trial claim failed, when it did; "" otherwise
-    # The mint memo's verdict, verbatim (``anon_auth.MintFailure.as_payload``):
-    # ``{error, error_code, retryable, retry_after}`` after a failed claim, else ``{}``.
-    # One wire shape: every status RPC spreads it as is.
-    failure: dict[str, Any] = field(default_factory=dict)
     finished_at: float = field(default_factory=time.time)
 
-    @property
-    def free_tier_route(self) -> bool:
-        return self.free_tier_account and self.inference_provider == "nous"
-
     def as_payload(self) -> dict[str, Any]:
-        # The broadcast carries the failure block flat, the same shape ``setup.status`` spreads,
-        # so a client keys on ``error_code`` identically whichever surface it read.
-        payload = asdict(self)
-        payload.update(payload.pop("failure"))
-        payload["free_tier_route"] = self.free_tier_route
-        return payload
-
-    def failure_fields(self) -> dict[str, Any]:
-        return dict(self.failure)
+        return asdict(self)
 
 
 _lock = threading.Lock()
 _record: Optional[SetupRecord] = None
 _done = threading.Event()
 _started = False
-_settled = False  # the bootstrap recorded the install and settled the claim (``_settle_install``)
+_settled = False  # the bootstrap recorded the install and recorded readiness (``_settle_install``)
 _resettle_lock = threading.Lock()
 # ``(mtime_ns, size)`` of the files the inventory reads, taken by the inventory that built the
 # current record; ``reconcile_record`` re-inventories only when they moved.
@@ -92,7 +62,7 @@ def reconcile_record() -> Optional[SetupRecord]:
     """Let a provider configured AFTER boot count: a record that says ``provider_configured:
     false`` is re-inventoried once ``config.yaml`` / ``.env`` / ``auth.json`` moved since the
     inventory that built it, and replaced (+ ``setup.ready``) when something now carries
-    inference. The identity and failure block are kept as is. A record that already says ``True`` is never re-probed, so the answer
+    inference. A record that already says ``True`` is never re-probed, so the answer
     only moves false -> true here. Every write path that assigns the main model (the Models page,
     a picker key save) calls this for the immediate broadcast; ``setup.status`` calls it for
     writes this process never saw (``hermes setup`` / ``hermes model`` from a shell, a hand edit).
@@ -105,10 +75,9 @@ def reconcile_record() -> Optional[SetupRecord]:
     from hermes_constants import get_process_hermes_home, hermes_home_key
     if hermes_home_key() != hermes_home_key(get_process_hermes_home()) or _inventory_stamp == _config_stamp():
         return record
-    if not _inventory_other_providers():
+    if not (provider := _inventory_provider()):
         return _record
-    refreshed = replace(record, provider_configured=True, other_providers=True,
-                        inference_provider=_resolve_inference(), finished_at=time.time())
+    refreshed = replace(record, provider_configured=True, inference_provider=provider, finished_at=time.time())
     with _lock:
         if _record is not record:  # a retry replaced it meanwhile; its inventory is newer
             return _record
@@ -146,56 +115,38 @@ def _config_stamp() -> tuple:
     return tuple(stamp)
 
 
-def _inventory_other_providers() -> bool:
-    """Is anything usable configured BESIDES the free tier? Asks the resolver ladder itself (the
-    thing that picks the provider for a turn) with the free-tier rung hidden: an explicit key, a
-    config pin, a sign-in or a host credential answers; nothing else falls through to
-    ``no_provider_configured``. Not ``_has_any_provider_configured``: that first-run guard also
-    counts host credentials (gh auth, Claude Code) and a config pin, and it does not hide the
-    free-tier rung.
-
-    Stamps the config files BEFORE reading them, so a write that lands during the inventory is
-    seen by the next :func:`reconcile_record`.
-    """
+def _inventory_provider() -> str:
     global _inventory_stamp
-    from hermes_cli.auth import resolve_provider
     _inventory_stamp = _config_stamp()
-    try:
-        return resolve_provider("auto", skip_free_tier=True) != "nous"
-    except Exception as exc:
-        logger.debug("free tier bootstrap: nothing else carries inference (%s)", exc)
-        return False
+    return _resolve_inference()
+
+
+def _provider_available() -> bool:
+    return bool(_resolve_inference())
 
 
 def _resolve_inference() -> str:
     from hermes_cli.auth import resolve_provider
+
     try:
-        return str(resolve_provider("auto") or "")
+        provider = resolve_provider("auto")
+        if provider == "nous":
+            from hermes_cli.auth_nous import public_api_credentials
+
+            public_api_credentials()
+        return provider
     except Exception:
+        logger.debug("setup bootstrap: no provider carries inference", exc_info=True)
         return ""
 
 
-def _build_record(*, other: bool) -> SetupRecord:
-    """One inventory pass into a record. Reads only: no identity is created here."""
-    from hermes_cli import anon_auth
-
-    state: Optional[dict[str, Any]] = anon_auth.current_nous_state()
-    failure: dict[str, Any] = {} if state else (anon_auth.last_mint_failure() or {})
-    free_tier_account = anon_auth.free_inference_active(state) if state else False
-    return SetupRecord(
-        provider_configured=other or free_tier_account or (bool(state) and not anon_auth.is_guest_state(state)),
-        inference_provider=_resolve_inference(),
-        free_tier_account=free_tier_account,
-        has_identity=bool(state),
-        other_providers=other,
-        error=str(failure.get("error") or ""),
-        failure=failure,
-    )
+def _build_record() -> SetupRecord:
+    provider = _inventory_provider()
+    return SetupRecord(provider_configured=bool(provider), inference_provider=provider)
 
 
 def run_bootstrap(*, announce: bool = True) -> SetupRecord:
-    """Settle an interrupted claim -> inventory -> resolve inference -> record ->
-    broadcast. Idempotent per process: a second call returns the existing record. Never raises.
+    """Record the first-install decision and inventory available inference. Idempotent per process: a second call returns the existing record. Never raises.
     ``announce=False`` skips the ``setup.ready`` event."""
     global _record, _started, _settled
     with _lock:
@@ -208,7 +159,7 @@ def run_bootstrap(*, announce: bool = True) -> SetupRecord:
         _started = True
 
     settled = _settle_install()
-    record = _build_record(other=_inventory_other_providers())
+    record = _build_record()
     with _lock:
         _record, _settled = record, settled
         _done.set()
@@ -218,24 +169,16 @@ def run_bootstrap(*, announce: bool = True) -> SetupRecord:
 
 
 def _settle_install() -> bool:
-    """Record a fresh install and settle the guest's claim; True when neither step failed. A failure is
-    logged: onboarding.state still answers live, and the record still says who carries inference."""
-    settled = True
     try:
-        from hermes_cli import anon_auth
         from hermes_cli.onboarding_run import latch_first_install
-        if anon_auth.on_local_desktop_backend():
+        from hermes_cli.process_identity import serves_local_desktop_now
+
+        if serves_local_desktop_now():
             latch_first_install()
+        return True
     except Exception:
-        settled = False
         logger.warning("onboarding: could not record the first-install decision", exc_info=True)
-    try:
-        from hermes_cli.welcome_trial import settle_interrupted_claim
-        settle_interrupted_claim()
-    except Exception:
-        settled = False
-        logger.warning("free tier: could not settle an interrupted claim", exc_info=True)
-    return settled
+        return False
 
 
 def resettle_after_failed_boot() -> None:
@@ -257,12 +200,12 @@ def resettle_after_failed_boot() -> None:
 
 
 def refresh_record(*, announce: bool = True) -> Optional[SetupRecord]:
-    """Rebuild the launch profile's record after the identity changed (a trial claim), so
+    """Rebuild the launch profile's record after retrying the first-install decision, so
     ``setup.status`` and the ``setup.ready`` listeners move with it. None before the first bootstrap."""
     global _record
     if _record is None:
         return None
-    record = _build_record(other=_inventory_other_providers())
+    record = _build_record()
     with _lock:
         _record = record
     _due_changed()
@@ -289,6 +232,6 @@ def start_background_bootstrap() -> threading.Thread:
     """Run on a daemon thread so the inventory never delays the socket."""
     from agent.memory_provider import spawn_context_thread
 
-    thread = spawn_context_thread(run_bootstrap, name="free-tier-bootstrap")
+    thread = spawn_context_thread(run_bootstrap, name="setup-bootstrap")
     thread.start()
     return thread

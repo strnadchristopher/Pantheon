@@ -74,12 +74,12 @@ def gateway_home() -> Path:
 
 
 def nous_signed_in() -> bool:
-    """Whether this home holds a Nous account to register sign-in under (a free-tier guest has none).
+    """Whether this home holds a Nous account to register sign-in under.
     Refresh-free: it reads the auth store and never spends a refresh token."""
     from hermes_cli.auth_nous import get_nous_auth_status_local
 
     status = get_nous_auth_status_local()
-    return bool(status.get("logged_in") and not status.get("free_tier"))
+    return bool(status.get("logged_in"))
 
 
 def _registration(home: Path) -> dict:

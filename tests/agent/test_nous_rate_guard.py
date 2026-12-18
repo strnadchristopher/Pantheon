@@ -6,7 +6,6 @@ import time
 
 import pytest
 
-from tests.hermes_cli.anon_portal import make_jwt
 
 
 @pytest.fixture
@@ -53,17 +52,16 @@ class TestRecordNousRateLimit:
 
 
     def test_the_429_bodys_wait_outranks_the_hourly_window_end(self, rate_guard_env):
-        # A welcome-tier fair-share 429 said retry after 410 s; the hourly bucket's reset header (its
+        # A 429 body said retry after 410 s; the hourly bucket's reset header (its
         # window end, ~1 h) turned that into an hour-long block on the next turns.
         from agent.nous_rate_guard import record_nous_rate_limit, _state_path
 
         record_nous_rate_limit(
             headers={"x-ratelimit-remaining-requests-1h": "37", "x-ratelimit-reset-requests-1h": "3594"},
             error_context={"reset_at": time.time() + 410},
-            anonymous=True,
         )
 
-        with open(_state_path(anonymous=True), encoding="utf-8-sig") as f:
+        with open(_state_path(), encoding="utf-8-sig") as f:
             state = json.load(f)
         assert state["reset_seconds"] == pytest.approx(410, abs=2)
 
@@ -197,29 +195,6 @@ class TestIsGenuineNousRateLimit:
         }
         assert is_genuine_nous_rate_limit(headers=headers) is True
 
-    def test_a_welcome_host_429_with_exhausted_buckets_trips_the_breaker(
-        self, rate_guard_env, monkeypatch,
-    ):
-        from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit,
-            nous_rate_limit_remaining,
-            record_nous_rate_limit,
-        )
-
-        headers = {
-            "x-ratelimit-limit-requests-1h": "800",
-            "x-ratelimit-remaining-requests-1h": "0",
-            "x-ratelimit-reset-requests-1h": "600",
-        }
-        assert is_genuine_nous_rate_limit(headers=headers) is True
-        record_nous_rate_limit(headers=headers)
-        assert nous_rate_limit_remaining() > 0
-        verdict, _buffered, statuses = TestWelcomeRouteCopy._drive_guard(
-            "https://welcome-api.nousresearch.com/v1", monkeypatch
-        )
-        assert verdict.action == "return"
-        assert "/login" in statuses[0]
-
     def test_bare_429_with_no_headers_is_upstream(self):
         from agent.nous_rate_guard import is_genuine_nous_rate_limit
 
@@ -255,61 +230,6 @@ class TestIsGenuineNousRateLimit:
         assert is_genuine_nous_rate_limit(
             headers=None, last_known_state=last_state
         ) is False
-
-
-
-class TestWelcomeRouteCopy:
-    @staticmethod
-    def _drive_guard(base_url, monkeypatch):
-        from types import SimpleNamespace
-
-        from agent import nous_rate_guard
-        from agent.turn_api_call import nous_rate_limit_guard
-
-        monkeypatch.setattr(nous_rate_guard, "active_nous_cooldown", lambda **kw: nous_rate_guard.NousCooldown(time.time() + 600))
-        buffered = []
-        statuses = []
-        agent = SimpleNamespace(
-            provider="nous",
-            api_key=make_jwt(account_tier="anonymous" if "welcome-api" in base_url else "paid"),
-            base_url=base_url,
-            log_prefix="",
-            _buffer_vprint=buffered.append,
-            _buffer_status=statuses.append,
-            _try_activate_fallback=lambda: False,
-            _flush_status_buffer=lambda: None,
-            _persist_session=lambda *_args: None,
-        )
-        from agent.status_output import StatusOutputMixin
-        agent._buffer_diagnostic_status = StatusOutputMixin._buffer_diagnostic_status.__get__(agent)
-        verdict = nous_rate_limit_guard(
-            agent,
-            _retry=None,
-            api_messages=[],
-            messages=[],
-            conversation_history=[],
-            active_system_prompt="system",
-            retry_count=0,
-            compression_attempts=0,
-            api_call_count=0,
-        )
-        return verdict, buffered, statuses
-
-    def test_the_welcome_host_rate_limit_message_names_the_slash_command(self, monkeypatch):
-        from hermes_cli import anon_auth
-
-        verdict, buffered, statuses = self._drive_guard(
-            "https://welcome-api.nousresearch.com/v1", monkeypatch
-        )
-
-        expected = anon_auth.free_tier_rate_limit_chat()
-        assert verdict.action == "return"
-        assert statuses == [f"⏳ {expected}"]
-        assert expected in verdict.result["final_response"]
-        # Both ways on are named; no refresh time is promised (the 600 s reset is not in it).
-        assert "/login" in expected and "hermes model" in expected
-        assert "refresh" not in expected and "10 minutes" not in expected
-        assert buffered == [f"⏳ {expected} Trying fallback..."]
 
 
 

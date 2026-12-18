@@ -96,8 +96,7 @@ async def test_sessionless_progress_survives_completion_and_stale_window_without
     try:
         def no_inference(**kwargs):
             raise AssertionError("Setup must never require inference or provision access")
-        monkeypatch.setattr("hermes_cli.welcome_trial.inference_available", no_inference)
-        monkeypatch.setattr("hermes_cli.welcome_trial.claim_desktop_free_tier", no_inference)
+        monkeypatch.setattr("tui_gateway.methods_onboarding._due_now", no_inference)
         fresh = await _request(desktop, 0, "onboarding.state", {"assume_fresh": True})
         assert fresh["result"] == {"run": True, "eligible": True, "step": "preferences", "started": False}
         started = await _request(desktop, 1, "onboarding.set_run", {"run": True})

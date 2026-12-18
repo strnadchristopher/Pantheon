@@ -1,7 +1,7 @@
 """A configured custom (OpenAI-compatible) endpoint is explicit provider intent.
 
 Regression for #108383: ``resolve_provider("auto")`` recognised only registry providers from
-``model.provider``, so the boot inventory (``free_tier_bootstrap``) read a llama.cpp / vLLM /
+``model.provider``, so the boot inventory (``setup_bootstrap``) read a llama.cpp / vLLM /
 ollama install as "nothing configured" and ``setup.status`` reported ``provider_configured:
 False`` — the dashboard's Ink chat parked every new session on "Setup Required" while
 ``hermes chat`` (which resolves the runtime directly) worked against the same config.
@@ -22,7 +22,7 @@ def isolated_home(tmp_path, monkeypatch):
                 "OPENROUTER_BASE_URL", "HERMES_INFERENCE_PROVIDER", "NOUS_API_KEY"):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr("agent.bedrock_adapter.has_aws_credentials", lambda *_a, **_kw: False)
-    from hermes_cli import free_tier_bootstrap as fb
+    from hermes_cli import setup_bootstrap as fb
     fb.reset_for_tests()
     return home
 
@@ -74,12 +74,11 @@ def isolated_home(tmp_path, monkeypatch):
 def test_configured_custom_endpoint_resolves_as_a_provider(isolated_home, model_block, expected):
     (isolated_home / "config.yaml").write_text(model_block, encoding="utf-8")
     from hermes_cli.auth import resolve_provider
-    from hermes_cli.free_tier_bootstrap import run_bootstrap
+    from hermes_cli.setup_bootstrap import run_bootstrap
 
     assert resolve_provider("auto") == expected
     record = run_bootstrap(announce=False)
     assert record.provider_configured is True
-    assert record.other_providers is True
     assert record.inference_provider == expected
 
 
@@ -93,7 +92,7 @@ def test_stale_remote_base_url_without_a_custom_pin_is_not_a_provider(isolated_h
         encoding="utf-8",
     )
     from hermes_cli.auth import AuthError, resolve_provider
-    from hermes_cli.free_tier_bootstrap import run_bootstrap
+    from hermes_cli.setup_bootstrap import run_bootstrap
 
     with pytest.raises(AuthError):
         resolve_provider("auto")
@@ -124,7 +123,7 @@ def test_a_provider_configured_after_boot_flips_the_stale_setup_record(isolated_
     ``hermes setup`` in another process. A ``False`` record is reconciled with the config files
     on read: it flips (+ one ``setup.ready``) once something carries inference, and a blank
     machine stays ``False`` with no broadcast."""
-    from hermes_cli import free_tier_bootstrap as fb
+    from hermes_cli import setup_bootstrap as fb
 
     broadcasts = []
     monkeypatch.setattr(fb, "_broadcast", broadcasts.append)
@@ -149,8 +148,7 @@ def test_a_provider_configured_after_boot_flips_the_stale_setup_record(isolated_
         encoding="utf-8",
     )
     fresh = fb.wait_for_record(timeout=0)
-    assert fresh.provider_configured is True and fresh.other_providers is True
+    assert fresh.provider_configured is True
     assert fresh.inference_provider == "custom"
-    assert fresh.has_identity is boot.has_identity and fresh.failure == boot.failure, "the mint verdict is kept"
     assert broadcasts == [fresh]
     assert fb.wait_for_record(timeout=0) is fresh and broadcasts == [fresh], "settled: no re-inventory, no re-announce"

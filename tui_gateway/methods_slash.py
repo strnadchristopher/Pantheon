@@ -145,13 +145,13 @@ def _usage_route(session: dict) -> dict:
 
 
 def _usage_on_nous_route(route: dict) -> bool:
-    """The /billing topup CTA applies to a Nous route only; another provider's session sees the balance alone."""
+    """Whether the session uses Nous inference."""
     from agent.billing_links import is_nous_inference_route
     return is_nous_inference_route(route.get("provider") or "", route.get("base_url") or "")
 
 
 def _usage_nous_fields(session: dict) -> dict:
-    """``session.usage``'s Nous fields: ``nous_route`` (the /billing topup CTA applies), plus the balance lines
+    """``session.usage``'s Nous fields: ``nous_route``, plus the balance lines
     whenever Nous is signed in (``nous_credits_usage_fields``, which never raises), in the session's scope."""
     from agent.account_usage_nous import nous_credits_usage_fields
     with _session_profile_runtime_scope(session):

@@ -245,7 +245,6 @@ _EXHAUSTED_LEADS: dict[str, str] = {
     FailoverReason.timeout.value: "{label} didn't respond in time on any of {attempts} attempts",
 }
 _EXHAUSTED_DEFAULT_LEAD = "{label} didn't answer after {attempts} attempts"
-# One attempt: an attended free-tier session ended the cycle on a cooldown longer than it waits.
 _EXHAUSTED_FIRST_ATTEMPT_LEADS: dict[str, str] = {
     FailoverReason.rate_limit.value: "{label} is rate-limiting requests right now",
     FailoverReason.upstream_rate_limit.value: "{label} is rate-limiting requests right now",
@@ -308,7 +307,7 @@ _NONRETRYABLE_COPY: dict[str, str] = {
 DATA_POLICY_FREE_MODEL_COPY = (
     "This chat holds a result from a connected app, and Hermes only sends that to models that do not "
     "train on your data. Free models like '{model}' may train on what they receive, so no free model "
-    "can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat "
+    "can take this chat. Configure a provider with a no-training model, or start a new chat "
     "with /new."
 )
 
@@ -484,7 +483,6 @@ def exhausted_copy(reason: str, *, label: str, attempts: int, summary: str, rese
     first_attempt = attempts == 1 and reason in _EXHAUSTED_FIRST_ATTEMPT_LEADS
     lead = (_EXHAUSTED_FIRST_ATTEMPT_LEADS if first_attempt else _EXHAUSTED_LEADS).get(
         reason, _EXHAUSTED_DEFAULT_LEAD).format(label=label, attempts=attempts)
-    # The free-tier cutoff (one attempt) fires on any cooldown over a minute, so it always names the reset.
     if reset_seconds is not None and (reset_seconds >= 120 or first_attempt and reset_seconds > 0):
         from agent.retry_utils import format_reset_window
         situation = (f"its usage limit resets in {format_reset_window(reset_seconds)}. "
@@ -518,9 +516,7 @@ def oauth_relogin_command(provider: Any) -> str:
     from hermes_constants import profile_cli_selector
 
     slug = str(provider or "").strip().lower()
-    if slug == "nous":
-        return f"hermes {profile_cli_selector()}portal"
-    if slug == QWEN_OAUTH_PROVIDER:
+    if slug in {"nous", QWEN_OAUTH_PROVIDER}:
         # `auth add` only re-reads the discontinued login's token file; `hermes model` picks a replacement.
         return f"hermes {profile_cli_selector()}model"
     return external_cli_relogin_command(slug) or f"hermes {profile_cli_selector()}auth add {slug} --type oauth"

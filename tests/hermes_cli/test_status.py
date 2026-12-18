@@ -100,7 +100,6 @@ def _base_xai_mocks(monkeypatch, tmp_path):
     monkeypatch.setattr(status_mod, "resolve_requested_provider", lambda requested=None: "openai-codex", raising=False)
     monkeypatch.setattr(status_mod, "resolve_provider", lambda requested=None, **kwargs: "openai-codex", raising=False)
     monkeypatch.setattr(status_mod, "provider_label", lambda provider: "OpenAI Codex", raising=False)
-    monkeypatch.setattr(auth_mod, "get_nous_auth_status_local", dict, raising=False)
     monkeypatch.setattr(auth_mod, "get_codex_auth_status", dict, raising=False)
     monkeypatch.setattr(auth_mod, "get_qwen_auth_status", dict, raising=False)
     monkeypatch.setattr(auth_mod, "get_minimax_oauth_auth_status", dict, raising=False)
@@ -143,18 +142,22 @@ class TestShowStatusXaiOAuth:
 
 
     def test_import_failure_does_not_break_other_oauth_providers(self, monkeypatch, capsys, tmp_path):
-        """Nous/Codex/MiniMax rows must still appear when xAI import fails."""
+        """Codex and MiniMax account details must still appear when xAI is unavailable."""
         import hermes_cli.auth as auth_mod
         status_mod = _base_xai_mocks(monkeypatch, tmp_path)
-        monkeypatch.setattr(auth_mod, "get_nous_auth_status_local",
-                            lambda: {"logged_in": True}, raising=False)
+        monkeypatch.setattr(auth_mod, "get_codex_auth_status",
+                            lambda: {"logged_in": True, "auth_store": "fixture-codex-auth.json"})
+        monkeypatch.setattr(auth_mod, "get_minimax_oauth_auth_status",
+                            lambda: {"logged_in": True, "region": "fixture-region"})
         monkeypatch.delattr(auth_mod, "get_xai_oauth_auth_status", raising=False)
 
         status_mod.show_status(SimpleNamespace(full=True, deep=False))
         out = capsys.readouterr().out
 
-        assert "Nous Portal" in out
+        assert "OpenAI Codex" in out
+        assert "fixture-codex-auth.json" in out
         assert "MiniMax OAuth" in out
+        assert "fixture-region" in out
 
     def test_status_function_exception_does_not_crash(self, monkeypatch, capsys, tmp_path):
         """show_status must not propagate an exception raised by get_xai_oauth_auth_status."""
