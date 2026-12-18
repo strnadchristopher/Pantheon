@@ -130,8 +130,8 @@ lane; installing a local backend is not a prerequisite for displaying the shell.
 ## Beta updates
 
 Every push to `beta` runs [`beta-release.yml`](../../../.github/workflows/beta-release.yml):
-Linux and Windows release builds, their install rehearsals and the GPUI `cargo test`
-suite gate publication. The Python suite and `cargo fmt` only report on beta. A newer
+Linux and Windows release builds and their install rehearsals gate publication. The GPUI
+`cargo test` suite, the Python suite and `cargo fmt` only report on beta; stable requires them. A newer
 push cancels an older run, so a burst of merges publishes only the newest commit.
 `scripts/desktop-fork/publish-beta` uploads both archives and the beta-default
 installers to the rolling `channel-beta` prerelease, then replaces its feed:

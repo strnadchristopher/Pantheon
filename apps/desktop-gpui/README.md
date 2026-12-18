@@ -4,13 +4,22 @@ Opt-in native client for local and remote canonical Hermes gateways, pinned to G
 
 ## Iterate on a change (agents start here)
 
-Work in a fresh worktree cut from `origin/beta`. Hosts without the GUI libraries (Noah) never build GPUI locally: `scripts/lane` mirrors the worktree to the least-loaded build host in `scripts/build-hosts`.
+Work in a fresh worktree cut from `origin/beta` and open the pull request against `beta`. Beta is the test channel: `beta-release.yml` builds and publishes after the merge, so a beta PR needs a quick check, not a release rehearsal. Stable is where the long checks gate (`fork-release.yml`).
 
 ```sh
 apps/desktop-gpui/scripts/where "the words of the request"  # find the code first
+scripts/quick-check                                          # only what the diff touches
+git push origin HEAD                                         # pre-push checks only the diff against its target
+gh pr create --base beta
+```
+
+`scripts/quick-check` reads the diff since the branch left `beta` and runs `cargo check` for Rust, ruff for Python and oxlint for JS/TS. A diff that touches only library modules (what `src/lib.rs` declares) checks `--no-default-features --lib`, which needs no GUI headers, so it runs on Noah. Other Rust changes check locally when the host has the toolchain and the GUI headers, and through `scripts/lane check` on a build host when it does not. It prints only failures, as `path:line`.
+
+Run `lane verify` when the user asks for it, and at promotion into `main` (`scripts/promote-check`, see [the fork README](../../scripts/desktop-fork/README.md)). Hosts without the GUI libraries (Noah) never build GPUI locally: `scripts/lane` mirrors the worktree to the least-loaded build host in `scripts/build-hosts`.
+
+```sh
 apps/desktop-gpui/scripts/lane verify --plan                 # which checks this diff needs
 apps/desktop-gpui/scripts/lane verify                        # run exactly those
-git push origin HEAD                                         # pre-push checks only the diff against its target
 ```
 
 `lane verify` reads the diff since the branch's target and picks `check`, `test` and the `PARITY_*` journeys that reach each changed file from `scripts/journeys`. A new file under `src/` needs a row there, or verify exits 3. Exit 4 means every failing step also fails on beta (`lane red` lists them): the change didn't cause it, and it didn't prove the change either. A result only counts for the platform it ran on (`LANE_TARGET`). `lane check|test|accept PARITY_*=1` still run single steps. `scripts/archie.sh` remains for pinned Archie runs and packaging.

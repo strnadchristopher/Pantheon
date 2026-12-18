@@ -12,7 +12,8 @@ PUBLISHER = ROOT / "scripts/desktop-fork/publish-beta"
 SHA = "abcdef012345" + "0" * 28
 BUILD = "20261216.1210-abcdef012345"
 OLD = ("20261216.0900-111111111111", "20261216.1000-222222222222", "20261216.1100-333333333333")
-GATES = ("RELEASE_GPUI_TESTS", "RELEASE_PACKAGES")
+# Beta publishes on its packages alone; the GPUI test result reports there and gates main.
+GATES = ("RELEASE_PACKAGES",)
 
 
 @unittest.skipUnless(sys.platform == "linux", "Linux beta publication runner")
@@ -68,6 +69,10 @@ class BetaPublicationTest(unittest.TestCase):
                     with self.subTest(gate=gate, status=status):
                         self.assertNotEqual(run({gate: status}).returncode, 0)
             self.assertNotEqual(run({"GITHUB_REF": "refs/heads/main"}).returncode, 0)
+            # A red GPUI test job reports on beta; it does not hold the publish.
+            red_tests = run({"RELEASE_GPUI_TESTS": "failure", "FIXTURE_HEAD": "f" * 40})
+            self.assertEqual(red_tests.returncode, 0, red_tests.stderr)
+            self.assertIn("moved on", red_tests.stdout)
             # A newer push owns the feed: an older build never overwrites it.
             moved = run({"FIXTURE_HEAD": "f" * 40})
             self.assertEqual(moved.returncode, 0, moved.stderr)

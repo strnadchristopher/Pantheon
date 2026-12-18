@@ -1,17 +1,17 @@
-# Hermes Agent development
+# Pantheon development
 
 **Never give up on the right solution.**
 
 - Preserve the cached conversation prefix. Compression is the intentional cache break. Defer slash commands that change the prompt to the next session unless the user opts in with `--now`.
 - Start with the smallest extension point that solves a real consumer's problem. Every core model tool costs tokens on every call. Prefer an existing tool, a skill, or a plugin before adding core surface.
-- Confirm the failing line and intended behavior on main before calling something a bug. Read the history with `git log -p -S` and check sibling paths.
+- Confirm the failing line and intended behavior on beta before calling something a bug. Read the history with `git log -p -S` and check sibling paths.
 - Treat profiles as independent. Off-turn work must bind the owning profile before touching its home, secrets, or terminal policy.
 - Route security findings through `SECURITY.md`. Use private advisories for §3.1 findings and name the §2 boundary crossed.
 - Prefer behavioral contracts and real entry-point tests against an isolated home for resolution, config, security, and I/O.
 - Keep facades thin, put topic modules in packages, and update references when moving internal names. Follow area guidance for existing flat module families.
 - Keep UI state with its authority. Prefer feature-owned stores, focused hooks, thin routes, and interfaces for shared object shapes.
 - Preserve useful capabilities while fixing their failure modes, and require opt-in for outbound telemetry.
-- Salvage contributions with their original authorship. Rebase onto main before merging.
+- Salvage contributions with their original authorship. Rebase onto beta before merging.
 - Keep imports at module scope where startup and optional dependencies permit, and keep module initialization free of I/O.
 - Parse wire inputs into the area's typed boundary model and keep the caller's return contract coherent.
 - Keep narrow fixes reviewable and prove each regression test fails on the base.
@@ -29,5 +29,9 @@ Read the nearest `AGENTS.md` before editing.
 | Kanban and dependency metadata | [cron](cron/AGENTS.md) and [PM](pm/AGENTS.md) |
 | `optional-skills/`, curator, and ACP | [skills](skills/AGENTS.md) |
 
-Run `python scripts/check` and `scripts/run_tests.sh` for the affected paths.
+## Branches and checks
+
+Changes target `beta`, the test channel, through a pull request. Beta publishes after the merge, so a beta PR needs only a quick check, and the author gets it back in minutes. `main` is the gated stable channel: `fork-release.yml` will not publish it without the full Python suite, `cargo test`, the builds and the install rehearsals.
+
+Before a pull request, run `scripts/quick-check` and nothing heavier unless the user asks. It checks only what the diff touches. `lane verify`, `scripts/run_tests.sh` and the UI journeys belong to promotion into `main`, through `scripts/promote-check`.
 Diagnostics and their fixes live in [code health rules](scripts/code_health/config.py).

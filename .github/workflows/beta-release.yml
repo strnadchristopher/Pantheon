@@ -1,7 +1,7 @@
 name: Pantheon beta fast lane
 # Every push to beta builds both native GPUI packages and publishes them to the rolling
 # channel-beta feed (releases/download/channel-beta/latest.json). The gate is the Linux and
-# Windows builds, their install rehearsals and the GPUI cargo tests. The Python suite and
+# Windows builds and their install rehearsals. The GPUI cargo tests, the Python suite and
 # cargo fmt only report here; the stable lane (fork-release.yml on main) still requires them.
 on:
   push:
@@ -260,8 +260,10 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+  # Beta is the test channel: the packages and their install rehearsals gate it. tests-gpui still
+  # runs and reports on every push; promotion into main (fork-release.yml) requires it.
   publish:
-    needs: [tests-gpui, gpui]
+    needs: [gpui]
     if: ${{ success() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -279,7 +281,6 @@ jobs:
       - name: Publish to channel-beta
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_GPUI_TESTS: ${{ needs.tests-gpui.result }}
           RELEASE_PACKAGES: ${{ needs.gpui.result }}
         run: scripts/desktop-fork/publish-beta "$GITHUB_SHA" --artifacts "$RUNNER_TEMP/release"
 

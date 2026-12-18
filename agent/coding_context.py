@@ -484,6 +484,9 @@ class ProjectFacts:
 def detect_project_facts(root: Path) -> ProjectFacts:
     """Detect manifests, package manager(s), verify commands, context files (single source of truth)."""
     verify: list[str] = []
+    # A repository's own diff-scoped check leads: it is what to run before a pull request.
+    if (root / "scripts" / "quick-check").is_file():
+        verify.append("scripts/quick-check")
     if (root / "scripts" / "run_tests.sh").is_file():
         verify.append("scripts/run_tests.sh")
     if (root / "package.json").is_file():
@@ -495,6 +498,8 @@ def detect_project_facts(root: Path) -> ProjectFacts:
         verify.extend(f"{js_pm} run {name}" for name in _VERIFY_TARGETS if name in scripts)
     if (root / "pytest.ini").is_file() or "[tool.pytest" in _read_small(root / "pyproject.toml"):
         verify.append("pytest")
+    if (root / "Cargo.toml").is_file():
+        verify.extend(("cargo check", "cargo test"))
     makefile = _read_small(root / "Makefile")
     verify.extend(
         f"make {name}" for name in _VERIFY_TARGETS
