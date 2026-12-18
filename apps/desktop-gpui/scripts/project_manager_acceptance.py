@@ -211,6 +211,46 @@ def check_pane(window, out):
                 "double-clicking the divider did not reset the split")
 
 
+def inside(frame, name, area):
+    if name not in frame["anchors"]:
+        return False
+    left, _, right, _ = rect(frame, name)
+    a_left, _, a_right, _ = rect(frame, area)
+    return left >= a_left - 1 and right <= a_right + 1
+
+
+def check_drag(window, log):
+    """The pane is still the board: a folded rail opens on a click and under a held card, and a
+    To Do card dragged onto it starts."""
+    from project_board_acceptance import drag, wheel
+    title = "Write release notes"
+    for _ in range(12):
+        frame = window.read()
+        if inside(frame, "pane-rail:triage", "pm-pane") and inside(frame, f"board-card:{title}", "pm-pane"):
+            break
+        left, top, right, _ = rect(frame, "pm-pane")
+        wheel(window, (left + right) / 2, top + 60, 3, shift=True)
+    else:
+        raise RuntimeError("Shift+wheel never brought To Do and the Triage rail into the pane")
+    window.click("pane-rail:triage")
+    window.wait(lambda f: not lane(f, "triage")["collapsed"] and inside(f, "pane-lane:triage", "pm-pane")
+                and inside(f, "pm-lane-fold:triage", "pm-pane"),
+                "a click did not open the folded lane whole in the pane")
+    window.click("pm-lane-fold:triage")
+    window.wait(lambda f: lane(f, "triage")["collapsed"] and "pane-rail:triage" in f["anchors"],
+                "the opened lane did not fold back")
+    log.with_name("board-run-hold").touch()
+    try:
+        drag(window, f"board-card:{title}", "pane-rail:triage", "triage")
+        window.wait(lambda f: card(f, title)[0] in ("triage", "running"), "dropping on the rail did not start the task")
+        calls = [json.loads(row) for row in log.with_name("project-board-calls.jsonl")
+                 .read_text(encoding="utf-8").splitlines()]
+        require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage" for c in calls),
+                "the drop sent no triage")
+    finally:
+        log.with_name("board-run-hold").unlink(missing_ok=True)
+
+
 def check_reaction(window, out, log):
     window.click("draft")
     text = "Thanks, that is all for now"
@@ -289,6 +329,7 @@ def journey(window, out, log):
     check_note(window, out)
     check_thread(window, out, log)
     check_pane(window, out)
+    check_drag(window, log)
     check_reaction(window, out, log)
     check_states(window, out, log)
     check_narrow(window, out)

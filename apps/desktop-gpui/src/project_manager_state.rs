@@ -404,6 +404,10 @@ impl Workspace {
         let expanded = &mut self.boards.pm.expanded;
         if !expanded.remove(&status) {
             expanded.insert(status);
+            // A lane opened at the pane's edge comes into view whole.
+            if let Some(index) = pm::pane_lane(status) {
+                self.boards.scroll.scroll_to_item(index);
+            }
         }
         cx.notify();
     }
