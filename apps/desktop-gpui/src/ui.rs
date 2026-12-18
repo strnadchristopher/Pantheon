@@ -4169,13 +4169,13 @@ impl Workspace {
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| {
+            cx.listener(|app, _, window, cx| {
                 app.finish_right_sidebar_drag();
                 if app.sash.take().is_some() | app.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }
-                app.board_release(cx);
+                app.board_release(window, cx);
             }),
         )
     }
@@ -4364,6 +4364,7 @@ impl Workspace {
                 }
             },
         )
+        .children(self.board_leaving(palette))
         .children(self.board_ghost(palette))
         .children(self.board_card_menu(palette, cx))
     }

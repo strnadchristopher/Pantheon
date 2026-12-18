@@ -85,6 +85,7 @@ fn inline(text: &str, base: usize, spans: &mut Vec<Span>, depth: usize) {
                 .next_back()
                 .is_none_or(char::is_whitespace)
             && let Some(len) = hermes_desktop_gpui::session_ref::span_len(tail)
+                .or_else(|| hermes_desktop_gpui::card_ref::span_len(tail))
         {
             let owner = base + cursor..base + cursor + len;
             spans.push(span(

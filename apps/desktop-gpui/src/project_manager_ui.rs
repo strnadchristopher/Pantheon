@@ -760,7 +760,10 @@ impl Workspace {
                                 .child(muted("Nothing here", palette).text_size(px(12.))),
                         )
                     })
-                    .children(cards.iter().map(|view| self.pane_card(view, palette, cx))),
+                    .children(cards.iter().map(|view| {
+                        let card = self.pane_card(view, palette, cx);
+                        self.card_slot(&view.card.id, card, palette)
+                    })),
             )
             .into_any_element()
     }

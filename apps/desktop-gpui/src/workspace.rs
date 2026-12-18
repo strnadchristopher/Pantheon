@@ -7,6 +7,8 @@ mod attachments;
 pub(crate) mod board;
 #[path = "project_board_files.rs"]
 mod board_files;
+#[path = "project_board_motion.rs"]
+mod board_motion;
 #[path = "project_board_ui.rs"]
 mod board_ui;
 #[path = "workspace_busy_input.rs"]

@@ -393,6 +393,8 @@ impl Workspace {
                             app.drop_session(key, drag, window, cx);
                             cx.stop_propagation();
                         }))
+                        // A board card held over this composer drops its reference here.
+                        .child(self.composer_drop_region(key).absolute().inset_0())
                         .border_t_1()
                         .border_color(palette.line.opacity(0.55))
                         .when(palette.glass, |card| {
@@ -402,6 +404,11 @@ impl Workspace {
                             style
                                 .bg(palette.brand_ink.opacity(0.08))
                                 .border_color(palette.brand_ink.opacity(0.7))
+                        })
+                        .when(self.board_drop_over(key), |card| {
+                            card.bg(palette.brand_ink.opacity(0.08))
+                                .border_color(palette.brand_ink.opacity(0.7))
+                                .children(probe::region(&probe, "composer-card-drop", None))
                         })
                         .when(active, |card| {
                             card.child(crate::workspace::praxis_ui::activity_edge(

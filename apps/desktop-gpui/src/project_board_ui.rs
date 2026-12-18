@@ -384,9 +384,9 @@ impl Workspace {
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|app, _, _, cx| {
+                    cx.listener(|app, _, window, cx| {
                         if !app.end_divider(cx) {
-                            app.board_release(cx);
+                            app.board_release(window, cx);
                         }
                     }),
                 )
@@ -846,7 +846,10 @@ impl Workspace {
                                 .bg(card_fill(palette).opacity(0.6))
                         }))
                     })
-                    .children(cards.iter().map(|view| self.board_card(view, palette, cx))),
+                    .children(cards.iter().map(|view| {
+                        let card = self.board_card(view, palette, cx);
+                        self.card_slot(&view.card.id, card, palette)
+                    })),
             )
             .into_any_element()
     }
@@ -1674,6 +1677,19 @@ impl Workspace {
         let drag = self.boards.drag.as_ref()?;
         let (project, board) = self.boards.current()?;
         let view = board.view(project, &drag.card)?;
+        if drag.composer.is_some() {
+            // Over a composer the card becomes the reference it will drop.
+            let title = match view.title.trim() {
+                "" => "New task".to_owned(),
+                title => title.to_owned(),
+            };
+            return Some(
+                anchored()
+                    .position(drag.pointer + point(px(10.), px(10.)))
+                    .child(self.board_ghost_chip(title, palette))
+                    .into_any_element(),
+            );
+        }
         let position = drag.pointer - drag.offset;
         Some(
             anchored()
