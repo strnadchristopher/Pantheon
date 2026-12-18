@@ -4940,6 +4940,7 @@ export interface BoardSettings {
   repo: string
   base_branch: string
   pr_mode: 'inherit' | 'on' | 'off'
+  quick_check: string
 }
 export interface BoardConfigureParams {
   profile?: string | null
@@ -4947,6 +4948,7 @@ export interface BoardConfigureParams {
   repo?: string
   base_branch?: string
   pr_mode?: 'inherit' | 'on' | 'off'
+  quick_check?: string
   open_prs?: boolean
 }
 export interface DecisionsListParams {

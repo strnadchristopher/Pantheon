@@ -152,6 +152,8 @@ pub(crate) struct Fields {
     pub project: String,
     pub repo: Entity<Editor>,
     pub branch: Entity<Editor>,
+    /// The command the agent is told to run before a pull request.
+    pub quick_check: Entity<Editor>,
     /// The fields hold the gateway's values (or the person's edits).
     filled: bool,
     token: u64,
@@ -1876,6 +1878,9 @@ impl Workspace {
             if let Some(mode) = change.pr_mode {
                 settings.pr_mode = mode;
             }
+            if let Some(check) = &change.quick_check {
+                settings.quick_check = check.clone();
+            }
         }
         let token = self.boards.next_token();
         // The first refused change's value is what comes back.
@@ -1942,6 +1947,7 @@ impl Workspace {
                 repo: None,
                 base_branch: None,
                 pr_mode: None,
+                quick_check: None,
                 open_prs: Some(on),
             },
             cx,
@@ -1960,6 +1966,7 @@ impl Workspace {
                 repo: None,
                 base_branch: None,
                 pr_mode: Some(mode),
+                quick_check: None,
                 open_prs: None,
             },
             cx,
@@ -1968,7 +1975,7 @@ impl Workspace {
 
     // --- Settings → project fields ---------------------------------------------------
 
-    /// The project editor opened: its repository and base branch fields.
+    /// The project editor opened: its repository, base branch and quick check fields.
     pub(crate) fn open_board_fields(&mut self, project: String, cx: &mut Context<Self>) {
         if !self.board_supported() {
             return;
@@ -1987,14 +1994,12 @@ impl Workspace {
         };
         let repo = field("owner/repo", cx);
         let branch = field("main", cx);
-        for editor in [&repo, &branch] {
+        let quick_check = field("scripts/quick-check", cx);
+        for editor in [&repo, &branch, &quick_check] {
             cx.observe(editor, |app, editor, cx| {
-                if app
-                    .boards
-                    .fields
-                    .as_ref()
-                    .is_some_and(|f| f.repo == editor || f.branch == editor)
-                {
+                if app.boards.fields.as_ref().is_some_and(|f| {
+                    f.repo == editor || f.branch == editor || f.quick_check == editor
+                }) {
                     app.schedule_board_fields(cx);
                 }
             })
@@ -2004,6 +2009,7 @@ impl Workspace {
             project: project.clone(),
             repo,
             branch,
+            quick_check,
             filled: false,
             token: 0,
         });
@@ -2030,10 +2036,17 @@ impl Workspace {
         else {
             return;
         };
-        let (repo, branch) = (fields.repo.clone(), fields.branch.clone());
+        let (repo, branch, check) = (
+            fields.repo.clone(),
+            fields.branch.clone(),
+            fields.quick_check.clone(),
+        );
         repo.update(cx, |editor, cx| editor.set_text(settings.repo.clone(), cx));
         branch.update(cx, |editor, cx| {
             editor.set_text(settings.base_branch.clone(), cx)
+        });
+        check.update(cx, |editor, cx| {
+            editor.set_text(settings.quick_check.clone(), cx)
         });
         if let Some(fields) = &mut self.boards.fields {
             fields.filled = true;
@@ -2068,11 +2081,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter in a repository or branch field saves the fields now.
+    /// Enter in a repository, branch or quick check field saves the fields now.
     pub(crate) fn board_fields_enter(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let focused = self.boards.fields.as_ref().is_some_and(|fields| {
             fields.repo.read(cx).focus.is_focused(window)
                 || fields.branch.read(cx).focus.is_focused(window)
+                || fields.quick_check.read(cx).focus.is_focused(window)
         });
         if focused {
             if let Some(fields) = &mut self.boards.fields {
@@ -2083,7 +2097,7 @@ impl Workspace {
         focused
     }
 
-    /// Send the fields if they changed and read as a repository and a branch.
+    /// Send the fields if they changed and read as a repository, a branch and one line of command.
     pub(crate) fn save_board_fields(&mut self, cx: &mut Context<Self>) {
         let Some(fields) = &self.boards.fields else {
             return;
@@ -2094,6 +2108,7 @@ impl Workspace {
         let project = fields.project.clone();
         let repo_text = fields.repo.read(cx).text.clone();
         let branch_text = fields.branch.read(cx).text.clone();
+        let check_text = fields.quick_check.read(cx).text.clone();
         let Some(saved) = self
             .boards
             .settings
@@ -2113,9 +2128,21 @@ impl Workspace {
             cx.notify();
             return;
         };
+        let Some(check) = model::clean_quick_check(&check_text) else {
+            self.boards.settings_note.insert(
+                project,
+                format!(
+                    "Quick check: one line, up to {} characters",
+                    model::QUICK_CHECK_MAX
+                ),
+            );
+            cx.notify();
+            return;
+        };
         let repo = (repo != saved.repo).then_some(repo);
         let base_branch = (branch != saved.base_branch).then_some(branch);
-        if repo.is_none() && base_branch.is_none() {
+        let quick_check = (check != saved.quick_check).then_some(check);
+        if repo.is_none() && base_branch.is_none() && quick_check.is_none() {
             self.boards.settings_note.remove(&project);
             cx.notify();
             return;
@@ -2126,6 +2153,7 @@ impl Workspace {
                 repo,
                 base_branch,
                 pr_mode: None,
+                quick_check,
                 open_prs: None,
             },
             cx,
@@ -2574,12 +2602,13 @@ impl Workspace {
             .body
             .iter()
             .map(|(_, editor)| editor.clone())
-            .chain(
-                self.boards
-                    .fields
-                    .iter()
-                    .flat_map(|fields| [fields.repo.clone(), fields.branch.clone()]),
-            )
+            .chain(self.boards.fields.iter().flat_map(|fields| {
+                [
+                    fields.repo.clone(),
+                    fields.branch.clone(),
+                    fields.quick_check.clone(),
+                ]
+            }))
             .collect()
     }
 
@@ -2645,7 +2674,8 @@ impl Workspace {
             Load::Ready(settings) => serde_json::json!({
                 "openPrs": settings.open_prs, "repo": settings.repo,
                 "baseBranch": settings.base_branch,
-                "prMode": format!("{:?}", settings.pr_mode).to_lowercase()}),
+                "prMode": format!("{:?}", settings.pr_mode).to_lowercase(),
+                "quickCheck": settings.quick_check}),
         };
         serde_json::json!({
             "open": boards.open, "settled": self.board_covers(), "progress": boards.progress,
@@ -2679,7 +2709,8 @@ impl Workspace {
             "settingsNote": boards.settings_note,
             "fields": boards.fields.as_ref().map(|fields| serde_json::json!({
                 "project": fields.project, "repo": fields.repo.read(cx).text,
-                "branch": fields.branch.read(cx).text, "filled": fields.filled})),
+                "branch": fields.branch.read(cx).text,
+                "quickCheck": fields.quick_check.read(cx).text, "filled": fields.filled})),
             "boardTile": boards.tile, "stageKey": self.stage_key(),
             "savedActive": boards.saved.as_ref().map(|saved| saved.active),
             "layoutTiles": self.layout_keys().len(),

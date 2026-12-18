@@ -189,12 +189,24 @@ class ProjectBoardFixture(unittest.TestCase):
     def test_settings_global_and_project_with_clearing(self):
         state = self.make()
         self.assertEqual(state.request("projects.board.settings", {}),
-                         {"open_prs": True, "repo": "", "base_branch": "", "pr_mode": "inherit"})
+                         {"open_prs": True, "repo": "", "base_branch": "", "pr_mode": "inherit", "quick_check": ""})
         self.assertEqual(state.request("projects.board.configure", {"open_prs": False})["open_prs"], False)
         project = state.request("projects.board.configure", {"project_id": "p_gimme", "repo": "", "pr_mode": "on"})
         self.assertEqual((project["repo"], project["base_branch"], project["pr_mode"]), ("", "main", "on"))
         with self.assertRaisesRegex(ValueError, "invalid_params"):
             state.request("projects.board.configure", {"project_id": "p_gimme", "repo": "not a repo"})
+
+    def test_quick_check_round_trips_and_stays_one_line(self):
+        state = self.make()
+        project = state.request("projects.board.configure", {"project_id": "p_gimme", "quick_check": "just lint"})
+        self.assertEqual(project["quick_check"], "just lint")
+        self.assertEqual(state.request("projects.board.settings", {"project_id": "p_gimme"})["quick_check"],
+                         "just lint")
+        for bad in ("just lint\nrm -rf ~", "lint\u2028", "x" * 201):
+            with self.assertRaisesRegex(ValueError, "invalid_params"):
+                state.request("projects.board.configure", {"project_id": "p_gimme", "quick_check": bad})
+        self.assertEqual(state.request("projects.board.settings", {"project_id": "p_gimme"})["quick_check"],
+                         "just lint")
 
     def test_state_survives_a_relaunch(self):
         state = self.make()

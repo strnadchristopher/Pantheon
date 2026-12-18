@@ -296,7 +296,7 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
             pid = projects_db.create_project(db, name='Synthetic repo')
             other = projects_db.create_project(db, name='Other project')
         global_settings = await rpc(env, 'projects.board.settings')
-        assert global_settings == dict(open_prs=True, repo='', base_branch='', pr_mode='inherit')
+        assert global_settings == dict(open_prs=True, repo='', base_branch='', pr_mode='inherit', quick_check='')
         await rpc(env, 'projects.board.configure', project_id=pid, repo='example/synthetic', base_branch='beta')
         # A pre-feature creation receipt, even with explicit project membership and later prompts.
         old = create_local_session(authority, owner.actor, {
@@ -319,7 +319,7 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
         await rpc(env, 'projects.board.configure', project_id=pid, pr_mode='off')
         assert 'edit directly' in project_guidance(authority, sid)
         reset = await rpc(env, 'projects.board.configure', project_id=pid, repo='', base_branch='', pr_mode='inherit')
-        assert reset == dict(open_prs=False, repo='', base_branch='', pr_mode='inherit')
+        assert reset == dict(open_prs=False, repo='', base_branch='', pr_mode='inherit', quick_check='')
         # No repository, no pull request policy; a board task still learns how its card settles.
         assert project_guidance(authority, sid) == project_board.BOARD_GUIDANCE
         await rpc(env, 'session.set_project', session_id=sid, project_id=other)
@@ -328,6 +328,50 @@ def test_sidebar_sessions_follow_membership_and_historical_sessions_stay_out(env
         assert moved['id'] == card['id'] and project_guidance(authority, sid) == project_board.BOARD_GUIDANCE
         await rpc(env, 'session.set_project', session_id=sid, project_id=None)
         assert (await rpc(env, 'projects.board.list', project_id=other))['cards'] == []
+    run(go(), env)
+
+
+def test_quick_check_round_trips_and_is_only_ever_text_for_the_agent(env, tmp_path):
+    from gateway.project_board_sessions import project_guidance
+
+    checkout = tmp_path / 'checkout'
+    (checkout / 'scripts').mkdir(parents=True)
+    ran = tmp_path / 'ran'
+
+    async def go():
+        authority = env['authority']
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            pid = projects_db.create_project(db, name='Checked repo', primary_path=str(checkout))
+        sid = await create(env, 'quick', project_id=pid)
+        await submit(env, sid, 'Fix the flaky header', 'quick-1')
+        await rpc(env, 'projects.board.configure', project_id=pid, repo='example/checked', base_branch='beta',
+                  pr_mode='on')
+        # Nothing set and nothing detected: the narrowest check, and heavier work only on request.
+        policy = project_guidance(authority, sid)
+        assert 'the narrowest check that covers the files you changed' in policy
+        assert 'only when the user asks' in policy
+        # The repository's own scripts/quick-check is detected.
+        (checkout / 'scripts' / 'quick-check').write_text('#!/bin/sh\n')
+        assert 'run the quick check (`scripts/quick-check`)' in project_guidance(authority, sid)
+        # The project's setting wins, round-trips, and is never run by the gateway.
+        command = f'touch {ran} && just lint'
+        saved = await rpc(env, 'projects.board.configure', project_id=pid, quick_check=command)
+        assert saved['quick_check'] == command
+        assert (await rpc(env, 'projects.board.settings', project_id=pid))['quick_check'] == command
+        assert f'run the quick check (`{command}`)' in project_guidance(authority, sid)
+        assert 'scripts/quick-check' not in project_guidance(authority, sid)
+        assert not ran.exists()
+        for bad in ('just lint\nrm -rf ~', 'lint\r', 'a\u2028b', 'lint\u202e', 'x' * 201, ' padded'):
+            refused = await env['owner'].dispatch(dict(id=3, method='projects.board.configure',
+                                                       params={'project_id': pid, 'quick_check': bad}))
+            assert refused['error']['data']['reason'] == 'invalid_params', bad
+        assert (await rpc(env, 'projects.board.settings', project_id=pid))['quick_check'] == command
+        # Pull requests off: no quick check policy at all.
+        await rpc(env, 'projects.board.configure', project_id=pid, pr_mode='off')
+        assert 'quick check' not in project_guidance(authority, sid).split(project_board.BOARD_GUIDANCE)[0]
+        cleared = await rpc(env, 'projects.board.configure', project_id=pid, quick_check='', pr_mode='on')
+        assert cleared['quick_check'] == ''
+        assert 'run the quick check (`scripts/quick-check`)' in project_guidance(authority, sid)
     run(go(), env)
 
 

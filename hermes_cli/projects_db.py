@@ -181,7 +181,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             return
         conn.executescript(SCHEMA_SQL)
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode"):
+        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode", "quick_check"):
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if "auto_created" not in cols:

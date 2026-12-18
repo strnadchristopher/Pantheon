@@ -2284,6 +2284,22 @@ impl Workspace {
                 )
                 .child(
                     column()
+                        .gap(px(4.))
+                        .child(label("Quick check"))
+                        .child(field(
+                            fields.quick_check.clone().into_any_element(),
+                            "project-quick-check",
+                        ))
+                        .child(
+                            muted(
+                                "Agents run this before opening a pull request. Pantheon never runs it.",
+                                palette,
+                            )
+                            .text_size(crate::theme::scaled(12.)),
+                        ),
+                )
+                .child(
+                    column()
                         .gap(px(6.))
                         .child(
                             row()

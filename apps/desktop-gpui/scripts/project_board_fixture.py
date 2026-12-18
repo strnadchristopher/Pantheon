@@ -84,7 +84,7 @@ class ProjectBoardLane:
                 calls.write(json.dumps({"method": method, "params": params}) + "\n")
 
     def project_settings(self, pid):
-        return self.settings.setdefault(pid, {"repo": "", "base_branch": "", "pr_mode": "inherit"})
+        return self.settings.setdefault(pid, {"repo": "", "base_branch": "", "pr_mode": "inherit", "quick_check": ""})
 
     def opens_prs(self, pid):
         settings = self.project_settings(pid)
@@ -402,7 +402,7 @@ class ProjectBoardLane:
 
     def current_settings(self, pid):
         if pid is None:
-            return {"open_prs": self.open_prs, "repo": "", "base_branch": "", "pr_mode": "inherit"}
+            return {"open_prs": self.open_prs, "repo": "", "base_branch": "", "pr_mode": "inherit", "quick_check": ""}
         return {"open_prs": self.open_prs, **self.project_settings(pid)}
 
     def read_settings(self, p):
@@ -423,7 +423,12 @@ class ProjectBoardLane:
         mode = p.get("pr_mode")
         if mode is not None and mode not in BOARD_PR_MODES:
             raise ValueError("invalid_params")
-        for key in ("repo", "base_branch", "pr_mode"):
+        check = p.get("quick_check")
+        # One line, as the gateway requires; like the gateway, the fixture only stores it.
+        if check is not None and (len(check) > 200 or check != check.strip()
+                                  or any(not ch.isprintable() for ch in check)):
+            raise ValueError("invalid_params")
+        for key in ("repo", "base_branch", "pr_mode", "quick_check"):
             if p.get(key) is not None:
                 settings[key] = p[key]
         if "open_prs" in p:

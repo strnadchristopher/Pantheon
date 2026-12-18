@@ -235,7 +235,14 @@ def project_guidance(authority, sid):
     with database(authority) as db:
         on_board = db.execute("SELECT 1 FROM project_cards WHERE session_id=? AND status!='todo'",
                               (sid,)).fetchone() is not None
-        return board.guidance(board.settings(db, project['id']), on_board)
+        config = board.settings(db, project['id'])
+        detected = ''
+        if config['repo'] and not config['quick_check']:
+            found = projects_db.get_project(db, project['id'])
+            root = found and (found.primary_path or next(
+                (f.path for f in found.folders if f.is_primary), found.folders[0].path if found.folders else None))
+            detected = board.detected_quick_check(root)
+        return board.guidance(config, on_board, detected)
 
 
 def complete_from_agent(authority, sid):
