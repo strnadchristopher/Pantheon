@@ -4169,13 +4169,13 @@ impl Workspace {
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| {
+            cx.listener(|app, _, window, cx| {
                 app.finish_right_sidebar_drag();
                 if app.sash.take().is_some() | app.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }
-                app.board_release(cx);
+                app.board_release(window, cx);
             }),
         )
     }
@@ -4364,6 +4364,7 @@ impl Workspace {
                 }
             },
         )
+        .children(self.board_leaving(palette))
         .children(self.board_ghost(palette))
         .children(self.board_card_menu(palette, cx))
     }
@@ -4446,6 +4447,8 @@ impl Render for Workspace {
         let observation = self.probe.clone().map(|probe| {
             let mut state = self.render_state(palette.dark, window, cx);
             state["motion"] = motion;
+            // Travelling board cards: their anchors are not where a click would land yet.
+            state["motion"]["boardCards"] = self.boards.card_motion.borrow().moving().into();
             (probe, state)
         });
         if self.current_overlay() == Some(Overlay::History) {

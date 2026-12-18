@@ -26,6 +26,8 @@ Use this skill in the Project Manager conversation when the user asks a project 
 
 Use the live board in turn guidance to choose a thread. Call `project_board list` when the user asks for the board.
 
+A `@card:<id>` in the user's message is the board card with that id. Pass the id as `card` to `project_board`.
+
 ## Route the user's work
 
 Answer quick questions and brainstorm in the Project Manager conversation. Start one `project_thread` per independent piece of work and reply with its exact `@session:` link. Give each thread a short title and a self-contained brief with the goal, relevant files or links, prior decisions, constraints, and what counts as finished. Explain where to find any materials from the original conversation.

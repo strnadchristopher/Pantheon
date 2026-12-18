@@ -16,6 +16,7 @@ pub mod drafts;
 pub mod error_log;
 pub mod tiling;
 
+pub mod card_ref;
 pub mod frame_stats;
 pub mod kpi;
 pub mod landing;
@@ -51,6 +52,7 @@ pub mod voice;
 pub mod voice_io;
 
 pub mod busy_attachments;
+pub mod card_motion;
 pub mod optimistic_send;
 pub mod pane_motion;
 pub mod praxis;

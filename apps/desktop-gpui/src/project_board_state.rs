@@ -9,6 +9,7 @@ use gpui::{
     AppContext, Bounds, Context, Entity, FocusHandle, Pixels, Point, ScrollHandle, Size, Window,
 };
 use hermes_desktop_gpui::{
+    card_motion::{self, CardMotion},
     gateway::Reply,
     model_catalog::ModelChoice,
     project_board::{
@@ -19,7 +20,7 @@ use hermes_desktop_gpui::{
     workspace_lifecycle::OverlayAction,
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::BTreeMap,
     rc::Rc,
     time::{Duration, Instant},
@@ -113,6 +114,8 @@ pub(crate) struct Drag {
     pub offset: Point<Pixels>,
     pub size: Size<Pixels>,
     pub over: Option<Status>,
+    /// Over a chat composer the board shows: let go, the card's reference goes in there.
+    pub composer: Option<u64>,
 }
 
 /// A merge the person is looking at: exactly what they confirm is what is sent.
@@ -211,6 +214,12 @@ pub(crate) struct Boards {
     /// Each lane's drop target as last painted.
     pub column_bounds: Rc<RefCell<Vec<(Status, Bounds<Pixels>)>>>,
     pub card_bounds: Rc<RefCell<BTreeMap<String, Bounds<Pixels>>>>,
+    /// Chat composers as last painted: a held card can drop a reference on one the board shows.
+    pub composer_bounds: Rc<RefCell<Vec<(u64, Bounds<Pixels>)>>>,
+    /// Cards travelling between slots, rising in and fading out.
+    pub card_motion: Rc<RefCell<CardMotion>>,
+    /// The lanes as last painted: a card travelling between them is clipped to them.
+    pub lanes_clip: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub scroll: ScrollHandle,
     pub focus: Option<FocusHandle>,
     pub picker_focus: Option<FocusHandle>,
@@ -322,6 +331,9 @@ impl Boards {
             dropped_at: None,
             column_bounds: Rc::default(),
             card_bounds: Rc::default(),
+            composer_bounds: Rc::default(),
+            card_motion: Rc::default(),
+            lanes_clip: Rc::default(),
             scroll: ScrollHandle::new(),
             focus: None,
             picker_focus: None,
@@ -2438,8 +2450,14 @@ impl Workspace {
             self.retire_board_tiles(cx);
         }
         self.advance_manager(window);
+        // Read last frame's lanes before they are measured again.
+        self.observe_card_motion();
+        if self.boards.card_motion.borrow().moving() {
+            window.request_animation_frame();
+        }
         // Drop targets are measured again as this frame paints them.
         self.boards.column_bounds.borrow_mut().clear();
+        self.boards.composer_bounds.borrow_mut().clear();
         if self.boards.drag.is_none() {
             self.boards.card_bounds.borrow_mut().clear();
         }
@@ -2553,9 +2571,14 @@ impl Workspace {
 
     /// Every pointer move over the window while the left button is down.
     pub(crate) fn board_pointer(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let composer = self.composer_at(position);
         if let Some(drag) = &mut self.boards.drag {
             drag.pointer = position;
-            drag.over = column_at(&self.boards.column_bounds.borrow(), position);
+            drag.composer = composer;
+            drag.over = composer
+                .is_none()
+                .then(|| column_at(&self.boards.column_bounds.borrow(), position))
+                .flatten();
             cx.notify();
             return;
         }
@@ -2570,7 +2593,11 @@ impl Workspace {
         let press = self.boards.press.take().expect("checked");
         self.boards.picker = false;
         self.boards.drag = Some(Drag {
-            over: column_at(&self.boards.column_bounds.borrow(), position),
+            over: composer
+                .is_none()
+                .then(|| column_at(&self.boards.column_bounds.borrow(), position))
+                .flatten(),
+            composer,
             card: press.card,
             from: press.from,
             pointer: position,
@@ -2580,23 +2607,39 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The button came up: drop on the column under the pointer, if it takes the card.
-    pub(crate) fn board_release(&mut self, cx: &mut Context<Self>) {
+    /// The button came up: drop on the column under the pointer, if it takes the card, or
+    /// the card's reference on the composer under it.
+    pub(crate) fn board_release(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.boards.press = None;
         let Some(drag) = self.boards.drag.take() else {
             return;
         };
         self.boards.dropped_at = Some(Instant::now());
-        if let Some(action) = drag.over.and_then(|to| model::drop_action(drag.from, to)) {
+        // The card travels from where it was let go to wherever it lands (home, if refused).
+        self.land_card(&drag);
+        if let Some(key) = drag.composer {
+            self.drop_card_reference(key, &drag.card, window, cx);
+        } else if let Some(action) = drag.over.and_then(|to| model::drop_action(drag.from, to)) {
             self.board_act(drag.card, action, cx);
         }
         cx.notify();
     }
 
+    fn land_card(&self, drag: &Drag) {
+        let at = drag.pointer - drag.offset;
+        self.boards.card_motion.borrow_mut().land(
+            &drag.card,
+            card_motion::Point::new(f32::from(at.x), f32::from(at.y)),
+            !crate::shell_widgets::reduced_motion(),
+            Instant::now(),
+        );
+    }
+
     /// Escape, or the button came up outside the window: nothing moves.
     pub(crate) fn board_cancel_drag(&mut self, cx: &mut Context<Self>) -> bool {
         self.boards.press = None;
-        if self.boards.drag.take().is_some() {
+        if let Some(drag) = self.boards.drag.take() {
+            self.land_card(&drag);
             self.boards.dropped_at = Some(Instant::now());
             cx.notify();
             return true;
@@ -2741,7 +2784,12 @@ impl Workspace {
                     "name": file.name, "ready": file.bytes.is_some(), "error": file.error})).collect::<Vec<_>>(),
                 "notice": boards.files.notice})),
             "drag": boards.drag.as_ref().map(|drag| serde_json::json!({
-                "card": drag.card, "over": drag.over.map(Status::id)})),
+                "card": drag.card, "over": drag.over.map(Status::id), "composer": drag.composer})),
+            "cardMotion": serde_json::json!({
+                "flights": boards.card_motion.borrow().flights(),
+                "leaving": boards.card_motion.borrow().leaving().iter()
+                    .map(|leaving| leaving.id.as_str()).collect::<Vec<_>>(),
+                "moving": boards.card_motion.borrow().moving()}),
             "mergeAll": boards.merge_all.as_ref().map(|all| serde_json::json!({
                 "project": all.project, "queued": all.queue.len(), "confirmed": all.confirmed,
                 "merged": all.merged, "skipped": all.skipped, "stopped": all.stopped,
