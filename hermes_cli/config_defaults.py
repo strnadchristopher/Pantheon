@@ -2103,6 +2103,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # inserts, /resume listing, and insights queries.
     "sessions": {
         "home_thread_idle_seconds": 3600, "home_thread_daily_hour": 4,  # Home digest: idle gap (0 off), daily local hour (-1 off)
+        "coordinator_history_tokens": 24000,
         # Prune ENDED sessions inactive for retention_days (activity = freshest of live activity /
         # latest message / creation) about once per min_interval_hours at CLI/gateway/cron startup.
         # Open, pinned, or mid-turn sessions are never deleted; stale automation sessions whose

@@ -44,6 +44,7 @@ MACHINERY_DISPLAY_KINDS = frozenset({INTERNAL_NOTIFICATION_DISPLAY_KIND, *PRODUC
 # Loop exit the agent stamps when a machinery turn ends with the model adding nothing
 # (agent/turn_empty_response.py NOTIFICATION_NO_REPLY_EXIT mirrors this; agent/ cannot import gateway/).
 NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
+REACTION_NO_REPLY_EXIT = "reaction_no_reply"
 # What a gateway producer's card may name (a liveness tick names internal_notification for its CLI
 # receipt). Closed, and kept apart from the silence set above so a kind added there never becomes
 # nameable; never a client-chosen presentation such as ``hidden``.
@@ -292,7 +293,7 @@ def is_intentional_silence_agent_result(agent_result: dict | None, response: Any
         return False
     if is_intentional_silence_response(response):
         return True
-    return agent_result.get("turn_exit_reason") == NOTIFICATION_NO_REPLY_EXIT and not (
+    return agent_result.get("turn_exit_reason") in {NOTIFICATION_NO_REPLY_EXIT, REACTION_NO_REPLY_EXIT} and not (
         isinstance(response, str) and response.strip()
     )
 
@@ -331,6 +332,8 @@ def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
     ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
     from gateway.session_display import admission_display
+    if getattr(event, 'turn_origin', lambda: None)() == 'project_manager_update':
+        return {'project_manager_update': True}
     preview = admission_display(event).get("title_preview")
     return {**_producer_card(event), **({"title_preview": preview} if preview else {})}
 

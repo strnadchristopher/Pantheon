@@ -277,6 +277,7 @@ class CanonicalSessionListRow(Result):
     # The session's project (null: none, detached, or deleted) and read state (activity newer than the
     # shared ``last_read_at`` watermark). Absent from an owner that predates them.
     project: SessionProjectBadge | None = None
+    project_manager: str | None = None
     unread: bool | None = None
 
 

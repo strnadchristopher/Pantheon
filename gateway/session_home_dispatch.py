@@ -1,7 +1,7 @@
 """Home's turn-scoped dispatch tool and durable supervision of native task admissions."""
 import asyncio
 from contextlib import contextmanager
-from contextvars import Context, ContextVar
+from contextvars import ContextVar
 from functools import partial
 import hashlib
 import json
@@ -10,13 +10,15 @@ import re
 import time
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field
 
 from gateway.owner_identity import same_owner
 from gateway.project_board_sessions import (card_detail, create_task_chat, database, opened_pull_requests,
                                             sync_membership)
 from gateway.project_intent import match_existing
-from gateway.session_authorities import async_owner_scope, require_serving
+from gateway.session_authorities import async_owner_scope
+from gateway.session_coordinator_tools import (RECAP_INSTRUCTION, assignment_digest, check_claim as _check_claim,
+                                               scoped_tools, tool_turn, without_tools)
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_home import admit_attention, admit_completion, host_owner_subject, is_home
 from gateway.session_persistence import authority_persistence
@@ -144,61 +146,21 @@ def guidance(authority, sid, api_mode=None):
 @contextmanager
 def tool_scope(ctx, owner, policy):
     if completion_turn():
-        enabled, disabled = ctx.enabled_toolsets, ctx.disabled_toolsets
-        ctx.enabled_toolsets, ctx.disabled_toolsets = [], ['all']
-        try:
+        with without_tools(ctx):
             yield
-        finally:
-            ctx.enabled_toolsets, ctx.disabled_toolsets = enabled, disabled
         return
     bound = _input.get()
-    if (bound is None or owner is None or (bound[0], bound[1].session_id) != owner[:2]
-            or policy is None or policy.safe_mode or policy.ignore_user_config or policy.editor_mcp_json):
+    if not tool_turn(bound, owner, policy):
         yield
         return
-    authority, ref, row = bound
-    from tools.registry import registry, session_tool_scope
-    scope = str(authority_persistence(authority).scope.profile_dir / '.home-dispatch' / row['admission_id'])
-    physical = ctx.session_id
-
-    def handle(model, operation, invalid, offline, args, *, session_id=None, task_id=None, turn_origin=None):
-        from agent.delegation_context import is_delegated_child_context
-        if (turn_origin or is_delegated_child_context()
-                or (session_id not in {physical, ref.session_id} and task_id != physical)):
-            return json.dumps({'error': 'This tool is available only in the active Home turn.'})
-        try:
-            request = model.model_validate(args)
-        except ValidationError:
-            return json.dumps({'error': invalid})
-        loop = authority._loop
-        if loop is None or not loop.is_running():
-            return json.dumps({'error': offline})
-        # A new owner-loop operation binds its own scope and carries no agent, approval or tool ContextVars.
-        future = Context().run(asyncio.run_coroutine_threadsafe,
-                               operation(authority, ref, row, owner[2], request), loop)
-        try:
-            return json.dumps(future.result())
-        except AuthorityRefusal as exc:
-            return json.dumps({'error': exc.detail or exc.reason})
-
-    registry.register(TOOL, TOOL, _SCHEMA, partial(
-        handle, Task, dispatch, 'Provide a short title, a task brief, and an existing project when applicable.',
-        'The Home session is offline. No task was started.'), scope=scope)
-    registered = [TOOL]
-    if row['payload'].get(_STEER_INPUT) is True:
-        registry.register(STEER_TOOL, TOOL, _STEER_SCHEMA, partial(
-            handle, Steer, steer, 'Provide an active assignment session ID and the user’s correction.',
-            'The Home session is offline. The correction was not sent.'), scope=scope)
-        registered.append(STEER_TOOL)
-    toolsets = ctx.enabled_toolsets
-    ctx.enabled_toolsets = [*toolsets, TOOL]
-    try:
-        with session_tool_scope(scope):
-            yield
-    finally:
-        ctx.enabled_toolsets = toolsets
-        for name in registered:
-            registry.deregister(name, scope=scope)
+    tools = [(_SCHEMA, Task, dispatch,
+              'Provide a short title, a task brief, and an existing project when applicable.',
+              'The Home session is offline. No task was started.')]
+    if bound[2]['payload'].get(_STEER_INPUT) is True:
+        tools.append((_STEER_SCHEMA, Steer, steer, 'Provide an active assignment session ID and the user’s correction.',
+                      'The Home session is offline. The correction was not sent.'))
+    with scoped_tools(ctx, bound, owner, coordinator='Home', toolset=TOOL, tools=tools):
+        yield
 
 
 def _active(store):
@@ -243,14 +205,6 @@ def _roster_changed(authority, store):
 
 def _lock(authority):
     return authority.__dict__.setdefault('_home_dispatch_lock', asyncio.Lock())
-
-
-def _check_claim(authority, ref, row, generation):
-    require_serving(authority)
-    authority._require_admission_open()
-    if (authority.executing.get(ref.session_id) != generation or row['generation'] != generation
-            or ref.session_id in authority.pending_stops):
-        raise AuthorityRefusal('stale_generation')
 
 
 async def _home_principal(authority, store, parent, row, permission):
@@ -299,8 +253,7 @@ async def dispatch(authority, parent, row, generation, task):
             project = match_existing(projects, task.project)
             if project is None:
                 raise AuthorityRefusal('invalid_project', detail='Choose a matching existing project by ID.')
-        work = (row['admission_id'], project.id if project else '', ' '.join(task.brief.split()))
-        identity = hashlib.sha256(json.dumps(work).encode()).hexdigest()
+        identity = assignment_digest(row['admission_id'], project.id if project else '', task.brief)
         request_id = f'home-task:{identity}'
         sid = local_session_id(authority.profile_id, principal, request_id)
         existing = await asyncio.to_thread(store.admissions.find, principal_id=principal,
@@ -320,9 +273,7 @@ async def dispatch(authority, parent, row, generation, task):
             title = saved.title
         text = (f'Task assigned from Home\n\n{task.brief}\n\n'
                 f'Home conversation for reference if needed: @session:{parent.session_id}\n'
-                'Keep the final reply concise. Open it with a one-line recap of the outcome in under '
-                '12 words, such as "Sidebar reordered, PR opened." Then include the result, '
-                'verification, and any blocker.')
+                f'{RECAP_INSTRUCTION}')
         board_text = text
         _check_claim(authority, parent, row, generation)
         active = await asyncio.to_thread(_active, store)
