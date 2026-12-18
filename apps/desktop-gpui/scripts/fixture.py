@@ -30,6 +30,8 @@ if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
 if "ProjectManagerLane" not in globals():
     from project_manager_fixture import ProjectManagerLane
+if "OracleOverviewLane" not in globals():
+    from oracle_overview_fixture import OracleOverviewLane
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
@@ -266,6 +268,7 @@ class Fixture:
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
         self.board = ProjectBoardLane(self)
         self.pm = ProjectManagerLane(self)
+        self.oracle = OracleOverviewLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
         self.rounds = (GenUiRoundsLane(self, Path(quota_log))
@@ -1229,7 +1232,8 @@ class Fixture:
         self.composer_log(method, p)
         for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
                         self.r5_request,
-                        self.home_request, self.board.request, self.pm.request, self.goal.request,
+                        self.home_request, self.board.request, self.pm.request, self.oracle.request,
+                        self.goal.request,
                         self.prompt_history_request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
@@ -1246,6 +1250,7 @@ class Fixture:
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
                     + (self.pm.capabilities() if self.board_on else [])
+                    + self.oracle.capabilities()
                     + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
@@ -1905,6 +1910,7 @@ def dispatch(fixture, request):
     activity_tick(fixture)
     fixture.goal.tick()
     fixture.pm.tick()
+    fixture.oracle.tick()
     if fixture.rounds:
         fixture.rounds.tick()
     try:

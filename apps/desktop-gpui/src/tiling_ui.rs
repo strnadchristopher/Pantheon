@@ -2,7 +2,7 @@ use crate::{
     probe,
     shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
-    ui::{button, muted, row, row_title},
+    ui::{button, column, muted, row, row_title},
     workspace::{TILE_LIMIT_NOTICE, Workspace},
 };
 use gpui::{prelude::*, *};
@@ -265,6 +265,32 @@ impl Workspace {
                         };
                         let caption_edge = header == landing::CHAT_BAR_HEIGHT
                             && bounds.x + bounds.area.width >= area.width - 0.5;
+                        if !header_only && self.is_home(tile) && self.oracle_view() {
+                            // Oracle alone on the stage: its header over its conversation and
+                            // the overview pane (`home-overview-v1`).
+                            return Some(
+                                column()
+                                    .absolute()
+                                    .left(px(bounds.x))
+                                    .top(px(bounds.y))
+                                    .w(px(bounds.area.width))
+                                    .h(px(bounds.area.height))
+                                    .child(self.chat_header(
+                                        tile,
+                                        header,
+                                        caption_edge,
+                                        palette,
+                                        cx,
+                                    ))
+                                    .child(self.oracle_body(tile, palette, bounds.area.width, cx))
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("session-pane/{key}"),
+                                        None,
+                                    ))
+                                    .into_any_element(),
+                            );
+                        }
                         Some(
                             self.chat_surface(
                                 tile,
@@ -489,6 +515,16 @@ impl Workspace {
             .child(identity)
             .when(active, |header| {
                 header.children(self.screen_button(palette, cx))
+            })
+            // Oracle's overview pane (`home-overview-v1`), with a dot while it is away and
+            // something needs the person.
+            .when(self.is_home(tile) && self.oracle_view(), |header| {
+                header.child(self.pane_toggle(
+                    crate::workspace::manager::Pane::Oracle,
+                    self.oracle_needs_you(),
+                    palette,
+                    cx,
+                ))
             })
             .child(
                 icon_button(("tile-header-close", key as usize).into(), "close")

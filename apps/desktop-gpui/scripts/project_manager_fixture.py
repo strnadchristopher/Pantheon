@@ -21,7 +21,9 @@ PM_STEP = "edit file · src/cache/policy.rs"
 class ProjectManagerLane:
     def __init__(self, fixture):
         self.fixture = fixture
-        self.on = os.environ.get("PARITY_PROJECT_MANAGER_ONLY") == "1"
+        # Oracle's journey opens projects from its overview into this same project view.
+        self.oracle = os.environ.get("PARITY_ORACLE_OVERVIEW_ONLY") == "1"
+        self.on = os.environ.get("PARITY_PROJECT_MANAGER_ONLY") == "1" or self.oracle
         # (session, row id, reacted at): a reaction posted, its turn not ended yet.
         self.reacting = None
         self.react_next = None
@@ -53,10 +55,12 @@ class ProjectManagerLane:
             self.seed(pid, sid)
         return {"session_id": sid, "created": created}
 
-    def row(self, role, text, **meta):
+    def row(self, role, text, kind=None, **meta):
         row_id = self.fixture.next_row_id
         self.fixture.next_row_id += 1
         message = {"role": role, "text": text, "row_id": row_id}
+        if kind:
+            message["display_kind"] = kind
         if meta:
             message["display_metadata"] = meta
         return message
@@ -90,6 +94,13 @@ class ProjectManagerLane:
                           question="Which icon set should ship with the release: Outline or Filled? "
                                    "Both are ready and MIT licensed."),
             ]
+            if self.oracle:
+                # Oracle asked on the person's behalf: the gateway records it as Oracle's handoff.
+                messages += [
+                    self.row("user", "From Oracle, on the user's behalf:\n\nKeep the release to Friday. "
+                                     "Anything that slips moves to the next one.", kind="oracle_handoff"),
+                    self.row("assistant", "Understood. Friday holds; I will move anything that slips."),
+                ]
         self.fixture.sessions[sid] = {
             "title": "Project Manager", "messages": messages, "running": False, "seq": 0,
             "generation": 0, "prompts": [], "model": "mock-model", "project_id": pid,

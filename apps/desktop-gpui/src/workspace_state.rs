@@ -60,6 +60,8 @@ impl Workspace {
         };
         self.home.saved = state.home;
         self.home.restored = true;
+        let (permille, hidden) = (self.home.saved.pane_permille, self.home.saved.pane_hidden);
+        self.home.overview.split.remember(permille, hidden);
         self.models.selections = state.model_choices;
         self.models.favorites = state.favorite_models;
         self.models.pins = state.pinned_subscriptions;

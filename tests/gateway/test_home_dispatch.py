@@ -48,6 +48,7 @@ def _tool(authority, runner, event, action=None, *, name='home_dispatch'):
             return json.loads(registry.dispatch(name, action, session_id=sid))
         assert registry.get_entry(dispatch.TOOL) is None
         assert registry.get_entry('home_steer') is None
+        assert registry.get_entry('home_project') is None
         if event.internal and event.turn_origin() == 'home_completion':
             assert ctx.enabled_toolsets == [] and ctx.disabled_toolsets == ['all']
 

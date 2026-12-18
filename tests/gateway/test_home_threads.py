@@ -37,7 +37,7 @@ def test_home_task_and_routine_survive_two_digests():
 
 
 # Idle-gap tests pin the daily rollover off so the host clock cannot cross 4am mid-assertion.
-_IDLE_ONLY = {'sessions': {'home_thread_daily_hour': -1}}
+_IDLE_ONLY = {'sessions': {'home_thread_daily_hour': -1, 'coordinator_history_tokens': 0}}
 
 
 def _home(store):
@@ -66,8 +66,12 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
         sid = entry.session_id
         store.sessions.patch_model_config(sid, {'codex_thread_id': 'old-provider-thread', '_usage_anchor': 100})
         topic = 'The zephyr migration finished with a successful rollback.'
+        # The bulk sits in a user-originated turn: a notification turn replays only its outcome line.
         rows = (
             {'role': 'user', 'content': 'Task: finish the Zephyr migration.'},
+            {'role': 'assistant', 'content': 'TOOL COMMENTARY', 'tool_calls': [
+                {'id': 'build', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}]},
+            {'role': 'tool', 'content': 'PRIVATE BUILD OUTPUT ' * 4000, 'tool_call_id': 'build'},
             {'role': 'assistant', 'content': 'Decision: use the shadow table.\nNext step: verify replicas.'},
             {'role': 'user', 'content': 'Can you review the rollout?'},
             {'role': 'assistant', 'content': 'The review is ready.'},
@@ -76,9 +80,6 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
             {'role': 'user', 'display_kind': 'hidden', 'content': 'Internal widget instructions.'},
             {'role': 'user', 'display_kind': 'internal_notification', 'content': 'Internal process tick.'},
             {'role': 'assistant', 'content': 'Internal process acknowledgement.'},
-            {'role': 'assistant', 'content': 'TOOL COMMENTARY', 'tool_calls': [
-                {'id': 'build', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}]},
-            {'role': 'tool', 'content': 'PRIVATE BUILD OUTPUT ' * 4000, 'tool_call_id': 'build'},
         )
         seed_messages(store, sid, *({**row, 'timestamp': now - 4000} for row in rows))
         # A durable model start after the last reply controls the clock, including a failed call.
@@ -91,7 +92,9 @@ async def test_cold_home_replays_a_bounded_digest_and_recalls_archived_topic(tmp
                          'home_routine': {'job': 'packaging', 'session': f'run-{index}'}}, role='assistant')
 
         history = conversation(store, sid)
-        assert await prepare_home_history(runner, entry, history, _IDLE_ONLY) is history
+        warm = await prepare_home_history(runner, entry, history, _IDLE_ONLY)
+        assert all(row.get('display_kind') != HOME_HISTORY_DIGEST for row in warm)
+        assert conversation(store, sid) == history
         assert events == evicted == []
         assert store.sessions.get_model_config_value(sid, 'codex_thread_id') == 'old-provider-thread'
         now += 1
@@ -156,7 +159,8 @@ async def test_home_idle_override_only_compacts_substantial_enabled_history(tmp_
                        'timestamp': now - 60})
         store.sessions.patch_model_config(sid, {'codex_thread_id': 'keep-thread'})
         history = conversation(store, sid)
-        settings = {'sessions': {'home_thread_idle_seconds': gap, 'home_thread_daily_hour': -1}}
+        settings = {'sessions': {'home_thread_idle_seconds': gap, 'home_thread_daily_hour': -1,
+                                 'coordinator_history_tokens': 0}}
         result = await prepare_home_history(runner, entry, history, settings)
         if compacted:
             assert result[0]['display_kind'] == HOME_HISTORY_DIGEST
@@ -220,7 +224,8 @@ async def test_busy_home_rolls_over_daily_like_a_bot_chat(tmp_path, monkeypatch,
         # A model call a minute ago: never idle, so only the daily boundary can compact.
         ActivityLedger(sid, tmp_path).append(ActivityEvent(ActivityKind.MODEL_STARTED, 'local', now - 60))
         history = conversation(store, sid)
-        result = await prepare_home_history(runner, entry, history, {'sessions': {'home_thread_daily_hour': hour}})
+        config = {'sessions': {'home_thread_daily_hour': hour, 'coordinator_history_tokens': 0}}
+        result = await prepare_home_history(runner, entry, history, config)
         if not compacted:
             assert result is history and events == evicted == []
             return
@@ -228,4 +233,74 @@ async def test_busy_home_rolls_over_daily_like_a_bot_chat(tmp_path, monkeypatch,
         assert 'ship the rollover' in result[0]['api_content']
         assert evicted == [entry.session_key]
         # The fresh digest marks the new day's start; the next busy turn keeps it.
-        assert await prepare_home_history(runner, entry, result, {'sessions': {'home_thread_daily_hour': hour}}) is result
+        assert await prepare_home_history(runner, entry, result, config) is result
+
+
+@pytest.mark.asyncio
+async def test_oracle_rolls_over_busy_history_with_hundreds_of_project_and_task_notes(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        runner, entry, events, evicted = _home(store)
+        sid = entry.session_id
+        for start in range(0, 400, 50):
+            rows = [row for i in range(start, start + 50) for row in (
+                {'role': 'user', 'content': f'Question {i}. ' + 'Context ' * 30},
+                {'role': 'assistant', 'content': f'Decision: choose fixture {i}. ' + 'Details ' * 30},
+            )]
+            seed_messages(store, sid, *rows)
+        for i in range(300):
+            store.messages.append_completion_note(
+                sid, f'task-{i}', 'Task recap. ' + 'original task contents ' * 100, 'text',
+                {'completion_note': [f'["cron","route","{i}"]'], 'home_task': {'session': 'loose'}}, role='assistant')
+            store.messages.append_completion_note(
+                sid, f'project-{i}', 'original manager contents ' * 100, 'text',
+                {'completion_note': [f'["home-project-note","route","{i}"]'], 'home_project': {
+                    'project': 'sample', 'manager_session': 'manager', 'name': 'Sample', 'kind': 'reply',
+                    'line': f'Manager update {i}.',
+                }}, role='assistant')
+
+        history = conversation(store, sid)
+        displayed = transcript_rows(store, sid, TranscriptRead(view=TranscriptView.DISPLAY))
+        config = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1}}
+        replay = await prepare_home_history(runner, entry, history, config)
+        assert [row['display_kind'] for row in replay] == [HOME_HISTORY_DIGEST]
+        model_messages, _ = _build_gateway_agent_history(replay)
+        assert estimate_messages_tokens_rough(model_messages) <= 24000
+        assert 'choose fixture 399' in replay[0]['api_content']
+        assert 'project session=manager: "Sample: Manager update 299."' in replay[0]['api_content']
+        assert 'original manager contents' not in replay[0]['api_content']
+        assert evicted == [entry.session_key] and events[0][0] == (sid, {'transcript_changed': True})
+        shown = transcript_rows(store, sid, TranscriptRead(view=TranscriptView.DISPLAY))
+        assert [row['content'] for row in shown] == [row['content'] for row in displayed]
+        assert len(shown) == 1400
+
+
+@pytest.mark.asyncio
+async def test_oracle_replays_machinery_as_short_lines_without_payloads(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path)) as store:
+        runner, entry, _, _ = _home(store)
+        sid = entry.session_id
+        payload = 'FULL PAYLOAD ' * 1500
+        seed_messages(store, sid,
+                      {'role': 'user', 'display_kind': 'hidden', 'content': payload,
+                       'api_content': payload, 'display_metadata': {'home_completion': True}},
+                      {'role': 'assistant', 'content': 'Update delivered.\n' + 'x' * 800,
+                       'reasoning_content': payload, 'api_content': payload})
+        for kind, facts, text in (
+            ('task', {'session': 'loose'}, 'Task needs review.'),
+            ('routine', {'job': 'rehearsal'}, 'Routine needs review.'),
+            ('project', {'project': 'sample', 'manager_session': 'manager', 'name': 'Sample',
+                         'kind': 'needs_you', 'line': 'Choose the test fixture.'}, 'Full manager output.'),
+        ):
+            store.messages.append_completion_note(
+                sid, kind, text + '\nx' * 500, 'text',
+                {'completion_note': [f'["cron","route","{kind}"]'], f'home_{kind}': facts}, role='assistant')
+        history = conversation(store, sid)
+        replay = await prepare_home_history(runner, entry, history, _IDLE_ONLY)
+        messages, _ = _build_gateway_agent_history(replay, inject_timestamps=True)
+        for row in messages:
+            substitute_api_content(row)
+            assert len(row['content']) <= 400 and '\n' not in row['content']
+            assert 'FULL PAYLOAD' not in json.dumps(row)
+        assert len(messages) == 5
+        assert 'Sample: Choose the test fixture.' in messages[-1]['content']
+        assert conversation(store, sid) == history

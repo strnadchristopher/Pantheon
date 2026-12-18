@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS project_manager_notices (
     noted INTEGER NOT NULL DEFAULT 0,
     announce INTEGER NOT NULL DEFAULT 0,
     batch TEXT,
+    home_kind TEXT,
     PRIMARY KEY(project_id, id)
 );
 
@@ -233,6 +234,10 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col, kind in _CARD_STATE_COLUMNS:
             if col not in card_cols:
                 _add_column_if_missing(conn, "project_cards", col, f"{col} {kind}")
+        if "home_kind" not in {row["name"] for row in conn.execute("PRAGMA table_info(project_manager_notices)")}:
+            _add_column_if_missing(conn, "project_manager_notices", "home_kind", "home_kind TEXT")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_project_manager_home_pending
+                        ON project_manager_notices(observed_at) WHERE home_kind IS NOT NULL AND (noted=0 OR announce=1)""")
         if _get_meta(conn, _PR_SCAN_META_KEY) != _PR_SCAN_VERSION:
             # The pull request matcher learned more forms: unlinked cards read their chats again.
             with write_txn(conn):

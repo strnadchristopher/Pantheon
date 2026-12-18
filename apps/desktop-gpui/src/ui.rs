@@ -1093,6 +1093,12 @@ impl Workspace {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if use_tile_area => {
                     self.tile_area(palette, size, cx).into_any_element()
                 }
+                // Oracle with its overview pane (`home-overview-v1`).
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if self.oracle_view() => {
+                    let width = self.shell_geometry(size).stage_width;
+                    self.oracle_body(tile, palette, width, cx)
+                        .into_any_element()
+                }
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) => self
                     .chat_surface(tile, palette, None, false, cx)
                     .into_any_element(),
@@ -1587,6 +1593,38 @@ impl Workspace {
                 {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
+                }
+                // Oracle's note about a project (`home-overview-v1`): opens the project.
+                if self.is_home(tile)
+                    && let Some(note) =
+                        hermes_desktop_gpui::oracle_overview::ProjectNote::from_message(item)
+                {
+                    let card = self.project_note_card(msg_ix, note, palette, cx);
+                    return self.thread_row(card);
+                }
+                // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
+                if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {
+                    let mut shown = item.clone();
+                    shown.text = Some(text.clone());
+                    shown.content = None;
+                    shown.original_text = None;
+                    let bubble = render_message(
+                        &shown,
+                        None,
+                        palette,
+                        probe,
+                        self.highlighting.as_ref().map(|model| (model, &**cx)),
+                        tile.running,
+                        None,
+                        Default::default(),
+                    );
+                    return self.thread_row(self.oracle_handoff_row(
+                        msg_ix,
+                        &text,
+                        bubble,
+                        tile.running,
+                        palette,
+                    ));
                 }
                 // Thinking reads as its own row (open per the Expand thinking
                 // setting); each tool call as one quiet explanation line
@@ -2449,6 +2487,7 @@ impl Workspace {
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
         state["board"] = self.board_observation(window, cx);
+        state["oracle"] = self.oracle_observation();
         state["banner"] = self.banner.as_deref().into();
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
@@ -4003,7 +4042,7 @@ impl Workspace {
                     && a.pantheon.renaming.is_none()
                     && a.activity_open.is_none()
                     && a.tile().child_session.is_none()
-                    && a.board_escape(w, cx)
+                    && (a.board_escape(w, cx) || a.oracle_escape(w, cx))
                 {
                     return;
                 }

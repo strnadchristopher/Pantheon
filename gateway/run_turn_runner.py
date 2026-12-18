@@ -642,10 +642,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         notes = runner._consume_pending_turn_sidecar_notes(ctx.session_key)
         if self._approval_owner is not None and ctx.source.platform == Platform.LOCAL:
             from gateway.project_board_sessions import project_guidance
-            from gateway.session_home_dispatch import guidance as home_guidance
+            from gateway.session_home_dispatch import completion_turn, guidance as home_guidance
             from gateway.session_project_manager_tools import guidance as manager_guidance, update_turn
             authority, session_id, _ = self._approval_owner
-            if update_turn():
+            if update_turn() or completion_turn():
                 notes = []
             elif guidance := manager_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
                 notes = [*notes, guidance]
@@ -1004,8 +1004,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def _load_turn_history(self, agent, reused_cached_agent):
         from gateway.run import _build_gateway_agent_history, _message_timestamps_enabled, _select_cached_agent_history
         from gateway.run_media_append import _collect_history_media_paths
+        from gateway.session_home_dispatch import completion_turn
         from gateway.session_project_manager_tools import update_turn
-        if update_turn():
+        if update_turn() or completion_turn():
             return [], None, set()
         ctx = self._ctx
         from gateway.session_api_turn import api_execution
@@ -1032,11 +1033,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # for a reused agent bound to this exact session_id.
         # Replacing the live transcript with that shorter copy causes immediate same-session amnesia. See
         # #50502.
+        from gateway.session_home import is_home
         from gateway.session_project_manager import is_project_manager
         authority = self._approval_owner[0] if self._approval_owner else None
         store = getattr(authority, 'persistence', None)
-        manager = store is not None and is_project_manager(store, ctx.session_id)
-        if reused_cached_agent and not manager and getattr(agent, "session_id", None) == ctx.session_id:
+        coordinator = store is not None and (is_home(store, ctx.session_id) or is_project_manager(store, ctx.session_id))
+        if reused_cached_agent and not coordinator and getattr(agent, "session_id", None) == ctx.session_id:
             selected = _select_cached_agent_history(agent_history, getattr(agent, "_session_messages", None))
             # Consecutive lagging turns per session (cleared on /new): one lag is a blip, a streak
             # is the #114266 write outage and must escalate past a repeating WARNING.
@@ -1082,8 +1084,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         Returns (persist_user_message_override, persist_user_timestamp_override): real user text is
         kept separate from API-only recovery guidance so stale guidance never replays as user text.
         """
+        from gateway.session_home_dispatch import completion_turn
         from gateway.session_project_manager_tools import update_turn
-        if update_turn():
+        if update_turn() or completion_turn():
             return self._ctx.persist_user_message, self._ctx.persist_user_timestamp
         from gateway.run import (
             _auto_continue_freshness_window, _is_fresh_gateway_interruption,

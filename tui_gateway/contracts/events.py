@@ -409,6 +409,8 @@ class SessionUpdatedPayload(OpenPayload):
     transcript_changed: bool | None = None
     # Home only: a dispatched task stalled or recovered; re-read ``subagent.list`` ``thralls``.
     thralls_changed: bool | None = None
+    # Home only: re-read ``home.overview``.
+    overview_changed: bool | None = None
 
 
 event("session.updated", SessionUpdatedPayload, doc="A session changed; refresh its transcript when requested.")

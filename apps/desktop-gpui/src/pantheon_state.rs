@@ -498,6 +498,7 @@ impl Workspace {
 
     pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
         self.mark_pantheon_supported();
+        self.oracle_connected(cx);
         if self.pantheon.supported {
             self.load_projects(cx);
             if self.pantheon.palette.is_empty() {
