@@ -2098,8 +2098,12 @@ impl Workspace {
                     )
             }
             crate::workspace::ThreadItem::Working => {
-                // Once the turn has thinking or tool use, its rows say it.
-                if !tile.interrupting && hermes_desktop_gpui::praxis::has_current(&tile.messages) {
+                // Once the turn has thinking or tool use, its rows say it; in the project view the
+                // activity pill does.
+                if !tile.interrupting
+                    && (hermes_desktop_gpui::praxis::has_current(&tile.messages)
+                        || self.in_project_view(tile.key))
+                {
                     return div().into_any_element();
                 }
                 let label = muted(

@@ -166,6 +166,13 @@ impl Workspace {
         self.boards.pm.shown == Some(key) || self.boards.pm.tile == Some(key)
     }
 
+    /// A chat drawn in the project view: the Project Manager, or the thread open in the pane.
+    /// Its composer's activity pill (and a thread's card) already says it is working, so the
+    /// transcript does not say it a second time.
+    pub(crate) fn in_project_view(&self, key: u64) -> bool {
+        self.manager_view() && (self.boards.pm.shown == Some(key) || self.boards.shown == Some(key))
+    }
+
     // --- the conversation ---------------------------------------------------------------
 
     /// Find the project's Project Manager and show it (once per project; the id is kept).
