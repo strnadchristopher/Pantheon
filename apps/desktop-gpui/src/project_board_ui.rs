@@ -13,7 +13,7 @@ use hermes_desktop_gpui::project_board::{self as model, Action, CardView, PrMode
 
 pub(super) const HEADER: f32 = 52.;
 const COLUMN_MIN: f32 = 196.;
-const COLUMN_GAP: f32 = 8.;
+pub(super) const COLUMN_GAP: f32 = 8.;
 pub(super) const BOARD_PAD: f32 = 16.;
 const PANEL_MIN: f32 = 400.;
 const PANEL_MAX: f32 = 560.;
@@ -33,13 +33,13 @@ fn column_width(room: f32) -> f32 {
 /// Keep a scroller on its own axis: the wheel scrolls columns down, Shift+wheel
 /// (delivered as a horizontal delta) pans the board. GPUI otherwise feeds the
 /// other axis's delta into a single-axis scroller, so both would move.
-fn axis_locked<E: Styled>(mut element: E) -> E {
+pub(super) fn axis_locked<E: Styled>(mut element: E) -> E {
     element.style().restrict_scroll_to_axis = Some(true);
     element
 }
 
 /// Cards sit on their column with one cue: a fill.
-fn card_fill(palette: Palette) -> Hsla {
+pub(super) fn card_fill(palette: Palette) -> Hsla {
     if palette.glass {
         palette.ink.opacity(0.08)
     } else if palette.dark {
@@ -49,11 +49,15 @@ fn card_fill(palette: Palette) -> Hsla {
     }
 }
 
-fn column_fill(palette: Palette) -> Hsla {
+pub(super) fn column_fill(palette: Palette) -> Hsla {
     palette.ink.opacity(if palette.dark { 0.03 } else { 0.04 })
 }
 
-fn icon_button(id: impl Into<ElementId>, icon: &'static str, palette: Palette) -> Stateful<Div> {
+pub(super) fn icon_button(
+    id: impl Into<ElementId>,
+    icon: &'static str,
+    palette: Palette,
+) -> Stateful<Div> {
     button(id, "", palette)
         .relative()
         .size(px(28.))
@@ -64,7 +68,11 @@ fn icon_button(id: impl Into<ElementId>, icon: &'static str, palette: Palette) -
         .child(crate::icons::icon(icon, palette.ink.opacity(0.7), ICON))
 }
 
-fn primary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> Stateful<Div> {
+pub(super) fn primary(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    palette: Palette,
+) -> Stateful<Div> {
     button(id, label, palette)
         .relative()
         .flex_none()
@@ -78,7 +86,11 @@ fn primary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> S
         .hover(move |style| style.bg(palette.brand.opacity(0.88)))
 }
 
-fn secondary(id: impl Into<ElementId>, label: &'static str, palette: Palette) -> Stateful<Div> {
+pub(super) fn secondary(
+    id: impl Into<ElementId>,
+    label: &'static str,
+    palette: Palette,
+) -> Stateful<Div> {
     button(id, label, palette)
         .relative()
         .flex_none()
@@ -89,12 +101,12 @@ fn secondary(id: impl Into<ElementId>, label: &'static str, palette: Palette) ->
         .border_color(palette.line)
 }
 
-fn disabled(element: Stateful<Div>) -> Stateful<Div> {
+pub(super) fn disabled(element: Stateful<Div>) -> Stateful<Div> {
     element.opacity(0.45).cursor_default()
 }
 
 /// Unread work: the sidebar's unread dot, in the accent.
-fn unread_dot(palette: Palette) -> Div {
+pub(super) fn unread_dot(palette: Palette) -> Div {
     div()
         .flex_none()
         .size(px(7.))
@@ -362,14 +374,21 @@ impl Workspace {
                 .occlude()
                 .on_mouse_move(cx.listener(|app, event: &MouseMoveEvent, _, cx| {
                     if event.pressed_button == Some(MouseButton::Left) {
-                        app.board_pointer(event.position, cx);
+                        if !app.drag_divider(f32::from(event.position.x), cx) {
+                            app.board_pointer(event.position, cx);
+                        }
                     } else {
+                        app.end_divider(cx);
                         app.board_cancel_drag(cx);
                     }
                 }))
                 .on_mouse_up(
                     MouseButton::Left,
-                    cx.listener(|app, _, _, cx| app.board_release(cx)),
+                    cx.listener(|app, _, _, cx| {
+                        if !app.end_divider(cx) {
+                            app.board_release(cx);
+                        }
+                    }),
                 )
                 .child(
                     column()
@@ -384,10 +403,20 @@ impl Workspace {
                             board.track_focus(focus)
                         })
                         .children(probe::region(&self.probe, "project-board", None))
-                        .child(self.board_header(palette, width, cx))
-                        .children(self.board_error(palette, cx))
-                        .child(self.board_body(palette, width, cx))
-                        .children(self.board_composer(palette, cx))
+                        .map(|board| {
+                            if self.manager_view() {
+                                // The project view: its Project Manager, the board in a pane.
+                                board
+                                    .child(self.manager_header(palette, width, cx))
+                                    .child(self.manager_body(palette, width, cx))
+                            } else {
+                                board
+                                    .child(self.board_header(palette, width, cx))
+                                    .children(self.board_error(palette, cx))
+                                    .child(self.board_body(palette, width, cx))
+                                    .children(self.board_composer(palette, cx))
+                            }
+                        })
                         .when(boards.picker, |board| {
                             board.child(super::project_picker::board_picker_scrim(palette))
                         }),
@@ -396,25 +425,25 @@ impl Workspace {
         )
     }
 
-    fn board_header(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
-        let project = self
-            .boards
-            .project
-            .as_deref()
-            .and_then(|id| self.pantheon.project(id));
-        let repo = self
-            .boards
+    /// The project's linked repository, once its settings are read.
+    pub(super) fn board_repo(&self) -> Option<String> {
+        self.boards
             .project
             .as_ref()
             .and_then(|id| self.boards.settings.get(id))
             .and_then(|state| state.ready())
             .map(|settings| settings.repo.clone())
-            .filter(|repo| !repo.is_empty());
-        let room = width - self.panel_width(width) * self.boards.panel_progress;
-        let step = self.board_column_width(width) + COLUMN_GAP;
-        let content =
-            (COLUMN_MIN + COLUMN_GAP) * Status::COLUMNS.len() as f32 - COLUMN_GAP + 2. * BOARD_PAD;
-        let picker = button("board-picker", "", palette)
+            .filter(|repo| !repo.is_empty())
+    }
+
+    /// The project's name, a menu of the others.
+    pub(super) fn board_picker(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let project = self
+            .boards
+            .project
+            .as_deref()
+            .and_then(|id| self.pantheon.project(id));
+        button("board-picker", "", palette)
             .relative()
             .h(px(32.))
             .px(px(10.))
@@ -445,7 +474,40 @@ impl Workspace {
                     app.boards.picker = false;
                 }
                 cx.notify();
-            }));
+            }))
+    }
+
+    /// The board covers the chat headers, and with them the only mouse path back to a closed
+    /// sidebar: its header carries the same button.
+    pub(super) fn board_show_sidebar(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        (!self.classic && !self.shell.sidebar_docked).then(|| {
+            icon_button("board-show-sidebar", "layout-sidebar-left", palette)
+                .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
+                .children(probe::region(&self.probe, "board-show-sidebar", None))
+                .tooltip(tooltip_with(
+                    "Show sidebar",
+                    Some(if cfg!(target_os = "macos") {
+                        "⌘ D"
+                    } else {
+                        "Ctrl D"
+                    }),
+                    palette,
+                ))
+                .on_click(cx.listener(|app, _, window, cx| app.show_sidebar_from_board(window, cx)))
+        })
+    }
+
+    fn board_header(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let repo = self.board_repo();
+        let room = width - self.panel_width(width) * self.boards.panel_progress;
+        let step = self.board_column_width(width) + COLUMN_GAP;
+        let content =
+            (COLUMN_MIN + COLUMN_GAP) * Status::COLUMNS.len() as f32 - COLUMN_GAP + 2. * BOARD_PAD;
+        let picker = self.board_picker(palette, cx);
         row()
             .id("board-header")
             .relative()
@@ -455,27 +517,7 @@ impl Workspace {
             .gap(px(8.))
             .border_b_1()
             .border_color(palette.hairline)
-            // The board covers the chat headers, and with them the only
-            // mouse path back to a closed sidebar: carry the same button.
-            .when(!self.classic && !self.shell.sidebar_docked, |header| {
-                header.child(
-                    icon_button("board-show-sidebar", "layout-sidebar-left", palette)
-                        .bg(palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }))
-                        .children(probe::region(&self.probe, "board-show-sidebar", None))
-                        .tooltip(tooltip_with(
-                            "Show sidebar",
-                            Some(if cfg!(target_os = "macos") {
-                                "⌘ D"
-                            } else {
-                                "Ctrl D"
-                            }),
-                            palette,
-                        ))
-                        .on_click(cx.listener(|app, _, window, cx| {
-                            app.show_sidebar_from_board(window, cx)
-                        })),
-                )
-            })
+            .children(self.board_show_sidebar(palette, cx))
             .child(picker)
             .children(repo.filter(|_| width >= 600.).map(|repo| {
                 div()
@@ -509,32 +551,8 @@ impl Workspace {
                     }),
                 )
             })
-            .child(
-                icon_button("board-settings", "settings", palette)
-                    .children(probe::region(&self.probe, "board-settings", None))
-                    .tooltip(tooltip("Project settings", palette))
-                    .on_click(cx.listener(|app, _, window, cx| {
-                        let Some(id) = app.boards.project.clone() else {
-                            return;
-                        };
-                        app.show(Overlay::Appearance, window, cx);
-                        app.settings_tab = 1;
-                        if app
-                            .pantheon
-                            .editing
-                            .as_ref()
-                            .is_none_or(|edit| edit.id != id)
-                        {
-                            app.open_project_editor(id, window, cx);
-                        }
-                    })),
-            )
-            .child(
-                icon_button("board-close", "close", palette)
-                    .children(probe::region(&self.probe, "board-close", None))
-                    .tooltip(tooltip_with("Close board", Some("Esc"), palette))
-                    .on_click(cx.listener(|app, _, window, cx| app.close_board(window, cx))),
-            )
+            .child(self.board_settings_button(palette, cx))
+            .child(self.board_close_button("Close board", palette, cx))
             .when(self.boards.picker, |header| {
                 // Deferred above the scrim: the columns and cards that follow the
                 // header in the tree would otherwise paint over the menu.
@@ -542,7 +560,48 @@ impl Workspace {
             })
     }
 
-    fn board_error(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn board_settings_button(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        icon_button("board-settings", "settings", palette)
+            .children(probe::region(&self.probe, "board-settings", None))
+            .tooltip(tooltip("Project settings", palette))
+            .on_click(cx.listener(|app, _, window, cx| {
+                let Some(id) = app.boards.project.clone() else {
+                    return;
+                };
+                app.show(Overlay::Appearance, window, cx);
+                app.settings_tab = 1;
+                if app
+                    .pantheon
+                    .editing
+                    .as_ref()
+                    .is_none_or(|edit| edit.id != id)
+                {
+                    app.open_project_editor(id, window, cx);
+                }
+            }))
+    }
+
+    pub(super) fn board_close_button(
+        &self,
+        label: &'static str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        icon_button("board-close", "close", palette)
+            .children(probe::region(&self.probe, "board-close", None))
+            .tooltip(tooltip_with(label, Some("Esc"), palette))
+            .on_click(cx.listener(|app, _, window, cx| app.close_board(window, cx)))
+    }
+
+    pub(super) fn board_error(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let (_, board) = self.boards.current()?;
         let error = board.error.clone()?;
         Some(
@@ -678,7 +737,9 @@ impl Workspace {
             .child(
                 canvas(
                     move |bounds, _, _| {
-                        store.borrow_mut()[index] = Some(bounds);
+                        let mut store = store.borrow_mut();
+                        store.retain(|(lane, _)| *lane != status);
+                        store.push((status, bounds));
                     },
                     |_, _, _, _| {},
                 )
@@ -792,7 +853,11 @@ impl Workspace {
 
     /// Merge all, at the top of Done's lane: exactly what will merge and one confirmation,
     /// then its progress, and where it stopped.
-    fn board_merge_all(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn board_merge_all(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let all = self.boards.merge_all.as_ref()?;
         if self.boards.project.as_deref() != Some(all.project.as_str()) {
             return None;
@@ -926,7 +991,11 @@ impl Workspace {
 
     /// The composer along the bottom: every send is a new To Do task. Start runs
     /// it with the model picked beside it (Auto routes it).
-    fn board_composer(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn board_composer(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let editor = self.boards.composer.clone()?;
         crate::ui::tint_editor(&editor, palette, cx);
         let ready = self.boot == super::Boot::Ready && self.boards.project.is_some();
@@ -1868,7 +1937,7 @@ impl Workspace {
     }
 
     /// The linked pull request, or the merge the person is confirming.
-    fn board_pr(
+    pub(super) fn board_pr(
         &self,
         view: &CardView,
         palette: Palette,
@@ -1988,7 +2057,7 @@ impl Workspace {
         )
     }
 
-    fn board_panel_body(
+    pub(super) fn board_panel_body(
         &self,
         view: &CardView,
         palette: Palette,

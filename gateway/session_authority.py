@@ -1022,7 +1022,9 @@ class SessionAuthority:
                         raise AuthorityRefusal('session_busy', detail='Move the To Do item to Triage first')
                     if home_dispatch:
                         from gateway.session_home_dispatch import stamp_input
+                        from gateway.session_project_manager_tools import stamp_input as stamp_project_manager
                         stamp_input(store, actor, request.ref, payload, prior_admission)
+                        stamp_project_manager(store, actor, request.ref, payload, prior_admission)
                 row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
@@ -1961,6 +1963,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await recover_local_sessions_async(authority, initial=True)
     from gateway.session_home_dispatch import recover_supervision
     await recover_supervision(authority)
+    from gateway.session_project_manager_supervisor import recover_supervision as recover_project_managers
+    await recover_project_managers(authority)
     from gateway.session_restart_resume import start_watch
     start_watch(authority)  # continuations that wait for the backend to run turns again
     if register:

@@ -11,6 +11,7 @@ short-circuit) → fallback provider → terminal ``(empty)`` sentinel. Nothing 
 from __future__ import annotations
 
 import logging
+import json
 import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
@@ -33,6 +34,7 @@ _MACHINERY_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete
 
 # Loop exit stamped when a machinery turn ends with the model adding nothing.
 NOTIFICATION_NO_REPLY_EXIT = "notification_no_reply"
+REACTION_NO_REPLY_EXIT = "reaction_no_reply"
 
 # Assistant row persisted for that exit: the same marker a deliberate no-reply on a human
 # turn already leaves in the transcript (gateway.response_filters.LIVE_GATEWAY_SILENT_MARKERS).
@@ -241,8 +243,21 @@ def _partial_stream_reply(agent: Any) -> Optional[str]:
     return recovered
 
 
-def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str, messages: Any) -> bool:
-    """End a machinery turn's empty reply quietly; True when it did.
+def _reacted(messages):
+    """A successful final reaction is already a visible reply."""
+    if not messages or messages[-1].get('role') != 'tool' or messages[-1].get('tool_name') != 'react_to_message':
+        return False
+    try:
+        result = json.loads(messages[-1].get('content') or '')
+    except (TypeError, ValueError):
+        return False
+    return isinstance(result, dict) and result.get('success') is True and any(
+        isinstance(reaction, dict) and reaction.get('author') == 'agent' and reaction.get('emoji')
+        for reaction in result.get('reactions') or ())
+
+
+def _quiet_exit(agent: Any, assistant_message: Any, finish_reason: str, messages: Any) -> str | None:
+    """End a reaction or machinery turn's empty reply with its quiet exit reason.
 
     A machinery turn (a self-injected internal_notification or a background-process /
     delegation completion the gateway staged as its own user row) answered empty means
@@ -251,12 +266,13 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     did not announce a tool call: ``finish_reason="tool_calls"`` with no payload is a dropped
     action, so it keeps the ladder below, whose re-prompt recovers it.
     """
-    if finish_reason == "tool_calls" or not _notification_turn_without_tool_round(messages):
-        return False
-    logger.info(
-        "Empty response on a machinery turn (%s): ending the turn without a reply",
-        _latest_user_display_kind(messages),
-    )
+    if finish_reason == "tool_calls":
+        return None
+    reacted = _reacted(messages)
+    if not reacted and not _notification_turn_without_tool_round(messages):
+        return None
+    logger.info("Ending turn without assistant text after %s",
+                "a reaction" if reacted else _latest_user_display_kind(messages))
     # Close the turn in the transcript. The finalizer appends an assistant row only for a
     # non-empty final, and a user row left unanswered makes the next pre-call repair merge
     # the following human prompt into the notice (text and display_kind both lost). The
@@ -265,7 +281,7 @@ def _machinery_quiet_exit(agent: Any, assistant_message: Any, finish_reason: str
     assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
     assistant_msg["content"] = MACHINERY_NO_REPLY_ROW
     append_message(messages, assistant_msg)
-    return True
+    return REACTION_NO_REPLY_EXIT if reacted else NOTIFICATION_NO_REPLY_EXIT
 
 
 def recover_empty_response(
@@ -297,8 +313,8 @@ def recover_empty_response(
         final_response = _recovered
         return _verdict("break")
 
-    if _machinery_quiet_exit(agent, assistant_message, finish_reason, messages):
-        _turn_exit_reason = NOTIFICATION_NO_REPLY_EXIT
+    if quiet_exit := _quiet_exit(agent, assistant_message, finish_reason, messages):
+        _turn_exit_reason = quiet_exit
         final_response = ""
         return _verdict("break")
 

@@ -95,6 +95,8 @@ Ask an agent to fix a crash and it might spend the next half hour reading code, 
 
 **Come back to a project.** Give a project its folders and instructions. Its board separates work in progress from cards that need you and pull requests ready for review. Open a linked card to get back to the conversation behind it. Press **Start** on a To Do card to send it straight to Triage, and untitled cards get a name from the title model.
 
+**Project Manager.** Each project has a continuing conversation that coordinates work across its threads. The board opens on the right with each thread's latest step or what it needs from you. Open a card to read or steer the thread, or answer its relayed question in the Project Manager conversation. The manager batches short updates and keeps standing preferences in project notes across history rollovers.
+
 ![A release checklist and editable notes inside a Pantheon conversation, with the branch and changed files above the composer](assets/pantheon/launch-review.webp)
 
 <sub>Launch review in the native desktop. The notes and checklist are interactive in the app. This capture uses synthetic data from the acceptance suite. Features described here may reach beta before the stable release.</sub>

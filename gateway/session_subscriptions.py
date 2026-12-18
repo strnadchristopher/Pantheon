@@ -51,6 +51,27 @@ def stage_desktop_route(policy, config, params):
     return replace(policy, model=model, config_json=json.dumps(frozen))
 
 
+def task_model_params(authority, model):
+    """Resolve an optional thread model against the owner's configured subscription inventory."""
+    from gateway.session_policy import profile_config
+    config = profile_config(authority)
+    bound = subscriptions.bindings(config)
+    if not bound.enabled:
+        return {'model': model}
+    provider, _, name = model.partition(':')
+    if provider not in subscriptions.ROUTES:
+        catalog = subscriptions._cached_catalog(bound, refresh=False, non_blocking=True)
+        routes = [route for route, models in catalog.verified_models.items()
+                  if route in subscriptions.ROUTES and model in models] if catalog else []
+        if not routes:
+            raise AuthorityRefusal('model_resolution_failed',
+                                   detail='Choose a verified subscription model or use the default route.')
+        configured = config.get('model')
+        default = configured.get('provider') if isinstance(configured, dict) else None
+        provider, name = (default if default in routes else routes[0]), model
+    return {'provider': provider, 'model': name}
+
+
 def switch_result(model, provider, config, current_provider):
     from hermes_cli.model_switch import ModelSwitchResult
     if not subscriptions.bindings(config).enabled or provider not in subscriptions.ROUTES:

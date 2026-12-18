@@ -69,6 +69,7 @@ src/main.rs full
 src/management_ui.rs PARITY_ROUTINES_ONLY=1
 src/markdown.rs logic
 src/message_actions.rs logic
+src/message_reactions.rs logic
 src/model_catalog.rs logic
 src/model_picker.rs PARITY_MODEL_SWITCH_ONLY=1,PARITY_STUDIO_ONLY=1,PARITY_HOME_ONLY=1
 src/model_routing.rs logic
@@ -102,11 +103,14 @@ src/portal_background.rs PARITY_ERROR_TRAY_ONLY=settings
 src/praxis.rs logic
 src/praxis_ui.rs PARITY_PRAXIS_ONLY=1
 src/probe.rs full
-src/project_board.rs PARITY_PROJECT_BOARD_ONLY=1
+src/project_board.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 src/project_board_files.rs PARITY_PROJECT_BOARD_ONLY=1
-src/project_board_state.rs PARITY_PROJECT_BOARD_ONLY=1
-src/project_board_ui.rs PARITY_PROJECT_BOARD_ONLY=1
+src/project_board_state.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
+src/project_board_ui.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 src/project_decisions.rs logic
+src/project_manager.rs logic
+src/project_manager_state.rs PARITY_PROJECT_MANAGER_ONLY=1
+src/project_manager_ui.rs PARITY_PROJECT_MANAGER_ONLY=1
 src/prompt_cap_settings.rs PARITY_HOME_ONLY=1
 src/prompt_history.rs logic
 src/proof.rs logic
@@ -149,7 +153,7 @@ src/stt_settings.rs logic
 src/subscriptions.rs PARITY_STUDIO_ONLY=1
 src/system_tray.rs logic
 src/system_ui.rs PARITY_REVIVE_ONLY=1
-src/task_notice_ui.rs PARITY_PRAXIS_VOICE=1,PARITY_HOME_ONLY=1
+src/task_notice_ui.rs PARITY_PRAXIS_VOICE=1,PARITY_HOME_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 src/theme.rs full
 src/thralls_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/tiling.rs logic
@@ -192,7 +196,8 @@ src/workspace_suggest.rs logic
 src/workspace_voice.rs PARITY_PRAXIS_VOICE=1
 src/workspace_voice_settings.rs PARITY_VOICEUX_ONLY=1
 # Journey scripts, fixtures and plugins: the journey that runs them.
-scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1
+scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
+scripts/project_manager* PARITY_PROJECT_MANAGER_ONLY=1
 scripts/test_project_board_fixture.py PARITY_PROJECT_BOARD_ONLY=1
 plugins/* PARITY_PLUGIN_FOCUS=1
 scripts/plugins_acceptance.py PARITY_PLUGIN_FOCUS=1

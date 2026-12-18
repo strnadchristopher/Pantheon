@@ -503,6 +503,13 @@ pub struct Memory {
     /// Cards that reached Needs You or Done from Triage or In Progress and were not opened yet.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub unread: BTreeMap<String, BTreeSet<String>>,
+    /// The project view's board pane: its share of the view, in thousandths, once the person
+    /// dragged the divider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane_permille: Option<u16>,
+    /// The person hid the board pane (it is open by default).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pane_hidden: bool,
 }
 
 impl Memory {
@@ -512,6 +519,8 @@ impl Memory {
             && self.drafts.is_empty()
             && self.seen.is_empty()
             && self.unread.is_empty()
+            && self.pane_permille.is_none()
+            && !self.pane_hidden
     }
 }
 

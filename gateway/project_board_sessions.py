@@ -31,14 +31,17 @@ def database(authority):
     return projects_db.connect_closing(Path(authority_persistence(authority).scope.profile_dir) / 'projects.db')
 
 
-async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False):
+async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
+                           model=None):
     """Create a native task chat without attaching the caller as a viewer."""
     from gateway.session_local import commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
-    from gateway.session_subscriptions import warm_desktop_route
+    from gateway.session_subscriptions import task_model_params, warm_desktop_route
 
     params = dict(source='gui', request_id=request_id)
+    if model:
+        params.update(await asyncio.to_thread(task_model_params, authority, model))
     if project is not None:
         params['project_id'] = project.id
         if project.primary_path:
@@ -98,6 +101,8 @@ def latest_action(authority, sid):
             calls = list(_calls(message.tool_calls).values())
             if calls:
                 return _step(*calls[-1])
+        if message.role == 'assistant' and (reply := _text(message.content).strip()):
+            return ' '.join(reply.splitlines()[0].split())[:_ACTIVITY_CHARS]
         if message.role == 'tool' and message.tool_name:
             return _step(message.tool_name, '{}')
         if message.role == 'user':
@@ -179,8 +184,11 @@ def sync_membership(authority, sid, text=''):
     project = session_project(authority, sid)
     with database(authority) as db, write_txn(db):
         from gateway.session_home import is_home
+        from gateway.session_project_manager import is_project_manager
         if is_home(store, sid):
             return  # Home's binder detaches any pre-existing card under this same database lock.
+        if is_project_manager(store, sid):
+            return
         row = db.execute('SELECT * FROM project_cards WHERE session_id=?', (sid,)).fetchone()
         if not project:
             if row and row['status'] != 'todo':
@@ -373,7 +381,7 @@ def _unanswered(name, arguments, content):
 
 def _waiting_question(authority, sid, seq):
     """What the last substantive turn ended waiting on: its final tool batch was a clarify or an
-    approval the user never answered. Read from a bounded transcript tail, once per turn."""
+    approval the user never answered, or the thread ended with a question in prose."""
     memo = getattr(authority, '_board_questions', None)
     if memo is None:
         memo = authority._board_questions = {}
@@ -404,10 +412,14 @@ def _waiting_question(authority, sid, seq):
                 question = _unanswered(name or message.tool_name or '', arguments, message.content)
                 if question:
                     break
+        if question is None:
+            line = final.strip().splitlines()[-1].strip()
+            if line.endswith('?') and not line.startswith(('>', '`', '|')):
+                question = line
         break
     if len(memo) > 512:
         memo.clear()
-    memo[(sid, seq)] = question[:240] if question else None
+    memo[(sid, seq)] = ' '.join(question.split())[:280] if question else None
     return memo[(sid, seq)]
 
 

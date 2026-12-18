@@ -1,6 +1,7 @@
 """Canonical native Projects RPCs. Triage admits work to the chat's existing owner FIFO."""
 import asyncio
 from functools import partial
+from dataclasses import dataclass
 import json
 import logging
 from typing import cast
@@ -14,8 +15,9 @@ from gateway import project_board_files as files, project_board_inspections, pro
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
-from gateway.session_contract import SessionRef, Submission
+from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_persistence import authority_persistence
+from gateway.session_project_manager import is_project_manager, resolve_rpc
 from gateway.session_runtime_workers import track_mutation
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
@@ -32,9 +34,23 @@ _ACTION_STATES = {
 }
 
 
+@dataclass(frozen=True)
+class BoardCaller:
+    """An owner-loop caller without a viewer or a native transport grant."""
+    authority: object
+    actor: SessionActor
+    native_owner = False
+    transport = None
+
+    async def interrupt(self, ref, params):
+        from gateway.session_busy_controls import interrupt_session
+        return await interrupt_session(self.authority, self.actor, ref, params)
+
+
 def handlers(connection):
-    return {f'projects.board.{name}': partial(_handle, connection, name)
-            for name in ('list', 'save', 'attach', 'detach', 'act', 'delete', 'settings', 'configure')}
+    methods = {f'projects.board.{name}': partial(_handle, connection, name)
+               for name in ('list', 'save', 'attach', 'detach', 'act', 'delete', 'settings', 'configure')}
+    return {**methods, 'projects.manager.resolve': partial(resolve_rpc, connection)}
 
 
 def _own(actor, row):
@@ -59,9 +75,13 @@ def _change(db, row, changes):
 
 def _require_project_session(authority, session_id):
     from gateway.session_home import is_home
-    if is_home(authority_persistence(authority), session_id):
+    store = authority_persistence(authority)
+    if is_home(store, session_id):
         raise AuthorityRefusal('invalid_project', field='session_id',
                                detail='Shared Home does not belong to a project.')
+    if is_project_manager(store, session_id):
+        raise AuthorityRefusal('invalid_project', field='session_id',
+                               detail='A Project Manager cannot be a board card.')
 
 
 def _link_session(authority, row, session_id):

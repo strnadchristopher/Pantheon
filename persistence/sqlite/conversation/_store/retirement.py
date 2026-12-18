@@ -3,7 +3,7 @@
 
 import json
 import time
-from persistence.authority.vocabulary import HOME_SESSION_KEY
+from persistence.authority.vocabulary import HOME_SESSION_KEY, PROJECT_MANAGER_SESSION_PREFIX
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite._state.keys import admission_fingerprint
 from persistence.core.canonical import canonical_json as _json
@@ -105,6 +105,16 @@ def includes_shared_home(conn, session_ids):
     return not set(owned_lineage_ids(conn, home[0])).isdisjoint(session_ids)
 
 
+def _manager_roots(conn):
+    return [row[0] for row in conn.execute('SELECT value FROM state_meta WHERE key GLOB ?',
+                                          (PROJECT_MANAGER_SESSION_PREFIX + '*',))]
+
+
+def includes_project_manager(conn, session_ids):
+    from persistence.sqlite.conversation._store.local import owned_lineage_ids
+    return any(not set(owned_lineage_ids(conn, sid)).isdisjoint(session_ids) for sid in _manager_roots(conn))
+
+
 def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     """The complete deletion fence for ids that are being deleted in this transaction.
 
@@ -117,6 +127,9 @@ def retire_sessions(conn, session_ids, *, expiring=(), media_root):
     if includes_shared_home(conn, session_ids):
         raise AuthorityRefusal('session_protected', field='session_id',
                                detail='Shared Home is permanent. Use /reset to start a fresh conversation in Home.')
+    if includes_project_manager(conn, session_ids):
+        raise AuthorityRefusal('session_protected', field='session_id',
+                               detail='Use /reset to start a fresh conversation with the Project Manager.')
     from persistence.sqlite.conversation._store.media import retire_spillover
     retire_spillover(conn, session_ids)  # before the caller's DELETEs take the pointers away
     retire_terminal_receipts(conn, session_ids, media_root=media_root)
@@ -205,6 +218,8 @@ def retire_prunable(conn, session_ids, *, media_root, filter_quiet=None):
     home = conn.execute('SELECT value FROM state_meta WHERE key=?', (HOME_SESSION_KEY,)).fetchone()
     if home is not None:
         swept.difference_update(conversations.get(home[0], (home[0],)))
+    for sid in _manager_roots(conn):
+        swept.difference_update(conversations.get(sid, (sid,)))
 
     def removable(sid):
         whole = conversations.get(sid, (sid,))

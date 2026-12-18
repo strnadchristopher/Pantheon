@@ -174,9 +174,16 @@ pub struct TaskNotice {
     pub state: TaskState,
     pub recap: Option<String>,
     pub pr: Option<PullRequest>,
+    /// A Project Manager note: what the thread asks the person (`project-manager-v1`).
+    pub question: Option<String>,
+    /// The board card the thread runs on, when the note names it.
+    pub card: Option<String>,
 }
 
 const RECAP_MAX: usize = 96;
+/// The gateway's cap on a note's question; a longer one is cut, never dropped (it is a question
+/// the person must answer).
+const QUESTION_MAX: usize = 280;
 const NOT_CONFIRMED: &str = "stopped before its outcome could be confirmed";
 
 impl TaskNotice {
@@ -222,12 +229,31 @@ impl TaskNotice {
             Some(_) => recap.and_then(|line| without_pr_mentions(&line)),
             None => recap,
         };
+        let question = meta["question"]
+            .as_str()
+            .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|text| !text.is_empty())
+            .map(|text| {
+                if text.chars().count() <= QUESTION_MAX {
+                    return text;
+                }
+                let mut cut: String = text.chars().take(QUESTION_MAX - 1).collect();
+                cut.push('…');
+                cut
+            });
+        let card = meta["card"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
         Some(Self {
             session: task.session.to_owned(),
             title: task.title.to_owned(),
             state,
             recap,
             pr,
+            question,
+            card,
         })
     }
 }
@@ -854,6 +880,40 @@ mod tests {
             (86, "https://github.com/strnadchristopher/Pantheon/pull/86")
         );
         assert!(pr.opened);
+    }
+
+    #[test]
+    fn a_project_manager_note_carries_the_threads_question_and_card() {
+        let row = notice(
+            "Choose the icon set — needs your answer",
+            serde_json::json!({"session": "board-icons", "title": "Choose the icon set",
+                "phase": "blocked", "question": "  Which icon set\nshould ship? ", "card": "card-1"}),
+        );
+        let note = TaskNotice::from_message(&row).unwrap();
+        assert_eq!(note.state, TaskState::Blocked);
+        assert_eq!(
+            note.question.as_deref(),
+            Some("Which icon set should ship?")
+        );
+        assert_eq!(note.card.as_deref(), Some("card-1"));
+        // Home's notes (no question, no card) read exactly as before.
+        let home = notice(
+            "Verify build",
+            serde_json::json!({"session": "s", "title": "Verify build", "phase": "started"}),
+        );
+        let note = TaskNotice::from_message(&home).unwrap();
+        assert_eq!((note.question, note.card), (None, None));
+        // An overlong question is cut with a mark, never dropped; blanks are no question.
+        let long = notice(
+            "Long",
+            serde_json::json!({"session": "s", "title": "Long", "phase": "blocked",
+                "question": "q".repeat(400), "card": "  "}),
+        );
+        let note = TaskNotice::from_message(&long).unwrap();
+        let question = note.question.unwrap();
+        assert_eq!(question.chars().count(), QUESTION_MAX);
+        assert!(question.ends_with('…'));
+        assert_eq!(note.card, None);
     }
 
     #[test]
