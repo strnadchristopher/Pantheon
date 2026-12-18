@@ -465,6 +465,40 @@ async def test_supervisor_posts_once_across_restart_folds_late_outcomes_and_repo
 
 
 @pytest.mark.asyncio
+async def test_notes_keep_homes_task_shape(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        await resolve(env)
+        sid = board_thread(env, 'alpha')
+        url = 'https://github.com/acme/app/pull/7'
+        card = {'id': 'alpha', 'session_id': sid, 'title': 'Alpha', 'status': 'pr_open', 'detail': None,
+                'pr': {'number': 7, 'repo': 'acme/app', 'url': url, 'base': 'main', 'head_sha': 'a' * 40,
+                       'mergeable': True, 'detail': ''}}
+
+        def transition(**changes):
+            (facts, announce, _), = supervisor._card_transitions(env.authority, {'attempt': None},
+                                                                 dict(card, **changes))
+            assert announce and set(facts) <= NOTE_KEYS
+            return facts
+
+        # A pull request travels as its URL, as Home's notes carry it.
+        assert transition()['pr'] == url
+        failed = start({'authority': env.authority}, sid, 'Work')
+        finish({'authority': env.authority}, failed, 'Tests failed. The build broke.', outcome='failed')
+        assert transition()['pr'] == url
+        # A failure is an outcome; a thread waiting on the person is blocked, with no outcome.
+        facts = transition(status='needs_you', pr=None, detail='Tests failed.')
+        assert (facts['phase'], facts['outcome']) == ('finished', 'attention')
+        waiting = start({'authority': env.authority}, sid, 'Try again')
+        seed_messages(env.store, sid, {'role': 'user', 'content': 'Try again'},
+                      {'role': 'assistant', 'content': 'Build fixed.\nWhich branch should I push?'})
+        finish({'authority': env.authority}, waiting, 'Build fixed.\nWhich branch should I push?')
+        facts = transition(status='needs_you', pr=None, detail='Which branch should I push?')
+        assert (facts['phase'], facts['question']) == ('blocked', 'Which branch should I push?')
+        assert 'outcome' not in facts
+        assert transition(status='done')['pr'] == url
+
+
+@pytest.mark.asyncio
 async def test_manager_guidance_holds_its_caps_with_hostile_project_data(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         parent = (await resolve(env))['session_id']

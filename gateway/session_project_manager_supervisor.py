@@ -58,9 +58,10 @@ def _card_transitions(authority, row, card):
         request = (admission.request_id if admission else row['attempt']) or ''
         if not request.startswith((THREAD_REQUEST_PREFIX, SEND_REQUEST_PREFIX)):
             yield {'phase': 'started'}, False, None
-    if status == 'pr_open' and card['pr']:
-        yield ({'phase': 'finished', 'outcome': 'completed', 'recap': 'Pull request opened.', 'pr': card['pr']},
-               True, turn)
+    # Home's notes carry a pull request as its URL, and clients read it so.
+    pr = (card['pr'] or {}).get('url') if isinstance(card['pr'], dict) else None
+    if status == 'pr_open' and pr:
+        yield {'phase': 'finished', 'outcome': 'completed', 'recap': 'Pull request opened.', 'pr': pr}, True, turn
     if status not in {'needs_you', 'done'}:
         return
     if admission is None and (status != 'needs_you' or not card['detail']):
@@ -70,20 +71,25 @@ def _card_transitions(authority, row, card):
     summary = recap(reply) or short_line(card['detail'], 160)
     if status == 'done':
         facts = {'phase': 'finished', 'outcome': 'completed', 'recap': summary or 'Work completed.'}
-        if card['pr']:
-            facts['pr'] = card['pr']
+        if pr:
+            facts['pr'] = pr
         yield facts, True, turn
         return
     live = authority.sessions.get(sid)
     generation = authority.executing.get(sid)
     prompt = live.controls.first_waiting(generation) if live and generation is not None else None
+    if not prompt and admission is not None and admission.status == 'terminal' and (
+            admission.outcome != 'completed' or result.get('failed')):
+        # A failed turn is an outcome, as Home reports one; blocked means waiting on the person.
+        yield {'phase': 'finished', 'outcome': 'attention', 'recap': summary or 'The thread stopped early.'}, True, turn
+        return
     if prompt:
         question = prompt.get('question') or prompt.get('description') or 'Approval required in the thread.'
     elif admission:
         question = sessions._waiting_question(authority, sid, admission.seq)
     else:
         question = None
-    facts = {'phase': 'blocked', 'outcome': 'attention', 'recap': summary or 'Review the thread.'}
+    facts = {'phase': 'blocked', 'recap': summary or 'Review the thread.'}
     if question:
         facts['question'] = short_line(question, 280)
     yield facts, True, turn
@@ -141,7 +147,7 @@ def _batch_facts(rows):
         task['session_ref'] = '@session:' + task.pop('session')
         task.pop('card', None)
         if pr := task.get('pr'):
-            task['pr'] = {'number': pr.get('number'), 'url': short_line(pr.get('url'), 240)}
+            task['pr'] = short_line(pr, 240)
         facts.append(task)
     if len(facts) <= _MAX_BATCH:
         return facts
