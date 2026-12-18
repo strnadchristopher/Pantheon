@@ -83,7 +83,9 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     let mut c = clock.split(':');
     let h: i64 = c.next()?.parse().ok()?;
     let mi: i64 = c.next()?.parse().ok()?;
-    let sec: i64 = c.next().map_or(Some(0), |s| s.split('.').next()?.parse().ok())?;
+    let sec: i64 = c
+        .next()
+        .map_or(Some(0), |s| s.split('.').next()?.parse().ok())?;
     let offset = match zone.as_bytes().first() {
         None | Some(b'Z' | b'z') => 0,
         Some(sign) => {

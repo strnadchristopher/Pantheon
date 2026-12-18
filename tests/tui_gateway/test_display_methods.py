@@ -82,6 +82,25 @@ def test_release_without_viewer_id_cannot_yank_another_viewers_lease(monkeypatch
     _fresh_lease.acquire("viewer-2")
     assert _call(server, "display.lease.release", {"force": True})["result"]["lease"]["holder"] == _fresh_lease.AGENT
 
+def test_delayed_hand_back_cannot_release_a_reacquired_lease(monkeypatch, tmp_path, _fresh_lease):
+    from bots.desktop import runtime
+    from tui_gateway import server
+
+    monkeypatch.setattr(runtime, "rfb_socket_path", lambda: tmp_path / "rfb.sock")
+    viewer = _call(server, "display.observe", {})["result"]["viewer_id"]
+    initial = _call(server, "display.lease.acquire", {"viewer_id": viewer})["result"]["lease"]
+    _call(server, "display.lease.release", {"viewer_id": viewer})
+    reacquired = _call(server, "display.lease.acquire", {"viewer_id": viewer})["result"]["lease"]
+    assert reacquired["epoch"] > initial["epoch"]
+    delayed = _call(server, "display.lease.release", {
+        "viewer_id": viewer, "epoch": initial["epoch"], "force": True,
+    })["result"]["lease"]
+    assert delayed == reacquired
+    assert _call(server, "display.lease.release", {
+        "viewer_id": viewer, "epoch": reacquired["epoch"],
+    })["result"]["lease"]["holder"] == "agent"
+
+
 def _rpc(server, method, params):
     return server.handle_request({"jsonrpc": "2.0", "id": 7, "method": method, "params": params})
 

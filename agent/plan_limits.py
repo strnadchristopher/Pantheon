@@ -262,7 +262,7 @@ def limit_hit(agent: Any, *, message: str, needed_tokens: Optional[int] = None) 
 # ── copy ─────────────────────────────────────────────────────────────────────────────────────────
 
 def portal_wording(text: str) -> str:
-    """A refusal line for a surface without ``/billing topup`` (messaging): point its credits steps at the Portal."""
+    """Update billing guidance in older refusal text to point at the Portal."""
     return (text.replace("turn on Keep going in /billing topup", "turn on Keep going in the Portal")
             .replace("(turn on in /billing topup)", "(turn on in the Portal)")
             .replace("/billing topup to add credits", "add credits in the Portal")
@@ -290,29 +290,25 @@ def suggestion_phrase(s: ModelSuggestion) -> str:
     return f"{s.label} ({s.note})"
 
 
-def next_steps_text(hit: LimitHit, *, model_command: str = "/model", topup_command: Optional[str] = "/billing topup",
-                    portal: bool = False) -> str:
+def next_steps_text(hit: LimitHit, *, model_command: str = "/model") -> str:
     """One line on how to keep going, for a surface without buttons. ``model_command`` is the platform's
-    own spelling (e.g. ``!model``). ``portal``: point at the Portal for credits (messaging),
-    instead of a command that would spend from the chat."""
+    own spelling (e.g. ``!model``)."""
     parts: list[str] = []
     if hit.suggestions:
         parts.append(f"Switch to {suggestion_phrase(hit.suggestions[0])} with {model_command}")
     else:
         parts.append(f"Pick another model with {model_command}")
     if hit.credits is not None:
-        where = "the Portal" if portal or not topup_command else topup_command
         if hit.credits.action == USE_CREDITS:
-            parts.append(f"turn on Keep going in {where} to use credits")
+            parts.append("turn on Keep going in the Portal to use credits")
         elif hit.credits.action == ADD_CREDITS_AND_KEEP_GOING:
-            parts.append(f"add credits and turn on Keep going in {where}")
+            parts.append("add credits and turn on Keep going in the Portal")
         else:
-            parts.append(f"add credits {'in' if where == 'the Portal' else 'with'} {where}")
+            parts.append("add credits in the Portal")
     return ", or ".join(parts) + "."
 
 
-def limit_next_steps_from_payload(limit: dict, *, model_command: str = "/model", topup_command: Optional[str] = "/billing topup",
-                                  portal: bool = False, markup: bool = False) -> str:
+def limit_next_steps_from_payload(limit: dict, *, model_command: str = "/model", markup: bool = False) -> str:
     """:func:`next_steps_text` for a :meth:`LimitHit.to_payload` dict (what the result carries). ``markup``
     bolds the commands for a Rich panel."""
     sug = [ModelSuggestion(model=str(s.get("model") or ""), label=str(s.get("label") or s.get("model") or ""),
@@ -324,5 +320,5 @@ def limit_next_steps_from_payload(limit: dict, *, model_command: str = "/model",
                    message=str(limit.get("message") or ""), suggestions=tuple(sug),
                    credits=CreditsOption(str(credits.get("action"))) if credits and credits.get("action") else None)
     if markup:
-        model_command, topup_command = f"[bold]{model_command}[/]", (f"[bold]{topup_command}[/]" if topup_command else None)
-    return next_steps_text(hit, model_command=model_command, topup_command=topup_command, portal=portal)
+        model_command = f"[bold]{model_command}[/]"
+    return next_steps_text(hit, model_command=model_command)

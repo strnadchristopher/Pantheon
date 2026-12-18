@@ -146,7 +146,12 @@ impl Workspace {
                 .gap(px(8.))
                 .children(legacy.iter().map(|(name, state)| {
                     column()
-                        .child(div().text_size(crate::theme::scaled(14.)).line_clamp(1).child(name.clone()))
+                        .child(
+                            div()
+                                .text_size(crate::theme::scaled(14.))
+                                .line_clamp(1)
+                                .child(name.clone()),
+                        )
                         .child(
                             muted(state.clone(), palette)
                                 .text_size(crate::theme::scaled(12.))
@@ -270,7 +275,11 @@ impl Workspace {
                 body = body.child(
                     column()
                         .gap(px(2.))
-                        .child(muted(label, palette).text_size(crate::theme::scaled(12.)).pb(px(4.)))
+                        .child(
+                            muted(label, palette)
+                                .text_size(crate::theme::scaled(12.))
+                                .pb(px(4.)),
+                        )
                         .children(rows),
                 );
             }

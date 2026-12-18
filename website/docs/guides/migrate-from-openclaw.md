@@ -15,7 +15,7 @@ On a fresh install, run `hermes setup`. When it finds `~/.openclaw` it asks **"I
 :::
 
 :::tip
-If your OpenClaw setup was multi-provider, `hermes setup --portal` collapses it to one OAuth — 300+ models plus the Tool Gateway in a single login. See [Nous Portal](../integrations/nous-portal.md).
+Run `hermes model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
 :::
 
 ## Quick start

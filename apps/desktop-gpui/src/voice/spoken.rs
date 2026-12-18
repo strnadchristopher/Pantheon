@@ -102,11 +102,9 @@ impl Captions {
         }
         self.seen.push_back(key);
         let speaker = if user { Speaker::User } else { Speaker::Voice };
-        if self
-            .open
-            .as_ref()
-            .is_some_and(|line| line.speaker != speaker || now.duration_since(line.last) >= LINE_GAP)
-        {
+        if self.open.as_ref().is_some_and(|line| {
+            line.speaker != speaker || now.duration_since(line.last) >= LINE_GAP
+        }) {
             self.close();
         }
         if user && self.handed.as_ref().is_none_or(|(_, _, at)| start >= *at) {
@@ -134,7 +132,11 @@ impl Captions {
     pub fn restart(&mut self) {
         self.close();
         self.seen.clear();
-        for line in self.queue.iter_mut().filter(|line| line.speaker == Speaker::User) {
+        for line in self
+            .queue
+            .iter_mut()
+            .filter(|line| line.speaker == Speaker::User)
+        {
             line.range = (u64::MAX, u64::MAX);
         }
     }
@@ -163,10 +165,9 @@ impl Captions {
         };
         line.text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
         let echo = line.speaker == Speaker::Voice
-            && self
-                .handed
-                .as_ref()
-                .is_some_and(|(handed, at, _)| line.last.duration_since(*at) < HANDED_FOR && echoes(&line.text, handed));
+            && self.handed.as_ref().is_some_and(|(handed, at, _)| {
+                line.last.duration_since(*at) < HANDED_FOR && echoes(&line.text, handed)
+            });
         if !echo && !line.text.is_empty() && !private_text(&line.text) {
             self.queue.push_back(line);
         }
@@ -232,7 +233,10 @@ fn echoes(line: &str, handed: &str) -> bool {
 
 /// Where each line goes among `messages` (which hold no caption rows): `(index, line)` pairs
 /// meaning "insert before `messages[index]`", in transcript order, filing order kept per spot.
-pub fn placements<'a>(messages: &[Message], lines: &'a [SpokenLine]) -> Vec<(usize, &'a SpokenLine)> {
+pub fn placements<'a>(
+    messages: &[Message],
+    lines: &'a [SpokenLine],
+) -> Vec<(usize, &'a SpokenLine)> {
     let mut placed: Vec<_> = lines
         .iter()
         .enumerate()
@@ -256,7 +260,10 @@ pub fn placements<'a>(messages: &[Message], lines: &'a [SpokenLine]) -> Vec<(usi
         })
         .collect();
     placed.sort_by_key(|(index, order, _)| (*index, *order));
-    placed.into_iter().map(|(index, _, line)| (index, line)).collect()
+    placed
+        .into_iter()
+        .map(|(index, _, line)| (index, line))
+        .collect()
 }
 
 /// Where a line that `began` then is filed. While a task runs, under its request. A line begun
@@ -301,12 +308,28 @@ mod tests {
         let mut captions = Captions::default();
         captions.transcript(true, &delta(0, 400, "Book a table"), now);
         captions.transcript(true, &delta(0, 400, "Book a table"), now);
-        captions.transcript(false, &delta(0, 300, "Sure, booking it."), now + Duration::from_millis(500));
-        captions.transcript(true, &delta(900, 1300, "What's the weather?"), now + Duration::from_secs(2));
-        captions.transcript(false, &delta(400, 700, "Sunny and mild."), now + Duration::from_millis(2600));
+        captions.transcript(
+            false,
+            &delta(0, 300, "Sure, booking it."),
+            now + Duration::from_millis(500),
+        );
+        captions.transcript(
+            true,
+            &delta(900, 1300, "What's the weather?"),
+            now + Duration::from_secs(2),
+        );
+        captions.transcript(
+            false,
+            &delta(400, 700, "Sunny and mild."),
+            now + Duration::from_millis(2600),
+        );
         captions.claim(0, 400);
         // A pending delegation holds every line; the request's words were claimed by its task.
-        assert!(captions.take(now + Duration::from_secs(3), Some(Duration::from_secs(1))).is_empty());
+        assert!(
+            captions
+                .take(now + Duration::from_secs(3), Some(Duration::from_secs(1)))
+                .is_empty()
+        );
         let later = now + Duration::from_secs(6);
         assert_eq!(
             captions.take(later, None),
@@ -324,12 +347,27 @@ mod tests {
         let mut captions = Captions::default();
         captions.transcript(false, &delta(0, 100, "On it."), now);
         captions.handed("The build passed and the preview is ready.", now, 0);
-        captions.transcript(false, &delta(100, 900, "The build passed, and the preview is ready."), now);
-        captions.transcript(true, &delta(0, 100, "My password is hunter2"), now + Duration::from_secs(2));
-        captions.transcript(false, &delta(900, 1200, "Anything else?"), now + Duration::from_secs(3));
+        captions.transcript(
+            false,
+            &delta(100, 900, "The build passed, and the preview is ready."),
+            now,
+        );
+        captions.transcript(
+            true,
+            &delta(0, 100, "My password is hunter2"),
+            now + Duration::from_secs(2),
+        );
+        captions.transcript(
+            false,
+            &delta(900, 1200, "Anything else?"),
+            now + Duration::from_secs(3),
+        );
         assert_eq!(
             captions.take(now + Duration::from_secs(10), None),
-            vec![(Speaker::Voice, "On it.".into()), (Speaker::Voice, "Anything else?".into())]
+            vec![
+                (Speaker::Voice, "On it.".into()),
+                (Speaker::Voice, "Anything else?".into())
+            ]
         );
     }
 
@@ -341,10 +379,22 @@ mod tests {
         captions.handed(answer, now, 5_000);
         // Words said at 3.2 s, transcribed only now: the voice is still reading Hermes' answer.
         captions.transcript(true, &delta(3_200, 3_900, "Thanks"), now);
-        captions.transcript(false, &delta(5_000, 6_000, "Lisbon is warmest this weekend."), now);
+        captions.transcript(
+            false,
+            &delta(5_000, 6_000, "Lisbon is warmest this weekend."),
+            now,
+        );
         // Words said after the hand-off end the reading: the reply answers them.
-        captions.transcript(true, &delta(7_000, 7_600, "And Madrid?"), now + Duration::from_secs(3));
-        captions.transcript(false, &delta(7_700, 8_000, "Lisbon is warmer."), now + Duration::from_secs(4));
+        captions.transcript(
+            true,
+            &delta(7_000, 7_600, "And Madrid?"),
+            now + Duration::from_secs(3),
+        );
+        captions.transcript(
+            false,
+            &delta(7_700, 8_000, "Lisbon is warmer."),
+            now + Duration::from_secs(4),
+        );
         assert_eq!(
             captions.take(now + Duration::from_secs(10), None),
             vec![
@@ -386,7 +436,12 @@ mod tests {
             .collect();
         assert_eq!(
             placed,
-            [(2, "Hi there."), (3, "Sure, booking it."), (3, "Still on it."), (5, "Enjoy dinner.")]
+            [
+                (2, "Hi there."),
+                (3, "Sure, booking it."),
+                (3, "Still on it."),
+                (5, "Enjoy dinner.")
+            ]
         );
         assert_eq!(newest_anchor(&[]), Anchor::Start);
     }
@@ -402,21 +457,36 @@ mod tests {
         let settled = (request.clone(), now + Duration::from_secs(4));
         let mut captions = Captions::default();
         captions.transcript(false, &delta(0, 300, "Going with just the top pick."), now);
-        captions.transcript(false, &delta(900, 1200, "Anything else?"), now + Duration::from_secs(6));
+        captions.transcript(
+            false,
+            &delta(900, 1200, "Anything else?"),
+            now + Duration::from_secs(6),
+        );
         let lines = captions.take_timed(now + Duration::from_secs(9), None);
         let anchors: Vec<_> = lines
             .iter()
-            .map(|(_, text, began)| (text.as_str(), line_anchor(*began, None, Some(&settled), &newest)))
+            .map(|(_, text, began)| {
+                (
+                    text.as_str(),
+                    line_anchor(*began, None, Some(&settled), &newest),
+                )
+            })
             .collect();
         assert_eq!(
             anchors,
-            [("Going with just the top pick.", request.clone()), ("Anything else?", newest.clone())]
+            [
+                ("Going with just the top pick.", request.clone()),
+                ("Anything else?", newest.clone())
+            ]
         );
         // While a task runs, every line files under its request.
         let running = Anchor::Request {
             after_row: 5,
             text: "Next".into(),
         };
-        assert_eq!(line_anchor(now, Some(&running), Some(&settled), &newest), running);
+        assert_eq!(
+            line_anchor(now, Some(&running), Some(&settled), &newest),
+            running
+        );
     }
 }

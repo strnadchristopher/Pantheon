@@ -240,7 +240,6 @@ async def correct(connection, ref, params, *, verb):
         voice = parse_voice_aside(params.get('voice_aside'))  # said aloud, per the client that heard it
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
-    spoken = {'voice': voice} if voice else {}
     authorize(connection, ref, params, 'session:control')
     if params.get('attachments') is not None:
         return await steer_with_attachments(connection, ref, params)
@@ -250,8 +249,14 @@ async def correct(connection, ref, params, *, verb):
     voice_stop = getattr(connection, '_typed_voice_stop', None)
     if voice_stop is not None and await voice_stop(ref, params):
         return {'voice_stopped': True}
-    authority = connection.authority
-    generation = params['execution_generation']
+    return await correct_running(connection.authority, ref, params['execution_generation'], params['text'],
+                                 verb=verb, voice=voice)
+
+
+async def correct_running(authority, ref, generation, text, *, verb='steer', voice=None):
+    """Apply an authorized correction to the specified running generation."""
+    spoken = {'voice': voice} if voice else {}
+
     def apply():
         # Managed workers have a separate control channel, not a cached owner
         # agent. Refuse explicitly instead of acknowledging undeliverable text.
@@ -259,10 +264,10 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
-        agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None, voice)
+        agent, latched = authority.steer_agent(ref, generation, text if verb == 'steer' else None, voice)
         if latched:
             person_input_joined(authority, ref)
-            return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
+            return {'status': 'queued', 'text': text, 'execution_generation': generation,
                     'authority_epoch': authority.epoch}
         # A claim can outlive the agent that carried it (a reaped turn the client still believes is
         # running), and a redirect in the build window has no agent to queue behind. Nothing live can
@@ -271,16 +276,16 @@ async def correct(connection, ref, params, *, verb):
         # made clients discard the message (#141644). ``delivered: False`` is the confirmation a
         # client may re-admit on: the live-agent 'rejected' below can follow delivery.
         if agent is None:
-            return {'status': 'rejected', 'text': params['text'], 'execution_generation': generation,
+            return {'status': 'rejected', 'text': text, 'execution_generation': generation,
                     'authority_epoch': authority.epoch, 'delivered': False}
         method = getattr(agent, verb, None)
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
-        accepted = method(params['text'], **spoken)
+        accepted = method(text, **spoken)
         if accepted:
             person_input_joined(authority, ref)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
-                'text': params['text'], 'execution_generation': generation,
+                'text': text, 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
 
     return await authority.with_running_generation_async(ref.session_id, generation, apply)

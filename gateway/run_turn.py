@@ -1399,7 +1399,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             policy = policy_for_source(self, turn_ctx.source)
             _cfg_model = self._fallback_baseline_model(
                 session_key, turn_ctx.source, _agent, policy_model=turn_model(policy, active_authority(self)) if policy and policy.model else None)
-            if _agent.model == _cfg_model or self._is_intentional_model_switch(session_key, _agent, _cfg_model):
+            if _agent.model == _cfg_model or self._is_intentional_model_switch(session_key, _agent):
                 return
         _agent._evicted_on_fallback = session_key or True
         self._evict_cached_agent(session_key)

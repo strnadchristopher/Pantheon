@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""The long checks for promoting beta into main, and what is newly red.
+
+    scripts/promote-check [--base REV]
+
+Run it in a worktree checked out at the beta commit you mean to promote. It runs, through the
+build hosts:
+
+1. ``apps/desktop-gpui/scripts/lane verify --base origin/main``: check, test and the journeys
+   that reach every native file beta changed since main;
+2. ``lane accept``: the full UI journey, unless step 1 already ran it.
+
+Every failed step is then looked up in the beta red table (``lane red``, owned by
+``apps/desktop-gpui/scripts/beta-red``). A step that fails the same way on beta is known red; any
+other failure is newly red, and is what this prints. The verdict is local: it never pushes,
+merges, tags or opens anything. ``fork-release.yml`` still gates the stable publish with the full
+Python suite, cargo test, the builds and the install rehearsals.
+
+Exit codes: 0 nothing newly red; 1 something newly red; 2 a lane could not run (usage, no build
+host, ssh); 3 ``lane verify`` found a native file with no recorded proof.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / "apps" / "desktop-gpui" / "scripts"
+
+
+def _beta_red():
+    loader = importlib.machinery.SourceFileLoader("beta_red", str(SCRIPTS / "beta-red"))
+    spec = importlib.util.spec_from_loader("beta_red", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("beta_red", module)
+    loader.exec_module(module)
+    return module
+
+
+def _git(*args: str) -> str:
+    run = subprocess.run(["git", *args], cwd=REPO, capture_output=True, text=True, check=False)
+    return run.stdout.strip() if run.returncode == 0 else ""
+
+
+def lane(name: str, *args: str) -> tuple[int, Path]:
+    """Run one lane command under ``name``; its exit code and the log lane keeps of it."""
+    env = {**os.environ, "LANE_ROOT": str(REPO), "LANE_NAME": name}
+    rc = subprocess.run([str(SCRIPTS / "lane"), *args], cwd=REPO, env=env, check=False).returncode
+    state = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pantheon-lane"
+    return rc, state / f"last-{name}.log"
+
+
+def newly_red(red, log: Path) -> list[tuple[str, str, str | None]]:
+    """(step, failure here, failure on beta or None) for each failed step not known red on beta."""
+    if not log.is_file():
+        return []
+    rows, found = red.load(), []
+    for step in red.failed_steps(log):
+        here = red.failure_line(log, step) or f"step {step} FAILED"
+        row = rows.get(red.canon(step))
+        if row and row["status"] in ("red", "flaky") and row["failure"] == here:
+            continue
+        found.append((step, here, row["failure"] if row and row["status"] in ("red", "flaky") else None))
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
+    parser.add_argument("--base", default="origin/main", help="what is being promoted into (default origin/main)")
+    args = parser.parse_args(argv)
+
+    beta = _git("rev-parse", "--short=10", "origin/beta")
+    head = _git("rev-parse", "--short=10", "HEAD")
+    if beta and head != beta:
+        print(f"promote-check: HEAD is {head}, origin/beta is {beta}: checking HEAD", file=sys.stderr)
+    name = f"{REPO.name}-promote"
+    red = _beta_red()
+
+    plan = subprocess.run([str(SCRIPTS / "lane"), "verify", "--plan", "--base", args.base], cwd=REPO,
+                          env={**os.environ, "LANE_ROOT": str(REPO), "LANE_NAME": name},
+                          capture_output=True, text=True, check=False)
+    if plan.returncode not in (0,):
+        sys.stderr.write(plan.stderr)
+        return plan.returncode if plan.returncode in (2, 3) else 2
+    full_in_verify = any(line.strip() == "accept" for line in plan.stdout.splitlines())
+
+    runs = [("lane verify", ("verify", "--base", args.base))]
+    if not full_in_verify:
+        runs.append(("full journeys", ("accept",)))
+    found: list[tuple[str, str, str | None]] = []
+    for label, lane_args in runs:
+        rc, log = lane(name, *lane_args)
+        if rc in (2, 3):
+            print(f"promote-check: {label} could not run (exit {rc}); nothing was compared", file=sys.stderr)
+            return rc
+        if rc != 0:
+            fresh = newly_red(red, log)
+            if not fresh and not red.failed_steps(log):
+                fresh = [(label, f"exit {rc} with no failed step in {log}", None)]
+            found += fresh
+
+    if not found:
+        print(f"promote-check: nothing newly red against {args.base} (HEAD {head}).")
+        return 0
+    print(f"promote-check: newly red against {args.base} (HEAD {head}):")
+    for step, here, beta_failure in found:
+        print(f"  {step}: {here}")
+        if beta_failure:
+            print(f"    red on beta too, but differently: {beta_failure}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

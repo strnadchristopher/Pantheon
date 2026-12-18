@@ -22,14 +22,6 @@ NousAccountInfoSource = Literal["jwt", "account_api", "inference_key", "none", "
 # intentionally excluded from the pool.
 TOOL_COVERAGE_CATEGORIES = ("firecrawl", "fal", "fal-video", "openai-audio", "browser-use", "modal")
 
-_ACCOUNT_INFO_CACHE_TTL = 60
-_account_info_cache: tuple[str, float, NousPortalAccountInfo] | None = None
-_ACCOUNT_INFO_CACHE_LOCK = threading.Lock()
-# Who ``_account_info_cache`` belongs to (portal + JWT user/org), for ``cached_nous_portal_account_info``:
-# that read must survive a token refresh, which changes the cache key above.
-_account_info_identity: Optional[str] = None
-
-
 @dataclass(frozen=True)
 class NousPortalSubscriptionInfo:
     plan: Optional[str] = None
@@ -91,23 +83,6 @@ class NousToolAccessInfo:
     coverage: dict[str, bool] = field(default_factory=dict)
 
 
-_ANON_ACCOUNT_TIER = "anonymous"
-# Every billing / top-up / entitlement surface says exactly this for the free tier (R-USR-1).
-FREE_TIER_NEEDS_ACCOUNT = "This needs a Nous account. Run `hermes auth upgrade`."
-FREE_TIER_NEEDS_ACCOUNT_CHAT = "This needs a Nous account. Use /login to sign in."
-
-
-def _is_anonymous_tier(account_info: Optional[NousPortalAccountInfo]) -> bool:
-    return account_info is not None and account_info.is_anonymous_tier
-
-
-def _normalize_tier(value: object) -> str:
-    """Tier claims arrive verbatim from the JWT claim or the account payload, neither of which
-    strips or casefolds. Compare them normalized so casing or padding can never turn the
-    anonymous tier into a registered one."""
-    return value.strip().lower() if isinstance(value, str) else ""
-
-
 @dataclass(frozen=True)
 class NousPortalAccountInfo:
     logged_in: bool
@@ -138,8 +113,6 @@ class NousPortalAccountInfo:
     error: Optional[str] = None
     # Set with ``source="error"``: whether the failed lookup was a refused credential or an outage.
     failure: Optional[BillingLookupFailure] = None
-    # NAS account tier claim; ``"anonymous"`` is the free tier (no Nous account behind it).
-    account_tier: Optional[str] = None
     # Portal ``managed_tools`` (JWT claim and account API): the portal has enabled connectors for
     # this account. ``None`` = the portal did not say (a token minted before the claim shipped).
     managed_tools: Optional[bool] = None
@@ -147,16 +120,6 @@ class NousPortalAccountInfo:
     @property
     def is_paid(self) -> bool:
         return self.paid_service_access is True
-
-    @property
-    def is_anonymous_tier(self) -> bool:
-        """The free tier: no Nous account, so no billing, credits, or entitlement to speak of.
-        Compared case- and whitespace-insensitively — the claim is wire data."""
-        return _normalize_tier(self.account_tier) == _ANON_ACCOUNT_TIER
-
-    @property
-    def is_free_tier(self) -> bool:
-        return self.paid_service_access is False
 
     @property
     def tool_gateway_entitled(self) -> bool:
@@ -223,10 +186,10 @@ def format_usage_window_block_guidance(account_info: Optional[NousPortalAccountI
     action = credits_action(getattr(window, "keep_going_on_credits", None),
                             int(purchased * 1_000_000) if isinstance(purchased, (int, float)) else None)
     if action == USE_CREDITS:
-        return f"Turn on Keep going in /billing topup to use your credits now: {nous_portal_billing_url(account_info)}"
+        return f"Turn on Keep going in the Portal to use your credits now: {nous_portal_billing_url(account_info)}"
     if action == ADD_CREDITS_AND_KEEP_GOING:
         # With the setting off the gateway refuses whatever the balance, so a top-up alone won't do.
-        return f"Add credits and turn on Keep going in /billing topup to keep going now: {nous_portal_billing_url(account_info)}"
+        return f"Add credits and turn on Keep going in the Portal to keep going now: {nous_portal_billing_url(account_info)}"
     lines = [f"Add credits to keep going now: {nous_portal_topup_url(account_info)}"]
     if getattr(window, "auto_top_up_enabled", None) is False:
         lines.append("Turn on auto top-up in the same place so this doesn't stop you next time.")
@@ -246,8 +209,6 @@ def format_nous_portal_entitlement_message(
     access doesn't fund it gets a neutral billing nudge, never an "exhausted" message. The
     pool-vs-paid distinction is never surfaced.
     """
-    if _is_anonymous_tier(account_info):
-        return FREE_TIER_NEEDS_ACCOUNT_CHAT if in_chat else FREE_TIER_NEEDS_ACCOUNT
     billing_url = nous_portal_billing_url(account_info)
 
     if account_info is not None:
@@ -305,8 +266,6 @@ def format_nous_portal_entitlement_message(
 def _no_paid_access_message(
     account_info: NousPortalAccountInfo, capability: str, billing_url: str, *, in_chat: bool = False,
 ) -> str:
-    if _is_anonymous_tier(account_info):
-        return FREE_TIER_NEEDS_ACCOUNT_CHAT if in_chat else FREE_TIER_NEEDS_ACCOUNT
     access = account_info.paid_service_access_info or NousPaidServiceAccessInfo()
     active, paid = access.has_active_subscription, access.active_subscription_is_paid
     labelled = (
@@ -349,139 +308,29 @@ def _no_paid_access_message(
     )
 
 
-def reset_nous_portal_account_info_cache() -> None:
-    """Clear the short-lived account-info cache used by tests."""
-    global _account_info_cache, _account_info_identity
-    _account_info_cache = None
-    _account_info_identity = None
-
-
 def get_nous_portal_account_info(*, force_fresh: bool = False, min_jwt_ttl_seconds: int = 60) -> NousPortalAccountInfo:
-    """Normalized Nous Portal account entitlement.
-
-    A valid unexpired OAuth JWT serves as a local snapshot (UX gating only; the server stays
-    authoritative). ``force_fresh=True`` always calls ``/api/oauth/account`` and bypasses the cache.
-    """
-    try:
-        from hermes_cli.auth import get_provider_auth_state
-
-        state = get_provider_auth_state("nous") or {}
-    except Exception as exc:
-        return _error_info(error=exc, logged_in=False, failure=classify_billing_lookup_failure(exc))
-
-    # A guest that has only used connectors holds just a connectors-only token (same claims). With
-    # the free tier off a guest is not an account login: the pool and logged-out answers apply.
-    from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
-
-    access_token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
-    portal_base_url = _portal_base_url(state)
-    if not _nonblank(access_token):
-        return (
-            _info_from_oauth_pool(force_fresh, min_jwt_ttl_seconds, portal_base_url)
-            or _info_from_inference_key_pool(portal_base_url)
-            or NousPortalAccountInfo(logged_in=False, source="none", fresh=False, portal_base_url=portal_base_url)
-        )
-    if not force_fresh:
-        jwt_info = _info_from_valid_jwt(access_token, state, portal_base_url, min_jwt_ttl_seconds)
-        if jwt_info is not None:
-            return jwt_info
-    return _fresh_account_info(state, force_fresh, portal_base_url)
+    """Return the signed-out account state without inspecting stored Portal credentials."""
+    return NousPortalAccountInfo(logged_in=False, source="none", fresh=False)
 
 
 def nous_policy_present() -> Optional[bool]:
-    """Whether the caller's org carries a restrictive model/provider policy.
-
-    ``None`` is unknown (older mint / unreadable claim) and must not be reported as "no policy".
-    """
-    try:
-        from hermes_cli.auth import get_provider_auth_state, _decode_jwt_claims
-
-        access_token = (get_provider_auth_state("nous") or {}).get("access_token")
-        if not _nonblank(access_token):
-            return None
-        claims = _decode_jwt_claims(access_token)
-        return _coerce_bool(claims.get("policy_present")) if claims else None
-    except Exception:
-        return None
+    return None
 
 
 def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPortalAccountInfo]:
-    """The account snapshot in the 60s cache, or None when empty/expired. Never a fresh fetch, never raises —
-    for UI chrome that must not add a round trip (the pickers) after a flow has already fetched the account.
-    ``any_age`` returns the last snapshot even past the TTL, for callers that read only the plan's shape
-    (window or not, featured models), which rarely changes."""
-    try:
-        with _ACCOUNT_INFO_CACHE_LOCK:
-            cached, identity = _account_info_cache, _account_info_identity
-        if cached is None:
-            return None
-        _, cached_at, info = cached
-        # Expiry first: it is free, while the identity check reads the auth store.
-        if not any_age and (time.monotonic() - cached_at) >= _ACCOUNT_INFO_CACHE_TTL:
-            return None
-        # Another login, org or portal never reads this snapshot; a refreshed token for the same one does.
-        if identity is None or identity != _current_account_identity():
-            return None
-        return info
-    except Exception:
-        logging.getLogger(__name__).debug("Cached Nous account info unreadable", exc_info=True)
-        return None
+    return None
 
 
 def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
-    """The account as this machine already knows it. Never refreshes the login, never fetches; None
-    when nothing answers. For readiness reads (voice status) that must not touch the credential.
-    Order: a snapshot inside the cache TTL, then the live token's claims, then the last snapshot of
-    any age, so a top-up a refreshed token already carries is not hidden by an older cached denial."""
-    if cached := cached_nous_portal_account_info():
-        return cached
-    try:
-        from hermes_cli.auth import get_provider_auth_state
-        from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
-
-        state = get_provider_auth_state("nous") or {}
-        token = "" if guest_without_free_tier(state) else (held_connectors_token(state) or "")
-        from_token = _info_from_valid_jwt(token, state, _portal_base_url(state), 0) if _nonblank(token) else None
-    except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "unknown"
-        logging.getLogger(__name__).debug("Local Nous account info unreadable", exc_info=True)
-        from_token = None
-    return from_token or cached_nous_portal_account_info(any_age=True)
+    return None
 
 
 def nous_login_refreshable(category: str) -> bool:
-    """A stored Nous login whose access token has expired but which holds a refresh token, and whose
-    token claims do not deny it ``category`` (the managed route's coverage: paid access, else the free
-    pool's ``tool_access.coverage[category]``, as ``tool_gateway_entitled_for`` reads them): the next
-    real request refreshes it. Read only (never refreshes, never fetches), for readiness reads that
-    must not report such a login as signed out."""
-    try:
-        from hermes_cli.auth import _decode_jwt_claims, get_provider_auth_state
-        from hermes_cli.anon_auth import guest_without_free_tier
-
-        state = get_provider_auth_state("nous") or {}
-        if guest_without_free_tier(state) or not _nonblank(state.get("refresh_token")):
-            return False
-        claims = _decode_jwt_claims(state.get("access_token") or "")
-        if claims.get("paid_access") is not False:
-            return True
-        pool = _tool_access_from_value(claims.get("tool_access"))
-        return bool(pool and pool.enabled and pool.coverage.get(category) is True)
-    except Exception:  # health: allow BLE001 -- a readiness read never raises; an unreadable store reads as "no"
-        logging.getLogger(__name__).debug("Stored Nous login unreadable", exc_info=True)
-        return False
+    return False
 
 
-def _account_identity(access_token: str, portal_base_url: Optional[str]) -> str:
-    """Portal + the token's user and org (stable across a refresh); an opaque token falls back to its hash."""
-    from hermes_cli.auth_constants import _decode_jwt_claims
-
-    claims = _decode_jwt_claims(access_token)
-    sub, org = claims.get("sub"), claims.get("org_id")
-    if _nonblank(sub) and _nonblank(org):
-        identity = f"jwt:{sub}:{org}"
-    else:
-        identity = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
-    return f"{portal_base_url or ''}:{identity}"
+def stored_token_account_info() -> Optional[NousPortalAccountInfo]:
+    return None
 
 
 def nous_token_account(access_token: str) -> Optional[str]:
@@ -492,18 +341,6 @@ def nous_token_account(access_token: str) -> Optional[str]:
     claims = _decode_jwt_claims(access_token)
     sub, org = claims.get("sub"), claims.get("org_id")
     return f"{sub}:{org if _nonblank(org) else ''}" if _nonblank(sub) else None
-
-
-def _current_account_identity() -> Optional[str]:
-    """``_account_identity`` for the persisted Nous login, without a refresh or network call. None
-    when logged out."""
-    from hermes_cli.auth import get_provider_auth_state
-
-    state = get_provider_auth_state("nous") or {}
-    access_token = state.get("access_token")
-    if not _nonblank(access_token):
-        return None
-    return _account_identity(access_token, _portal_base_url(state))
 
 
 def nous_policy_notice(*, removed: bool) -> str:
@@ -521,326 +358,11 @@ def nous_policy_notice(*, removed: bool) -> str:
     )
 
 
-def _fresh_account_info(state: dict[str, Any], force_fresh: bool, portal_base_url: Optional[str]) -> NousPortalAccountInfo:
-    global _account_info_cache, _account_info_identity
+def resolve_nous_portal_base_url() -> str:
+    from hermes_cli.auth import _nous_portal_base_url
 
-    try:
-        from hermes_cli.auth import get_provider_auth_state, resolve_nous_access_token
-
-        access_token = resolve_nous_access_token()
-        refreshed_state = get_provider_auth_state("nous") or state
-        portal_base_url = _portal_base_url(refreshed_state) or portal_base_url
-        digest = hashlib.sha256(access_token.encode("utf-8")).hexdigest()
-        cache_key = f"{portal_base_url or ''}:{digest}"
-
-        with _ACCOUNT_INFO_CACHE_LOCK:
-            if not force_fresh and _account_info_cache is not None:
-                cached_key, cached_at, cached_info = _account_info_cache
-                if cached_key == cache_key and (time.monotonic() - cached_at) < _ACCOUNT_INFO_CACHE_TTL:
-                    return cached_info
-
-        info = _info_from_fetched_account(access_token, refreshed_state, portal_base_url)
-        if info.source != "error":
-            identity = _account_identity(access_token, portal_base_url)
-            with _ACCOUNT_INFO_CACHE_LOCK:
-                _account_info_cache = (cache_key, time.monotonic(), info)
-                _account_info_identity = identity
-        return info
-    except Exception as exc:
-        return _error_info(error=exc, logged_in=bool(state.get("access_token")), failure=classify_billing_lookup_failure(exc),
-                           portal_base_url=portal_base_url, account_tier=_coerce_str(state.get("account_tier")))
-
-
-def stored_token_account_info() -> Optional[NousPortalAccountInfo]:
-    """The portal account read with the profile's stored Nous token as it is: None when signed out, a guest
-    without inference, or a token about to expire. Never refreshes: a refresh writes the auth store, and a
-    balance read for a session on another provider must not touch the Nous credential."""
-    from hermes_cli.anon_auth import guest_without_free_tier, held_connectors_token
-    from hermes_cli.auth import get_provider_auth_state
-    state = get_provider_auth_state("nous") or {}
-    if guest_without_free_tier(state) or not (token := held_connectors_token(state, skew_seconds=60)):
-        return None
-    return _info_from_fetched_account(token, state, _portal_base_url(state))
-
-
-def _info_from_inference_key_pool(portal_base_url: Optional[str]) -> Optional[NousPortalAccountInfo]:
-    """Return an explicit unknown-entitlement snapshot for opaque Nous keys."""
-    try:
-        entry = _select_nous_pool_entry()
-        if entry is None:
-            return None
-        if not _nonblank(getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
-            return None
-        return NousPortalAccountInfo(
-            logged_in=False, source="inference_key", fresh=False,
-            portal_base_url=getattr(entry, "portal_base_url", None) or portal_base_url,
-            inference_base_url=_pool_entry_inference_url(entry),
-            inference_credential_present=True,
-            credential_source=f"pool:{getattr(entry, 'label', 'unknown')}",
-            error="portal_oauth_missing",
-        )
-    except Exception:
-        return None
-
-
-def _info_from_oauth_pool(
-    force_fresh: bool, min_jwt_ttl_seconds: int, portal_base_url: Optional[str]
-) -> Optional[NousPortalAccountInfo]:
-    try:
-        entry = _select_nous_pool_entry()
-    except Exception:
-        return None
-    if entry is None or not _pool_entry_is_portal_oauth(entry):
-        return None
-    access_token = entry.access_token  # non-blank str: checked by _pool_entry_is_portal_oauth
-    entry_portal_url = getattr(entry, "portal_base_url", None) or portal_base_url
-    state = {
-        "access_token": access_token, "client_id": getattr(entry, "client_id", None),
-        "inference_base_url": _pool_entry_inference_url(entry), "agent_key": getattr(entry, "agent_key", None),
-        "credential_source": f"pool:{getattr(entry, 'label', 'unknown')}",
-    }
-
-    if not force_fresh:
-        jwt_info = _info_from_valid_jwt(access_token, state, entry_portal_url, min_jwt_ttl_seconds)
-        if jwt_info is not None:
-            return jwt_info
-    try:
-        return _info_from_fetched_account(access_token, state, entry_portal_url)
-    except Exception as exc:
-        return _error_info(error=exc, logged_in=True, failure=classify_billing_lookup_failure(exc),
-                           portal_base_url=entry_portal_url,
-                           account_tier=_coerce_str(state.get("account_tier")))
-
-
-def _info_from_fetched_account(
-    access_token: str, state: dict[str, Any], portal_base_url: Optional[str]
-) -> NousPortalAccountInfo:
-    """Call ``/api/oauth/account`` and normalize; empty or ``error`` payloads become error infos."""
-    payload = _fetch_nous_account_info(access_token, portal_base_url)
-    tier = _coerce_str(state.get("account_tier"))
-    if not payload:
-        return _error_info(error="empty_account_response", logged_in=True, failure=BillingLookupFailure.RETRYABLE,
-                           portal_base_url=portal_base_url, account_tier=tier)
-    if isinstance(payload.get("error"), str):
-        return _error_info(
-            error=payload["error"] or "account_response_error", logged_in=True, failure=BillingLookupFailure.RETRYABLE,
-            portal_base_url=portal_base_url, raw_account=payload, account_tier=tier,
-        )
-    return _info_from_account_payload(payload, state=state, portal_base_url=portal_base_url)
-
-
-def _pool_entry_inference_url(entry: Any) -> Optional[str]:
-    return getattr(entry, "inference_base_url", None) or getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None)
-
-
-def _select_nous_pool_entry() -> Optional[Any]:
-    """Pool entry with the latest agent-key expiry, then access expiry, then lowest priority."""
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("nous")
-    if not pool or not pool.has_credentials():
-        return None
-    entries = list(pool.entries())
-    if not entries:
-        return None
-
-    def _entry_sort_key(entry: Any) -> tuple[float, float, int]:
-        agent_exp = _parse_iso_timestamp(getattr(entry, "agent_key_expires_at", None)) or 0.0
-        access_exp = _parse_iso_timestamp(getattr(entry, "expires_at", None)) or 0.0
-        return (agent_exp, access_exp, -int(getattr(entry, "priority", 0) or 0))
-
-    return max(entries, key=_entry_sort_key)
-
-
-def _pool_entry_is_portal_oauth(entry: Any) -> bool:
-    if not _nonblank(getattr(entry, "access_token", None)):
-        return False
-    auth_type = str(getattr(entry, "auth_type", "") or "").strip().lower()
-    return auth_type.startswith("oauth") or bool(getattr(entry, "refresh_token", None))
-
-
-def _fetch_nous_account_info(access_token: str, portal_base_url: Optional[str] = None) -> dict[str, Any]:
-    base = (portal_base_url or "https://portal.nousresearch.com").rstrip("/")
-    headers = {"Authorization": f"Bearer {access_token}", "Accept": "application/json"}
-    req = urllib.request.Request(f"{base}/api/oauth/account", headers=headers)
-    with urllib.request.urlopen(req, timeout=8) as resp:
-        payload = json.loads(resp.read().decode())
-    return payload if isinstance(payload, dict) else {}
-
-
-def _info_from_valid_jwt(
-    token: str, state: dict[str, Any], portal_base_url: Optional[str], min_jwt_ttl_seconds: int
-) -> Optional[NousPortalAccountInfo]:
-    try:
-        from hermes_cli.auth import _decode_jwt_claims
-    except Exception:
-        return None
-    claims = _decode_jwt_claims(token)
-    if not claims:
-        return None
-    exp = _coerce_num(claims.get("exp"), float)
-    if exp is None or exp <= time.time() + max(0, int(min_jwt_ttl_seconds)):
-        return None
-    paid_access = _coerce_bool(claims.get("paid_access"))
-    access_info = NousPaidServiceAccessInfo(
-        allowed=paid_access, paid_access=paid_access, organisation_id=_coerce_str(claims.get("org_id")),
-        subscription_tier=_coerce_num(claims.get("subscription_tier"), int),
-    )
-    return NousPortalAccountInfo(
-        logged_in=True, source="jwt", fresh=False,
-        user_id=_coerce_str(claims.get("sub")),
-        org_id=_coerce_str(claims.get("org_id")),
-        client_id=_coerce_str(claims.get("client_id") or state.get("client_id")),
-        product_id=_coerce_str(claims.get("product_id")),
-        nous_client=_coerce_str(claims.get("nous_client")),
-        portal_base_url=portal_base_url,
-        inference_base_url=_coerce_str(state.get("inference_base_url")),
-        inference_credential_present=True,
-        credential_source=_coerce_str(state.get("credential_source")) or "auth_store",
-        expires_at=datetime.fromtimestamp(exp, tz=UTC),
-        paid_service_access=paid_access, paid_service_access_info=access_info,
-        tool_access=_tool_access_from_value(claims.get("tool_access")),
-        raw_claims=dict(claims),
-        account_tier=_coerce_str(claims.get("account_tier")) or _coerce_str(state.get("account_tier")),
-        managed_tools=_coerce_bool(claims.get("managed_tools")),
-    )
-
-
-def _info_from_account_payload(
-    payload: dict[str, Any], *, state: dict[str, Any], portal_base_url: Optional[str]
-) -> NousPortalAccountInfo:
-    user = _dict_or_empty(payload.get("user"))
-    organisation = _dict_or_empty(payload.get("organisation"))
-    access = _coerced_dataclass(NousPaidServiceAccessInfo, payload.get("paid_service_access"))
-    paid_access = None
-    if access is not None:
-        paid_access = access.allowed if access.allowed is not None else access.paid_access
-    return NousPortalAccountInfo(
-        logged_in=True, source="account_api", fresh=True,
-        org_id=_coerce_str(organisation.get("id")) or (access.organisation_id if access else None),
-        org_slug=_coerce_str(organisation.get("slug")),
-        org_name=_coerce_str(organisation.get("name")),
-        client_id=_coerce_str(state.get("client_id")),
-        portal_base_url=portal_base_url,
-        inference_base_url=_coerce_str(state.get("inference_base_url")),
-        inference_credential_present=bool(state.get("access_token") or state.get("agent_key")),
-        credential_source=_coerce_str(state.get("credential_source")) or "auth_store",
-        email=_coerce_str(user.get("email")),
-        privy_did=_coerce_str(user.get("privy_did")),
-        subscription=_subscription_from_payload(payload.get("subscription")),
-        paid_service_access=paid_access, paid_service_access_info=access,
-        tool_access=_tool_access_from_value(payload.get("tool_access")),
-        usage_window=_coerced_dataclass(NousUsageWindowInfo, payload.get("usage_window")),
-        raw_account=dict(payload),
-        account_tier=_coerce_str(payload.get("account_tier")) or _coerce_str(user.get("account_tier"))
-        or _coerce_str(state.get("account_tier")),
-        managed_tools=_coerce_bool(payload.get("managed_tools")),
-    )
-
-
-def _tool_access_from_value(value: Any) -> Optional[NousToolAccessInfo]:
-    """Parse a Portal ``tool_access`` object (JWT claim or account API).
-
-    Fails closed: a non-object yields ``None``; only literal ``true`` counts for ``enabled`` and
-    each coverage entry.
-    """
-    if not isinstance(value, dict):
-        return None
-    coverage = {k: v is True for k, v in _dict_or_empty(value.get("coverage")).items() if isinstance(k, str)}
-    return NousToolAccessInfo(enabled=value.get("enabled") is True, coverage=coverage)
-
-
-def _coerced_dataclass(cls, value: Any):
-    """Build ``cls`` from a payload dict (field names = payload keys), coercing by declared type."""
-    return cls(**{f.name: _COERCERS[f.type](value.get(f.name)) for f in fields(cls)}) if isinstance(value, dict) else None
-
-
-def _subscription_from_payload(value: Any) -> Optional[NousPortalSubscriptionInfo]:
-    return _coerced_dataclass(NousPortalSubscriptionInfo, value)
-
-
-def _error_info(
-    *, error: object, logged_in: bool, failure: BillingLookupFailure, portal_base_url: Optional[str] = None,
-    raw_account: Optional[dict[str, Any]] = None, account_tier: Optional[str] = None,
-) -> NousPortalAccountInfo:
-    """A failed-lookup snapshot. ``account_tier`` is carried through when the caller still holds the
-    stored state, so a guest whose lookup failed still gets the "needs a Nous account" copy rather
-    than billing or re-login guidance."""
-    return NousPortalAccountInfo(
-        logged_in=logged_in, source="error", fresh=False, portal_base_url=portal_base_url,
-        raw_account=raw_account, error=str(error), failure=failure, account_tier=account_tier,
-    )
+    return _nous_portal_base_url({})
 
 
 def _nonblank(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
-
-
-def _dict_or_empty(value: Any) -> dict[str, Any]:
-    return value if isinstance(value, dict) else {}
-
-
-def resolve_nous_portal_base_url() -> str:
-    from hermes_cli.auth import _nous_portal_base_url, get_provider_auth_state
-
-    return _nous_portal_base_url(get_provider_auth_state("nous") or {})
-
-
-def _portal_base_url(state: dict[str, Any]) -> Optional[str]:
-    from hermes_cli.auth_nous import _nous_portal_env_override
-
-    value = _nous_portal_env_override() or state.get("portal_base_url")
-    return value.strip().rstrip("/") if _nonblank(value) else None
-
-
-def _parse_iso_timestamp(value: Any) -> Optional[float]:
-    if not isinstance(value, str) or not value:
-        return None
-    text = value.strip()
-    if text.endswith("Z"):
-        text = text[:-1] + "+00:00"
-    try:
-        return datetime.fromisoformat(text).timestamp()
-    except Exception:
-        return None
-
-
-def _coerce_str(value: Any) -> Optional[str]:
-    return value if isinstance(value, str) and value else None
-
-
-def _coerce_bool(value: Any) -> Optional[bool]:
-    return value if isinstance(value, bool) else None
-
-
-def _coerce_num(value: Any, cast):
-    """``cast(value)`` or None; bools and None are rejected, not coerced."""
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return cast(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _coerce_str_tuple(value: Any) -> Optional[tuple[str, ...]]:
-    """A JSON array of non-empty strings → tuple (order kept, non-strings dropped); anything else → None."""
-    if not isinstance(value, list):
-        return None
-    return tuple(v for v in value if isinstance(v, str) and v)
-
-
-# Annotations are strings (``from __future__ import annotations``).
-_COERCERS = {
-    "Optional[str]": _coerce_str,
-    "Optional[bool]": _coerce_bool,
-    "Optional[int]": lambda v: _coerce_num(v, int),
-    "Optional[float]": lambda v: _coerce_num(v, float),
-    "Optional[tuple[str, ...]]": _coerce_str_tuple,
-    "Optional[tuple[Any, ...]]": lambda v: _parse_gauges(v),
-}
-
-
-def _parse_gauges(value: Any):
-    from agent.usage_gauges import parse_gauges
-    return parse_gauges(value)

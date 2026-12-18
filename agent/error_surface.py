@@ -50,7 +50,6 @@ _REASON_TO_LAYER = {
 _TRANSPORT_REASONS = {"timeout", "ssl_cert_verification"}
 # Free-tier kinds where a later send can succeed on its own (a wait, an outage clearing); the
 # rest need a sign-in or another provider.
-_FREE_TIER_RETRYABLE_KINDS = {"rate_limited", "at_capacity", "outage"}
 
 # Deterministic for the request — a bare "Retry" repeats the failure. Fallback
 # only: current backends stamp the classifier's verdict in ``failure_retryable``.
@@ -214,15 +213,6 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
                     surface["usage_limit"] = limit
                 return surface
             return _surface(LAYER_BILLING, reason or "billing", False, provider, model)
-        # The Nous free tier refused or could not serve the turn (``agent/turn_recovery.py``
-        # stamps ``free_tier``): its own code, so a client offers the free sign-in rather than an
-        # OAuth re-login, and the chat sentence rides along as the card body.
-        if isinstance(free_tier := result.get("free_tier"), dict) and free_tier.get("kind"):
-            kind = str(free_tier["kind"])
-            surface = _surface(LAYER_PROVIDER, f"free_tier_{kind}", kind in _FREE_TIER_RETRYABLE_KINDS, provider, model)
-            if message := str(free_tier.get("message") or ""):
-                surface["message"] = message
-            return surface
         # The primary's login lapsed at route time and the fallback was refused too: signing the primary
         # back in is the fix, so the card names it. A fallback rate limit or overflow keeps its own card.
         if (reason in ("auth", "auth_permanent") and isinstance(primary := result.get("primary_auth_failure"), dict)
@@ -304,7 +294,7 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
 
 
 def build_error_surface_from_exception(
-    exc: BaseException, provider: str = "", model: str = "", api_key: Any = None,
+    exc: BaseException, provider: str = "", model: str = "",
 ) -> Optional[dict]:
     """Descriptor for an exception that escaped the turn dispatcher.
 
@@ -323,7 +313,7 @@ def build_error_surface_from_exception(
 
         from agent.error_classifier import classify_api_error
 
-        classified = classify_api_error(exc, provider=provider, model=model, api_key=api_key)
+        classified = classify_api_error(exc, provider=provider, model=model)
         synthetic = {"error": classified.message or message, "failure_reason": classified.reason.value}
         from agent.agent_runtime_helpers import extract_api_error_context
         from agent.credential_pool import _parse_absolute_timestamp

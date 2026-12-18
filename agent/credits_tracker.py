@@ -185,9 +185,9 @@ CREDITS_DEPLETED_KEY = "credits.depleted"
 CREDITS_WINDOW_LIMIT_KEY = "credits.window_limit"
 CREDITS_RESTORED_KEY = "credits.restored"
 CREDITS_GRANT_SPENT_KEY = "credits.grant_spent"
-_DEPLETED_TEXT = "✕ Credit access paused · run /billing topup to top up"
-_PAUSED_TEXT = "✕ Included usage paused · your subscription payment failed · update your card, or add credits in /billing topup to keep going"
-_PAUSED_OTHER_TEXT = "✕ Included usage paused · see Billing in the Portal, or add credits in /billing topup to keep going"
+_DEPLETED_TEXT = "✕ Credit access paused · add credits in the Portal"
+_PAUSED_TEXT = "✕ Included usage paused · your subscription payment failed · update your card, or add credits in the Portal to keep going"
+_PAUSED_OTHER_TEXT = "✕ Included usage paused · see Billing in the Portal, or add credits in the Portal to keep going"
 _TOP_TIER_LIMIT = "You've hit your monthly large-model limit"
 _AUTO_TOP_UP_SUFFIX = " · auto top-up is on"
 
@@ -294,12 +294,12 @@ def window_stop_resets_at_ms(state: CreditsState) -> Optional[int]:
     return g.resets_at_ms if g is not None else None
 
 
-# "Keep going on credits": the account setting (/billing topup or Portal billing), off by default on a window plan.
-_ADD_CREDITS_ACTION = "/billing topup to add credits"
+# "Keep going on credits": the account setting (Portal billing), off by default on a window plan.
+_ADD_CREDITS_ACTION = "add credits in the Portal"
 _CREDITS_STEP = {  # keyed by agent.plan_limits.credits_action
-    "use_credits": "turn on Keep going in /billing topup",
+    "use_credits": "turn on Keep going in the Portal",
     "add_credits": _ADD_CREDITS_ACTION,
-    "add_credits_and_keep_going": "add credits and turn on Keep going in /billing topup",
+    "add_credits_and_keep_going": "add credits and turn on Keep going in the Portal",
 }
 
 
@@ -399,19 +399,8 @@ def is_nous_route(agent) -> bool:
     return bool(base_url) and base_url_host_matches(base_url, "nousresearch.com")
 
 
-def _is_nous_welcome_route(base_url: str) -> bool:
-    """True when *base_url* is the Nous welcome host, which serves only the free tier. Local data only;
-    False wherever the free tier is not built in. The host is the evidence, not the model name: the paid
-    inference host can serve ``nous/welcome`` to a named account, and that account's depletion is real."""
-    try:
-        from hermes_cli.anon_auth import route_is_welcome_host
-    except ImportError:
-        return False
-    return route_is_welcome_host(base_url)
-
-
-def is_free_tier_model(model: str, base_url: str = "") -> bool:
-    """True when *model* is a Nous free-tier model, using ONLY local data: (1) ``:free`` suffix — canonical
+def is_credit_free_model(model: str, base_url: str = "") -> bool:
+    """True when *model* is a Nous model that uses no credits, using ONLY local data: (1) ``:free`` suffix — canonical
     Nous free SKU marker; (2) ``stealth/`` prefix — stealth-preview SKUs are free without the suffix
     (naming-convention trust: a PAID ``stealth/`` model would wrongly suppress the banner); (3) a PEEK into
     ``hermes_cli.models``' pricing cache (filled by the model picker; a miss never fetches). Fail-open to
@@ -422,11 +411,6 @@ def is_free_tier_model(model: str, base_url: str = "") -> bool:
         return True
     if not base_url:
         return False
-    # (4) the Nous free tier: the welcome host serves only the free tier. A free-tier identity carries $0
-    # by design, so the portal seed reports paid_access=False for it; that is not a depleted account, and
-    # "run /billing topup" means nothing to it. Local data only, same as the rules above.
-    if _is_nous_welcome_route(base_url):
-        return True
     try:
         from hermes_cli.models import _is_model_free
         from hermes_cli.models_pricing import peek_cached_pricing
@@ -434,6 +418,7 @@ def is_free_tier_model(model: str, base_url: str = "") -> bool:
         pricing = peek_cached_pricing(base_url)  # owns the /v1-suffix and auth-state key details
         return bool(pricing) and _is_model_free(model, pricing)
     except Exception:
+        logger.debug("Could not read cached model pricing for %s", model, exc_info=True)
         return False
 
 
@@ -909,7 +894,7 @@ def _rerun_notice_policy(agent) -> None:
 
 
 def _warm_nous_pricing_cache() -> None:
-    """Fill the in-process Nous pricing catalog so :func:`is_free_tier_model`'s peek can answer.
+    """Fill the in-process Nous pricing catalog so :func:`is_credit_free_model`'s peek can answer.
     The peek never fetches and nothing else warms it during session start, so a cold process reads
     an EMPTY catalog and a subscription-billed model — which spends no credits — still draws the
     depleted banner. Fail-open: a miss leaves the peek exactly as it was."""

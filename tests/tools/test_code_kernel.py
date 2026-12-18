@@ -77,6 +77,16 @@ class TestSessionStatePersistence(unittest.TestCase):
         self.assertEqual(second["kernel"]["reused"], True)
         self.assertEqual(second["kernel"]["execution_count"], 2)
 
+    def test_name_error_in_a_new_kernel_says_its_state_is_gone(self):
+        """A cell that counts on a name an earlier kernel defined: the only signal was ``reused: false``."""
+        with _kernel_config():
+            first = _run("print(rows_from_an_earlier_kernel)")
+            self.assertEqual(first["kernel"]["reused"], False)
+            self.assertIn("NEW kernel", first["hint"])
+            second = _run("print(rows_from_an_earlier_kernel)")
+        self.assertEqual(second["kernel"]["reused"], True)
+        self.assertNotIn("hint", second)
+
     def test_reset_discards_state(self):
         with _kernel_config():
             _run("x = 41")

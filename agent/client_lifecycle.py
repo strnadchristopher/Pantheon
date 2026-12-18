@@ -1197,9 +1197,8 @@ class ClientLifecycleMixin:
             self._client_kwargs["default_headers"] = merged
 
     def _swap_credential(self, entry) -> bool:
-        """Adopt *entry* as the live credential. Returns False, changing nothing, when the entry's
-        route cannot serve this conversation's model (a conversation's model is never rewritten by a
-        rotation; the caller treats a refused swap as "no entry")."""
+        """Adopt *entry* as the live credential. Return False without changes when the credential
+        cannot be used on its route."""
         runtime_key = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
         runtime_key = _prepared_pool_key(getattr(self, "provider", None), entry, runtime_key)
         if _blank_key(runtime_key):  # an exchange that yielded nothing must not install an empty bearer
@@ -1212,11 +1211,6 @@ class ClientLifecycleMixin:
             from hermes_cli.auth import normalize_actual_base_url
             runtime_base = normalize_actual_base_url(runtime_base)
         stripped_base = runtime_base.rstrip("/") if isinstance(runtime_base, str) else runtime_base
-        # Refuse BEFORE any state changes below: a refused swap must leave the agent exactly as it was.
-        from hermes_cli.anon_auth import route_can_serve_model
-        if not route_can_serve_model(getattr(self, "provider", None), stripped_base, getattr(self, "model", None)):
-            logger.info("Credential %s skipped: its route cannot serve model %s", getattr(entry, "id", "?"), self.model)
-            return False
         if getattr(self, "provider", None) == "anthropic" and base_url_host_matches(str(stripped_base or ""), "azure.com"):
             from hermes_cli.runtime_provider import anthropic_foundry_entry_ok
             if not anthropic_foundry_entry_ok(entry, stripped_base):  # an OAuth/unbound row never reaches Foundry (#154242)

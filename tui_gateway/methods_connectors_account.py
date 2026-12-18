@@ -14,10 +14,8 @@ method = _registry.method
 _profile_scoped = _registry.profile_scoped
 
 
-def _account_method(params_model=None, *, creates_guest, invalid="", invalid_reason=ConnectorErrorReason.invalid_params,
+def _account_method(params_model=None, *, invalid="", invalid_reason=ConnectorErrorReason.invalid_params,
                     unavailable, unavailable_message):
-    """``creates_guest``: whether this entry point may create the guest identity when the user has
-    none. The page's reads never do; they answer from what a caller without a token can see."""
     def decorate(fn):
         def handler(rid, params):
             from pydantic import ValidationError
@@ -30,8 +28,6 @@ def _account_method(params_model=None, *, creates_guest, invalid="", invalid_rea
                     request = params if params_model is None else params_model.model_validate(params)
                 except ValidationError:
                     return _connector_rpc_error(rid, 4000, invalid_reason, invalid)
-                if creates_guest and (identity_error := _account_identity_error(rid)):
-                    return identity_error
                 try:
                     return fn(rid, request)
                 except GatewayAuthError as exc:
@@ -52,7 +48,6 @@ def _account_method(params_model=None, *, creates_guest, invalid="", invalid_rea
 @_profile_scoped
 @_account_method(
     ConnectorToolsParams,
-    creates_guest=True,
     invalid="slug and refresh are required parameters",
     unavailable=ConnectorErrorReason.tools_unavailable,
     unavailable_message="Connector tools are unavailable.",
@@ -76,7 +71,6 @@ def _(rid, request):
 @method("connectors.catalog")
 @_profile_scoped
 @_account_method(
-    creates_guest=False,
     unavailable=ConnectorErrorReason.catalog_unavailable,
     unavailable_message="Connector catalog is unavailable.",
 )
@@ -94,7 +88,6 @@ def _(rid, _params):
 @_profile_scoped
 @_account_method(
     ConnectorAccountsParams,
-    creates_guest=False,
     invalid="connector must be a slug.",
     unavailable=ConnectorErrorReason.accounts_unavailable,
     unavailable_message="Connector accounts are unavailable.",
@@ -131,7 +124,6 @@ def _account_row(account):
 @_profile_scoped
 @_account_method(
     ConnectorAccountsRenameParams,
-    creates_guest=True,
     invalid="connection_id and a valid alias are required.",
     unavailable=ConnectorErrorReason.accounts_unavailable,
     unavailable_message="Connector accounts are unavailable.",
@@ -169,7 +161,6 @@ def _(rid, request):
 @_profile_scoped
 @_account_method(
     ConnectorAccountsRemoveParams,
-    creates_guest=True,
     invalid="connection_id is required.",
     unavailable=ConnectorErrorReason.accounts_unavailable,
     unavailable_message="Connector accounts are unavailable.",
@@ -202,7 +193,6 @@ def _(rid, request):
 @method("connectors.policy.get")
 @_profile_scoped
 @_account_method(
-    creates_guest=False,
     unavailable=ConnectorErrorReason.policy_unavailable,
     unavailable_message="Connector policy is unavailable.",
 )
@@ -233,7 +223,6 @@ def _(rid, _params):
 @_profile_scoped
 @_account_method(
     ConnectorPolicySetParams,
-    creates_guest=True,
     invalid="Connector parameters are invalid.",
     unavailable=ConnectorErrorReason.policy_unavailable,
     unavailable_message="Connector policy is unavailable.",

@@ -28,6 +28,7 @@ mod status_stack_ui;
 mod system_tray;
 mod task_notice_ui;
 mod theme;
+mod thralls_ui;
 mod tiling_ui;
 mod transcript_media;
 mod transcript_selection;
@@ -269,6 +270,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // A pin or shortcut aimed at an old `releases\<build>` would run stale code that update
+    // checks (relative to `current`) call up to date. Start the selected release instead.
+    if matches!(launch.mode, Mode::Attach { .. })
+        && hermes_desktop_gpui::native_update::redirect_stale_launch()
+    {
+        return ExitCode::SUCCESS;
+    }
     // Pin the installed build id while this release directory is certainly present: an
     // update that runs while the app is open may later prune it from disk.
     let _ = hermes_desktop_gpui::native_update::installed_build_id();
@@ -276,6 +284,7 @@ fn main() -> ExitCode {
     #[cfg(windows)]
     {
         hermes_desktop_gpui::windows_identity::adopt();
+        hermes_desktop_gpui::native_update::retire_legacy_windows_root();
         hermes_desktop_gpui::windows_identity::stamp_shortcut_in_background();
     }
     let fixture_label = match launch.mode {
@@ -401,6 +410,8 @@ fn main() -> ExitCode {
                         cx.observe_window_activation(window, |app, window, cx| {
                             if window.is_window_active() {
                                 app.refresh_right_sidebar(cx);
+                            } else {
+                                app.release_screen_input(cx);
                             }
                         })
                         .detach();

@@ -359,7 +359,9 @@ impl ScopedRpc {
         body: Value,
     ) -> Result<TypedRequest<T>, String> {
         validate_path(path)?;
-        if !matches!(verb, "GET" | "PUT" | "POST" | "DELETE") { return Err("Invalid plugin verb".into()); }
+        if !matches!(verb, "GET" | "PUT" | "POST" | "DELETE") {
+            return Err("Invalid plugin verb".into());
+        }
         Ok(TypedRequest {
             request: Request {
                 plugin: self.plugin.into(),
@@ -377,8 +379,16 @@ impl ScopedRpc {
     }
     /// Generic Python lifecycle; the gateway resolves the declared entry and consent.
     pub fn python<T: DeserializeOwned>(&self, body: Value) -> Result<TypedRequest<T>, String> {
-        Ok(TypedRequest { request: Request { plugin: self.plugin.into(), scope: self.scope.clone(),
-            timeout_secs: 8, validate: validate_reply::<T>, route: Route::Python { body } }, reply: PhantomData })
+        Ok(TypedRequest {
+            request: Request {
+                plugin: self.plugin.into(),
+                scope: self.scope.clone(),
+                timeout_secs: 8,
+                validate: validate_reply::<T>,
+                route: Route::Python { body },
+            },
+            reply: PhantomData,
+        })
     }
     /// Quota's existing backend CLI entry point, pinned to the transport's profile.
     /// There is no arbitrary cli.exec or arbitrary JSON-RPC door in this ABI.
@@ -450,7 +460,9 @@ impl Request {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Route {
-    Python { body: Value },
+    Python {
+        body: Value,
+    },
     Rest {
         verb: String,
         path: String,

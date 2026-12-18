@@ -137,10 +137,20 @@ mod tests {
         let mut next = NextPrompts::default();
         assert!(next.begin("s", "r1"));
         assert!(!next.begin("s", "r1"));
-        assert_eq!(next.finish(&reply("s", "r1", Some("Ship it"))), Some("Ship it"));
-        assert!(!next.begin("s", "r1"), "an answered reply is not asked again");
+        assert_eq!(
+            next.finish(&reply("s", "r1", Some("Ship it"))),
+            Some("Ship it")
+        );
+        assert!(
+            !next.begin("s", "r1"),
+            "an answered reply is not asked again"
+        );
         assert!(next.begin("s", "r2"));
-        assert_eq!(next.current("s"), None, "a newer request hides the old answer");
+        assert_eq!(
+            next.current("s"),
+            None,
+            "a newer request hides the old answer"
+        );
     }
 
     #[test]

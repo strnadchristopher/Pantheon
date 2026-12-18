@@ -1,4 +1,4 @@
-"""Synthetic canonical RPC script with process-local state and no sockets.
+"""Synthetic canonical RPC script with process-local state.
 
 The GUI starts one child on demand. EOF closes it. This module has no imports
 from Hermes. The observation mode reads only the supplied synthetic fixture
@@ -18,7 +18,7 @@ import zlib
 # import the same helper module through their scripts directory.
 if "seed_transcript_details" not in globals():
     from transcript_fixture import (
-        seed_transcript_details, stream_transcript_thinking, release_transcript_thinking,
+        seed_transcript_details, seed_transcript_paragraphs, stream_transcript_thinking, release_transcript_thinking,
         seed_home, home_request, submit_home_task, finish_home_dispatch,
         HOME, FORMER_HOME, HOME_ATTENTION,
     )
@@ -140,7 +140,8 @@ def composer_before_request(fixture, method, params):
 
 
 def write(frame):
-    print(json.dumps(frame, separators=(",", ":")), flush=True)
+    sys.stdout.write(json.dumps(frame, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
 
 
 class Fixture:
@@ -205,6 +206,8 @@ class Fixture:
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
+            if os.environ.get("PARITY_PARAGRAPHS_ONLY") == "1":
+                seed_transcript_paragraphs(self)
             if os.environ.get("PARITY_PROCESS_SPILL"):
                 self.seed_process_spill()
         self.seed_rightbar()
@@ -1120,6 +1123,11 @@ class Fixture:
                     info["parent_title"] = title
         return info
 
+    def screen_lease_event(self, lease):
+        write({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "display.lease", "payload": {"profile_key": "synthetic", "lease": lease},
+        }})
+
     def event(self, sid, kind, payload):
         row = self.sessions[sid]
         row["seq"] += 1
@@ -1363,8 +1371,8 @@ class Fixture:
                 route = {k: params.get(k) for k in ("provider", "model", "reasoning")} if self.studio or self.model_switch else {}
                 if self.model_switch:
                     route.update(operation=p.get("operation"), text=p.get("text"))
-                if (self.studio or self.model_switch) and method == "prompt.submit":
-                    row = self.sessions[p["session_id"]]
+                if (self.studio or self.model_switch or self.home_dispatch_fixture) and method == "prompt.submit":
+                    row = self.sessions.get(p["session_id"], {})
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
                 log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
 
@@ -1868,8 +1876,8 @@ class Fixture:
         return {"status": "resolved", "prompt_id": prompt["prompt_id"]}
 
 
-def connected(instance=INSTANCE):
-    write({"bridge": "connected", "instance_id": instance, "profile_id": PROFILE})
+def connected(instance=INSTANCE, api_origin=None):
+    write({"bridge": "connected", "instance_id": instance, "profile_id": PROFILE, "api_origin": api_origin})
 
 
 def dispatch(fixture, request):
@@ -1946,7 +1954,7 @@ def main():
     if fixture.parity and (port := os.environ.get("HERMES_GPUI_FIXTURE_SOCKET_PORT")):
         socket_bridge(int(port))
         return
-    connected(fixture.instance)
+    connected(fixture.instance, fixture.revive.screen.origin if fixture.revive.screen else None)
     for line in sys.stdin.buffer:
         dispatch(fixture, json.loads(line))
 

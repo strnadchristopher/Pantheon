@@ -148,7 +148,11 @@ impl PullRequest {
         let rest = url.strip_prefix("https://github.com/")?;
         let mut parts = rest.split('/');
         let (owner, repo, pull) = (parts.next()?, parts.next()?, parts.next()?);
-        let digits: String = parts.next()?.chars().take_while(char::is_ascii_digit).collect();
+        let digits: String = parts
+            .next()?
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
         if owner.is_empty() || repo.is_empty() || pull != "pull" || digits.is_empty() {
             return None;
         }
@@ -196,7 +200,9 @@ impl TaskNotice {
         let structured = meta["outcome"].is_string();
         let recap = match meta["recap"].as_str() {
             // An oversized recap is dropped rather than cut mid-sentence.
-            Some(line) => plain(line).filter(|line| !line.is_empty() && line.chars().count() <= RECAP_MAX),
+            Some(line) => {
+                plain(line).filter(|line| !line.is_empty() && line.chars().count() <= RECAP_MAX)
+            }
             // A structured notice without a recap has none; an old one may lead with one.
             None if !structured && matches!(state, TaskState::Completed | TaskState::Attention) => {
                 recap(summary)
@@ -363,7 +369,29 @@ fn recap(summary: &str) -> Option<String> {
 pub fn thrall_status(phase: &str) -> &'static str {
     match phase {
         "blocked" => "Thrall · Needs you",
+        "stalled" => "Thrall · Stalled",
         _ => "Thrall · Working",
+    }
+}
+
+/// Home's active Thralls. The gateway's dispatch ledger is the source of truth
+/// when the client has it (`subagent.list` `thralls`): it drops a task once its
+/// outcome posts and marks one stalled when its session stops advancing. Older
+/// gateways fall back to the transcript's task cards.
+pub fn home_roster<'a>(
+    ledger: Option<&'a [crate::activity_state::HomeThrall]>,
+    messages: &'a [Message],
+) -> Vec<HomeTask<'a>> {
+    match ledger {
+        Some(thralls) => thralls
+            .iter()
+            .map(|task| HomeTask {
+                session: &task.session,
+                title: &task.title,
+                phase: &task.phase,
+            })
+            .collect(),
+        None => active_home_tasks(messages),
     }
 }
 
@@ -821,7 +849,10 @@ mod tests {
         // The card links the PR, so the recap drops its own mention of it.
         assert_eq!(card.recap.as_deref(), Some("Sidebar reordered"));
         let pr = card.pr.unwrap();
-        assert_eq!((pr.number, pr.url.as_str()), (86, "https://github.com/strnadchristopher/Pantheon/pull/86"));
+        assert_eq!(
+            (pr.number, pr.url.as_str()),
+            (86, "https://github.com/strnadchristopher/Pantheon/pull/86")
+        );
         assert!(pr.opened);
     }
 
@@ -840,14 +871,20 @@ mod tests {
 
     #[test]
     fn recap_keeps_everything_but_the_pull_request_clauses() {
-        assert_eq!(without_pr_mentions("Sidebar reordered · PR #86 opened").as_deref(), Some("Sidebar reordered"));
+        assert_eq!(
+            without_pr_mentions("Sidebar reordered · PR #86 opened").as_deref(),
+            Some("Sidebar reordered")
+        );
         assert_eq!(without_pr_mentions("Pull request filed").as_deref(), None);
         assert_eq!(
             without_pr_mentions("Fixed the updater; tests pass, and PR opened.").as_deref(),
             Some("Fixed the updater; tests pass")
         );
         // "pr" inside a word is not a pull request.
-        assert_eq!(without_pr_mentions("Improved prompt caching").as_deref(), Some("Improved prompt caching"));
+        assert_eq!(
+            without_pr_mentions("Improved prompt caching").as_deref(),
+            Some("Improved prompt caching")
+        );
     }
 
     #[test]
@@ -882,7 +919,12 @@ mod tests {
             assert_eq!(card.state, TaskState::Unconfirmed);
             assert!(!card.state.succeeded());
             assert_eq!(card.state.status(), "Outcome unconfirmed");
-            assert!(card.state.fallback().unwrap().contains("Review it before retrying"));
+            assert!(
+                card.state
+                    .fallback()
+                    .unwrap()
+                    .contains("Review it before retrying")
+            );
             assert_eq!(card.recap, None);
         }
     }
@@ -900,7 +942,10 @@ mod tests {
             "Task completed. **Done.** Search now sits above `Home` in the sidebar. PR: https://github.com/a/b/pull/86 — verified on Archie.",
         );
         assert_eq!(card.state, TaskState::Completed);
-        assert_eq!(card.recap.as_deref(), Some("Search now sits above Home in the sidebar"));
+        assert_eq!(
+            card.recap.as_deref(),
+            Some("Search now sits above Home in the sidebar")
+        );
         assert_eq!(card.pr.map(|pr| pr.number), Some(86));
         // A reply cut at the notice's length limit, or one long sentence, has no recap.
         let long = legacy(&format!("Task completed. {}…", "word ".repeat(40)));
@@ -909,7 +954,10 @@ mod tests {
         assert_eq!(failed.state, TaskState::Attention);
         assert_eq!(failed.recap.as_deref(), Some("The sample is missing"));
         assert_eq!(legacy("Task started.").state, TaskState::Finished);
-        assert_eq!(legacy("The task could not be started.").state, TaskState::NotStarted);
+        assert_eq!(
+            legacy("The task could not be started.").state,
+            TaskState::NotStarted
+        );
     }
 
     #[test]
@@ -947,6 +995,55 @@ mod tests {
         assert!(home_activity_noise("reasoning.delta"));
         assert!(!home_activity_noise("approval.request"));
         assert!(!home_activity_noise("message.complete"));
+    }
+
+    /// The Home roster follows the gateway's dispatch ledger once it has one:
+    /// cards whose outcomes this client missed no longer count as Working, and a
+    /// stuck task reads Stalled.
+    #[test]
+    fn home_roster_trusts_the_dispatch_ledger_over_stale_cards() {
+        let started = |session: &str, title: &str| {
+            notice(
+                "Task started.",
+                serde_json::json!({"session": session, "title": title, "phase": "started"}),
+            )
+        };
+        // Four started cards whose finished cards never reached this client.
+        let rows = vec![
+            started("promote", "Promote beta to main"),
+            started("accelerate", "Accelerate agent iteration"),
+            started("overlap", "Fix GPUI text overlap"),
+            started("fast-lane", "Beta fast lane"),
+        ];
+        assert_eq!(
+            home_roster(None, &rows).len(),
+            4,
+            "older gateways keep the card fallback"
+        );
+        let ledger = vec![
+            crate::activity_state::HomeThrall {
+                session: "live".into(),
+                title: "Finish agent iteration superhighway".into(),
+                phase: "started".into(),
+            },
+            crate::activity_state::HomeThrall {
+                session: "stuck".into(),
+                title: "Accelerate agent iteration".into(),
+                phase: "stalled".into(),
+            },
+        ];
+        let roster = home_roster(Some(&ledger), &rows);
+        assert_eq!(
+            roster
+                .iter()
+                .map(|task| (task.session, thrall_status(task.phase)))
+                .collect::<Vec<_>>(),
+            [("live", "Thrall · Working"), ("stuck", "Thrall · Stalled")]
+        );
+        assert!(
+            home_roster(Some(&[]), &rows).is_empty(),
+            "an empty ledger means none are active"
+        );
     }
 
     #[test]

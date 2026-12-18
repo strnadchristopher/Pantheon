@@ -305,6 +305,9 @@ pub struct BoardSettings {
     pub base_branch: String,
     #[serde(default)]
     pub pr_mode: PrMode,
+    /// What the agent is told to run before opening a pull request. Text only: Pantheon never runs it.
+    #[serde(default)]
+    pub quick_check: String,
 }
 
 macro_rules! board_method {
@@ -372,6 +375,9 @@ board_method!(ConfigureBoard, "projects.board.configure", BoardSettings, {
     pub base_branch: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pr_mode: Option<PrMode>,
+    /// One line; an empty string clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quick_check: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub open_prs: Option<bool>,
 });
@@ -385,11 +391,18 @@ pub fn shown_detail(detail: &str) -> Option<String> {
             && text.is_char_boundary(marker.len())
             && text[..marker.len()].eq_ignore_ascii_case(marker)
         {
-            text = text[marker.len()..].trim_start_matches([':', '-', '–', '—', ' ']).trim();
+            text = text[marker.len()..]
+                .trim_start_matches([':', '-', '–', '—', ' '])
+                .trim();
         }
     }
     let upper = text.to_ascii_uppercase();
-    if text.is_empty() || matches!(upper.trim_end_matches('.'), "SILENT" | "NO_REPLY" | "NO REPLY") {
+    if text.is_empty()
+        || matches!(
+            upper.trim_end_matches('.'),
+            "SILENT" | "NO_REPLY" | "NO REPLY"
+        )
+    {
         return None;
     }
     Some(text.to_owned())
@@ -444,6 +457,21 @@ pub fn clean_branch(text: &str) -> Option<String> {
         || text.starts_with('-')
         || text.ends_with('/');
     (!invalid).then(|| text.to_owned())
+}
+
+/// The gateway's cap on a project's quick check, in characters.
+pub const QUICK_CHECK_MAX: usize = 200;
+
+/// A quick check command, trimmed; `None` when it is not one short line the person can read in
+/// full (line breaks, control characters and invisible formatting are refused). Empty clears.
+pub fn clean_quick_check(text: &str) -> Option<String> {
+    let text = text.trim();
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{00AD}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
+    };
+    (text.chars().count() <= QUICK_CHECK_MAX && !text.chars().any(hidden)).then(|| text.to_owned())
 }
 
 /// Unsent task text for one To Do card, kept on this device until the gateway has it.
@@ -632,7 +660,8 @@ impl Board {
             .filter(|card| card.session_id.as_deref() == Some(session))
             .map(|card| card.id.clone())
             .collect();
-        ids.iter().fold(false, |any, id| self.unread.remove(id) || any)
+        ids.iter()
+            .fold(false, |any, id| self.unread.remove(id) || any)
     }
 
     /// Whether any card was last seen with the agent on it (worth a background read).
@@ -1368,20 +1397,41 @@ mod tests {
     #[test]
     fn a_silence_marker_never_shows_under_a_title() {
         assert_eq!(shown_detail("[SILENT]"), None);
-        assert_eq!(shown_detail("[Silent] nothing new this tick").as_deref(), Some("nothing new this tick"));
+        assert_eq!(
+            shown_detail("[Silent] nothing new this tick").as_deref(),
+            Some("nothing new this tick")
+        );
         assert_eq!(shown_detail("[SILENT]: quiet").as_deref(), Some("quiet"));
         assert_eq!(shown_detail("NO_REPLY"), None);
-        assert_eq!(shown_detail("  Opened PR #4 ").as_deref(), Some("Opened PR #4"));
-        assert_eq!(shown_detail("Ünïcode first").as_deref(), Some("Ünïcode first"));
+        assert_eq!(
+            shown_detail("  Opened PR #4 ").as_deref(),
+            Some("Opened PR #4")
+        );
+        assert_eq!(
+            shown_detail("Ünïcode first").as_deref(),
+            Some("Ünïcode first")
+        );
     }
 
     #[test]
     fn work_the_agent_finished_is_unread_until_opened() {
         let mut board = Board::default();
-        board.apply_list(vec![card("a", Status::Running, 1, "A"), card("b", Status::Todo, 1, "B")], 0);
+        board.apply_list(
+            vec![
+                card("a", Status::Running, 1, "A"),
+                card("b", Status::Todo, 1, "B"),
+            ],
+            0,
+        );
         assert_eq!(board.unread_count(), 0, "a first read is not news");
         assert!(board.in_flight());
-        board.apply_list(vec![card("a", Status::NeedsYou, 2, "A"), card("b", Status::Todo, 1, "B")], 0);
+        board.apply_list(
+            vec![
+                card("a", Status::NeedsYou, 2, "A"),
+                card("b", Status::Todo, 1, "B"),
+            ],
+            0,
+        );
         assert!(board.is_unread("a"));
         // Opening it reads it; a later read does not bring it back.
         assert!(board.mark_read("a"));
@@ -1405,7 +1455,10 @@ mod tests {
         board.apply_list(vec![running, other], 0);
         assert_eq!(board.unread_count(), 2);
         assert!(!board.mark_session_read("s-unknown"));
-        assert!(board.mark_session_read("s-a"), "the chat behind a card is the card");
+        assert!(
+            board.mark_session_read("s-a"),
+            "the chat behind a card is the card"
+        );
         assert!(!board.is_unread("a") && board.is_unread("b"));
         assert!(!board.mark_session_read("s-a"), "already read");
     }
@@ -1645,6 +1698,7 @@ mod tests {
                 repo: Some(String::new()),
                 base_branch: None,
                 pr_mode: Some(PrMode::Inherit),
+                quick_check: None,
                 open_prs: None,
             }),
             json!({"project_id": "p", "repo": "", "pr_mode": "inherit"})
@@ -1655,9 +1709,21 @@ mod tests {
                 repo: None,
                 base_branch: None,
                 pr_mode: None,
+                quick_check: None,
                 open_prs: Some(false),
             }),
             json!({"open_prs": false})
+        );
+        assert_eq!(
+            params(ConfigureBoard {
+                project_id: Some("p".into()),
+                repo: None,
+                base_branch: None,
+                pr_mode: None,
+                quick_check: Some("just lint".into()),
+                open_prs: None,
+            }),
+            json!({"project_id": "p", "quick_check": "just lint"})
         );
         assert_eq!(ListBoard::NAME, "projects.board.list");
         let settings: BoardSettings = serde_json::from_value(
@@ -1665,6 +1731,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(settings.pr_mode, PrMode::Off);
+        // An older gateway has no quick check; a newer one round-trips it.
+        assert_eq!(settings.quick_check, "");
+        let settings: BoardSettings =
+            serde_json::from_value(json!({"open_prs": true, "repo": "acme/app",
+            "base_branch": "beta", "pr_mode": "on", "quick_check": "scripts/quick-check"}))
+            .unwrap();
+        assert_eq!(settings.quick_check, "scripts/quick-check");
         assert_eq!(
             params(DeleteCard {
                 project_id: "p".into(),
@@ -1683,7 +1756,10 @@ mod tests {
     fn deleting_hides_a_to_do_card_until_the_gateway_answers() {
         let mut board = Board::default();
         board.apply_list(
-            vec![card("a", Status::Todo, 1, "A"), card("b", Status::Running, 1, "B")],
+            vec![
+                card("a", Status::Todo, 1, "A"),
+                card("b", Status::Running, 1, "B"),
+            ],
             0,
         );
         // Only To Do goes.
@@ -1694,7 +1770,13 @@ mod tests {
         assert_eq!(board.delete("a"), Delete::Busy);
         // Unsent words went with it; a read that crossed the delete keeps it hidden.
         assert!(board.dirty_ids().is_empty());
-        board.apply_list(vec![card("a", Status::Todo, 2, "A"), card("b", Status::Running, 1, "B")], 0);
+        board.apply_list(
+            vec![
+                card("a", Status::Todo, 2, "A"),
+                card("b", Status::Running, 1, "B"),
+            ],
+            0,
+        );
         assert_eq!(shown(&board), ["b"]);
         board.delete_done("a");
         board.apply_list(vec![card("b", Status::Running, 1, "B")], 0);
@@ -1989,6 +2071,21 @@ mod tests {
         assert_eq!(clean_branch(" main ").as_deref(), Some("main"));
         assert_eq!(clean_branch("").as_deref(), Some(""));
         assert_eq!(clean_branch("has space"), None);
+        assert_eq!(
+            clean_quick_check(" scripts/quick-check ").as_deref(),
+            Some("scripts/quick-check")
+        );
+        assert_eq!(
+            clean_quick_check("cargo check && ruff check .").as_deref(),
+            Some("cargo check && ruff check .")
+        );
+        assert_eq!(clean_quick_check("").as_deref(), Some(""));
+        assert_eq!(clean_quick_check("just lint\nrm -rf ~"), None);
+        assert_eq!(clean_quick_check("lint\ttab"), None);
+        assert_eq!(clean_quick_check("a\u{2028}b"), None);
+        assert_eq!(clean_quick_check("lint\u{202E}"), None);
+        assert!(clean_quick_check(&"x".repeat(QUICK_CHECK_MAX)).is_some());
+        assert_eq!(clean_quick_check(&"x".repeat(QUICK_CHECK_MAX + 1)), None);
         assert_eq!(
             title_from_body("\n# Plan the launch\nDetails"),
             "Plan the launch"

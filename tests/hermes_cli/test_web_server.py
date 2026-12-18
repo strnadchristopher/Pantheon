@@ -1152,7 +1152,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         (``provider_configured: false``: nothing carried inference at boot) must follow at once, with
         the ``setup.ready`` broadcast, or the web chat stays gated on "need setup" until a restart
         (setup.status answers from the record)."""
-        from hermes_cli import free_tier_bootstrap as fb
+        from hermes_cli import setup_bootstrap as fb
 
         fb.reset_for_tests()
         monkeypatch.setattr("hermes_cli.model_cost_guard.expensive_model_warning", lambda *_a, **_k: None)
@@ -1160,8 +1160,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
         broadcasts = []
         monkeypatch.setattr(fb, "_broadcast", broadcasts.append)
         with fb._lock:
-            fb._record = fb.SetupRecord(provider_configured=False, inference_provider="", free_tier_account=False,
-                                        has_identity=False, other_providers=False)
+            fb._record = fb.SetupRecord(provider_configured=False, inference_provider="")
             fb._started = True
             fb._done.set()
         try:
@@ -1172,7 +1171,7 @@ CONFIG_SCHEMA = ProviderConfigSchema(
             )
             assert resp.status_code == 200 and resp.json()["ok"] is True
             record = fb.current_record()
-            assert record.provider_configured is True and record.other_providers is True
+            assert record.provider_configured is True
             assert record.inference_provider == "custom"
             assert broadcasts == [record]
         finally:

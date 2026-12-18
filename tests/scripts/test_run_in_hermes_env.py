@@ -121,6 +121,19 @@ def test_foreign_checkout_with_matching_input_times_resyncs(checkout: Path):
     assert _synced(other, str(checkout / "state" / "facts.json"))
 
 
+def test_a_launchers_state_folder_is_not_carried_into_the_checkouts_environment(checkout: Path, monkeypatch):
+    """An agent's terminal inherits the running Hermes's ``HERMES_INSTALL_STATE_DIR``; setup refuses
+    to build under it, so neither the sync nor the command may see it."""
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", posix(checkout / "launcher-state"))
+    setup = checkout / "setup-hermes.sh"
+    setup.write_text('echo "SETUP=${HERMES_INSTALL_STATE_DIR-unset}" >&2\n' + setup.read_text(encoding="utf-8"),
+                     encoding="utf-8")
+    run = _run_in(checkout, "sh", "-c", 'echo "COMMAND=${HERMES_INSTALL_STATE_DIR-unset}"', sentinel=None)
+    assert run.returncode == 0, run.stderr
+    assert "SETUP=unset" in run.stderr
+    assert run.stdout.strip() == "COMMAND=unset"
+
+
 def test_recorded_inputs_are_left_alone(checkout: Path):
     """A checkout rewrote every input after facts.json was last written, then a
     no-op sync recorded them: the environment is current. Re-syncing on every
@@ -150,6 +163,20 @@ def test_input_mtime_differing_from_its_stamp_resyncs(checkout: Path, input_name
     _record(checkout)
     _set_mtime(checkout / input_name, moved_to)
     assert _synced(checkout)
+
+
+@pytest.mark.parametrize("sentinel", [None, "{root}/gone", "1", "{root}/elsewhere/facts.json"],
+                         ids=["cold", "dangling", "legacy-1", "another-checkouts"])
+def test_a_current_install_is_used_whatever_the_caller_inherited(checkout: Path, sentinel: str | None):
+    """An agent's terminal starts cold, or inside the running Hermes's environment. Neither says
+    this checkout's install is stale: its own record does, and a current one costs no sync."""
+    _record(checkout)
+    (checkout / "elsewhere").mkdir()
+    (checkout / "elsewhere" / "facts.json").touch()
+    run = _run_in(checkout, "bash", "-c", 'echo "$__HERMES_ACTIVATED"', sentinel=sentinel)
+    assert run.returncode == 0, run.stderr
+    assert "SYNCED" not in run.stderr
+    assert run.stdout.strip() == f"{posix(checkout)}/state/facts.json"
 
 
 @pytest.mark.parametrize("sentinel", [None, "{root}/gone", "1", "{root}/state/facts.json"],

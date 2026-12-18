@@ -713,7 +713,7 @@ class CLIInfoMixin:
 
     def _print_usage_account_blocks(self) -> bool:
         """`/usage`'s account blocks: the active provider's limits, then the Nous section whenever Nous is
-        signed in (its own heading off a Nous route), then the `/billing topup` CTA on a Nous route only. True if
+        signed in (its own heading off a Nous route), then provider guidance on a Nous route only. True if
         anything printed."""
         lines, nous_lines, nous_route, usage = self._account_usage_view()
         shown = self._print_account_limits(lines)

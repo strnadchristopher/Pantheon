@@ -801,7 +801,7 @@ class PromptCacheWarmer:
         agent = self.agent
         if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
                 exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
-                base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None))):
+                base_url=str(getattr(agent, "base_url", "") or ""))):
             return False
         with credential_refresh_lock(agent):
             rotated = self._credential_identity() != issued

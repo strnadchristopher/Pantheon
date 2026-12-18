@@ -111,10 +111,6 @@ class ClassifiedError:
 
 # Billing exhaustion (not transient rate limit). "out of extra usage" is the
 # Anthropic OAuth Pro/Max overage bucket depleted (HTTP 400).
-# The Nous gateway's own words for "the free tier will not serve this" — a billing wall for a
-# named account, the tier refusing for an anonymous one (see ``_WELCOME_403_NAMED_PATTERNS``).
-_FREE_TIER_REFUSAL_PATTERNS = (
-    "model_not_supported_on_free_tier", "not available on the free tier", "isn't available on the free tier")
 _BILLING_PATTERNS = (
     "insufficient credits", "insufficient_quota", "insufficient balance", "credit balance",
     "credits exhausted", "credits have been exhausted", "requires available credits",
@@ -125,7 +121,6 @@ _BILLING_PATTERNS = (
     # OpenRouter org-level monthly cap arrives as 403 "Budget limit exceeded (monthly limit)" (#107166):
     # account exhaustion, not a credential problem.
     "budget limit exceeded",
-    *_FREE_TIER_REFUSAL_PATTERNS,
     # LiteLLM proxies word a hard cap as "hard billing limit" (structured twin:
     # ``terminal_quota_exhausted`` in _BILLING_ERROR_CODES). "terminal billing
     # limit" free text is NOT matched: substring rules can't negate the
@@ -142,7 +137,7 @@ _QUOTA_WINDOW_PATTERNS = _LONG_QUOTA_WINDOW_PATTERNS + ("quota exceeded", "quota
 # An account wall on a 403, 404, 429 or status-less body; bare "billing" is not one.
 _ACCOUNT_WALL_PATTERNS = _BILLING_PATTERNS + _QUOTA_WINDOW_PATTERNS + (
     "key limit exceeded", "spending limit", "budget limit", "requires a subscription", "upgrade for access")
-_WALL_WORDS = _ACCOUNT_WALL_PATTERNS + ("quota", "billing", "free tier", "free-tier")
+_WALL_WORDS = _ACCOUNT_WALL_PATTERNS + ("quota", "billing")
 _RESOURCE_EXHAUSTED_PATTERNS = ("resource exhausted", "resource_exhausted", "resource-exhausted", "resourceexhausted")
 _403_404_WALL_PATTERNS = _ACCOUNT_WALL_PATTERNS + _RESOURCE_EXHAUSTED_PATTERNS
 
@@ -165,7 +160,7 @@ _NOUS_USAGE_WINDOW_402_CODE = "usage_window_and_credits_exhausted"
 # Structured codes meaning the account cannot serve paid traffic.
 _BILLING_ERROR_CODES = frozenset({
     "insufficient_quota", "billing_not_active", "payment_required", "insufficient_credits",
-    "no_usable_credits", "balance_depleted", "model_not_supported_on_free_tier",
+    "no_usable_credits", "balance_depleted",
     "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
     # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family:
     # a credit balance or an org/project spend or usage cap is exhausted —
@@ -394,8 +389,7 @@ _MODEL_NOT_FOUND_PATTERNS = (
     "no such model", "unknown model", "unsupported model", "no endpoints found that support tool use",
     "openrouter catalog",
     # Nous 404 when the provider retires a :free route — the slug is dead for every
-    # credential, so fall back instead of burning retries (#123180). Unlike the free-tier
-    # billing wording, the account's balance/tier is not what rejected the call.
+    # credential, so fall back instead of burning retries (#123180).
     "is no longer free",
 )
 
@@ -886,7 +880,6 @@ class _Ctx:
     context_length: int
     num_messages: int
     base_url: str = ""  # the route the call went to; "" when the caller did not say
-    anonymous: bool = False
 
     def __post_init__(self) -> None:
         self.error_type = type(self.error).__name__
@@ -981,64 +974,6 @@ RETRYABLE_CLIENT_REASONS = CONTEXT_PRESSURE_REASONS | {
 }
 
 
-# A welcome-host 403 that spells one of these out is a safety block or a billing wall, not the
-# tier refusing. The free-tier refusal phrases are left OUT: on the free route they mean exactly
-# "the tier refused", and an anonymous session has no credits to check.
-_WELCOME_403_NAMED_PATTERNS = _CONTENT_POLICY_BLOCKED_PATTERNS + tuple(
-    p for p in _BILLING_PATTERNS if p not in _FREE_TIER_REFUSAL_PATTERNS)
-
-
-def _nous_welcome_tier(c: _Ctx) -> Optional[Verdict]:
-    """The Nous inference gateway's welcome-tier (free tier) refusals, read from the structured body.
-
-    A 429 carrying a fairshare ``reason`` is either a tier gate (``model_not_free`` /
-    ``feature_not_free``: the model or feature is never served on the free tier, so retrying is
-    pointless — abort this route and fall back) or capacity (``at_capacity`` / ``admission_closed``
-    / ``rate_limited``: honour ``retry_after``, never rotate the free tier's only credential). A
-    400/403 whose message names the wrong host or a dark tier is deterministic for the request.
-    The parsed refusal rides ``error_context`` so the terminal copy can say what happened.
-    """
-    from hermes_cli.anon_auth import (
-        WELCOME_TIER_GATE_REASONS, parse_welcome_refusal, route_is_welcome_host, welcome_route_refusal)
-    status = c.status_code
-    if not c.anonymous:
-        # A named credential's fairshare 429 is an ordinary rate limit, whatever its body says. The
-        # one welcome refusal it does receive is the gateway's mirror 400 on the welcome host; its
-        # reconnect copy stands, only the sign-in card is withheld (``_welcome_surface_kind``).
-        if c.provider == "nous" and status == 400 and welcome_route_refusal(status, c.msg) == "named_on_welcome_host":
-            return _v(_R.format_error, retryable=False, should_fallback=True,
-                      error_context={"welcome_route": "named_on_welcome_host"})
-        return None
-    if status == 402 and route_is_welcome_host(c.base_url):
-        # The free tier has no credits to top up: a payment wall on it is the tier refusing. Off the welcome
-        # host a free-tier JWT keeps the ordinary 402 handling (the route heal, billing copy).
-        refusal = {"reason": "refused", "retry_after": 0, "alternates": [], "upgrade_url": ""}
-        return _v(_R.auth_permanent, retryable=False, should_fallback=True,
-                  error_context={"welcome_refusal": refusal})
-    if status == 429:
-        # Every free-tier 429 is the allowance talking, so even one without a ``reason`` (header-only,
-        # quota words) is a refusal; otherwise it would fall to billing or the generic rate-limit copy.
-        from agent.nous_rate_guard import welcome_refusal_from_headers
-        refusal = parse_welcome_refusal(c.body) or welcome_refusal_from_headers(
-            c.headers, body_wait=_rate_limit_reset_seconds(c.msg, c.body, c.headers))
-        ctx = {"welcome_refusal": refusal}
-        if refusal["reason"] in WELCOME_TIER_GATE_REASONS:
-            return _v(_R.model_not_found, retryable=False, should_fallback=True, error_context=ctx)
-        if refusal["retry_after"] > 0:
-            ctx["reset_at"] = time.time() + refusal["retry_after"]
-        return _v(_R.rate_limit, should_fallback=True, error_context=ctx)
-    # The route-keyed dark-tier 403 applies only to a 403 that says nothing else: a safety refusal
-    # or a billing wall on the welcome host keeps its own classification (and its own recovery).
-    plain_403 = not any(p in c.msg for p in _WELCOME_403_NAMED_PATTERNS)
-    kind = welcome_route_refusal(status, c.msg, c.base_url if plain_403 else None)
-    if kind is None:
-        return None
-    ctx = {"welcome_route": kind}
-    if status == 403:
-        return _v(_R.auth_permanent, retryable=False, should_fallback=True, error_context=ctx)
-    return _v(_R.format_error, retryable=False, should_fallback=True, error_context=ctx)
-
-
 def _is_gemini_prompt_block(error: Exception) -> bool:
     """The native Gemini adapter's ``promptFeedback.blockReason`` error, matched on its structured code
     (a 200 with no candidates, so no status or body to classify; the message text is not trusted)."""
@@ -1056,9 +991,6 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)
-    welcome = _nous_welcome_tier(c)
-    if welcome is not None:
-        return welcome
     # Safety refusal before status classification so a 400 block isn't downgraded
     # to format_error and a status-less block isn't left retryable (#18028).
     if any(p in msg for p in _CONTENT_POLICY_BLOCKED_PATTERNS) or _is_gemini_prompt_block(c.error):
@@ -1217,15 +1149,10 @@ def classify_api_error(
     error: Exception, *, provider: str = "", model: str = "",
     approx_tokens: int = 0, context_length: int = 200000, num_messages: int = 0,
     base_url: str = "",
-    api_key: Any = None,
 ) -> ClassifiedError:
     """Classify an API error into a structured recovery recommendation (see ``_STAGES``).
 
-    ``base_url`` (optional) is the route the call went to; the Nous welcome tier keys its
-    dark-tier 403 on it because that refusal carries no distinguishing message.
-    ``api_key`` identifies an anonymous request; a host or fairshare reason alone does not.
-    The credential is never included in the returned context."""
-    from hermes_cli.anon_auth import is_anonymous_request
+    ``base_url`` is the optional endpoint used for the request."""
     status_code = _extract_status_code(error)
     # Some SDK RateLimitError / AuthenticationError classes set no .status_code; the class names it.
     if status_code is None:
@@ -1235,7 +1162,6 @@ def classify_api_error(
     c = _Ctx(
         error, status_code, body, _build_error_msg(error, body), provider, model,
         approx_tokens, context_length, num_messages, str(base_url or ""),
-        anonymous=is_anonymous_request(provider, api_key),
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     extra = _shape_context(c, verdict, hooked=stage in (_plugin_verdict, _profile_verdict))
@@ -1392,8 +1318,7 @@ def _status_403(c: _Ctx) -> Verdict:
         return reasoning
     # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
     # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
-    # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
-    # fairshare bodies) is not the refusal saying it will lift.
+    # the message grammar counts: a structured ``retry_after`` on a permission refusal does not make it retryable.
     reset = reset_delay_from_message(c.msg)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})

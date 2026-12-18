@@ -1,19 +1,13 @@
 use crate::{
     probe,
     theme::Palette,
+    thralls_ui::thrall_list_height,
     ui::{button, column, muted, row},
     workspace::{Tile, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::wire::{ActivityEvent, ActivityState};
 use hermes_desktop_gpui::workspace_lifecycle::Boot;
-
-/// Height of the Thralls roster's floating controls, including their gap.
-const THRALL_CONTROLS: f32 = 39.;
-/// How far a Thrall card travels as it slides in from the session's edge.
-const THRALL_SLIDE_PX: f32 = 400.;
-const THRALL_SLIDE_MS: f32 = 240.;
-const THRALL_STAGGER_MS: f32 = 25.;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ActivityPanel {
@@ -232,12 +226,16 @@ impl Workspace {
                 .clamp(140., 384.)
         } else {
             // Controls row, then 56 px cards with 7 px gaps; no panel padding.
-            (THRALL_CONTROLS - 7. + 63. * children.max(1) as f32).min(384.)
+            thrall_list_height(children)
         };
         let switch = (!panel.evidence || has_children).then(|| {
             button(
                 ("switch-activity", key),
-                if panel.evidence { "Thralls" } else { "Evidence" },
+                if panel.evidence {
+                    "Thralls"
+                } else {
+                    "Evidence"
+                },
                 palette,
             )
             .text_size(px(12.))
@@ -324,94 +322,16 @@ impl Workspace {
                 )
                 .into_any_element()
         } else {
-            // Thralls float over the transcript with no panel behind them,
-            // stacked up from just above the activity pill. Each card slides
-            // in from the session's right edge, a beat after the one below.
-            let rows = self.thrall_rows(tile, palette, cx);
-            // Only the cards in view stagger: the one nearest the pill leads.
-            let visible = (((height - THRALL_CONTROLS + 7.) / 63.).ceil() as usize)
-                .clamp(1, rows.len().max(1));
-            let rows = rows.into_iter().enumerate().map(move |(index, (id, card))| {
-                let card = div()
-                    .relative()
-                    .w_full()
-                    .flex_none()
-                    // Clicks stay on the card; the wheel still scrolls the roster.
-                    .block_mouse_except_scroll()
-                    .child(card);
-                if reduced_motion {
-                    return card.into_any_element();
-                }
-                let delay = THRALL_STAGGER_MS * visible.saturating_sub(index + 1) as f32;
-                let total = delay + THRALL_SLIDE_MS;
-                card.with_animation(
-                    SharedString::from(format!("thrall-enter-{key}-{id}")),
-                    Animation::new(std::time::Duration::from_millis(total as u64)),
-                    move |card, t| {
-                        let local = ((t * total - delay) / THRALL_SLIDE_MS).clamp(0., 1.);
-                        let eased = ease_out_quint()(local);
-                        card.left(px(THRALL_SLIDE_PX * (1. - eased)))
-                            .opacity(eased)
-                    },
-                )
-                .into_any_element()
-            });
-            column()
-                .id(("activity-panel", key))
-                .relative()
-                .w_full()
-                .max_w(px(380.))
-                .h_full()
-                .flex_shrink_0()
-                .children(probe::region(
-                    &self.probe,
-                    "composer-activity-popover",
-                    None,
-                ))
-                .child(
-                    row()
-                        .flex_none()
-                        .h(px(THRALL_CONTROLS - 7.))
-                        .justify_end()
-                        .gap(px(4.))
-                        .child(
-                            row()
-                                .occlude()
-                                .gap(px(2.))
-                                .p(px(2.))
-                                .rounded_full()
-                                .bg(palette.elevated)
-                                .border_1()
-                                .border_color(palette.line)
-                                .children(switch.map(|switch| switch.rounded_full()))
-                                .child(close.rounded_full()),
-                        ),
-                )
-                .child(
-                    column()
-                        .id(("activity-scroll", 0usize))
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .mt(px(7.))
-                        .overflow_y_scroll()
-                        .gap(px(7.))
-                        .children(probe::region(&self.probe, "activity-scroll", None))
-                        .children(rows)
-                        .when(!has_children, |body| {
-                            body.child(
-                                muted("No active Thralls. Finished work is in the transcript.", palette)
-                                    .relative()
-                                    .block_mouse_except_scroll()
-                                    .px(px(12.))
-                                    .py(px(8.))
-                                    .rounded_full()
-                                    .bg(palette.elevated)
-                                    .children(probe::region(&self.probe, "activity-thralls-empty", None)),
-                            )
-                        }),
-                )
-                .into_any_element()
+            self.thrall_list(
+                tile,
+                palette,
+                height,
+                has_children,
+                reduced_motion,
+                switch,
+                close,
+                cx,
+            )
         };
         let input_top = tile.composer_top.clone();
         let pill_top = tile.activity_top.clone();

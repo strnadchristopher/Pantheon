@@ -5,8 +5,15 @@ $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Pantheon.lnk'
 if (Test-Path -LiteralPath $link) { Remove-Item -LiteralPath $link -Force }
 $shortcut = $shell.CreateShortcut($link)
 # "Use Electron app instead" keeps both apps installed and flips this one launcher.
-$electron = Join-Path (Split-Path -Parent $env:PANTHEON_GPUI_ROOT) 'current\Hermes.exe'
-$preference = Join-Path (Split-Path -Parent $env:PANTHEON_GPUI_ROOT) 'frontend'
+# The GPUI root is <LocalAppData>\Pantheon\gpui, or the pre-rename Hermes-Fork\gpui until an update
+# moves it. A separately installed Electron build always lives in Hermes-Fork.
+$base = Split-Path -Parent $env:PANTHEON_GPUI_ROOT
+$legacyBase = Join-Path (Split-Path -Parent $base) 'Hermes-Fork'
+$electron = Join-Path $legacyBase 'current\Hermes.exe'
+$preference = Join-Path $base 'frontend'
+if (!(Test-Path -LiteralPath $preference) -and (Test-Path -LiteralPath (Join-Path $legacyBase 'frontend'))) {
+    $preference = Join-Path $legacyBase 'frontend'
+}
 $wantElectron = (Test-Path -LiteralPath $preference) -and ((Get-Content -LiteralPath $preference -Raw).Trim() -eq 'electron') -and (Test-Path -LiteralPath $electron)
 if ($wantElectron) {
     $shortcut.TargetPath = $electron

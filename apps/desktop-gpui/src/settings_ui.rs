@@ -23,7 +23,12 @@ const SETTINGS_ROW: f32 = 600.;
 
 impl Workspace {
     /// Settings → Text size and the palette's "Text size: …" rows both land here.
-    pub(crate) fn set_text_size(&mut self, size: TextSize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_text_size(
+        &mut self,
+        size: TextSize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ui_settings.text_size = size;
         self.sync_text_size(window);
         self.save_ui_settings(cx);
@@ -51,7 +56,11 @@ impl Workspace {
             .gap(px(12.))
             .px(px(10.))
             .pb(px(6.))
-            .child(div().text_size(crate::theme::scaled(13.)).child("Text size"))
+            .child(
+                div()
+                    .text_size(crate::theme::scaled(13.))
+                    .child("Text size"),
+            )
             .child(div().w(px(320.)).child(segmented(
                 "text-size",
                 &TextSize::ALL.map(|choice| (choice, choice.label())),
@@ -417,7 +426,11 @@ impl Workspace {
                         .justify_between()
                         .gap(px(12.))
                         .px(px(10.))
-                        .child(div().text_size(crate::theme::scaled(13.)).child("Group chats by"))
+                        .child(
+                            div()
+                                .text_size(crate::theme::scaled(13.))
+                                .child("Group chats by"),
+                        )
                         .child(div().w(px(180.)).child(segmented(
                             "session-grouping",
                             &SessionGrouping::ALL.map(|choice| (choice, choice.label())),
@@ -576,7 +589,12 @@ impl Workspace {
 impl Workspace {
     /// A tab that reads gateway settings loads them when it is shown.
     /// Open Settings on `tab` (or switch to it while Settings is open).
-    pub(crate) fn show_settings_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_settings_tab(
+        &mut self,
+        tab: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.current_overlay() != Some(Overlay::Appearance) {
             self.show(Overlay::Appearance, window, cx);
         }

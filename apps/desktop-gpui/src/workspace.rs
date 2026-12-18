@@ -5,10 +5,10 @@ mod transcript_live;
 mod attachments;
 #[path = "project_board_state.rs"]
 pub(crate) mod board;
-#[path = "project_board_ui.rs"]
-mod board_ui;
 #[path = "project_board_files.rs"]
 mod board_files;
+#[path = "project_board_ui.rs"]
+mod board_ui;
 #[path = "workspace_busy_input.rs"]
 mod busy_input;
 #[path = "child_session.rs"]
@@ -21,8 +21,6 @@ mod cleanup;
 mod composer_effort;
 #[path = "context_ui.rs"]
 pub(crate) mod context_ui;
-#[path = "recovery_ui.rs"]
-pub(crate) mod recovery_ui;
 #[path = "workspace_dictation.rs"]
 mod dictation;
 #[path = "home.rs"]
@@ -41,6 +39,8 @@ mod message_actions;
 mod model_picker;
 #[path = "model_switch_confirm.rs"]
 mod model_switch_confirm;
+#[path = "workspace_next_prompt.rs"]
+mod next_prompt;
 #[path = "workspace_outbox.rs"]
 mod outbox;
 #[path = "pantheon_state.rs"]
@@ -53,8 +53,12 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "board_project_picker.rs"]
+mod project_picker;
 #[path = "prompt_cap_settings.rs"]
 mod prompt_cap;
+#[path = "recovery_ui.rs"]
+pub(crate) mod recovery_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
 #[path = "routine_detail_ui.rs"]
@@ -63,10 +67,14 @@ mod routine_detail_ui;
 mod routine_hub;
 #[path = "routines_ui.rs"]
 mod routines_ui;
+#[path = "screen_ui.rs"]
+pub(crate) mod screen;
 #[path = "session_links.rs"]
 pub(crate) mod session_links;
 #[path = "shell_state.rs"]
 pub(crate) mod shell_state;
+#[path = "sidebar_search.rs"]
+mod sidebar_search;
 #[path = "slash_ui.rs"]
 mod slash;
 #[path = "workspace_state.rs"]
@@ -79,20 +87,14 @@ mod stt_settings;
 mod subscriptions;
 #[path = "workspace_suggest.rs"]
 mod suggest;
-#[path = "workspace_next_prompt.rs"]
-mod next_prompt;
-#[path = "sidebar_search.rs"]
-mod sidebar_search;
-#[path = "screen_ui.rs"]
-pub(crate) mod screen;
 #[path = "system_ui.rs"]
 pub(crate) mod system;
 #[path = "update_panel.rs"]
 mod update_panel;
-#[path = "updates_page.rs"]
-mod updates_page;
 #[path = "updates_ui.rs"]
 mod updates;
+#[path = "updates_page.rs"]
+mod updates_page;
 #[path = "workspace_voice.rs"]
 mod voice;
 #[path = "voice_settings.rs"]
@@ -558,9 +560,8 @@ impl Tile {
             artifacts,
         } = hydrated;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
-        let not_modified = same_session
-            && snapshot.not_modified == Some(true)
-            && self.transcript_etag.is_some();
+        let not_modified =
+            same_session && snapshot.not_modified == Some(true) && self.transcript_etag.is_some();
         let is_delta = same_session
             && !home
             && snapshot.delta == Some(true)
@@ -590,7 +591,10 @@ impl Tile {
         let was_preview = self.preview;
         self.preview = false;
         if not_modified {
-            self.transcript_etag = snapshot.transcript_etag.clone().or(self.transcript_etag.take());
+            self.transcript_etag = snapshot
+                .transcript_etag
+                .clone()
+                .or(self.transcript_etag.take());
             self.prefix_etag = snapshot.prefix_etag.clone().or(self.prefix_etag.take());
             if let Some(count) = snapshot.message_count {
                 self.stored_message_count = count;
@@ -1170,7 +1174,10 @@ enum Operation {
     /// `session.context_breakdown` for this tile's session id.
     ContextUse(String),
     /// `session.suggest_next` for the reply `after` in `session`.
-    SuggestNext { session: String, after: String },
+    SuggestNext {
+        session: String,
+        after: String,
+    },
     /// `display.*`: the agent's screen and its takeover lease.
     Screen(screen::ScreenOp),
 }
@@ -1621,7 +1628,7 @@ The quick brown fox jumps over the lazy dog.
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
-        self.screen.disconnect();
+        self.screen.disconnect(cx);
         self.system.disconnect();
         self.home_disconnected();
         self.gateway = None;
@@ -1747,7 +1754,7 @@ The quick brown fox jumps over the lazy dog.
         self.right_sidebar.disconnect();
         self.context_use.disconnect();
         self.next_prompts.disconnect();
-        self.screen.disconnect();
+        self.screen.disconnect(cx);
         self.system.disconnect();
         self.routines.disconnect();
         self.home_disconnected();
@@ -1989,7 +1996,81 @@ The quick brown fox jumps over the lazy dog.
                     Operation::CompressForModel(_) => 1200,
                     Operation::Transcribe(_) => 120,
                     Operation::Native(pending) => u64::from(pending.request.timeout_secs()) + 5,
-                    _ => 35,
+                    Operation::StatusStack(_)
+                    | Operation::SessionLink(_)
+                    | Operation::ChildSession(_)
+                    | Operation::RightSidebar(_)
+                    | Operation::TranscriptImage { .. }
+                    | Operation::NativeInventory
+                    | Operation::NativeToggle
+                    | Operation::Capabilities
+                    | Operation::Manage(..)
+                    | Operation::Workflow(..)
+                    | Operation::Routines(_)
+                    | Operation::Describe
+                    | Operation::Setup
+                    | Operation::LandingProfile
+                    | Operation::ReadApproval
+                    | Operation::WriteApproval
+                    | Operation::ReadEffort
+                    | Operation::Slash(..)
+                    | Operation::SlashCatalog
+                    | Operation::RestartHermes
+                    | Operation::SkillDispatch { .. }
+                    | Operation::Command { .. }
+                    | Operation::WriteEffort { .. }
+                    | Operation::Cleanup(_)
+                    | Operation::PromptCap(_)
+                    | Operation::VoiceAccess(_)
+                    | Operation::ReadUiSettings
+                    | Operation::WriteUiSettings
+                    | Operation::ReadWritingStyle
+                    | Operation::ReadUpstream
+                    | Operation::OpenUpdates(_)
+                    | Operation::BackendCheck
+                    | Operation::BackendApply
+                    | Operation::BackendStage
+                    | Operation::PluginCatalog
+                    | Operation::PluginInstallCreate(_)
+                    | Operation::PluginInstallSubmit(_)
+                    | Operation::WriteWritingStyle
+                    | Operation::ReadModelCatalog
+                    | Operation::WriteModel { .. }
+                    | Operation::ResumeAfterModelCompaction(..)
+                    | Operation::ReadForkQuotas
+                    | Operation::RouteQuotas(_)
+                    | Operation::List(_)
+                    | Operation::Activity(_)
+                    | Operation::ActiveList
+                    | Operation::PollActivity
+                    | Operation::History { .. }
+                    | Operation::Inbox
+                    | Operation::Read
+                    | Operation::Create(_)
+                    | Operation::Resume(_)
+                    | Operation::Submit(_)
+                    | Operation::VoiceSubmit(..)
+                    | Operation::VoiceSteer(..)
+                    | Operation::PromptHistory(_)
+                    | Operation::PromptHistoryAdd
+                    | Operation::ReadStt
+                    | Operation::PickStt(_)
+                    | Operation::BusyInput { .. }
+                    | Operation::StageImage(..)
+                    | Operation::StageFile(..)
+                    | Operation::MessageAction(_)
+                    | Operation::MessageRewound(..)
+                    | Operation::DeliverOutbox(..)
+                    | Operation::Interrupt { .. }
+                    | Operation::Answer(..)
+                    | Operation::Detach
+                    | Operation::Shell(_)
+                    | Operation::Pantheon(_)
+                    | Operation::Board(_)
+                    | Operation::Decisions(_)
+                    | Operation::ContextUse(_)
+                    | Operation::SuggestNext { .. }
+                    | Operation::Screen(_) => 35,
                 };
                 self.requests.insert(id, operation);
                 let generation = self.connection;
@@ -2819,24 +2900,13 @@ The quick brown fox jumps over the lazy dog.
             cx.notify();
             return;
         }
-        // A resumed chat may have been changed by another client. Keep
-        // explicit Auto sessions global, and reconcile concrete seat changes.
-        if let Some(tile) = self.tile_mut(key).filter(|t| t.model_rollback.is_none())
-            && let (Some(provider), Some(model)) = (&snapshot.info.provider, &snapshot.info.model)
-            && snapshot.info.auto_routed != Some(true)
-            && tile.draft_model.is_some()
-        {
-            if tile
-                .draft_model
-                .as_ref()
-                .is_some_and(|c| c.provider != *provider || c.model != *model)
-            {
-                tile.subscription_pinned = false;
-            }
-            tile.draft_model = Some(hermes_desktop_gpui::model_catalog::ModelChoice {
-                model: model.clone(),
-                provider: provider.clone(),
-            });
+        // Reconcile an explicit picker choice if the chat changed while detached.
+        if let Some(tile) = self.tile_mut(key).filter(|t| t.model_rollback.is_none()) {
+            model_picker::reconcile_model_choice(
+                &mut tile.draft_model,
+                &mut tile.subscription_pinned,
+                &snapshot.info,
+            );
         }
         if let Some(tile) = self
             .tabs
@@ -3031,6 +3101,12 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
+        if event.kind == "display.lease" {
+            if let Ok(event) = serde_json::from_value(event.payload) {
+                self.screen_lease_event(event, cx);
+            }
+            return;
+        }
         if event.kind == "upstream.changed" {
             self.refresh_upstream(cx);
             return;
@@ -3096,6 +3172,18 @@ The quick brown fox jumps over the lazy dog.
                 == Some(true)
         {
             self.resume(key, cx);
+            return;
+        }
+        // A Thrall stalled or recovered: no transcript row changed, so only
+        // the roster (`subagent.list` `thralls`) needs a fresh read.
+        if event.kind == "session.updated"
+            && event
+                .payload
+                .get("thralls_changed")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+        {
+            self.refresh_status_stack(key, cx);
             return;
         }
         if matches!(event.kind.as_str(), "session.updated" | "prompt.enhanced") {
@@ -3385,6 +3473,7 @@ The quick brown fox jumps over the lazy dog.
                 self.refresh_list(false, cx);
             }
             "session.info" => {
+                tile.apply_model_info(&event);
                 if let Some(value) = event.payload["canonical_bot_chat"].as_bool() {
                     tile.canonical_bot_chat = value;
                 }
@@ -3426,7 +3515,11 @@ The quick brown fox jumps over the lazy dog.
         }
         if matches!(
             event.kind.as_str(),
-            "agent.terminal.output" | "terminal.close" | "subagent.roster" | "subagent.start" | "subagent.complete"
+            "agent.terminal.output"
+                | "terminal.close"
+                | "subagent.roster"
+                | "subagent.start"
+                | "subagent.complete"
         ) {
             self.refresh_status_stack(key, cx);
         }
@@ -3516,14 +3609,19 @@ The quick brown fox jumps over the lazy dog.
     fn poll_activity(&self, generation: u64, cx: &mut Context<Self>) {
         let executor = cx.background_executor().clone();
         cx.spawn(async move |app, cx| {
+            let mut ticks: u32 = 0;
             loop {
                 executor.timer(Duration::from_secs(3)).await;
+                ticks = ticks.wrapping_add(1);
                 let result = app.update(cx, |app, cx| {
                     if app.connection != generation {
                         return false;
                     }
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
+                        if ticks % 10 == 0 {
+                            app.refresh_home_roster(cx);
+                        }
                         app.routine_poll(cx);
                         app.board_poll(cx);
                         if !matches!(app.launch.mode, Mode::Fixture { .. }) {
@@ -3683,11 +3781,21 @@ The quick brown fox jumps over the lazy dog.
 
     /// One stored-chat search on the gateway: History's and the sidebar's share it (and its
     /// rows), so a result is the same row wherever it shows. `None` with `append` loads more.
-    pub(crate) fn run_history_search(&mut self, query: Option<String>, append: bool, cx: &mut Context<Self>) {
+    pub(crate) fn run_history_search(
+        &mut self,
+        query: Option<String>,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.search_history_inner(query, append, cx)
     }
 
-    fn search_history_inner(&mut self, query: Option<String>, append: bool, cx: &mut Context<Self>) {
+    fn search_history_inner(
+        &mut self,
+        query: Option<String>,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) {
         if self.runtime.is_none() {
             return;
         }

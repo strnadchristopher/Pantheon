@@ -170,20 +170,9 @@ def _is_model_free(model_id: str, pricing: dict[str, dict[str, str]]) -> bool:
     return bool(entry) and (_is_subscription_billed(entry) or _zero_priced(entry, ("prompt", "completion"), "1"))
 
 
-def partition_nous_models_by_tier(
-    model_ids: list[str], pricing: dict[str, dict[str, str]], free_tier: bool
-) -> tuple[list[str], list[str]]:
-    """Split Nous models into (selectable, unavailable): free-tier users may only select free models
-    (paid ones are returned as unavailable, shown grayed out)."""
-    if not free_tier or not pricing:  # no pricing → can't determine, show everything
-        return (model_ids, [])
-    selectable = [mid for mid in model_ids if _is_model_free(mid, pricing)]
-    return (selectable, [mid for mid in model_ids if mid not in selectable])
-
-
 def _union_with_portal_recommendations(
     tier_key: str, curated_ids: list[str], pricing: dict[str, dict[str, str]], portal_base_url: str,
-    *, force_refresh: bool, synthesize_free_pricing: bool,
+    *, force_refresh: bool,
 ) -> tuple[list[str], dict[str, dict[str, str]]]:
     """Append the Portal's ``<tier_key>`` recommendations missing from ``curated_ids``.
 
@@ -200,22 +189,8 @@ def _union_with_portal_recommendations(
     if not portal_ids:
         return (list(curated_ids), dict(pricing))
 
-    augmented_pricing = dict(pricing)
-    if synthesize_free_pricing:
-        for mid in portal_ids:
-            augmented_pricing.setdefault(mid, {"prompt": "0", "completion": "0"})
     seen = set(curated_ids)
-    return (list(curated_ids) + [mid for mid in portal_ids if mid not in seen], augmented_pricing)
-
-
-def union_with_portal_free_recommendations(
-    curated_ids: list[str], pricing: dict[str, dict[str, str]], portal_base_url: str = "", *,
-    force_refresh: bool = False) -> tuple[list[str], dict[str, dict[str, str]]]:
-    """Curated list + pricing plus the Portal's ``freeRecommendedModels``; Portal-only free picks get a
-    synthetic $0 pricing entry so tier partitioning sees them as free."""
-    return _union_with_portal_recommendations(
-        "freeRecommendedModels", curated_ids, pricing, portal_base_url,
-        force_refresh=force_refresh, synthesize_free_pricing=True)
+    return (list(curated_ids) + [mid for mid in portal_ids if mid not in seen], dict(pricing))
 
 
 def union_with_portal_paid_recommendations(
@@ -224,7 +199,7 @@ def union_with_portal_paid_recommendations(
     """Curated list plus the Portal's ``paidRecommendedModels``; ``pricing`` is deliberately left untouched."""
     return _union_with_portal_recommendations(
         "paidRecommendedModels", curated_ids, pricing, portal_base_url,
-        force_refresh=force_refresh, synthesize_free_pricing=False)
+        force_refresh=force_refresh)
 
 
 def union_with_nous_on_sale_models(curated_ids: list[str], pricing: dict[str, dict[str, Any]]) -> list[str]:
@@ -254,46 +229,11 @@ def union_with_nous_on_sale_models(curated_ids: list[str], pricing: dict[str, di
     return list(curated_ids) + [mid for _, mid in sorted(on_sale)]
 
 
-# Free-tier detection cache, per profile — short so an account upgrade shows within minutes.
-_FREE_TIER_CACHE_TTL: int = 180  # seconds
-_free_tier_cache: dict[str, tuple[bool, float]] = {}  # profile key -> (result, timestamp)
-
-
 def _pricing_profile_key() -> str:
     """Stable profile identity for process-local pricing caches."""
     from hermes_constants import hermes_home_key
 
     return hermes_home_key()
-
-
-def get_cached_nous_free_tier() -> Optional[bool]:
-    """This profile's live cached entitlement, or ``None`` if unknown/expired."""
-    cached = _free_tier_cache.get(_pricing_profile_key())
-    if cached is None or time.monotonic() - cached[1] >= _FREE_TIER_CACHE_TTL:
-        return None
-    return cached[0]
-
-
-def check_nous_free_tier(*, force_fresh: bool = False, cached_only: bool = False) -> bool:
-    """True only when the Nous Portal user is KNOWN to be free-tier (unknown/error → False so this
-    never blocks users). Cached ``_FREE_TIER_CACHE_TTL`` seconds so an upgrade shows within minutes.
-    ``cached_only`` returns the live cached answer or the fail-open ``False`` without contacting Portal."""
-    now = time.monotonic()
-    profile_key = _pricing_profile_key()
-    if not force_fresh:
-        cached_result = get_cached_nous_free_tier()
-        if cached_result is not None:
-            return cached_result
-    if cached_only:
-        return False
-    try:
-        from hermes_cli.nous_account import get_nous_portal_account_info
-
-        result = get_nous_portal_account_info(force_fresh=force_fresh).is_free_tier
-    except Exception:
-        result = False  # default to paid on error — don't block users
-    _free_tier_cache[profile_key] = (result, now)
-    return result
 
 
 # ---------------------------------------------------------------------------
@@ -396,22 +336,15 @@ def _extract_model_name(entry: Any) -> Optional[str]:
 
 
 def get_nous_recommended_aux_model(
-    *, vision: bool = False, free_tier: Optional[bool] = None, portal_base_url: str = "",
+    *, vision: bool = False, portal_base_url: str = "",
     force_refresh: bool = False) -> Optional[str]:
-    """The Portal's recommended model for an auxiliary task: free tier → free pick only; paid tier →
-    paid pick, falling back to the free one when the Portal returned ``null`` (staged rollouts)."""
+    """The Portal's recommended auxiliary model, with its public no-cost model as a fallback."""
     base = portal_base_url or _resolve_nous_portal_url()
     payload = fetch_nous_recommended_models(base, force_refresh=force_refresh)
     if not payload:
         return None
-    if free_tier is None:
-        try:
-            free_tier = check_nous_free_tier()
-        except Exception:
-            free_tier = False  # assume paid on detection error — paid users see both fields anyway
     kind = "Vision" if vision else "Compaction"
-    tiers = ("free",) if free_tier else ("paid", "free")
-    return next((n for t in tiers if (n := _extract_model_name(payload.get(f"{t}Recommended{kind}Model")))), None)
+    return next((n for t in ("paid", "free") if (n := _extract_model_name(payload.get(f"{t}Recommended{kind}Model")))), None)
 
 
 def get_preferred_silent_default_model(provider: str = "openrouter") -> str:
@@ -484,39 +417,6 @@ def pick_silent_default_model(model_ids: list[str], provider: str = "openrouter"
     if non_frontier:
         return non_frontier[0]
     return model_ids[0]
-
-
-def recommended_nous_default_model() -> dict[str, Any]:
-    """The model a Nous account lands on without choosing one, honouring the account's tier.
-
-    Curated catalog plus the Portal's recommendations for the tier, narrowed to the org's policy,
-    then (free tier) to the rows the tier may select, then :func:`pick_silent_default_model`.
-    Contacts the Portal for a fresh tier read, so never call it on a hot path. Returns
-    ``{"provider": "nous", "model": str, "free_tier": bool}``; ``model`` may be ``""`` when nothing
-    is selectable (callers degrade). Shared by ``GET /api/model/recommended-default`` and the
-    sign-in completion in ``hermes_cli.anon_auth`` so both land on the same model.
-    """
-    from hermes_cli import model_picker_usage, models_pricing as mp
-    from hermes_cli.auth import get_provider_auth_state
-    model_ids = get_curated_nous_model_ids()
-    pricing = mp.get_pricing_for_provider("nous") or {}
-    free_tier = check_nous_free_tier(force_fresh=True)
-    try:
-        portal_url = (get_provider_auth_state("nous") or {}).get("portal_base_url", "") or ""
-    except Exception:
-        portal_url = ""
-    # Narrow to policy BEFORE the tier split, so a rescued id still has to pass the free/paid predicate.
-    policy_allowed = mp.nous_policy_allowed_ids()
-    union = union_with_portal_free_recommendations if free_tier else union_with_portal_paid_recommendations
-    model_ids, pricing = union(model_ids, pricing, portal_url)
-    model_ids = mp.restrict_to_nous_policy(model_ids, policy_allowed, rescue_empty=True)
-    if free_tier:
-        model_ids, _unavailable = partition_nous_models_by_tier(model_ids, pricing, free_tier=True)
-        # Never default onto a subscription-billed row: spending that plan is the user's call.
-        model_ids = [mid for mid in model_ids if not _is_subscription_billed(pricing.get(mid))] or model_ids
-    model = "" if free_tier else model_picker_usage.window_plan_default(model_ids)
-    return {"provider": "nous", "model": model or pick_silent_default_model(model_ids, provider="nous"),
-            "free_tier": bool(free_tier)}
 
 
 def static_catalog(provider: str) -> list[str]:

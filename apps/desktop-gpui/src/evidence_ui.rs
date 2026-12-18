@@ -1,7 +1,9 @@
 //! Evidence above a chat's outputs: its proof of work, and its project's decisions.
 use super::*;
 use hermes_desktop_gpui::{
-    project_decisions::{self as decisions, ActDecision, Decision, ListDecisions, SaveDecision, Write},
+    project_decisions::{
+        self as decisions, ActDecision, Decision, ListDecisions, SaveDecision, Write,
+    },
     proof::{self, Changes, Check, Outcome, Proof},
 };
 use std::cell::RefCell;
@@ -11,8 +13,14 @@ const FILES_SHOWN: usize = 8;
 
 #[derive(Clone, Debug)]
 pub(in crate::workspace) enum DecisionOp {
-    Read { project: String, fence: u64 },
-    Write { write: Write, submission: Option<DecisionSubmission> },
+    Read {
+        project: String,
+        fence: u64,
+    },
+    Write {
+        write: Write,
+        submission: Option<DecisionSubmission>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -31,7 +39,9 @@ pub(super) struct DecisionForm {
 
 /// The proof is derived from the transcript; recompute only when what it reads changes.
 #[derive(Default)]
-pub(super) struct ProofCache(RefCell<Option<((u64, usize, bool, Option<u64>, Changes, usize), Proof)>>);
+pub(super) struct ProofCache(
+    RefCell<Option<((u64, usize, bool, Option<u64>, Changes, usize), Proof)>>,
+);
 
 #[derive(Default)]
 pub(super) struct Evidence {
@@ -45,7 +55,8 @@ impl Evidence {
     /// A decision field has focus: a click in the panel must not take it back to the chat.
     pub(super) fn editing(&self, window: &Window, cx: &App) -> bool {
         self.form.as_ref().is_some_and(|form| {
-            form.text.read(cx).focus.is_focused(window) || form.why.read(cx).focus.is_focused(window)
+            form.text.read(cx).focus.is_focused(window)
+                || form.why.read(cx).focus.is_focused(window)
         })
     }
 
@@ -57,8 +68,9 @@ impl Evidence {
             ledger.error = Some("Connection lost.".into());
         }
         if ledger.writing.take().is_some() {
-            ledger.notice =
-                Some("Connection lost before this finished. Check the list, then try again.".into());
+            ledger.notice = Some(
+                "Connection lost before this finished. Check the list, then try again.".into(),
+            );
         }
     }
 }
@@ -92,7 +104,12 @@ impl Workspace {
         {
             return proof.clone();
         }
-        let proof = proof::proof(&tile.messages, tile.running, changes, &tile.live_activity.todos);
+        let proof = proof::proof(
+            &tile.messages,
+            tile.running,
+            changes,
+            &tile.live_activity.todos,
+        );
         *cache.borrow_mut() = Some((key, proof.clone()));
         proof
     }
@@ -129,11 +146,12 @@ impl Workspace {
         }
         let proof = self.tile_proof();
         let open = self.right_sidebar.evidence.proof_open;
-        let headline = if tile.messages.is_empty() && !matches!(proof.changes, Changes::Files(n) if n > 0) {
-            "Nothing recorded yet".to_owned()
-        } else {
-            proof.headline()
-        };
+        let headline =
+            if tile.messages.is_empty() && !matches!(proof.changes, Changes::Files(n) if n > 0) {
+                "Nothing recorded yet".to_owned()
+            } else {
+                proof.headline()
+            };
         let tone = if proof.failed() > 0 {
             palette.error
         } else if !proof.uncertain.is_empty() {
@@ -175,7 +193,8 @@ impl Workspace {
                     )
                     .child(crate::activity_rows::disclosure(open, palette))
                     .on_click(cx.listener(|app, _, _, cx| {
-                        app.right_sidebar.evidence.proof_open = !app.right_sidebar.evidence.proof_open;
+                        app.right_sidebar.evidence.proof_open =
+                            !app.right_sidebar.evidence.proof_open;
                         cx.notify();
                     })),
             );
@@ -211,29 +230,63 @@ impl Workspace {
                 palette,
             )),
             Changes::Files(0) => changes.child(small("No uncommitted changes.", palette)),
-            Changes::Files(n) if files.is_empty() => {
-                changes.child(small(format!("{n} files changed. Open Changes for the list."), palette))
-            }
+            Changes::Files(n) if files.is_empty() => changes.child(small(
+                format!("{n} files changed. Open Changes for the list."),
+                palette,
+            )),
             Changes::Files(_) => changes
-                .children(files.iter().take(FILES_SHOWN).enumerate().map(|(index, file)| {
-                    let path = file.path.clone();
-                    row()
-                        .id(("proof-file", index))
-                        .h(px(24.))
-                        .px(px(6.))
-                        .gap(px(8.))
-                        .rounded(px(5.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(palette.hover))
-                        .children(probe::region(&self.probe, format!("proof-file-{index}"), None))
-                        .child(muted(file.status.clone(), palette).text_size(px(11.)).w(px(12.)))
-                        .child(row_title(file.path.clone()).text_size(px(12.)).font_family("JetBrains Mono"))
-                        .child(div().text_size(px(11.)).text_color(palette.online).child(format!("+{}", file.added)))
-                        .child(div().text_size(px(11.)).text_color(palette.error).child(format!("−{}", file.removed)))
-                        .on_click(cx.listener(move |app, _, _, cx| app.review_change(Some(path.clone()), cx)))
-                }))
+                .children(
+                    files
+                        .iter()
+                        .take(FILES_SHOWN)
+                        .enumerate()
+                        .map(|(index, file)| {
+                            let path = file.path.clone();
+                            row()
+                                .id(("proof-file", index))
+                                .h(px(24.))
+                                .px(px(6.))
+                                .gap(px(8.))
+                                .rounded(px(5.))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.hover))
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("proof-file-{index}"),
+                                    None,
+                                ))
+                                .child(
+                                    muted(file.status.clone(), palette)
+                                        .text_size(px(11.))
+                                        .w(px(12.)),
+                                )
+                                .child(
+                                    row_title(file.path.clone())
+                                        .text_size(px(12.))
+                                        .font_family("JetBrains Mono"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(palette.online)
+                                        .child(format!("+{}", file.added)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(palette.error)
+                                        .child(format!("−{}", file.removed)),
+                                )
+                                .on_click(cx.listener(move |app, _, _, cx| {
+                                    app.review_change(Some(path.clone()), cx)
+                                }))
+                        }),
+                )
                 .when(files.len() > FILES_SHOWN, |c| {
-                    c.child(small(format!("and {} more in Changes", files.len() - FILES_SHOWN), palette))
+                    c.child(small(
+                        format!("and {} more in Changes", files.len() - FILES_SHOWN),
+                        palette,
+                    ))
                 }),
         };
         body = body.child(changes);
@@ -268,8 +321,15 @@ impl Workspace {
                     .rounded(px(5.))
                     .cursor_pointer()
                     .hover(|s| s.bg(palette.hover))
-                    .children(probe::region(&self.probe, format!("proof-check-{index}"), None))
-                    .tooltip(crate::shell_widgets::tooltip("Show this run's output", palette))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("proof-check-{index}"),
+                        None,
+                    ))
+                    .tooltip(crate::shell_widgets::tooltip(
+                        "Show this run's output",
+                        palette,
+                    ))
                     .child(div().size(px(6.)).rounded_full().flex_none().bg(color))
                     .child(
                         column()
@@ -284,7 +344,9 @@ impl Workspace {
                                     .font_family("JetBrains Mono"),
                             ),
                     )
-                    .on_click(cx.listener(move |app, _, _, cx| app.open_check_output(target.clone(), cx))),
+                    .on_click(
+                        cx.listener(move |app, _, _, cx| app.open_check_output(target.clone(), cx)),
+                    ),
             );
         }
         body = body.child(checks);
@@ -308,21 +370,28 @@ impl Workspace {
                                     .text_color(palette.ink.opacity(0.8))
                                     .flex_1()
                                     .min_w_0()
-                                    .children(probe::region(&self.probe, format!("proof-uncertain-{index}"), None)),
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("proof-uncertain-{index}"),
+                                        None,
+                                    )),
                             )
                     })),
             );
         }
         let outputs = tile.artifacts.len();
         body = body.child(
-            column().gap(px(4.)).child(section_label("Outputs", palette)).child(small(
-                match outputs {
-                    0 => "No outputs in this chat yet.".to_owned(),
-                    1 => "1 output, listed below.".to_owned(),
-                    n => format!("{n} outputs, listed below."),
-                },
-                palette,
-            )),
+            column()
+                .gap(px(4.))
+                .child(section_label("Outputs", palette))
+                .child(small(
+                    match outputs {
+                        0 => "No outputs in this chat yet.".to_owned(),
+                        1 => "1 output, listed below.".to_owned(),
+                        n => format!("{n} outputs, listed below."),
+                    },
+                    palette,
+                )),
         );
         drawer = drawer.child(body);
         Some(drawer)
@@ -377,8 +446,13 @@ impl Workspace {
     fn read_decisions(&mut self, project: String, cx: &mut Context<Self>) {
         let fence = self.right_sidebar.evidence.decisions.begin_read(&project);
         if !self.call(
-            Operation::Decisions(DecisionOp::Read { project: project.clone(), fence }),
-            ListDecisions { project_id: project.clone() },
+            Operation::Decisions(DecisionOp::Read {
+                project: project.clone(),
+                fence,
+            }),
+            ListDecisions {
+                project_id: project.clone(),
+            },
             cx,
         ) {
             self.right_sidebar.evidence.decisions.finish_read(
@@ -390,14 +464,21 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(in crate::workspace) fn finish_decisions(&mut self, op: DecisionOp, reply: Reply, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn finish_decisions(
+        &mut self,
+        op: DecisionOp,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
         let ledger = &mut self.right_sidebar.evidence.decisions;
         match op {
             DecisionOp::Read { project, fence } => {
                 let result = reply
                     .decode::<ListDecisions>()
                     .map(|page| page.decisions)
-                    .map_err(|reason| format!("Decisions couldn't be loaded: {}", first_line(&reason)));
+                    .map_err(|reason| {
+                        format!("Decisions couldn't be loaded: {}", first_line(&reason))
+                    });
                 ledger.finish_read(&project, fence, result);
             }
             DecisionOp::Write { write, submission } => {
@@ -405,21 +486,32 @@ impl Workspace {
                     .decode::<SaveDecision>()
                     .map(|reply| reply.decision)
                     .map_err(|reason| decisions::refusal(&reason));
-                let saved_target = result.as_ref().ok().map(|row| (row.id.clone(), row.revision));
-                let conflict = result.as_ref().is_err_and(|r| r.contains("changed elsewhere"));
+                let saved_target = result
+                    .as_ref()
+                    .ok()
+                    .map(|row| (row.id.clone(), row.revision));
+                let conflict = result
+                    .as_ref()
+                    .is_err_and(|r| r.contains("changed elsewhere"));
                 if ledger.finish_write(&write, result)
                     && let (Some(submission), Some(target)) = (submission, saved_target)
                     && let Some(form) = &mut self.right_sidebar.evidence.form
                     && form.text.entity_id() == submission.editor
                 {
-                    if form.text.read(cx).text == submission.text && form.why.read(cx).text == submission.why {
+                    if form.text.read(cx).text == submission.text
+                        && form.why.read(cx).text == submission.why
+                    {
                         self.right_sidebar.evidence.form = None;
                     } else {
                         // The next save corrects the row that was just stored.
                         form.target = Some(target);
                     }
                 }
-                if conflict && let Write::Save { project, .. } | Write::Dismiss { project, .. } | Write::Restore { project, .. } = write {
+                if conflict
+                    && let Write::Save { project, .. }
+                    | Write::Dismiss { project, .. }
+                    | Write::Restore { project, .. } = write
+                {
                     self.read_decisions(project, cx);
                 }
             }
@@ -427,14 +519,23 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_decision_form(&mut self, target: Option<&Decision>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_decision_form(
+        &mut self,
+        target: Option<&Decision>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let text = cx.new(|cx| Editor::new(cx, "What was decided", true));
         let why = cx.new(|cx| Editor::new(cx, "Why (optional)", true));
         cx.observe(&text, |_, _, cx| cx.notify()).detach();
         cx.observe(&why, |_, _, cx| cx.notify()).detach();
         if let Some(decision) = target {
-            text.update(cx, |editor, cx| editor.set_text(decision.decision.clone(), cx));
-            why.update(cx, |editor, cx| editor.set_text(decision.rationale.clone(), cx));
+            text.update(cx, |editor, cx| {
+                editor.set_text(decision.decision.clone(), cx)
+            });
+            why.update(cx, |editor, cx| {
+                editor.set_text(decision.rationale.clone(), cx)
+            });
         }
         text.read(cx).focus.focus(window);
         self.right_sidebar.evidence.decisions.notice = None;
@@ -467,13 +568,30 @@ impl Workspace {
             Some((id, revision)) => (id.clone(), Some(*revision)),
             None => (format!("d-{}", uuid::Uuid::new_v4().simple()), None),
         };
-        let write = Write::Save { project: project.clone(), id: id.clone() };
-        if !self.right_sidebar.evidence.decisions.begin_write(write.clone()) {
+        let write = Write::Save {
+            project: project.clone(),
+            id: id.clone(),
+        };
+        if !self
+            .right_sidebar
+            .evidence
+            .decisions
+            .begin_write(write.clone())
+        {
             return;
         }
         if !self.call(
-            Operation::Decisions(DecisionOp::Write { write: write.clone(), submission: Some(submission) }),
-            SaveDecision { project_id: project, id, decision, rationale, revision },
+            Operation::Decisions(DecisionOp::Write {
+                write: write.clone(),
+                submission: Some(submission),
+            }),
+            SaveDecision {
+                project_id: project,
+                id,
+                decision,
+                rationale,
+                revision,
+            },
             cx,
         ) {
             self.right_sidebar
@@ -488,16 +606,35 @@ impl Workspace {
         let project = decision.project_id.clone();
         let id = decision.id.clone();
         let write = if action == "dismiss" {
-            Write::Dismiss { project: project.clone(), id: id.clone() }
+            Write::Dismiss {
+                project: project.clone(),
+                id: id.clone(),
+            }
         } else {
-            Write::Restore { project: project.clone(), id: id.clone() }
+            Write::Restore {
+                project: project.clone(),
+                id: id.clone(),
+            }
         };
-        if !self.right_sidebar.evidence.decisions.begin_write(write.clone()) {
+        if !self
+            .right_sidebar
+            .evidence
+            .decisions
+            .begin_write(write.clone())
+        {
             return;
         }
         if !self.call(
-            Operation::Decisions(DecisionOp::Write { write: write.clone(), submission: None }),
-            ActDecision { project_id: project, id, revision: decision.revision, action },
+            Operation::Decisions(DecisionOp::Write {
+                write: write.clone(),
+                submission: None,
+            }),
+            ActDecision {
+                project_id: project,
+                id,
+                revision: decision.revision,
+                action,
+            },
             cx,
         ) {
             self.right_sidebar
@@ -534,13 +671,19 @@ impl Workspace {
                 row()
                     .gap(px(6.))
                     .child(
-                        button("decision-save", if saving { "Saving…" } else { "Save" }, palette)
-                            .h(px(26.))
-                            .text_size(px(12.))
-                            .when(ready, |b| b.bg(palette.brand).text_color(palette.on_brand))
-                            .when(!ready, |b| b.opacity(0.55))
-                            .children(probe::region(&self.probe, "decision-save", None))
-                            .when(ready, |b| b.on_click(cx.listener(|app, _, _, cx| app.save_decision(cx)))),
+                        button(
+                            "decision-save",
+                            if saving { "Saving…" } else { "Save" },
+                            palette,
+                        )
+                        .h(px(26.))
+                        .text_size(px(12.))
+                        .when(ready, |b| b.bg(palette.brand).text_color(palette.on_brand))
+                        .when(!ready, |b| b.opacity(0.55))
+                        .children(probe::region(&self.probe, "decision-save", None))
+                        .when(ready, |b| {
+                            b.on_click(cx.listener(|app, _, _, cx| app.save_decision(cx)))
+                        }),
                     )
                     .child(
                         button("decision-cancel", "Cancel", palette)
@@ -567,7 +710,10 @@ impl Workspace {
         }
         let active: Vec<Decision> = ledger.active().cloned().collect();
         let busy = ledger.busy();
-        let editing = evidence.form.as_ref().and_then(|form| form.target.as_ref().map(|t| t.0.clone()));
+        let editing = evidence
+            .form
+            .as_ref()
+            .and_then(|form| form.target.as_ref().map(|t| t.0.clone()));
         let mut ledger_view = column()
             .w_full()
             .mb(px(10.))
@@ -605,9 +751,15 @@ impl Workspace {
                         )
                     }),
             );
-        let shown = if ledger.show_all { active.len() } else { decisions::FIRST.min(active.len()) };
+        let shown = if ledger.show_all {
+            active.len()
+        } else {
+            decisions::FIRST.min(active.len())
+        };
         if let Some(form) = evidence.form.as_ref()
-            && !active[..shown].iter().any(|decision| editing.as_deref() == Some(decision.id.as_str()))
+            && !active[..shown]
+                .iter()
+                .any(|decision| editing.as_deref() == Some(decision.id.as_str()))
         {
             ledger_view = ledger_view.child(self.decision_form(form, palette, cx));
         }
@@ -627,22 +779,26 @@ impl Workspace {
                 row()
                     .gap(px(8.))
                     .children(probe::region(&self.probe, "decisions-error", None))
-                    .child(small(
-                        if ledger.loaded {
-                            format!("{error} Showing the last list.")
-                        } else {
-                            error.clone()
-                        },
-                        palette,
+                    .child(
+                        small(
+                            if ledger.loaded {
+                                format!("{error} Showing the last list.")
+                            } else {
+                                error.clone()
+                            },
+                            palette,
+                        )
+                        .text_color(palette.error)
+                        .flex_1(),
                     )
-                    .text_color(palette.error)
-                    .flex_1())
                     .child(
                         button("decisions-retry", "Retry", palette)
                             .h(px(26.))
                             .text_size(px(12.))
                             .children(probe::region(&self.probe, "decisions-retry", None))
-                            .on_click(cx.listener(move |app, _, _, cx| app.read_decisions(project_id.clone(), cx))),
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.read_decisions(project_id.clone(), cx)
+                            })),
                     ),
             );
         }
@@ -668,8 +824,17 @@ impl Workspace {
                     .pt(px(6.))
                     .border_t_1()
                     .border_color(palette.line)
-                    .children(probe::region(&self.probe, format!("decision-{index}"), None))
-                    .child(div().text_size(px(13.)).text_color(palette.ink.opacity(0.9)).child(decision.decision.clone()))
+                    .children(probe::region(
+                        &self.probe,
+                        format!("decision-{index}"),
+                        None,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .text_color(palette.ink.opacity(0.9))
+                            .child(decision.decision.clone()),
+                    )
                     .when(!decision.rationale.is_empty(), |c| {
                         c.child(small(decision.rationale.clone(), palette))
                     })
@@ -682,7 +847,11 @@ impl Workspace {
                                     .px(px(6.))
                                     .text_size(px(12.))
                                     .text_color(palette.muted)
-                                    .children(probe::region(&self.probe, format!("decision-correct-{index}"), None))
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("decision-correct-{index}"),
+                                        None,
+                                    ))
                                     .when(!busy, |b| {
                                         b.on_click(cx.listener(move |app, _, window, cx| {
                                             app.open_decision_form(Some(&correct), window, cx)
@@ -695,7 +864,11 @@ impl Workspace {
                                     .px(px(6.))
                                     .text_size(px(12.))
                                     .text_color(palette.muted)
-                                    .children(probe::region(&self.probe, format!("decision-dismiss-{index}"), None))
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("decision-dismiss-{index}"),
+                                        None,
+                                    ))
                                     .tooltip(crate::shell_widgets::tooltip(
                                         "Hide this decision. You can restore it right after.",
                                         palette,
@@ -711,14 +884,18 @@ impl Workspace {
         }
         if active.len() > shown {
             ledger_view = ledger_view.child(
-                button("decisions-more", format!("Show all {}", active.len()), palette)
-                    .h(px(26.))
-                    .text_size(px(12.))
-                    .children(probe::region(&self.probe, "decisions-more", None))
-                    .on_click(cx.listener(|app, _, _, cx| {
-                        app.right_sidebar.evidence.decisions.show_all = true;
-                        cx.notify();
-                    })),
+                button(
+                    "decisions-more",
+                    format!("Show all {}", active.len()),
+                    palette,
+                )
+                .h(px(26.))
+                .text_size(px(12.))
+                .children(probe::region(&self.probe, "decisions-more", None))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.right_sidebar.evidence.decisions.show_all = true;
+                    cx.notify();
+                })),
             );
         }
         if let Some(dismissed) = ledger.dismissed.clone() {
@@ -729,14 +906,23 @@ impl Workspace {
                     .border_t_1()
                     .border_color(palette.line)
                     .children(probe::region(&self.probe, "decision-dismissed", None))
-                    .child(small(format!("Dismissed “{}”", short_text(&dismissed.decision)), palette).flex_1().line_clamp(1))
+                    .child(
+                        small(
+                            format!("Dismissed “{}”", short_text(&dismissed.decision)),
+                            palette,
+                        )
+                        .flex_1()
+                        .line_clamp(1),
+                    )
                     .child(
                         button("decision-restore", "Restore", palette)
                             .h(px(26.))
                             .text_size(px(12.))
                             .children(probe::region(&self.probe, "decision-restore", None))
                             .when(!busy, |b| {
-                                b.on_click(cx.listener(move |app, _, _, cx| app.act_decision(&dismissed, "restore", cx)))
+                                b.on_click(cx.listener(move |app, _, _, cx| {
+                                    app.act_decision(&dismissed, "restore", cx)
+                                }))
                             }),
                     ),
             );

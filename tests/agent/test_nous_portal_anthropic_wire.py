@@ -85,94 +85,6 @@ class TestApiModeRouting:
         assert determine_api_mode("nous", PORTAL_URL) == "chat_completions"
 
 
-class TestRuntimeResolution:
-    """The resolved runtime dict carries the model-derived mode end to end."""
-
-    @pytest.fixture(autouse=True)
-    def _stub_portal_credentials(self, monkeypatch):
-        monkeypatch.setattr(rp, "load_config", dict)
-        monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "nous")
-        monkeypatch.setattr(rp, "load_pool", lambda p: SimpleNamespace(
-            has_credentials=lambda: False,
-        ))
-        monkeypatch.setattr(
-            rp,
-            "resolve_nous_runtime_credentials",
-            lambda **kw: {
-                "base_url": PORTAL_URL,
-                "api_key": "portal-invoke-jwt",
-                "source": "portal",
-                "expires_at": None,
-            },
-        )
-
-    def test_anthropic_model_resolves_to_the_messages_wire(self, monkeypatch):
-        monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "nous"})
-
-        resolved = rp.resolve_runtime_provider(
-            requested="nous", target_model="anthropic/claude-opus-5"
-        )
-
-        assert resolved["provider"] == "nous"
-        assert resolved["api_mode"] == "anthropic_messages"
-        # base_url keeps its /v1; the adapter strips it before the SDK
-        # re-appends /v1/messages (see TestClientShape).
-        assert resolved["base_url"] == PORTAL_URL
-
-
-    def test_target_model_wins_over_the_persisted_default(self, monkeypatch):
-        """A mid-session ``/model`` switch passes the model it is switching TO;
-        deriving the mode from the stale config default would leave the session
-        on the wrong wire."""
-        monkeypatch.setattr(
-            rp,
-            "_get_model_config",
-            lambda: {"provider": "nous", "default": "hermes-4-405b"},
-        )
-
-        resolved = rp.resolve_runtime_provider(
-            requested="nous", target_model="anthropic/claude-opus-5"
-        )
-
-        assert resolved["api_mode"] == "anthropic_messages"
-
-
-
-class TestPoolRuntimeResolution:
-    """Portal credential pools take a separate resolution path."""
-
-    def _pool(self, entry):
-        return SimpleNamespace(
-            has_credentials=lambda: True,
-            select=lambda **_kw: entry,
-        )
-
-    @pytest.fixture
-    def portal_entry(self):
-        return SimpleNamespace(
-            provider="nous",
-            source="device_code",
-            runtime_api_key="pool-invoke-jwt",
-            agent_key="pool-invoke-jwt",
-            agent_key_expires_at="2099-01-01T00:00:00+00:00",
-            scope="inference:invoke",
-            runtime_base_url=PORTAL_URL,
-        )
-
-    def test_pool_entry_honors_the_model_derived_mode(self, monkeypatch, portal_entry):
-        monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "nous")
-        monkeypatch.setattr(rp, "_agent_key_is_usable", lambda *a, **k: True)
-        monkeypatch.setattr(rp, "load_pool", lambda p: self._pool(portal_entry))
-        monkeypatch.setattr(rp, "_get_model_config", lambda: {"provider": "nous"})
-
-        resolved = rp.resolve_runtime_provider(
-            requested="nous", target_model="anthropic/claude-opus-4.8"
-        )
-
-        assert resolved["api_mode"] == "anthropic_messages"
-
-
-
 # ── 2. Client shape: endpoint + auth ────────────────────────────────────────
 
 
@@ -187,41 +99,6 @@ class TestClientShape:
         spoofed = "https://inference-api.nousresearch.com.attacker.test/v1"
         assert not _is_nous_portal_endpoint(spoofed)
         assert not _requires_bearer_auth(spoofed)
-
-
-    def test_portal_jwt_authenticates_with_bearer_not_x_api_key(self):
-        """Portal validates the OAuth invoke JWT as a Bearer credential, the
-        same way its /chat/completions route does. Sending it as x-api-key
-        (the adapter's third-party default) 401s."""
-        from agent.anthropic_adapter import build_anthropic_client
-
-        client = build_anthropic_client("portal-invoke-jwt", PORTAL_URL)
-
-        assert client.auth_token == "portal-invoke-jwt"
-        assert client.api_key is None
-
-    def test_portal_bearer_does_not_also_send_env_anthropic_api_key(
-        self, monkeypatch
-    ):
-        """The Anthropic SDK fills api_key from ANTHROPIC_API_KEY when the
-        constructor omits it. Hermes loads that env from ~/.hermes/.env, so
-        without an explicit clear every Portal request would dual-auth as
-        X-Api-Key: sk-ant-… + Authorization: Bearer portal.jwt."""
-        from agent.anthropic_adapter import build_anthropic_client
-
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-should-not-leak")
-        client = build_anthropic_client("portal-invoke-jwt", PORTAL_URL)
-
-        from tests.agent.test_anthropic_client_auth import wire_headers
-
-        assert client.auth_token == "portal-invoke-jwt"
-        # The guard is a copy-safe Omit() default header, so assert what reaches the wire —
-        # on the client and on a with_options() copy (which re-reads ANTHROPIC_API_KEY).
-        for wire_client in (client, client.with_options(timeout=30)):
-            headers = wire_headers(wire_client)
-            assert "x-api-key" not in headers
-            assert headers.get("authorization", "").startswith("Bearer portal-invoke-jwt")
-
 
 
 # ── 3. Portal catalog ids are forwarded verbatim ─────────────────────────────
@@ -297,27 +174,6 @@ class TestPortalBodyFields:
             _anthropic_preserve_dots=lambda: False,
         )
         return build_api_kwargs(agent, [{"role": "user", "content": "hi"}])
-
-    def test_portal_tags_reach_the_messages_request(self):
-        from agent.portal_tags import hermes_client_tag
-
-        tags = self._build()["extra_body"]["tags"]
-
-        assert "product=hermes-agent" in tags
-        assert hermes_client_tag() in tags
-        assert all(isinstance(tag, str) for tag in tags), (
-            "Portal skips non-string tag entries unpredictably"
-        )
-
-    def test_session_id_reaches_the_messages_request(self):
-        extra_body = self._build(session_id="sess-abc123")["extra_body"]
-
-        assert extra_body["session_id"] == "sess-abc123"
-        assert "conversation=sess-abc123" in extra_body["tags"]
-
-
-
-
 
     def test_helper_merge_is_a_no_op_for_non_nous(self):
         from agent.chat_completion_helpers import (
@@ -462,37 +318,6 @@ class TestAuxiliaryDualWire:
         assert client is plain
         assert not isinstance(client, AnthropicAuxiliaryClient)
 
-
-
-    def test_build_call_kwargs_includes_sticky_session_id(self):
-        """Aux Messages calls must pin session_id, not just tags."""
-        from agent.auxiliary_client import _build_call_kwargs
-        from agent.portal_tags import (
-            reset_conversation_context,
-            set_conversation_context,
-        )
-
-        token = set_conversation_context("sess-sticky-aux")
-        try:
-            # Alias spelling + profile stubbed out so the fallback path is the
-            # one under test (profile success already covers session_id).
-            with patch(
-                "providers.get_provider_profile",
-                side_effect=ImportError("no profile"),
-            ):
-                kwargs = _build_call_kwargs(
-                    "nous-portal",
-                    "anthropic/claude-opus-4.8",
-                    [{"role": "user", "content": "hi"}],
-                    max_tokens=64,
-                    base_url=PORTAL_URL,
-                )
-        finally:
-            reset_conversation_context(token)
-
-        extra = kwargs.get("extra_body", {})
-        assert "tags" in extra
-        assert extra.get("session_id") == "sess-sticky-aux"
 
 
     def test_aux_create_forwards_portal_catalog_id_verbatim(self):

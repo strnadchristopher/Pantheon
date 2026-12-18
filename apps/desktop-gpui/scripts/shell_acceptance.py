@@ -1281,6 +1281,10 @@ def focused_chat_journey(window, out, log):
         session_agent_tracker(window, out, log)
         window.png(out / "shell-quota-refreshed.png")
         return True
+    if os.environ.get("PARITY_PARAGRAPHS_ONLY") == "1":
+        from transcript_paragraphs import paragraphs_journey
+        paragraphs_journey(window, out)
+        return True
     if os.environ.get("PARITY_CODE_WRAP") == "1":
         from transcript_acceptance import code_wrap_journey
         reset_journey_chat(window)

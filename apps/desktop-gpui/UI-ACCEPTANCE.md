@@ -169,7 +169,9 @@ Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_REVIVE_ONLY=1` after the 
 `command.dispatch`, `session.context_breakdown` and `display.*`, and logs every call to
 `revive-calls.jsonl` beside the private quota log. Flag files there: `suggest-unknown` (an owner
 without the method, answered with its real `-32601`), `suggest-none` (no guess) and
-`screen-missing` (screen not installed).
+`screen-missing` (screen not installed), `screen-revision` (advance the synthetic framebuffer), and
+`screen-drop` (drop the current viewer connection). The screen fixture binds an ephemeral loopback
+WebSocket and generates its own 1920×1080 ZRLE frames without Xvnc or an attached gateway.
 
 The journey checks, through real controls:
 
@@ -185,16 +187,20 @@ The journey checks, through real controls:
 - **Context meter**: the ring beside Live voice opens a popover with a reading, above the meter
   and inside the window.
 - **Search**: the sidebar field replaces the list with server results; Escape returns.
-- **Computer use**: the header's monitor button opens the screen beside the live chat (the
-  sessions under it are not drawn); Start shows frames; Take over mints a viewer id and takes
-  the lease (frames pause); Escape closes the view without releasing; Hand back returns control
-  to the agent.
+- **Computer use**: open the monitor beside the live chat and Start the synthetic screen. Check
+  full-source dimensions, contained image geometry and four painted color samples. The WebSocket
+  fixture records bytes sent in Watch and during each of two takeovers. The journey checks pointer
+  coordinates, button and key releases, a changing frame under the human lease, Escape from the
+  focused viewer, recovery after a dropped socket with a fresh ticket for the same viewer, and
+  frames and input on reacquire. The checkpoints are `revive-screen-{agent,human,reconnected,handed-back}.png`
+  with matching JSON and socket/RPC observations in the private log.
 - **System**: Settings → System shows health and recent gateway logs; Restart Hermes… asks
   first, and Cancel sends nothing.
 
 `revive-*.png` pair with `revive-*.json`. By hand on Archie: hover a sidebar row in Light, Dark
 and Walglass (the actions fit beside a long title); confirm the composer meter turns the accent
-at 80%; confirm a real Restart Hermes; and take over a real Bot Screen on a remote machine.
+at 80%; confirm a real Restart Hermes. The scripted screen journey covers synthetic local WebSocket
+behavior; Windows and Tailscale results require their own isolated runs.
 
 ## Windows type comparison
 

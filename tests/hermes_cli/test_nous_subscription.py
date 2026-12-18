@@ -445,9 +445,8 @@ def test_pool_account_keeps_the_fal_image_default(monkeypatch):
     assert "model" not in section
 
 
-def test_first_run_gateway_acceptance_writes_the_krea_image_model():
-    """`hermes setup --portal` stores selections through apply_gateway_defaults, not the managed-defaults
-    pass, so the Krea default must apply there too; an existing model and the free pool are left on FAL."""
+def test_gateway_defaults_use_krea_when_the_account_supports_it():
+    """Apply the legacy Krea default and preserve existing model selections and free-pool defaults."""
     paid, pool = _account(logged_in=True, paid=True), _pool_account()
     fresh = {}
     ns.apply_gateway_defaults(fresh, ["image_gen"], paid)

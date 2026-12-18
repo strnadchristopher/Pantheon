@@ -60,7 +60,9 @@ fn numeric(col: &Value, rows: &[Value], i: usize) -> bool {
 /// What a cell shows: grouped digits. `words` stays the wire text sent to the agent.
 fn display(v: &Value, col: &Value) -> String {
     let raw = if v.is_object() {
-        v.get("text").or_else(|| v.get("value")).unwrap_or(&Value::Null)
+        v.get("text")
+            .or_else(|| v.get("value"))
+            .unwrap_or(&Value::Null)
     } else {
         v
     };
@@ -232,7 +234,15 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             } else if let Some(url) = v["url"].as_str() {
                 external(&key, label, url)
             } else {
-                Node::new(key, if numeric(c, rows, j) { Kind::Num } else { Kind::Cell }, label)
+                Node::new(
+                    key,
+                    if numeric(c, rows, j) {
+                        Kind::Num
+                    } else {
+                        Kind::Cell
+                    },
+                    label,
+                )
             });
         }
         grid.children.push(line);
@@ -275,7 +285,9 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             };
             totals.children.push(Node::new(
                 format!("{path}/aggregate{i}"),
-                Kind::Badge { tone: String::new() },
+                Kind::Badge {
+                    tone: String::new(),
+                },
                 format!(
                     "{}: {}",
                     word(a, &["label", "op"]),
@@ -289,28 +301,8 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         root.children.push(totals);
     }
     if structured && pages > 1 {
-        let mut navigation = Node::new(format!("{path}/pages"), Kind::Row, "");
-        if page > 1 {
-            navigation.children.push(Node::button(
-                format!("{path}/previous"),
-                "Previous page",
-                "select",
-                json!({"key":page_key,"value":page-1}),
-            ));
-        }
-        navigation.children.push(Node::text(
-            format!("{path}/page-label"),
-            format!("Page {page} of {pages}"),
-        ));
-        if page < pages {
-            navigation.children.push(Node::button(
-                format!("{path}/next"),
-                "Next page",
-                "select",
-                json!({"key":page_key,"value":page+1}),
-            ));
-        }
-        root.children.push(navigation);
+        root.children
+            .push(page_controls(path, &page_key, page, pages));
     }
     if b["interactive"] == true && !ticks.is_empty() {
         root.children.push(Node::button(
@@ -321,6 +313,31 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         ));
     }
     root
+}
+/// The table's page control: "Previous page", the "Page N of M" label, "Next page".
+fn page_controls(path: &str, page_key: &str, page: usize, pages: usize) -> Node {
+    let mut navigation = Node::new(format!("{path}/pages"), Kind::Row, "");
+    if page > 1 {
+        navigation.children.push(Node::button(
+            format!("{path}/previous"),
+            "Previous page",
+            "select",
+            json!({"key":page_key,"value":page-1}),
+        ));
+    }
+    navigation.children.push(Node::text(
+        format!("{path}/page-label"),
+        format!("Page {page} of {pages}"),
+    ));
+    if page < pages {
+        navigation.children.push(Node::button(
+            format!("{path}/next"),
+            "Next page",
+            "select",
+            json!({"key":page_key,"value":page+1}),
+        ));
+    }
+    navigation
 }
 pub(super) fn send(view: &View, path: &str) -> Result<Vec<Effect>, String> {
     let b = find_block(&view.data["blocks"], path).ok_or("Table no longer exists")?;

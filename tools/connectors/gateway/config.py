@@ -9,14 +9,14 @@ import logging
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from tools.managed_tool_gateway import peek_nous_access_token
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
     "MAX_CALLS_PER_DISPATCH",
     "ConnectorConfig",
     "connectors_available",
-    "ensure_guest_identity",
-    "guest_identity_pending",
     "load_config",
 ]
 
@@ -68,17 +68,8 @@ def load_config() -> ConnectorConfig:
 
 
 def managed_tools_rolled_out() -> bool:
-    """The portal has enabled connectors for this account.
-
-    The gateway answers 404 to every ``/v1/connectors`` route for an account the portal has not
-    enabled, and 404 is indistinguishable from "dark" by design. Paid access or a free tool pool
-    says nothing about that, so entitlement is the wrong predicate here: the portal mints its
-    answer onto the token as ``managed_tools`` and this reads only that. A token minted before
-    the claim existed carries none and reads as not enabled."""
-    from hermes_cli.nous_account import get_nous_portal_account_info
-
-    account_info = get_nous_portal_account_info()
-    return bool(account_info.logged_in) and account_info.managed_tools_rolled_out
+    """An operator-supplied token enables hosted connectors for this profile."""
+    return bool(peek_nous_access_token())
 
 
 def connectors_available(
@@ -89,67 +80,15 @@ def connectors_available(
 
     The one gate for the connectors surface, and the tool's ``check_fn``: outside it the tool is
     not in the schema at all, so the model never narrates a gateway 404 to a user the portal has
-    not enabled. Free-tier identities are always in, and so is a user with no identity who may get
-    one; accounts are in only when the portal says so via the token claim."""
+    not enabled. Availability follows the configured connector entitlement."""
     try:
         resolved_loader = config_loader or load_config
         if not resolved_loader().enabled:
             return False
-        if entitlement_check is None:
-            from hermes_cli.anon_auth import is_guest_state
-            from tools.managed_tool_gateway import _read_nous_provider_state
-
-            # Availability must not mint or refresh an identity.
-            if is_guest_state(_read_nous_provider_state()) or guest_identity_pending():
-                return True
-
-            entitlement_check = managed_tools_rolled_out
-        return bool(entitlement_check())
+        return bool((entitlement_check or managed_tools_rolled_out)())
     except Exception as e:
         logger.debug("Connector availability check failed: %s", e)
         return False
-
-
-def guest_identity_pending() -> bool:
-    """No Nous identity or bearer yet, and a guest one may be created (``nous.guest`` is not false
-    and no earlier mint was refused for good). No network: this feeds the ``check_fn``."""
-    from hermes_cli.anon_auth import guest_allowed, last_mint_failure
-    from tools.managed_tool_gateway import _read_nous_provider_state, peek_nous_access_token
-
-    if not guest_allowed() or _read_nous_provider_state() is not None or peek_nous_access_token():
-        return False
-    failure = last_mint_failure()
-    return not failure or bool(failure["retryable"])
-
-
-_SETUP_FAILED = "Hosted connectors could not be set up. "
-
-
-def guest_setup_failure() -> Optional[str]:
-    """The last failed guest creation for this profile, worded with the wait still left, or None."""
-    from hermes_cli.anon_auth import anon_failure_copy, last_mint_failure
-
-    if not (failure := last_mint_failure()):
-        return None
-    return _SETUP_FAILED + anon_failure_copy(failure["error_code"], retry_after=failure["retry_after"])
-
-
-def ensure_guest_identity() -> Optional[str]:
-    """Create the guest identity on the first hosted connector action, synchronously.
-
-    Returns None when an identity exists or was just created, else the failure copy for the model:
-    a refusal, a rate limit or an unreachable portal, with the wait when there is one."""
-    if not guest_identity_pending():
-        return None
-    from hermes_cli.anon_auth import ensure_portal_identity
-    from hermes_cli.auth_constants import AuthError
-
-    try:
-        if ensure_portal_identity(explicit=True) is not None:
-            return None
-    except AuthError as exc:
-        return _SETUP_FAILED + str(exc)
-    return guest_setup_failure() or _SETUP_FAILED + "Try again shortly."
 
 
 def operation_session_key(session_id: Optional[str]) -> str:

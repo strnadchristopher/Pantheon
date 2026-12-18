@@ -135,7 +135,7 @@ The bundled `plugins/dashboard_auth/nous` plugin is **always installed** and aut
 
 ### Registering the Webapp (`hermes webapp register`)
 
-Run `hermes webapp register` on the host where the gateway runs (make sure you are logged into Nous Portal first with `hermes auth add nous` or `hermes setup --portal`). It creates or updates the Webapp's own OAuth client with Nous Portal and stores the registration in `<gateway_home>/webapp/sign-in-registration.json` — it never touches `HERMES_DASHBOARD_OAUTH_CLIENT_ID` in `.env`.
+For deployments with an approved Nous registration credential, run `hermes webapp register` on the host where the gateway runs. It creates or updates the Webapp's own OAuth client with Nous Portal and stores the registration in `<gateway_home>/webapp/sign-in-registration.json` — it never touches `HERMES_DASHBOARD_OAUTH_CLIENT_ID` in `.env`.
 
 | Flag | Description |
 |------|-------------|

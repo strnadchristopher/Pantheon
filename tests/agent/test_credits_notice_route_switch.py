@@ -19,7 +19,7 @@ def depleted_nous_agent():
     agent.notice_callback, agent.notice_clear_callback = shown.append, cleared.append
     agent._credits_notices_enabled_cache = True
     agent._credits_state = CreditsState(version=1, paid_access=False, captured_at=time.time(), from_header=True)
-    with patch("agent.credits_tracker.is_free_tier_model", return_value=False), \
+    with patch("agent.credits_tracker.is_credit_free_model", return_value=False), \
             patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
         agent._emit_credits_notices()
         assert [n.key for n in shown] == ["credits.depleted"]
@@ -61,7 +61,7 @@ def test_an_agent_rebuilt_off_nous_clears_the_line_its_predecessor_showed():
     """The gateway retires the agent on ``/model``; the viewer still shows the old agent's line until the new
     agent's first turn clears it."""
     from agent.credits_tracker import seed_credits_at_session_start
-    with patch("agent.credits_tracker.is_free_tier_model", return_value=False), \
+    with patch("agent.credits_tracker.is_credit_free_model", return_value=False), \
             patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
         retired = _make_agent(provider="nous", base_url=NOUS_URL)
         retired.notice_callback, retired.notice_clear_callback = (lambda _n: None), (lambda _k: None)
@@ -85,7 +85,7 @@ def test_a_line_survives_a_rebuilt_nous_agent_that_does_not_reshow_it():
     with patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
         sid = None
         for free in (False, True):  # A: paid model shows it; B: a free model, so the policy stays silent
-            with patch("agent.credits_tracker.is_free_tier_model", return_value=free):
+            with patch("agent.credits_tracker.is_credit_free_model", return_value=free):
                 nous = _make_agent(provider="nous", base_url=NOUS_URL)
                 nous.session_id = sid = sid or nous.session_id
                 nous.notice_callback, nous.notice_clear_callback = (lambda _n: None), (lambda _k: None)
@@ -123,11 +123,11 @@ def test_a_free_model_hides_depleted_for_this_session_only_and_recovery_ends_it_
     paid-access flip back is the account recovering."""
     agent, _shown, _plain = depleted_nous_agent
     _new_shown, cleared = _recording(agent)
-    with patch("agent.credits_tracker.is_free_tier_model", return_value=True):
+    with patch("agent.credits_tracker.is_credit_free_model", return_value=True):
         agent._emit_credits_notices()
     assert cleared == [("credits.depleted", "session")]
 
-    with patch("agent.credits_tracker.is_free_tier_model", return_value=False), \
+    with patch("agent.credits_tracker.is_credit_free_model", return_value=False), \
             patch("agent.credits_tracker.rewarm_pricing_before_depleted_notice", return_value=False):
         agent._emit_credits_notices()  # back on a paid model: the line returns
         agent._credits_state = CreditsState(version=1, paid_access=True, captured_at=time.time(), from_header=True)
@@ -147,7 +147,7 @@ def test_a_usage_band_change_replaces_the_line_without_clearing_it():
     agent = _make_agent(provider="nous", base_url=NOUS_URL)
     agent._credits_notices_enabled_cache = True
     shown, cleared = _recording(agent)
-    with patch("agent.credits_tracker.is_free_tier_model", return_value=False):
+    with patch("agent.credits_tracker.is_credit_free_model", return_value=False):
         for used in (0.2, 0.6, 0.8):
             agent._credits_state = _cap_state(used)
             agent._emit_credits_notices()

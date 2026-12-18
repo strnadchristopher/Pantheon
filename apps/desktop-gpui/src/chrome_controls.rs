@@ -152,10 +152,7 @@ impl Workspace {
                     .px(px(0.))
                     .bg(gpui::transparent_black())
                     .font_family("JetBrains Mono")
-                    .tooltip(crate::shell_widgets::tooltip(
-                        approval_hint(mode),
-                        palette,
-                    ))
+                    .tooltip(crate::shell_widgets::tooltip(approval_hint(mode), palette))
                     .child(
                         div()
                             .flex()

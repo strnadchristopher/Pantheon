@@ -29,7 +29,7 @@ def test_data_policy_copy_names_a_way_out_and_never_compress():
 
     paid, free = copy("some/model"), copy("stepfun/step-3.7-flash:free")
     assert "'some/model'" in paid and "/model" in paid and "/new" in paid
-    assert "/billing upgrade" in free and "/new" in free and "/model" not in free
+    assert "provider with a no-training model" in free and "/new" in free
     assert "/compress" not in paid + free
 
 

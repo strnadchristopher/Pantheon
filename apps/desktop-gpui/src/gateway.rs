@@ -39,6 +39,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/genui_rounds_fixture.py"),
     "\n",
+    include_str!("../scripts/revive_screen_fixture.py"),
+    "\n",
     include_str!("../scripts/revive_fixture.py"),
     "\n",
     include_str!("../scripts/voiceux_fixture.py"),
@@ -304,7 +306,7 @@ impl Gateway {
                     }
                     _ => {}
                 }
-                match decode_with_hints(&line, fixture, Some(&reader_hints)) {
+                match decode_frame(&line, true, fixture, Some(&reader_hints)) {
                     Ok(Some(Incoming::Disconnected(reason))) => break reason,
                     Ok(Some(frame)) => {
                         if incoming.send_blocking(frame).is_err() {
@@ -433,6 +435,7 @@ impl Drop for Gateway {
 #[derive(Deserialize)]
 struct Frame {
     bridge: Option<String>,
+    api_origin: Option<String>,
     jsonrpc: Option<String>,
     method: Option<String>,
     id: Option<Value>,
@@ -530,13 +533,17 @@ fn missing_session_is_distinct_from_a_transient_resume_failure() {
 fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
     let refused = serde_json::json!({"code": -32603, "message": "transcription_failed",
         "data": {"detail": "Groq rejected the API key.\nSet GROQ_API_KEY"}});
-    assert!(matches!(refused_from_error(&refused), Reply::Refused(reason)
-        if reason == "transcription_failed: Groq rejected the API key. Set GROQ_API_KEY"));
+    assert!(
+        matches!(refused_from_error(&refused), Reply::Refused(reason)
+        if reason == "transcription_failed: Groq rejected the API key. Set GROQ_API_KEY")
+    );
     let other = serde_json::json!({"code": -32603, "message": "http_400",
         "data": {"detail": "free text never crosses"}});
     assert!(matches!(refused_from_error(&other), Reply::Refused(reason) if reason == "http 400"));
     let empty = serde_json::json!({"code": -32603, "message": "transcription_failed", "data": {"detail": " "}});
-    assert!(matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed"));
+    assert!(
+        matches!(refused_from_error(&empty), Reply::Refused(reason) if reason == "transcription failed")
+    );
 }
 
 #[cfg(test)]
@@ -574,7 +581,10 @@ fn refused_from_error(error: &Value) -> Reply {
             .as_str()
             .and_then(crate::dictation::refusal_reason)
     {
-        return Reply::Refused(format!("{}{detail}", crate::dictation::TRANSCRIPTION_FAILED));
+        return Reply::Refused(format!(
+            "{}{detail}",
+            crate::dictation::TRANSCRIPTION_FAILED
+        ));
     }
     Reply::Refused(
         reason_code(&error["message"])
@@ -585,11 +595,20 @@ fn refused_from_error(error: &Value) -> Reply {
 }
 
 pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<Incoming>> {
-    decode_with_hints(line, fixture, None)
+    decode_frame(line, true, fixture, None)
 }
 
 pub(crate) fn decode_with_hints(
     line: &[u8],
+    _fixture: bool,
+    hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
+) -> serde_json::Result<Option<Incoming>> {
+    decode_frame(line, false, false, hints)
+}
+
+fn decode_frame(
+    line: &[u8],
+    pipe: bool,
     fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
 ) -> serde_json::Result<Option<Incoming>> {
@@ -620,11 +639,12 @@ pub(crate) fn decode_with_hints(
     }
     // One parse into `Frame`: the reply's `result` moves out of it, never cloned.
     let frame: Frame = serde_json::from_slice(line)?;
-    match frame.bridge.as_deref() {
+    match frame.bridge.as_deref().filter(|_| pipe) {
         Some("connected") => {
-            return serde_json::from_slice(line)
-                .map(Incoming::Connected)
-                .map(Some);
+            // Local child metadata never comes from a canonical WS frame.
+            let mut identity: Identity = serde_json::from_slice(line)?;
+            identity.api_origin = frame.api_origin;
+            return Ok(Some(Incoming::Connected(identity)));
         }
         Some("fixture_startup_error") if fixture => {
             return Ok(frame.reason.map(Incoming::Disconnected));
@@ -780,7 +800,11 @@ mod tests {
                     return (reply.decode::<M>(), events);
                 }
                 Incoming::Event(event, _) => events.push(event),
-                other => panic!("unexpected fixture frame: {other:?}"),
+                other @ Incoming::Connected(_)
+                | other @ Incoming::ServerRequest { .. }
+                | other @ Incoming::Disconnected(_)
+                | other @ Incoming::SignInRequired
+                | other @ Incoming::Audio(_) => panic!("unexpected fixture frame: {other:?}"),
             }
         }
     }

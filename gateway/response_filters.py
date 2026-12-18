@@ -305,6 +305,9 @@ def display_kind_for_event(event: Any) -> str | None:
     non-internal so authorization and the emergency stop still apply to it.
     """
     from gateway.session_display import admission_display
+    from gateway.session_home_dispatch import completion_turn
+    if completion_turn():
+        return "hidden"
     if kind := admission_display(event).get("kind"):
         # A canonical admission committed hidden (Desktop widget intent): never a user bubble.
         return kind

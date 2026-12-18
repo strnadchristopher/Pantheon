@@ -963,12 +963,15 @@ impl Workspace {
         {
             detail = detail
                 .child(
-                    div().font_family("Oswald").text_size(crate::theme::scaled(36.)).child(
-                        agent
-                            .display_name
-                            .clone()
-                            .unwrap_or_else(|| agent.name.clone()),
-                    ),
+                    div()
+                        .font_family("Oswald")
+                        .text_size(crate::theme::scaled(36.))
+                        .child(
+                            agent
+                                .display_name
+                                .clone()
+                                .unwrap_or_else(|| agent.name.clone()),
+                        ),
                 )
                 .child(muted(agent.path.clone().unwrap_or_default(), palette))
                 .child(

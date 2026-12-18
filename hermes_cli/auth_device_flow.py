@@ -338,7 +338,7 @@ def _nous_device_auth_timeout_message(portal_base_url: str) -> str:
         "  Portal sign-in is required before the device code can be approved.\n"
         "  If the browser showed a CAPTCHA / 'You did not pass CAPTCHA' error,\n"
         "  finish signing in at the Portal in a normal browser tab, then retry:\n"
-        "    hermes portal\n"
+        "    hermes model\n"
         f"  Portal login: {portal}/login")
 
 
@@ -475,8 +475,7 @@ def _poll_for_token(
         validate_success=_validate, on_error=_error,
         on_non_json_error=lambda _r: RuntimeError(
             "Token endpoint returned a non-JSON error response"),
-        # Enriched at the SOURCE so the CLI login and the dashboard/desktop poller
-        # (web_server_oauth._nous_sign_in_poller surfaces it to the UI) both inherit the guidance.
+        # Keep the timeout guidance with the device-code polling error.
         on_timeout=lambda: DeviceCodeExpired(_nous_device_auth_timeout_message(portal_base_url)),
         cancelled=cancelled)
 

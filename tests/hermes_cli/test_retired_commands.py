@@ -29,8 +29,7 @@ def test_underscore_and_hyphen_name_the_same_command():
 @pytest.mark.parametrize("old, new", [
     ("focus", "verbose focus"), ("battery", "statusbar battery"), ("indicator", "statusbar indicator"),
     ("egress", "status"), ("codex-runtime", "model --runtime"), ("hatch", "pet hatch"),
-    ("generate-pet", "pet hatch"), ("subgoal", "goal add"), ("commands", "help"), ("topup", "billing topup"),
-    ("subscription", "billing upgrade"), ("upgrade", "billing upgrade")])
+        ("generate-pet", "pet hatch"), ("subgoal", "goal add"), ("commands", "help")])
 def test_folded_command_names_are_retired_into_their_parent(old, new):
     assert resolve_command(old) is None
     assert retired_command_notice(f"/{old}") == f"`/{old}` is now `/{new}`."
@@ -81,10 +80,11 @@ def test_retired_names_are_commands_on_input_but_never_on_a_menu():
     lists it."""
     from hermes_cli.commands import is_command_on_input
     from hermes_cli.commands_platforms import slack_native_slashes, slack_subcommand_map, telegram_bot_commands
-    for old in ("topup", "commands", "subgoal", "codex-runtime", "hatch"):
+    retired_names = {"commands", "subgoal", "codex-runtime", "hatch"}
+    for old in sorted(retired_names):
         assert is_command_on_input(old), old
         assert slack_subcommand_map()[old] == f"/{old}"
         assert old not in {name for name, _desc in telegram_bot_commands()}
     assert not is_command_on_input("wow")
     slack_names = {name.lstrip("/") for name, _desc, _hint in slack_native_slashes()}
-    assert not slack_names & {"topup", "commands", "subgoal", "codex-runtime", "hatch"}
+    assert not slack_names & retired_names

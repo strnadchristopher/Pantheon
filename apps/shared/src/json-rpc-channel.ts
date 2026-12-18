@@ -183,7 +183,7 @@ export interface JsonRpcRequestChannelOptions {
   unrefTimers?: boolean
   /**
    * Read at each attach: this client is the Desktop app connected to a backend on its own machine.
-   * The backend offers the welcome trial and first-run onboarding only to that client.
+   * The backend offers first-run onboarding only to that client.
    */
   desktopLocal?: () => boolean
   /**

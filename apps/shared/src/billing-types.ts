@@ -25,7 +25,7 @@ import type { PlanUsage } from './gateway-contract.generated.js'
 
 // ── Remote Spending (Phase 2b) ───────────────────────────────────────
 
-/** One serialized usage bar (mirrors server `_serialize_usage_bar`). */
+/** One serialized dollar usage bar. */
 export interface UsageBarData {
   kind: 'plan' | 'topup'
   remaining_display: string
@@ -35,7 +35,7 @@ export interface UsageBarData {
   fill_fraction: number
 }
 
-/** The shared dollar usage model (mirrors server `_serialize_usage_model`). */
+/** The shared dollar usage model. */
 export interface UsageModelData {
   available: boolean
   status?: string
@@ -51,9 +51,7 @@ export interface UsageModelData {
 }
 
 /**
- * The closed set of refusal/error codes the gateway serializes today
- * (`_serialize_billing_error` preserves the raw NAS code where one exists,
- * plus the client-originated transport codes). Closed on purpose: an
+ * Billing refusal codes from older servers and transport errors from clients. An
  * exhaustive `Record<KnownBillingRefusalCode, …>` (classification tables,
  * copy maps, tests) gets a compile error when a code is added here but not
  * mapped.
@@ -166,9 +164,7 @@ export interface BillingMonthlyCap {
 }
 
 export interface BillingAutoReload {
-  // The gateway's _parse_auto_reload_card returns None for a missing/unknown-kind
-  // card, and _serialize_billing_state emits `card: null` — so the wire really can
-  // carry null. Consumers must keep a null branch (treat it like the canonical card).
+  // Older servers may send `card: null` for a missing or unknown card. Use the canonical card in that case.
   card:
     | { kind: 'canonical' }
     | {
@@ -223,7 +219,7 @@ export interface BillingStateResponse {
 }
 
 /**
- * Raw error payload echoed from the server (`_serialize_billing_error`). Carries
+ * Raw billing error payload from a legacy server. Carries
  * the extra fields a few error codes attach — notably `remainingUsd` on
  * `monthly_cap_exceeded` — so the client can render the same detail the CLI does.
  */

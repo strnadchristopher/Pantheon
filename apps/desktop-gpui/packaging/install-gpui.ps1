@@ -1,9 +1,9 @@
 # Per-user native Pantheon bootstrap. No administrator privileges or Python needed.
 [CmdletBinding()]
 param(
-    # Empty uses the Pantheon stable bootstrap feed.
+    # Empty uses the feed of the channel below (PANTHEON_CHANNEL, else this script's default).
     [string]$Feed = '',
-    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'),
+    [string]$Root = (Join-Path $env:LOCALAPPDATA 'Pantheon\gpui'),
     [string]$ManifestPath,
     [string]$ArchivePath,
     [switch]$NoLaunch,
@@ -103,14 +103,41 @@ function Assert-GpuiInstallIdle([string]$InstallRoot) {
     }
 }
 
+function Remove-GpuiLegacyRoot([string]$InstallRoot) {
+    # Installs made before the Pantheon rename live in Hermes-Fork\gpui. Once the new root works, retire
+    # that tree. Only for the default root, only a real directory, and only when nothing runs from it:
+    # the directory is renamed first (atomic, fails untouched if a file is in use) and pointers are
+    # removed before the recursive delete so a junction is never followed.
+    $default = Get-GpuiFullPath (Join-Path $env:LOCALAPPDATA 'Pantheon\gpui')
+    if ((Get-GpuiFullPath $InstallRoot) -ine $default) { return }
+    $legacy = Join-Path $env:LOCALAPPDATA 'Hermes-Fork\gpui'
+    $item = Get-Item -LiteralPath $legacy -Force -ErrorAction SilentlyContinue
+    if (!$item -or !$item.PSIsContainer -or $item.LinkType) { return }
+    $retired = Join-Path (Split-Path -Parent $legacy) 'gpui.retired'
+    try {
+        Assert-GpuiInstallIdle $legacy
+        [IO.Directory]::Move($legacy, $retired)
+    } catch {
+        Write-Warning "Left the previous Pantheon install in '$legacy': $($_.Exception.Message)"
+        return
+    }
+    foreach ($pointer in @('current', 'previous')) {
+        try { [IO.Directory]::Delete((Join-Path $retired $pointer)) } catch { }
+    }
+    Remove-Item -LiteralPath $retired -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 # Dot sourcing exposes the transaction for isolated runner tests only.
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-if (!$Rollback -and $env:PANTHEON_CHANNEL -and $env:PANTHEON_CHANNEL -cne 'stable') {
-    throw 'Install the stable bootstrap, then choose Beta in Pantheon Settings.'
+# publish-release rewrites this default to beta in the copy it publishes on channel-beta.
+$Channel = if ($env:PANTHEON_CHANNEL) { $env:PANTHEON_CHANNEL } else { 'stable' } # default-channel
+if ($Channel -cne 'stable' -and $Channel -cne 'beta') { throw 'PANTHEON_CHANNEL must be stable or beta' }
+if (!$Feed) {
+    $Feed = if ($Channel -ceq 'beta') { 'https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json' }
+        else { 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
 }
-if (!$Feed) { $Feed = 'https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json' }
 $Root = Get-GpuiFullPath ($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Root))
 New-Item -ItemType Directory -Force -Path $Root | Out-Null
 $stage = Join-Path $Root ('.stage-' + [Guid]::NewGuid().ToString())
@@ -178,6 +205,7 @@ try {
         if (!$NoLaunch) { Start-Process -FilePath (Join-Path $Root 'current\hermes-desktop-gpui.exe') }
     }
     Write-Output "Pantheon native installed at $destination"
+    if (!$Rollback) { Remove-GpuiLegacyRoot $Root }
 } finally {
     try {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }

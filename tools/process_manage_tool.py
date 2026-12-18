@@ -5,6 +5,7 @@ import json
 
 from terminal_backends.process_registry import _not_found, _redact_process_result, process_registry
 from terminal_backends.process_registry_wait import process_deadline_floor
+from tools.process_registry_wait_policy import apply_wait_poll_policy, bounded_wait_timeout, wait_is_bounded
 from tools.registry import registry, tool_error
 
 PROCESS_SCHEMA = {
@@ -102,8 +103,10 @@ def _handle_process(args, **kw):
         if not allowed:
             return json.dumps(_not_found(session_id), ensure_ascii=False)
         handler, redact = _SESSION_ACTIONS[action]
-        from tools.process_registry_wait_policy import apply_wait_poll_policy
-        result = apply_wait_poll_policy(action, session_id, handler(session_id, args))
+        bounded = action == "wait" and wait_is_bounded(process_registry.get(session_id))
+        if bounded:
+            args = {**args, "timeout": bounded_wait_timeout(args.get("timeout"))}
+        result = apply_wait_poll_policy(action, session_id, handler(session_id, args), bounded=bounded)
         return json.dumps(_redact_process_result(result) if redact else result, ensure_ascii=False)
     return tool_error(f"Unknown process action: {action}. Use: list, poll, log, wait, kill, write, submit, close, handoff")
 

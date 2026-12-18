@@ -184,7 +184,12 @@ impl Stats {
                     }
                 }
             }
-            _ => {}
+            Incoming::Connected(_)
+            | Incoming::Reply { .. }
+            | Incoming::ServerRequest { .. }
+            | Incoming::Disconnected(_)
+            | Incoming::SignInRequired
+            | Incoming::Audio(_) => {}
         }
     }
 }
@@ -449,7 +454,8 @@ async fn run(
                                 };
                                 socket.send(prof_msg).await.map_err(|_| Failure::Network)?;
                             } else if value["id"] == "gpui-profile" && !identity {
-                                let id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
+                                let mut id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
+                                id.api_origin = Some(remote.base.clone());
                                 cached_profiles = Some(value["result"].clone());
                                 let profiles: crate::wire::ProfilePage = serde_json::from_value(value["result"].clone()).map_err(|_| Failure::InvalidResponse)?;
                                 profile_name = profiles.profiles.into_iter().find(|row| row.path.as_deref() == Some(&id.profile_id))
@@ -553,7 +559,11 @@ async fn run(
 
 /// REST requests use the same namespace boundary as Electron's pluginRest.
 /// No plugin-supplied origin, profile or arbitrary RPC/CLI method is accepted.
-pub(crate) fn plugin_frame(frame: &Value, profile: &str, profile_id: &str) -> Result<Option<Value>, Failure> {
+pub(crate) fn plugin_frame(
+    frame: &Value,
+    profile: &str,
+    profile_id: &str,
+) -> Result<Option<Value>, Failure> {
     let request = &frame["native_plugin"];
     let route = &request["route"];
     let timeout = request
@@ -663,7 +673,7 @@ async fn plugin_http(
             Failure::Http(405) => "plugin_route_unavailable",
                     Failure::Http(502) => "plugin_failed",
                     Failure::Http(504) => "plugin_timeout",
-            _ => "plugin_load_failed",
+            Failure::SignInRequired | Failure::Network | Failure::Http(_) | Failure::ImageAccessDenied | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "plugin_load_failed",
         }}}),
     };
     Ok((id, reply))
@@ -802,10 +812,15 @@ async fn workflow(
             Ok(value) => Ok((id, json!({"jsonrpc":"2.0","id":id,"result":value}))),
             Err((Failure::SignInRequired, _)) => Err(Failure::SignInRequired),
             Err((failure, detail)) => {
-                let error = match (failure, detail.as_deref().and_then(crate::dictation::refusal_reason)) {
+                let error = match (
+                    failure,
+                    detail.as_deref().and_then(crate::dictation::refusal_reason),
+                ) {
                     (Failure::Http(_), Some(detail)) => json!({"code":-32603,
                         "message":"transcription_failed","data":{"detail":detail}}),
-                    (Failure::Http(_), None) => json!({"code":-32603,"message":"gateway_http_failed"}),
+                    (Failure::Http(_), None) => {
+                        json!({"code":-32603,"message":"gateway_http_failed"})
+                    }
                     _ => json!({"code":-32603,"message":"gateway_read_failed"}),
                 };
                 Ok((id, json!({"jsonrpc":"2.0","id":id,"error":error})))
@@ -828,7 +843,7 @@ async fn workflow(
                 Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
                 Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
                 Failure::ImageAccessDenied => "http_403",
-                Failure::Http(_) => "gateway_http_failed", _ => "gateway_read_failed",
+                Failure::Http(_) => "gateway_http_failed", Failure::SignInRequired | Failure::Network | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "gateway_read_failed",
             }}})
         }
     };
@@ -951,7 +966,14 @@ mod tests {
             "work",
         )
         .unwrap();
-        assert_eq!((method, path.as_str(), body), (reqwest::Method::GET, "/api/tools/toolsets/stt/config?profile=work", None));
+        assert_eq!(
+            (method, path.as_str(), body),
+            (
+                reqwest::Method::GET,
+                "/api/tools/toolsets/stt/config?profile=work",
+                None
+            )
+        );
         let (method, path, body) = workflow_route(
             &json!({"http_put":"/api/tools/toolsets/stt/provider","params":{"provider":"Gemini Transcribe 1"}}),
             "work",
@@ -1216,7 +1238,12 @@ mod tests {
                 assert_eq!(method, "secret");
                 gateway.unsupported_request(&id).unwrap();
             }
-            other => panic!("unexpected: {other:?}"),
+            other @ Incoming::Connected(_)
+            | other @ Incoming::Event(..)
+            | other @ Incoming::Reply { .. }
+            | other @ Incoming::Disconnected(_)
+            | other @ Incoming::SignInRequired
+            | other @ Incoming::Audio(_) => panic!("unexpected: {other:?}"),
         }
         peer.await.unwrap();
         drop(gateway);

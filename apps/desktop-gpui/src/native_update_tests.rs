@@ -507,7 +507,10 @@ fn preparation_reports_real_stages_and_cleans_up_after_failure() {
     let seen = Mutex::new(Vec::new());
     let good = linux_release(build, commit, &files, false);
     let mut prepared = stage(&good, &seen).unwrap();
-    assert_eq!(*seen.lock().unwrap(), [Phase::Downloading, Phase::Installing]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [Phase::Downloading, Phase::Installing]
+    );
     // Ready to restart: the preparation lock is released while the button waits.
     prepared.release_preparation_lock().unwrap();
     let other = UpdateLock::acquire(&root).expect("ready update must not hold the lock");
@@ -533,6 +536,32 @@ fn b942_build_is_offered_the_afa6_release_and_retries_quickly_on_failure() {
         next_check_delay(Channel::Stable, false),
         Duration::from_secs(600)
     );
+}
+
+#[test]
+fn beta_follows_the_prebuilt_feed_by_commit() {
+    assert_eq!(Channel::Beta.feed(), BETA_FEED);
+    let mut value = manifest();
+    value["channel"] = json!("beta");
+    let body = serde_json::to_vec(&value).unwrap();
+    let offer = |installed: Option<&str>| {
+        beta_offer(Release::parse(&body, Platform::Windows).unwrap(), installed)
+    };
+    // Source-built beta ids (beta-<sha>) and other commits are replaced by the archive.
+    let release = offer(Some(&"b".repeat(40))).unwrap();
+    assert_eq!(release.identity.build_id, BUILD);
+    assert!(release.asset.is_some());
+    assert!(offer(None).is_some());
+    assert!(offer(Some(COMMIT)).is_none());
+    // The served feed takes the same path the app does.
+    let url = serve(body.clone());
+    assert!(
+        check_beta_feed(&url, Platform::Linux, Some(COMMIT))
+            .unwrap()
+            .is_none()
+    );
+    let release = check_beta_feed(&url, Platform::Linux, Some(&"c".repeat(40))).unwrap();
+    assert_eq!(release.unwrap().identity.commit, COMMIT);
 }
 
 #[test]
@@ -795,4 +824,98 @@ fn stable_retry_preserves_rollback_after_another_installer_selects_the_offer() {
     assert_eq!(fs::read_link(&current).unwrap(), old);
     assert_eq!(fs::read_link(&previous).unwrap(), installed);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_launch_from_an_unselected_release_redirects_to_current() {
+    let root = temp("stale-launch");
+    let platform = Platform::Linux;
+    let release = |build: &str, commit: &str| {
+        let dir = root.join("releases").join(build);
+        fs::create_dir_all(&dir).unwrap();
+        for (name, bytes, _) in payload(build, commit, b"bin") {
+            fs::write(dir.join(name), bytes).unwrap();
+        }
+        dir.join(platform.binary())
+    };
+    let old = release("20261211.0715-aaaaaaaaaaaa", COMMIT);
+    let new = release("20261216.1632-bbbbbbbbbbbb", &"b".repeat(40));
+    std::os::unix::fs::symlink("releases/20261216.1632-bbbbbbbbbbbb", root.join("current"))
+        .unwrap();
+
+    // A pin to the old release tree starts the selected build instead.
+    assert_eq!(
+        stale_launch_target(&root, &old, platform),
+        Some(root.join("current").join(platform.binary()))
+    );
+    // The selected release, reached directly or through `current`, runs as is.
+    assert_eq!(stale_launch_target(&root, &new, platform), None);
+    let via_current = root.join("current").join(platform.binary());
+    assert_eq!(stale_launch_target(&root, &via_current, platform), None);
+    // Development builds outside the install root are never redirected.
+    let dev = root.join("target/release");
+    fs::create_dir_all(&dev).unwrap();
+    assert_eq!(
+        stale_launch_target(&root, &dev.join(platform.binary()), platform),
+        None
+    );
+    // A `current` without a valid identity is not trusted as a redirect target.
+    fs::remove_file(root.join("releases/20261216.1632-bbbbbbbbbbbb/fork-build.json")).unwrap();
+    assert_eq!(stale_launch_target(&root, &old, platform), None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn legacy_root_is_retired_only_after_this_install_runs_from_the_new_root() {
+    let base = std::env::temp_dir().join(format!("gpui-retire-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    let (root, legacy) = (base.join("Pantheon/gpui"), base.join("Hermes-Fork/gpui"));
+    let binary = Platform::Linux.binary();
+    for dir in [&root, &legacy] {
+        fs::create_dir_all(dir.join("current")).unwrap();
+        fs::write(dir.join("current").join(binary), "x").unwrap();
+    }
+    let new_exe = root.join("current").join(binary);
+    let old_exe = legacy.join("current").join(binary);
+    // Still running from the legacy tree, or from an unrelated place: nothing is touched.
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &old_exe,
+        Platform::Linux
+    ));
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &base.join("elsewhere"),
+        Platform::Linux
+    ));
+    assert!(old_exe.is_file());
+    // New root has no usable current yet.
+    fs::remove_file(&new_exe).unwrap();
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &new_exe,
+        Platform::Linux
+    ));
+    fs::write(&new_exe, "x").unwrap();
+    // Running from the new root: the legacy tree goes, the new one stays, Electron's sibling too.
+    fs::create_dir_all(base.join("Hermes-Fork/current")).unwrap();
+    assert!(retire_legacy_root(
+        &root,
+        &legacy,
+        &new_exe,
+        Platform::Linux
+    ));
+    assert!(!legacy.exists() && new_exe.is_file() && base.join("Hermes-Fork/current").is_dir());
+    // Idempotent once gone.
+    assert!(!retire_legacy_root(
+        &root,
+        &legacy,
+        &new_exe,
+        Platform::Linux
+    ));
+    let _ = fs::remove_dir_all(&base);
 }

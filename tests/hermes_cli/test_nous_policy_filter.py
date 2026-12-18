@@ -127,10 +127,11 @@ class TestNousPolicyPresent:
             lambda _p: {"access_token": token} if token is not None else {},
         )
 
-    @pytest.mark.parametrize("claim,expected", [(True, True), (False, False)])
-    def test_reads_the_claim(self, monkeypatch, claim, expected):
+    @pytest.mark.parametrize("claim", [True, False])
+    def test_a_stored_portal_claim_is_no_longer_read(self, monkeypatch, claim):
+        """Portal sign-in is retired, so a leftover token's claim never decides policy."""
         self._patch_token(monkeypatch, _jwt({"policy_present": claim}))
-        assert nous_policy_present() is expected
+        assert nous_policy_present() is None
 
     def test_absent_claim_is_unknown_not_false(self, monkeypatch):
         self._patch_token(monkeypatch, _jwt({"org_id": "org_1"}))
@@ -205,28 +206,3 @@ class TestRescueIsOptIn:
         empty — not a filter result to rescue."""
         reachable = {f"cn/model-{i}" for i in range(42)}
         assert restrict_to_nous_policy([], reachable) == []
-
-
-class TestPolicyRunsBeforeTierSplit:
-    """A rescued id must still pass the free/paid predicate.
-
-    Rescuing after the tier split put paid models back into a free-tier user's
-    selectable list, and the same id into both lists at once.
-    """
-
-    def test_a_rescued_paid_model_stays_unavailable_for_a_free_tier_user(self):
-        from hermes_cli.models import partition_nous_models_by_tier
-
-        pricing = {
-            "vendor/free": {"prompt": "0", "completion": "0"},
-            "vendor/paid": {"prompt": "0.000002", "completion": "0.00001"},
-        }
-        narrowed = restrict_to_nous_policy(
-            list(pricing), {"vendor/paid"}, rescue_empty=True
-        )
-        selectable, unavailable = partition_nous_models_by_tier(
-            narrowed, pricing, free_tier=True
-        )
-
-        assert selectable == []
-        assert unavailable == ["vendor/paid"]

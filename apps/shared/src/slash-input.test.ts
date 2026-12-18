@@ -59,7 +59,7 @@ describe('completionToApplyOnSubmit', () => {
   it("submits a fully typed TUI-local command instead of the gateway's fuzzy top hit", () => {
     const local = (name: string) => name === 'connectors'
 
-    expect(completionToApplyOnSubmit('/connectors', '/login', 1, local)).toBeNull()
+    expect(completionToApplyOnSubmit('/connectors', '/tools', 1, local)).toBeNull()
     expect(completionToApplyOnSubmit('/conn', '/connectors', 1, local)).toBe('/connectors')
   })
 

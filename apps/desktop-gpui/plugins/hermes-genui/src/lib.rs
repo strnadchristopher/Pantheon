@@ -121,8 +121,24 @@ impl Plugin for GenUi {
                 .action("refresh", Value::Null)])
             .children((blocks.is_empty() && !view.data.is_null()).then(|| {
                 Node::new("empty-board", Kind::Column, "").children([
-                    Node::new("empty-title", Kind::Heading, if view.surface == "today" { "Nothing on Today yet" } else { "This board is empty" }),
-                    Node::new("empty-hint", Kind::Muted, if view.surface == "today" { "Ask the agent to prepare your Today page." } else { "Ask the agent to add content to this board." }),
+                    Node::new(
+                        "empty-title",
+                        Kind::Heading,
+                        if view.surface == "today" {
+                            "Nothing on Today yet"
+                        } else {
+                            "This board is empty"
+                        },
+                    ),
+                    Node::new(
+                        "empty-hint",
+                        Kind::Muted,
+                        if view.surface == "today" {
+                            "Ask the agent to prepare your Today page."
+                        } else {
+                            "Ask the agent to add content to this board."
+                        },
+                    ),
                 ])
             }))
             .children(draw_all(blocks, "", view, 0))
@@ -311,7 +327,15 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
     if !t.is_empty()
         && !matches!(
             kind,
-            "heading" | "stat" | "bar" | "progress" | "button" | "text" | "badge" | "link" | "chart"
+            "heading"
+                | "stat"
+                | "bar"
+                | "progress"
+                | "button"
+                | "text"
+                | "badge"
+                | "link"
+                | "chart"
         )
     {
         root.children
@@ -320,7 +344,11 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
     match kind {
         "heading" => root.children.push(Node::new(
             format!("{path}/text"),
-            if depth == 0 { Kind::Title } else { Kind::Heading },
+            if depth == 0 {
+                Kind::Title
+            } else {
+                Kind::Heading
+            },
             word(b, &["text", "title"]),
         )),
         "text" | "badge" | "callout" => root.children.push(Node::new(
@@ -353,12 +381,19 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     .get(&collapsed_key)
                     .and_then(Value::as_bool)
                     .unwrap_or(b["collapsed"] == true);
-                root.children.push(Node::button(
-                    format!("{path}/toggle"),
-                    title(b),
-                    "select",
-                    json!({"key": collapsed_key, "value": !collapsed}),
-                ).icon(if collapsed { "chevron-right" } else { "chevron-down" }));
+                root.children.push(
+                    Node::button(
+                        format!("{path}/toggle"),
+                        title(b),
+                        "select",
+                        json!({"key": collapsed_key, "value": !collapsed}),
+                    )
+                    .icon(if collapsed {
+                        "chevron-right"
+                    } else {
+                        "chevron-down"
+                    }),
+                );
                 if collapsed {
                     return root;
                 }
@@ -405,7 +440,10 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     label: title(b),
                     value: b["value"].as_f64(),
                     max,
-                    shown: b["value"].as_f64().map(|v| amount(v, &unit)).unwrap_or_default(),
+                    shown: b["value"]
+                        .as_f64()
+                        .map(|v| amount(v, &unit))
+                        .unwrap_or_default(),
                     goal: amount(max, &unit),
                     marks: list(b, &["steps"])
                         .iter()
@@ -429,13 +467,7 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                         })
                         .collect(),
                 },
-                format!(
-                    "{}: {} / {} {}",
-                    title(b),
-                    string(&b["value"]),
-                    max,
-                    unit
-                ),
+                format!("{}: {} / {} {}", title(b), string(&b["value"]), max, unit),
             ));
         }
         "button" => root.children.push(send_button(
@@ -560,32 +592,36 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             let holdings = view.local.get(&format!("flow:{flow_id}/holds"));
             for (i, n) in nodes.iter().enumerate() {
                 if i > 0 {
-                    flow.children.push(Node::text(
-                        format!("{path}/arrow/{i}"),
-                        "",
-                    ).icon(if b["direction"] == "down" { "arrow-down" } else { "arrow-right" }));
+                    flow.children
+                        .push(Node::text(format!("{path}/arrow/{i}"), "").icon(
+                            if b["direction"] == "down" {
+                                "arrow-down"
+                            } else {
+                                "arrow-right"
+                            },
+                        ));
                 }
                 flow.children.push(
-                    Node::new(
-                        format!("{path}/{i}"),
-                        Kind::Callout,
-                        named(n),
-                    )
-                    .icon(if active == n["id"].as_str() && active.is_some() { "chevron-right" } else { "circle" })
-                    .children([
-                        Node::text(format!("{path}/{i}/note"), desc(n)),
-                        Node::text(
-                            format!("{path}/{i}/holds"),
-                            holdings
-                                .and_then(|v| n["id"].as_str().and_then(|id| v[id].as_array()))
-                                .map(Vec::as_slice)
-                                .unwrap_or_else(|| list(n, &["holds"]))
-                                .iter()
-                                .map(named)
-                                .collect::<Vec<_>>()
-                                .join(" · "),
-                        ),
-                    ]),
+                    Node::new(format!("{path}/{i}"), Kind::Callout, named(n))
+                        .icon(if active == n["id"].as_str() && active.is_some() {
+                            "chevron-right"
+                        } else {
+                            "circle"
+                        })
+                        .children([
+                            Node::text(format!("{path}/{i}/note"), desc(n)),
+                            Node::text(
+                                format!("{path}/{i}/holds"),
+                                holdings
+                                    .and_then(|v| n["id"].as_str().and_then(|id| v[id].as_array()))
+                                    .map(Vec::as_slice)
+                                    .unwrap_or_else(|| list(n, &["holds"]))
+                                    .iter()
+                                    .map(named)
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                            ),
+                        ]),
                 );
             }
             root.children.push(flow);
@@ -690,7 +726,10 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 format!(
                     "{} {unit} · {}",
                     string(&b["count"]),
-                    days.iter().map(|d| d.label.as_str()).collect::<Vec<_>>().join(" ")
+                    days.iter()
+                        .map(|d| d.label.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
                 ),
             ));
         }
@@ -899,7 +938,15 @@ fn metric(b: &Value, path: &str) -> Node {
             }
         })
         .or(b["change"].as_f64());
-    let direction = change.map_or(0, |c| if c > 0. { 1 } else if c < 0. { -1 } else { 0 });
+    let direction = change.map_or(0, |c| {
+        if c > 0. {
+            1
+        } else if c < 0. {
+            -1
+        } else {
+            0
+        }
+    });
     let unit = text(&b["unit"]);
     let (prefix, suffix) = split_unit(&unit);
     Node::new(
@@ -955,21 +1002,43 @@ pub(crate) fn pretty(n: f64) -> String {
 /// A leading currency sign goes before the number; the rest trails it.
 fn split_unit(unit: &str) -> (String, String) {
     match unit.chars().next() {
-        Some(c) if "₹$€£¥".contains(c) => (c.to_string(), unit[c.len_utf8()..].trim().to_string()),
+        Some(c) if "₹$€£¥".contains(c) => {
+            (c.to_string(), unit[c.len_utf8()..].trim().to_string())
+        }
         _ => (String::new(), unit.to_string()),
     }
 }
 pub(crate) fn amount(n: f64, unit: &str) -> String {
     let (prefix, suffix) = split_unit(unit);
-    let gap = if suffix.is_empty() || suffix == "%" { "" } else { " " };
+    let gap = if suffix.is_empty() || suffix == "%" {
+        ""
+    } else {
+        " "
+    };
     format!("{prefix}{}{gap}{suffix}", pretty(n))
 }
 const WEEKDAYS: [&str; 7] = [
-    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
 ];
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 fn ymd(date: &str) -> Option<(i32, u32, u32)> {
     let mut parts = date.get(..10)?.split('-');
@@ -1054,10 +1123,11 @@ fn detail_rows(items: &[Value], path: &str, style: &str) -> Node {
             named(v),
             word(v, &["value", "amount"])
         );
-        let mut metadata: Vec<String> = ["end", "place", "location", "stateText", "state", "source"]
-            .iter()
-            .filter_map(|k| v[*k].as_str().map(str::to_string))
-            .collect();
+        let mut metadata: Vec<String> =
+            ["end", "place", "location", "stateText", "state", "source"]
+                .iter()
+                .filter_map(|k| v[*k].as_str().map(str::to_string))
+                .collect();
         let (lead, sub) = match style {
             "rank" => ((i + 1).to_string(), String::new()),
             "event" => match ymd(&date) {

@@ -137,7 +137,6 @@ def test_each_connect_path_names_its_initiator(monkeypatch):
     from tools.connectors.run import reissue
 
     transport = _Transport(_mint_ok(["gmail"]), _mint_ok(["gmail"]), _mint_ok(["gmail"]))
-    monkeypatch.setattr(managed, "ensure_guest_identity", lambda: None)
     real = ConnectorClient
     monkeypatch.setattr("tools.connectors.gateway.client.ConnectorClient", lambda **kw: real(
         transport=transport, endpoint_resolver=lambda: "https://gw.test",
@@ -145,8 +144,8 @@ def test_each_connect_path_names_its_initiator(monkeypatch):
 
     for initiator in (managed.AGENT_TOOL, managed.DESKTOP_PAGE):
         operation = ConnectionOperation([Target("gmail", "connector", "connect")])
-        client = (managed.managed_client(creates_guest=True) if initiator == managed.AGENT_TOOL
-                  else managed.managed_client(creates_guest=True, initiator=initiator))
+        client = (managed.managed_client() if initiator == managed.AGENT_TOOL
+                  else managed.managed_client(initiator=initiator))
         managed.mint(client, operation, ["gmail"], reinitiate=False, actor=Actor.backend_watcher)
 
     operation.transition("gmail", TargetState.failed, Actor.backend_watcher)
@@ -240,7 +239,6 @@ def test_try_again_keeps_the_opening_calls_ids(monkeypatch, caplog):
 
     _consent(True)
     transport = _Transport(_mint_ok(["gmail"]))
-    monkeypatch.setattr(managed, "ensure_guest_identity", lambda: None)
     real = ConnectorClient
     monkeypatch.setattr("tools.connectors.gateway.client.ConnectorClient", lambda **kw: real(
         transport=transport, endpoint_resolver=lambda: "https://gw.test",

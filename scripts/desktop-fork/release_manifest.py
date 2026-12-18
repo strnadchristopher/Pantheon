@@ -15,7 +15,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 
-def create_manifest(directory: Path, commit: str, repo: str) -> dict:
+def create_manifest(directory: Path, commit: str, repo: str, channel: str = "stable", tag: str | None = None) -> dict:
+    """``tag`` is the release hosting the archives: ``fork-<build>`` for stable, ``channel-beta`` for beta."""
+    if channel not in ("stable", "beta"):
+        raise ValueError("channel must be stable or beta")
     if not re.fullmatch(r"[a-f0-9]{40}", commit):
         raise ValueError("full commit sha required")
     archives = sorted(directory.glob("Hermes-gpui-*-linux-x64.tar.gz"))
@@ -36,9 +39,9 @@ def create_manifest(directory: Path, commit: str, repo: str) -> dict:
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(chunk)
-        assets[key] = {"name": name, "url": f"https://github.com/{repo}/releases/download/fork-{build}/{name}",
+        assets[key] = {"name": name, "url": f"https://github.com/{repo}/releases/download/{tag or f'fork-{build}'}/{name}",
                        "sha256": digest.hexdigest(), "size": size}
-    return {"buildId": build, "commit": commit, "channel": "stable", "publishedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "assets": assets}
+    return {"buildId": build, "commit": commit, "channel": channel, "publishedAt": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "assets": assets}
 
 
 def main() -> None:
@@ -46,8 +49,10 @@ def main() -> None:
     parser.add_argument("directory", type=Path)
     parser.add_argument("commit")
     parser.add_argument("repo")
+    parser.add_argument("--channel", default="stable", choices=("stable", "beta"))
+    parser.add_argument("--tag", help="release hosting the archives (default fork-<buildId>)")
     args = parser.parse_args()
-    manifest = create_manifest(args.directory, args.commit, args.repo)
+    manifest = create_manifest(args.directory, args.commit, args.repo, args.channel, args.tag)
     (args.directory / "latest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
 
 

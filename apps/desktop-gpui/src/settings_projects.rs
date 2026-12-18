@@ -295,7 +295,8 @@ impl Workspace {
                             .children(probe::region(&self.probe, "project-instructions", None)),
                     )
                     .child(
-                        muted("Added to every chat in this project.", palette).text_size(crate::theme::scaled(12.)),
+                        muted("Added to every chat in this project.", palette)
+                            .text_size(crate::theme::scaled(12.)),
                     ),
             )
             .children(self.board_project_fields(&project.id, palette, cx))

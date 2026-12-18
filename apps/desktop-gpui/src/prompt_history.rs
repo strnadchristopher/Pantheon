@@ -40,7 +40,7 @@ impl Method for AddPromptHistory {
     type Reply = Value;
 }
 
-/// The rest of the first past line that extends the draft's last line.
+/// The rest of the first past line that adds non-whitespace text to the draft's last line.
 pub fn suggest<'a>(draft: &str, entries: impl IntoIterator<Item = &'a str>) -> Option<String> {
     let line = &draft[draft.rfind('\n').map_or(0, |index| index + 1)..];
     if line.trim().is_empty() {
@@ -49,8 +49,9 @@ pub fn suggest<'a>(draft: &str, entries: impl IntoIterator<Item = &'a str>) -> O
     entries.into_iter().find_map(|entry| {
         entry
             .rsplit('\n')
-            .find(|candidate| candidate.len() > line.len() && candidate.starts_with(line))
-            .map(|candidate| candidate[line.len()..].to_owned())
+            .filter_map(|candidate| candidate.strip_prefix(line))
+            .find(|rest| !rest.trim().is_empty())
+            .map(str::to_owned)
     })
 }
 
@@ -142,14 +143,30 @@ mod tests {
 
     #[test]
     fn the_last_line_extends_from_the_newest_matching_line() {
-        let entries = ["deploy staging", "fix the tests\nfix the flaky test", "fix the build"];
+        let entries = [
+            "deploy staging",
+            "fix the tests\nfix the flaky test",
+            "fix the build",
+        ];
         assert_eq!(suggest("fix", entries).as_deref(), Some(" the flaky test"));
-        assert_eq!(suggest("notes\nde", entries).as_deref(), Some("ploy staging"));
+        assert_eq!(
+            suggest("notes\nde", entries).as_deref(),
+            Some("ploy staging")
+        );
         // A blank last line, an exact match or no match suggests nothing.
         assert_eq!(suggest("fix\n", entries), None);
         assert_eq!(suggest("   ", entries), None);
         assert_eq!(suggest("deploy staging", entries), None);
         assert_eq!(suggest("ship", entries), None);
+        assert_eq!(suggest("deploy staging", ["deploy staging \t"]), None);
+        assert_eq!(
+            suggest(
+                "notes\ndeploy staging",
+                ["deploy staging \u{2003}", "deploy staging today"],
+            )
+            .as_deref(),
+            Some(" today")
+        );
     }
 
     #[test]
@@ -162,7 +179,10 @@ mod tests {
         history.begin_read();
         assert!(!history.due(now));
         history.finish_read("machine\nwork", Some(vec!["private plan".into()]), now);
-        assert_eq!(suggest("priv", history.entries()).as_deref(), Some("ate plan"));
+        assert_eq!(
+            suggest("priv", history.entries()).as_deref(),
+            Some("ate plan")
+        );
         history.bind("machine\npersonal");
         assert_eq!(history.entries().count(), 0);
         // A late reply for the old scope is dropped.

@@ -10,7 +10,7 @@ Hermes can optionally hand `openai/*`, `openai-codex/*` and [named custom provid
 This is **opt-in only**. Default Hermes behavior is unchanged unless you flip the flag. Hermes never auto-routes you onto this runtime. Weighing the two? [Hermes Agent vs Codex](https://hermes-agent.nousresearch.com/compare/codex) compares model choice, platforms and pricing with sources.
 
 :::tip
-Not using OpenAI Codex? `hermes setup --portal` configures a non-Codex backend with Claude/Gemini/etc. in one step. See [Nous Portal](../../integrations/nous-portal.md).
+Run `hermes model` to configure a model provider. For Nous public inference, supply `NOUS_API_KEY`.
 :::
 
 ## Why

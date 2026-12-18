@@ -32,14 +32,12 @@ port (the dock's Browser and every Chromium Hermes launches advertise one on
 loopback so the agent can attach) is reachable by **any** local user on the
 host, and Chromium offers no per-user restriction for it. Running each agent as
 its own OS user is out of scope; if that isolation matters to you, or the host
-has untrusted local users, put the agents on separate hosts. Two timing details
-worth knowing: the WebSocket bridge caches its lease decision for up to 250 ms
-between re-reads of the lease file, so a takeover made by another process is
-enforced within that window (the agent's tool results are voided by the lease
-epoch regardless of the window). And the viewer's single-use, 30-second
-`display_ticket` travels as a URL query parameter on purpose — noVNC cannot
-negotiate WebSocket subprotocols, so a header is not an option — which means a
-reverse proxy's access log may record an already-spent ticket.
+has untrusted local users, put the agents on separate hosts. The WebSocket
+bridge reads the current lease when a viewer sends input. The agent's tools use
+the lease epoch to discard results if control changes during an action. A viewer
+redeems its single-use `display_ticket` within 30 seconds. The ticket travels in
+the WebSocket URL query so noVNC can use it, and proxy access logs may record
+the ticket.
 
 ## Requirements
 
@@ -158,7 +156,8 @@ Every agent's computer is one click away in three places of Hermes Desktop:
 3. Click **Take over**. The border turns red, your keyboard and mouse now drive
    the agent's screen. Sign in, solve the CAPTCHA, approve the payment.
 4. Click **Hand back**. The agent regains control and re-captures the screen
-   before continuing. Closing the pane also hands control back. A *dropped*
+   before continuing. In Hermes Desktop with noVNC, closing the pane also
+   hands control back. A *dropped*
    connection is different: if your laptop lid closes or Wi-Fi drops while you
    hold control, you keep it — the agent stays locked out of a screen you may be
    mid-login on — until you reconnect and hand back. If you come back after a
@@ -179,6 +178,16 @@ waiting for you.
 
 Two viewers on one screen: the most recent **Take over** wins; the previous
 controller drops back to watching.
+
+In native GPUI, open **Agent's screen** from the chat header or **Open Screen**
+from the palette. The full-resolution stream continues during takeover. Click
+the image to send keyboard input to the screen. Click the chat to type there
+again. **Hand back** returns control to the agent. **Escape** or **×** closes
+the pane and keeps your lease. Reopen it to continue. If only the viewer
+connection drops, GPUI opens a fresh stream for the same viewer. A new
+gateway RPC connection cannot reuse the previous connection's viewer ID.
+The same window can hand back its previous lease, then take over again.
+
 
 ## Browser sessions that survive the handoff
 
@@ -339,12 +348,16 @@ forwarded over the same `docker exec` / `ssh` channel.
 
 ```yaml
 bot_desktop:
-  geometry: "1440x900"      # screen size; the viewer scales to fit the pane
+  geometry: "1920x1080"     # screen size; the viewer scales to fit the pane
   auto_start: false         # set true to start on the first computer_use call or headed browser use
   min_free_memory_mb: 1536  # refuse to start below this much free memory (0 = never check)
   idle_stop_minutes: 30     # stop a screen nobody used for this long (0 = keep it up)
   placement: auto           # auto | terminal | gateway — see "Where the screen runs"
 ```
+
+The default screen is 1920×1080. An explicit `bot_desktop.geometry` still
+sets the source resolution. The viewer fits it to the pane at its original
+aspect ratio.
 
 `auto_start` is off by default. Start the screen from the Desktop's Screen
 pane (**Start screen**), from `hermes computer-use screen start`, or set the
@@ -369,7 +382,10 @@ Xauthority, launcher log, per-agent xfconf).
   (`display.observe`) over its normal authenticated connection and opens a
   sibling WebSocket to `/api/display/ws`; the gateway splices the RFB stream
   through. Nothing new is exposed; the pane works over local, SSH, URL+token
-  and Hermes Cloud connections alike.
+  and Hermes Cloud connections alike. Native GPUI uses the same ticket and
+  route with its own RFB client. It prefers lossless ZRLE incremental updates
+  and uses the active gateway origin for local and remote connections, with
+  certificate validation on HTTPS origins.
 - **Control lease.** The gateway drops keyboard, pointer and clipboard messages
   from any viewer that does not hold the lease, at the RFB byte level; noVNC's
   view-only flag is only the UI hint. The same lease gates `computer_use` and

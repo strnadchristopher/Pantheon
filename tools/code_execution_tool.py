@@ -163,14 +163,32 @@ def _missing_hermes_tools_import_hint(m, enabled_tools) -> str:
             "else, use the normal tool call instead of execute_code.")
 
 
+_HERMES_TOOLS_HELPERS = frozenset({"json_parse", "shell_quote", "retry"})
+
+
+def _undefined_name_hint(name: str, enabled_tools) -> Optional[str]:
+    """A tool or helper called without its import gets the import line. Any other name gets no hint
+    here: whether it was lost with an earlier kernel is the kernel's to say (``fresh_kernel_hint``)."""
+    if name in _HERMES_TOOLS_HELPERS or name in _sandbox_tools_for(enabled_tools):
+        return f"Import {name} before calling it: from hermes_tools import {name}"
+    return None
+
+
+def fresh_kernel_hint(trace: str, reused: bool) -> Optional[str]:
+    """A NameError in the first cell of a kernel usually means the cell counted on an earlier kernel's
+    state. ``reused: false`` already says so, as a flag nobody reads when the cell has just failed."""
+    if reused or "NameError: name " not in trace[:4000]:
+        return None
+    return ("This cell ran in a NEW kernel (reused: false): variables, imports and helper functions "
+            "from earlier execute_code calls are gone. Define what this cell needs inside it.")
+
+
 # (regex, formatter(match, enabled_tools)) — first match wins. Production mining (state.db) ranked
 # these as the top execute_code failure classes: hermes_tools import misuse, missing helper
 # imports, treating tool results as strings, importing third-party packages absent from the sandbox.
 _FAILURE_HINT_RULES = (
     (r"cannot import name '(\w+)' from 'hermes_tools'", _missing_hermes_tools_import_hint),
-    (r"NameError: name '(json_parse|shell_quote|retry)' is not defined",
-     lambda m, _: f"Import {m.group(1)} before calling it: "
-                  f"from hermes_tools import {m.group(1)}"),
+    (r"NameError: name '(\w+)' is not defined", lambda m, tools: _undefined_name_hint(m.group(1), tools)),
     (r"ModuleNotFoundError: No module named '([\w.]+)'",
      lambda m, _: f"'{m.group(1)}' is not installed in the sandbox interpreter. "
                   "Use Python stdlib inside execute_code, or run the code via "

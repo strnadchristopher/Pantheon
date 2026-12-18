@@ -86,16 +86,6 @@ source ~/.bashrc   # 或 source ~/.zshrc
 hermes model
 ```
 
-:::tip 最简路径：Nous Portal
-一个订阅涵盖 300+ 个模型，以及 [Tool Gateway](../user-guide/features/tool-gateway.md)（网页搜索、图像生成、TTS、云端浏览器）。全新安装时：
-
-```bash
-hermes setup --portal
-```
-
-该命令一次性完成登录、设置 Nous 为 provider 并开启 Tool Gateway。
-:::
-
 推荐默认选项：
 
 | Provider | 说明 | 配置方式 |

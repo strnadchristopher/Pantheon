@@ -492,7 +492,6 @@ def test_bootstrap_listener_and_runner_aborts_before_keepalive_and_runner_start(
 def test_only_a_supervised_gateway_waits_for_the_address(monkeypatch, tmp_path, idle_exit, webapp_binds, state):
     """A TUI or ``chat -q`` client waits on its own idle-exit gateway with a hard start budget (Ink: 30 s)."""
     from gateway import lifecycle_ledger, run_bootstrap
-    from hermes_cli import nous_auth_keepalive
 
     home = tmp_path / "home"
     home.mkdir()
@@ -502,7 +501,6 @@ def test_only_a_supervised_gateway_waits_for_the_address(monkeypatch, tmp_path, 
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(run_runtime_listener, "_WEBAPP_ADDRESS_POLL_SECONDS", 0.01)
     monkeypatch.setattr(lifecycle_ledger, "record_startup", lambda: None)
-    monkeypatch.setattr(nous_auth_keepalive, "start_nous_auth_keepalive", lambda: None)
     monkeypatch.setattr(run_api, "preload_session_socket", lambda: None)
     monkeypatch.setattr(run_bootstrap, "preload_stop_path_modules", lambda: None)
 

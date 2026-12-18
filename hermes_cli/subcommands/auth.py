@@ -72,9 +72,4 @@ def build_auth_parser(subparsers, *, cmd_auth: Callable) -> None:
         "disconnect", help="Revoke provider account access and clear local credentials")
     auth_disconnect.add_argument("provider", help="Provider id")
     auth_disconnect.add_argument("--sub", help="Target account subject ID (for multi-account providers)")
-    auth_upgrade = auth_subparsers.add_parser(
-        "upgrade", help="Sign in with a Nous account, keeping your connectors")
-    auth_upgrade.add_argument(
-        "--no-browser", action="store_true", help="Do not auto-open a browser for sign-in")
-    auth_upgrade.add_argument("--timeout", type=float, help="Network timeout in seconds")
     auth_parser.set_defaults(func=cmd_auth)

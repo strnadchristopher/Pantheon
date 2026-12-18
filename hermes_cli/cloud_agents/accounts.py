@@ -3,8 +3,7 @@
 The install account is the DEFAULT profile's model-provider sign-in (``resolve_nous_access_token()``
 under :func:`default_scope`): the Nous sign-in is global by design (one shared grant every profile
 mirrors through ``auth_nous``'s shared store), so Cloud machines are read once for the whole Hermes,
-never per request profile; every caller binds :func:`default_scope` (the ``/api/cloud/*`` routes and
-the relay's machine passes). It is never removed here (that is ``hermes auth logout nous``).
+never per request profile; the relay binds :func:`default_scope` to read the install account. It is never removed here (that is ``hermes auth logout nous``).
 An account is one person in one team: key ``{sub}:{org id}``.
 
 ``<root>/cloud_install_accounts.json`` (beside the shared gateway-connections store, the ROOT home,
@@ -33,7 +32,7 @@ from hermes_cli import gateway_connections as store
 from hermes_cli import ui_preferences
 from hermes_cli.web_server_profiles import _config_profile_scope
 from hermes_cli.cloud_agents.portal import CloudAgentsError, Session, signin_required, token_claims
-from hermes_constants import get_hermes_home, hermes_home_key
+from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
 STORE_NAME = "cloud_install_accounts.json"
@@ -142,11 +141,8 @@ def _install_from_token(token: str, portal: str) -> Optional[Account]:
                    login=f"{sub}|{_org_id_claim(claims) or ''}")
 
 
-def install_session(*, fresh: bool = False) -> Optional[tuple[Account, Session]]:
+def install_session() -> Optional[tuple[Account, Session]]:
     """The install account and its bearer, under the caller's profile scope; None when signed out."""
-    if fresh:
-        with _auth._RESOLVE_TOKEN_CACHE_LOCK:
-            _auth._RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
     try:
         token = _auth.resolve_nous_access_token()
     except _auth.AuthError:
@@ -197,9 +193,9 @@ def settle_install(install: Optional[Account]) -> Optional[str]:
     return before if before and before != now and before not in installs.values() else None
 
 
-def sessions(*, fresh: bool = False) -> list[tuple[Account, Session]]:
+def sessions() -> list[tuple[Account, Session]]:
     """The install account with its bearer; empty when this profile is signed out of Nous."""
-    install = install_session(fresh=fresh)
+    install = install_session()
     return [install] if install else []
 
 

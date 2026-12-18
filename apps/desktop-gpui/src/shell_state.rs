@@ -33,6 +33,12 @@ pub(crate) struct Shell {
     /// The tile at the stage's top-left corner, whose header carries the
     /// sidebar button while the sidebar is hidden.
     pub(crate) leading_tile: std::cell::Cell<Option<u64>>,
+    /// Layout computed with this frame's dock widths and viewport.
+    pub(crate) pane_layout: Option<(
+        hermes_desktop_gpui::tiling::Node,
+        hermes_desktop_gpui::tiling::Area,
+    )>,
+    pub(crate) pane_reflow: hermes_desktop_gpui::pane_motion::Reflow,
     pub(crate) auto_archive: AutoArchive,
 }
 

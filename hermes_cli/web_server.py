@@ -851,7 +851,6 @@ from hermes_cli.web_routers import (
     linear as _linear_routes,
     local_models as _local_models_routes,
     status as _status_routes,
-    cloud as _cloud_routes,
     actions as _actions_routes,
     audio as _audio_routes,
     display as _display_routes,
@@ -897,7 +896,6 @@ app.include_router(_git_routes.router)
 app.include_router(_linear_routes.router)
 app.include_router(_local_models_routes.router)
 app.include_router(_status_routes.router)
-app.include_router(_cloud_routes.router)
 app.include_router(_actions_routes.router)
 app.include_router(_audio_routes.router)
 app.include_router(_display_routes.router)
@@ -1580,13 +1578,6 @@ def _start_server_runtime(
     apply_nofile_soft_limit()
 
     import uvicorn
-
-    try:
-        from hermes_cli.nous_auth_keepalive import start_nous_auth_keepalive
-
-        start_nous_auth_keepalive()
-    except Exception as exc:
-        _log.debug("Nous auth keepalive did not start: %s", exc)
 
     _configure_auth_gate(host, allow_public, ssh_session_token, ssh_owner_nonce)
 

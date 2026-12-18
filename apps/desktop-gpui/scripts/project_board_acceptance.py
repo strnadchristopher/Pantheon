@@ -394,6 +394,17 @@ def check_board_settings(window, out):
     window.ids.key("Return")
     window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("baseBranch") == "release",
                 "the base branch did not save")
+    # The quick check is one line of text for the agent: it saves, and a second line is refused.
+    scroll_into_sheet(window, "project-quick-check", "setting-open-prs")
+    time.sleep(0.25)  # let the settings sheet finish scrolling before the click
+    window.click("project-quick-check")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("just lint")
+    window.ids.key("Return")
+    window.wait(lambda f: board(f)["projectSettings"]["p_gimme"].get("quickCheck") == "just lint",
+                "the quick check did not save")
+    require(board(window.read())["fields"]["quickCheck"] == "just lint", "the quick check field lost its text")
+    shot(window, out, "settings-quick-check")
     window.ids.key("Escape")
     window.wait(lambda f: f["state"]["overlay"] is None and board(f)["open"], "Settings did not return to the board")
 

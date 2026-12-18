@@ -1,15 +1,11 @@
 """A turn that fails on the session authority completes with the same ``error_surface`` the TUI
-path sends, so the Desktop renders the failure's own card (free tier at capacity, rate limit)
-instead of the generic one."""
-import io
+path sends, so the Desktop renders the specific provider failure."""
 from types import SimpleNamespace
 
 import pytest
 
 from gateway.config import Platform
 
-_FREE_TIER_FULL = {'free_tier': {'kind': 'at_capacity', 'message': 'The free tier is full right now.'},
-                   'failure_reason': 'rate_limit', 'failure_retryable': True, 'error': 'HTTP 429'}
 _RATE_LIMITED = {'failure_reason': 'rate_limit', 'failure_retryable': True, 'failure_resets_at': 1900000000.0,
                  'error': 'HTTP 429: slow down'}
 
@@ -21,6 +17,8 @@ def _authority_turn(platform, failure, identity=None):
     from gateway.session import SessionSource
     from gateway.session_results import execution_result
     from gateway.turn_context import TurnContext
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
     from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 
     class _FailingAgent(_RecordingAgent):
@@ -40,10 +38,15 @@ def _authority_turn(platform, failure, identity=None):
     captured = {}
     token = execution_result.set(captured)
     try:
-        turn = TurnRunner(_gateway_runner(), ctx)
-        turn._approval_owner = (SimpleNamespace(sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
-                                                profile_id='p', adopt_agent=lambda *a: None), 'sid', 1)
-        delivered = turn.run_sync()
+        with open_persistence(profile_scope(home=get_hermes_home()), eager=True) as store:
+            turn = TurnRunner(_gateway_runner(), ctx)
+            authority = SimpleNamespace(
+                sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
+                profile_id='p', adopt_agent=lambda *a: None,
+                persistence=store,
+            )
+            turn._approval_owner = (authority, 'sid', 1)
+            delivered = turn.run_sync()
     finally:
         execution_result.reset(token)
     return delivered['final_response'], captured
@@ -55,14 +58,6 @@ def _complete(response, captured):
     row = {'admission_id': 'a1', 'request_id': 'r1', 'payload': {'text': 'hi'}}
     outcome, _stored = prepare_result(row, response, 'completed', captured)
     return completion_payload(row, {'outcome': outcome}, response, captured)
-
-
-@pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_free_tier_at_capacity_turn_completes_with_its_own_surface(platform):
-    complete = _complete(*_authority_turn(platform, _FREE_TIER_FULL))
-    assert complete['status'] == 'error'
-    assert complete['error_surface']['code'] == 'free_tier_at_capacity'
-    assert complete['error_surface']['message'] == 'The free tier is full right now.'
 
 
 def test_rate_limited_turn_completes_with_rate_limit_and_reset_time():
@@ -96,18 +91,6 @@ def test_usage_window_refusal_completes_with_the_window_card():
     assert (surface['code'], surface['message'], surface['resets_at']) == (
         'usage_window', "You've hit your weekly limit.", 1900000000.0)
     assert surface['usage_limit'] == limit
-
-
-def test_a_managed_worker_turn_carries_the_free_tier_failure_to_the_owner():
-    from agent.managed_worker import accept_result, encode_frame, read_frame, result_frame
-
-    raw = {'final_response': '', 'failed': True, 'completed': False, 'provider': 'nous', 'model': 'free-model',
-           'messages': [], **_FREE_TIER_FULL}
-    wire = read_frame(io.BytesIO(encode_frame({'type': 'result', 'result': result_frame(raw)})))
-    accepted, usage = accept_result(wire['result'])
-    # The owner's projection of a finished worker turn (``session_managed_worker``).
-    complete = _complete('', {'result': {**accepted, 'local_viewer': True}, 'usage': usage})
-    assert complete['error_surface']['code'] == 'free_tier_at_capacity'
 
 
 _AUTH_FAILED = {'failure_reason': 'auth', 'failure_retryable': False, 'error': 'HTTP 401: invalid api key'}
@@ -148,23 +131,23 @@ def test_a_successful_turn_completes_without_a_surface():
 
 
 _FALLBACK_SIGNED_OUT = {'failure_reason': 'auth', 'failure_retryable': False, 'error': 'HTTP 401: Not logged in',
-                        'primary_auth_failure': {'provider': 'nous', 'error': 'No access token found for Nous Portal login.',
-                                                 'relogin': 'hermes portal'}}
+                        'primary_auth_failure': {'provider': 'nous', 'error': 'Set NOUS_API_KEY for the credit-billed Nous public API.',
+                                                 'relogin': 'hermes model'}}
 _DIRECTSDK = {'provider': 'claude-subscription-directsdk-experimental', 'model': 'claude-opus-5-5'}
 
 
 @pytest.mark.parametrize('reason', ['auth', 'auth_permanent'])
-def test_a_turn_whose_primary_login_lapsed_offers_the_primary_sign_in(reason):
-    """The primary fell back at route time and the fallback failed too: the card's Sign in action is the primary's."""
+def test_a_turn_whose_primary_key_failed_offers_the_primary_key_action(reason):
+    """When both routes fail auth, the card offers the primary provider's credential action."""
     failure = {**_FALLBACK_SIGNED_OUT, 'failure_reason': reason}
     surface = _complete(*_authority_turn(Platform.LOCAL, failure, identity=_DIRECTSDK))['error_surface']
-    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'oauth', 'nous')
-    assert surface['provider_label'] == 'Nous Portal'
+    assert (surface['layer'], surface['auth_kind'], surface['provider']) == ('auth', 'api_key', 'nous')
+    assert surface['provider_label'] == 'Nous Research API'
 
 
 def test_a_messaging_turn_whose_primary_login_lapsed_also_names_the_primary():
     surface = _complete(*_authority_turn(Platform.TELEGRAM, _FALLBACK_SIGNED_OUT, identity=_DIRECTSDK))['error_surface']
-    assert (surface['provider'], surface['auth_kind']) == ('nous', 'oauth')
+    assert (surface['provider'], surface['auth_kind']) == ('nous', 'api_key')
 
 
 def test_a_turn_without_a_lapsed_primary_keeps_its_own_provider_on_the_card():
@@ -193,6 +176,8 @@ def _resolution_failed_turn(platform, resolve_fn, *, monkeypatch=None, policy=No
     from gateway.session import SessionSource
     from gateway.session_results import execution_result
     from gateway.turn_context import TurnContext
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence, profile_scope
     from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 
     runner = _gateway_runner()
@@ -210,8 +195,12 @@ def _resolution_failed_turn(platform, resolve_fn, *, monkeypatch=None, policy=No
     token = execution_result.set(captured)
     try:
         turn = TurnRunner(runner, ctx)
-        turn._approval_owner = (SimpleNamespace(sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
-                                                profile_id='p', adopt_agent=lambda *a: None), 'sid', 1)
+        authority = SimpleNamespace(
+            sessions={'sid': SimpleNamespace(tool_progress_mode=None)},
+            profile_id='p', adopt_agent=lambda *a: None,
+            persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=get_hermes_home())),
+        )
+        turn._approval_owner = (authority, 'sid', 1)
         delivered = turn.run_sync()
     finally:
         execution_result.reset(token)
@@ -226,18 +215,16 @@ def _stub_policy(provider: str, model: str):
     )
 
 
-@pytest.mark.parametrize('provider,model', [
-    ('nous', 'google/gemini-4-neon'),
-    ('openai-codex', 'gpt-5.3-codex'),
-    ('xai-oauth', 'grok-4'),
-    ('minimax-oauth', 'MiniMax-M2.7'),
+@pytest.mark.parametrize('provider,model,auth_kind', [
+    ('nous', 'google/gemini-4-neon', 'api_key'),
+    ('openai-codex', 'gpt-5.3-codex', 'oauth'),
+    ('xai-oauth', 'grok-4', 'oauth'),
+    ('minimax-oauth', 'MiniMax-M2.7', 'oauth'),
 ])
-def test_signed_out_oauth_resolution_failure_marks_oauth_sign_in_surface(
-    tmp_path, monkeypatch, provider, model
+def test_resolution_failure_offers_the_configured_providers_auth_action(
+    tmp_path, monkeypatch, provider, model, auth_kind
 ):
-    """When a user picks an OAuth provider while signed out, resolution fails before any agent
-    exists; the turn must still emit provider + auth_kind='oauth' so Desktop opens sign-in
-    instead of API keys."""
+    """Resolution can fail before an agent exists. The turn still reports the provider's auth method."""
     from pathlib import Path
 
     from hermes_cli.models import provider_label
@@ -261,9 +248,12 @@ def test_signed_out_oauth_resolution_failure_marks_oauth_sign_in_surface(
     assert (surface['layer'], surface['code'], surface['retryable']) == ('auth', 'auth_permanent', False)
     assert surface['provider'] == provider
     assert surface['model'] == model
-    assert surface['auth_kind'] == 'oauth'
+    assert surface['auth_kind'] == auth_kind
     assert surface['provider_label'] == provider_label(provider)
-    assert 'api_key_env' not in surface
+    if auth_kind == 'api_key':
+        assert surface['api_key_env'] == 'NOUS_API_KEY'
+    else:
+        assert 'api_key_env' not in surface
 
 
 def test_missing_api_key_resolution_failure_keeps_api_key_action_and_env(tmp_path, monkeypatch):

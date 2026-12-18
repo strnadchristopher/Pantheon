@@ -210,6 +210,69 @@ def test_from_stdin_checks_actual_push_range_using_remote_sha(tmp_path):
     assert pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40) == parent_sha
 
 
+def test_new_branch_push_is_judged_against_the_remote_branch_it_was_cut_from(tmp_path):
+    repo = _init_repo(tmp_path)
+    main_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/main", main_sha)
+    # An integration branch far ahead of main: none of its files belong to the feature push.
+    for n in range(3):
+        (repo / f"pkg/beta{n}.py").write_text("B = 1\n", encoding="utf-8")
+        _git(repo, "add", "--all")
+        _git(repo, "commit", "-q", "-m", f"beta {n}")
+    beta_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/beta", beta_sha)
+    (repo / "pkg/feature.py").write_text("F = 1\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "feature")
+    tip_sha = _git(repo, "rev-parse", "HEAD")
+
+    base = pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40)
+    assert base == beta_sha
+    assert pre_push._changed_files(repo, base, tip_sha) == ["pkg/feature.py"]
+    # A push that only republishes commits a remote already has adds nothing to judge.
+    assert pre_push._resolve_push_base(repo, None, beta_sha, "0" * 40) == beta_sha
+    # Unpublished work merged from two published branches falls back to their common ancestor.
+    _git(repo, "checkout", "-q", "-b", "side", main_sha)
+    (repo / "pkg/side.py").write_text("S = 1\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "side")
+    _git(repo, "merge", "-q", "--no-edit", tip_sha)
+    assert pre_push._resolve_push_base(repo, None, _git(repo, "rev-parse", "HEAD"), "0" * 40) == main_sha
+
+
+def test_a_commit_pushed_earlier_to_a_scratch_branch_is_still_checked(tmp_path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    (repo / "scripts/check").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    _git(repo, "add", "scripts/check")
+    _git(repo, "commit", "-q", "-m", "add check")
+    beta_sha = _git(repo, "rev-parse", "HEAD")
+    _git(repo, "update-ref", "refs/remotes/origin/beta", beta_sha)
+    (repo / "pkg/feature.py").write_text("F = 1\n", encoding="utf-8")
+    _git(repo, "add", "--all")
+    _git(repo, "commit", "-q", "-m", "feature")
+    tip_sha = _git(repo, "rev-parse", "HEAD")
+    # The same commit already sits on a scratch branch of the remote, pushed there unchecked.
+    _git(repo, "update-ref", "refs/remotes/origin/scratch/wip", tip_sha)
+
+    assert pre_push._resolve_push_base(repo, None, tip_sha, "0" * 40) == beta_sha
+
+    judged: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(
+        pre_push,
+        "_run_for_diff",
+        lambda _repo, base, _head, *, changed_override=None, **_kw: judged.append((base, changed_override)) or 0,
+    )
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/feature {tip_sha} refs/heads/feature {'0' * 40}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert judged == [(beta_sha, ["pkg/feature.py"])]
+
+    # Re-pushing the scratch branch itself adds nothing new to it, and stays a no-op.
+    judged.clear()
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/scratch/wip {tip_sha} refs/heads/scratch/wip {tip_sha}\n"))
+    assert pre_push.main(["--repo", str(repo), "--from-stdin"]) == 0
+    assert judged == []
+
+
 def test_snapshot_fallback_runs_js_lane_isolated_from_dirty_or_other_checkout(tmp_path, monkeypatch):
     repo = _init_repo(tmp_path)
     (repo / "scripts/check").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n", encoding="utf-8")

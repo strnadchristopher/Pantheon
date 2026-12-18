@@ -83,6 +83,8 @@ HOME_ATTENTION = "The release review routine found a failing packaging check. Pl
 HOME_TASK = "home-packaging-task"
 HOME_TASK_TITLE = "Investigate packaging check"
 HOME_TASK_PROMPT = "Investigate the packaging failure and verify the fix."
+HOME_TASK_MODEL = "claude-opus-5-5[1m]"
+HOME_TASK_PROVIDER = "claude-subscription-directsdk-experimental"
 HOME_TASK_RESULT = ("Investigate packaging check — Task completed. **Done.** The synthetic packaging check passes. "
                     "PR: https://github.com/example/pantheon/pull/86 — verified with the fixture build.")
 HOME_TASK_RECAP = "Packaging check fixed, PR opened"  # the card drops the PR clause and links PR #86
@@ -121,6 +123,12 @@ def home_request(fixture, method, p):
             home_task_notice(fixture, "finished", HOME_STOPPED_RESULT, sid=HOME_STOPPED, title=HOME_STOPPED_TITLE)
             home_task_notice(fixture, "finished", HOME_TASK_RESULT, outcome="completed",
                              recap=HOME_TASK_RECAP, pr=HOME_TASK_PR)
+        change = fixture.quota_log_path.with_name("home-task-model.release")
+        if change.exists():
+            change.unlink()
+            row = fixture.sessions[HOME_TASK]
+            row.update(model="second-model", provider="mock", revision=row.get("revision", 0) + 1)
+            fixture.event(HOME_TASK, "session.info", {**fixture.snapshot_info(HOME_TASK), "revision": row["revision"]})
     if method != "session.resume":
         return None
     if p.get("home") is True:
@@ -160,8 +168,41 @@ def finish_home_dispatch(fixture):
     fixture.home_dispatch_pending = False
     fixture.sessions[HOME_TASK] = {
         "title": HOME_TASK_TITLE, "running": True, "seq": 0, "generation": 1, "prompts": [],
+        "model": HOME_TASK_MODEL, "provider": HOME_TASK_PROVIDER,
         "project_id": fixture.sessions[HOME]["project_id"],
         "messages": [{"role": "user", "content": HOME_TASK_PROMPT}],
     }
     fixture.complete(HOME, "I started a packaging investigation.")
     home_task_notice(fixture, "started", "Investigate packaging check — Task started.")
+
+
+# Shaped like a long task brief: several prose paragraphs, a list, and many
+# inline code chips that wrap across lines in a narrow chat column.
+PARAGRAPHS_BRIEF = "\n\n".join([
+    "Task assigned from the synthetic board",
+    "Resume the stalled release check in `release/fast-path`. Its last run waited on "
+    "`process_manage wait` for `proc_0a1b2c3d4e5f` and never resumed, so read the brief "
+    "and the tail of that run before changing anything.",
+    "Known state:\n- Worktree `~/work/release-fast`, branch `release/fast-path`, six commits "
+    "ahead of `beta` (`0123456789` is the top).\n- Bench data lives in `~/.cache/release-speed` "
+    "(`bench/`, `logs/`, `audit/`).",
+    "Changes since then: `beta` was promoted to `main` (`main = 1a2b3c4`, `beta` HEAD "
+    "`5d6e7f8` or newer). Rebase `release/fast-path` on current `origin/beta`. The crate "
+    "currently fails `cargo fmt --check` on `beta` (472 diffs in 76 files), and another task "
+    "may fix that. Coordinate by rebasing rather than reformatting the whole crate in this branch.",
+    "First check whether `proc_0a1b2c3d4e5f` or any job from that run is still running, and "
+    "don't duplicate it. Then continue toward the original targets and land the work as a "
+    "pull request to `beta` (`gh -R synthetic/repo`, base `beta`), per `terminal-agents`, "
+    "`engineering-flow` and `board-acceptance`. Commit with `env -u STATE_DIR` and "
+    "`~/tools/node-26*/bin` on `PATH`.",
+    "Done means: the pull request URL, a measured before/after table, and what is still open.",
+])
+
+
+def seed_transcript_paragraphs(fixture):
+    fixture.sessions["transcript-paragraphs"] = {
+        "title": "Transcript · paragraphs", "messages": [
+            {"role": "user", "content": PARAGRAPHS_BRIEF, "row_id": 230000},
+            {"role": "assistant", "row_id": 230001, "content": PARAGRAPHS_BRIEF},
+        ], "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0,
+    }

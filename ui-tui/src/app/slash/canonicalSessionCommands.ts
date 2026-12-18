@@ -243,7 +243,7 @@ const NO_ROUTE: SessionAccountUsage = { lines: [], nous_lines: [], nous_route: f
 export function canonicalUsage(ctx: SlashRunCtx) {
   const sid = ctx.sid!
 
-  // A failed read says nothing about the route, so it shows no plan bars and no Nous CTA.
+  // A failed read supplies no account usage lines.
   const limits = ctx.gateway.gw
     .request<SessionAccountUsage>('session.account_usage', { session_id: sid })
     .catch((): SessionAccountUsage => NO_ROUTE)
@@ -275,9 +275,6 @@ export function canonicalUsage(ctx: SlashRunCtx) {
         ctx.transcript.sys(line)
       }
 
-      if (account.nous_route) {
-        ctx.transcript.sys(t('slashCmd.session.usage.cta'))
-      }
     })
     .catch(ctx.guardedErr)
 }

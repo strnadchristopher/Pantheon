@@ -34,7 +34,7 @@ const FIELDS_AFTER: Duration = Duration::from_millis(700);
 /// A press that travels this far is a drag, not a click.
 const DRAG_SLOP: f32 = 4.;
 /// A click this soon after a drop belongs to the drop.
-const CLICK_AFTER_DROP: Duration = Duration::from_millis(300);
+pub(super) const CLICK_AFTER_DROP: Duration = Duration::from_millis(300);
 
 pub(crate) enum BoardOp {
     List {
@@ -152,6 +152,8 @@ pub(crate) struct Fields {
     pub project: String,
     pub repo: Entity<Editor>,
     pub branch: Entity<Editor>,
+    /// The command the agent is told to run before a pull request.
+    pub quick_check: Entity<Editor>,
     /// The fields hold the gateway's values (or the person's edits).
     filled: bool,
     token: u64,
@@ -179,7 +181,7 @@ pub(crate) struct Boards {
     panel_motion: Motion,
     pub panel_progress: f32,
     pub picker: bool,
-    picker_closed: Option<Instant>,
+    pub(super) project_picker: super::project_picker::ProjectPicker,
     listing: Option<String>,
     relist: bool,
     /// The To Do editor and the card it edits.
@@ -294,7 +296,7 @@ impl Boards {
             panel_motion: Motion::new(false),
             panel_progress: 0.,
             picker: false,
-            picker_closed: None,
+            project_picker: Default::default(),
             listing: None,
             relist: false,
             body: None,
@@ -358,19 +360,6 @@ impl Boards {
     pub(crate) fn current(&self) -> Option<(&str, &Board)> {
         let project = self.project.as_deref()?;
         Some((project, self.boards.get(project)?))
-    }
-
-    /// A press outside the project menu closed it.
-    pub(crate) fn close_picker(&mut self) {
-        if std::mem::take(&mut self.picker) {
-            self.picker_closed = Some(Instant::now());
-        }
-    }
-
-    /// The picker's own click that follows a press which just closed its menu.
-    pub(crate) fn picker_just_closed(&self) -> bool {
-        self.picker_closed
-            .is_some_and(|at| at.elapsed() < CLICK_AFTER_DROP)
     }
 
     /// A press outside the composer's model menu closed it.
@@ -609,7 +598,12 @@ impl Workspace {
             self.boards.scroll = ScrollHandle::new();
             self.boards.project = Some(project.clone());
             // An unconfirmed Merge all belonged to the board the person was looking at.
-            if self.boards.merge_all.as_ref().is_some_and(|all| !all.confirmed) {
+            if self
+                .boards
+                .merge_all
+                .as_ref()
+                .is_some_and(|all| !all.confirmed)
+            {
                 self.boards.merge_all = None;
             }
         }
@@ -1398,7 +1392,12 @@ impl Workspace {
         let bounds = self.boards.card_bounds.borrow().get(&id).copied();
         let position = bounds.map_or_else(
             || gpui::point(gpui::px(240.), gpui::px(120.)),
-            |bounds| gpui::point(bounds.right() - gpui::px(6.), bounds.bottom() - gpui::px(4.)),
+            |bounds| {
+                gpui::point(
+                    bounds.right() - gpui::px(6.),
+                    bounds.bottom() - gpui::px(4.),
+                )
+            },
         );
         self.open_board_card_menu(id, position, window, cx);
     }
@@ -1518,7 +1517,12 @@ impl Workspace {
     }
 
     /// A card's own Merge…: its panel opens on the same confirmation the panel's button shows.
-    pub(crate) fn merge_from_card(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn merge_from_card(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.open_board_card(id.clone(), window, cx);
         self.begin_merge(id, cx);
     }
@@ -1602,24 +1606,36 @@ impl Workspace {
             return;
         };
         let project = all.project.clone();
-        if !all.confirmed || all.current.is_some() || all.stopped.is_some() || all.queue.is_empty() {
+        if !all.confirmed || all.current.is_some() || all.stopped.is_some() || all.queue.is_empty()
+        {
             return;
         }
         let (id, seen_revision, head, base) = all.queue.remove(0);
         let token = self.boards.next_token();
         let board = self.boards.board(&project);
-        let changed = board.card(&id).is_none_or(|card| {
-            card.revision != seen_revision || card.status != Status::PrOpen
-        });
+        let changed = board
+            .card(&id)
+            .is_none_or(|card| card.revision != seen_revision || card.status != Status::PrOpen);
         let stop = if changed {
-            Some("A pull request changed since you confirmed. Nothing after it was merged.".to_owned())
+            Some(
+                "A pull request changed since you confirmed. Nothing after it was merged."
+                    .to_owned(),
+            )
         } else {
             match board.begin_act(&id, Action::Merge, token) {
                 Begin::Send(revision) => {
                     if let Some(all) = self.boards.merge_all.as_mut() {
                         all.current = Some((id.clone(), token));
                     }
-                    self.send_board_act(project, id, Action::Merge, revision, token, Some((head, base)), cx);
+                    self.send_board_act(
+                        project,
+                        id,
+                        Action::Merge,
+                        revision,
+                        token,
+                        Some((head, base)),
+                        cx,
+                    );
                     None
                 }
                 _ => Some("Another change to a pull request is on its way.".to_owned()),
@@ -1635,7 +1651,13 @@ impl Workspace {
     }
 
     /// A merge answered: count it and send the next, or stop at the first refusal.
-    fn merge_all_answered(&mut self, id: &str, token: u64, refused: Option<&str>, cx: &mut Context<Self>) {
+    fn merge_all_answered(
+        &mut self,
+        id: &str,
+        token: u64,
+        refused: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(all) = self.boards.merge_all.as_mut() else {
             return;
         };
@@ -1751,7 +1773,11 @@ impl Workspace {
         }
         // The first sweep of a connection also reads boards this device has never read, once.
         let first = self.boards.swept_at.replace(Instant::now()).is_none();
-        let shown = self.boards.open.then(|| self.boards.project.clone()).flatten();
+        let shown = self
+            .boards
+            .open
+            .then(|| self.boards.project.clone())
+            .flatten();
         let mut due: Vec<String> = self
             .boards
             .boards
@@ -1852,6 +1878,9 @@ impl Workspace {
             if let Some(mode) = change.pr_mode {
                 settings.pr_mode = mode;
             }
+            if let Some(check) = &change.quick_check {
+                settings.quick_check = check.clone();
+            }
         }
         let token = self.boards.next_token();
         // The first refused change's value is what comes back.
@@ -1918,6 +1947,7 @@ impl Workspace {
                 repo: None,
                 base_branch: None,
                 pr_mode: None,
+                quick_check: None,
                 open_prs: Some(on),
             },
             cx,
@@ -1936,6 +1966,7 @@ impl Workspace {
                 repo: None,
                 base_branch: None,
                 pr_mode: Some(mode),
+                quick_check: None,
                 open_prs: None,
             },
             cx,
@@ -1944,7 +1975,7 @@ impl Workspace {
 
     // --- Settings → project fields ---------------------------------------------------
 
-    /// The project editor opened: its repository and base branch fields.
+    /// The project editor opened: its repository, base branch and quick check fields.
     pub(crate) fn open_board_fields(&mut self, project: String, cx: &mut Context<Self>) {
         if !self.board_supported() {
             return;
@@ -1963,14 +1994,12 @@ impl Workspace {
         };
         let repo = field("owner/repo", cx);
         let branch = field("main", cx);
-        for editor in [&repo, &branch] {
+        let quick_check = field("scripts/quick-check", cx);
+        for editor in [&repo, &branch, &quick_check] {
             cx.observe(editor, |app, editor, cx| {
-                if app
-                    .boards
-                    .fields
-                    .as_ref()
-                    .is_some_and(|f| f.repo == editor || f.branch == editor)
-                {
+                if app.boards.fields.as_ref().is_some_and(|f| {
+                    f.repo == editor || f.branch == editor || f.quick_check == editor
+                }) {
                     app.schedule_board_fields(cx);
                 }
             })
@@ -1980,6 +2009,7 @@ impl Workspace {
             project: project.clone(),
             repo,
             branch,
+            quick_check,
             filled: false,
             token: 0,
         });
@@ -2006,10 +2036,17 @@ impl Workspace {
         else {
             return;
         };
-        let (repo, branch) = (fields.repo.clone(), fields.branch.clone());
+        let (repo, branch, check) = (
+            fields.repo.clone(),
+            fields.branch.clone(),
+            fields.quick_check.clone(),
+        );
         repo.update(cx, |editor, cx| editor.set_text(settings.repo.clone(), cx));
         branch.update(cx, |editor, cx| {
             editor.set_text(settings.base_branch.clone(), cx)
+        });
+        check.update(cx, |editor, cx| {
+            editor.set_text(settings.quick_check.clone(), cx)
         });
         if let Some(fields) = &mut self.boards.fields {
             fields.filled = true;
@@ -2044,11 +2081,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Enter in a repository or branch field saves the fields now.
+    /// Enter in a repository, branch or quick check field saves the fields now.
     pub(crate) fn board_fields_enter(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
         let focused = self.boards.fields.as_ref().is_some_and(|fields| {
             fields.repo.read(cx).focus.is_focused(window)
                 || fields.branch.read(cx).focus.is_focused(window)
+                || fields.quick_check.read(cx).focus.is_focused(window)
         });
         if focused {
             if let Some(fields) = &mut self.boards.fields {
@@ -2059,7 +2097,7 @@ impl Workspace {
         focused
     }
 
-    /// Send the fields if they changed and read as a repository and a branch.
+    /// Send the fields if they changed and read as a repository, a branch and one line of command.
     pub(crate) fn save_board_fields(&mut self, cx: &mut Context<Self>) {
         let Some(fields) = &self.boards.fields else {
             return;
@@ -2070,6 +2108,7 @@ impl Workspace {
         let project = fields.project.clone();
         let repo_text = fields.repo.read(cx).text.clone();
         let branch_text = fields.branch.read(cx).text.clone();
+        let check_text = fields.quick_check.read(cx).text.clone();
         let Some(saved) = self
             .boards
             .settings
@@ -2089,9 +2128,21 @@ impl Workspace {
             cx.notify();
             return;
         };
+        let Some(check) = model::clean_quick_check(&check_text) else {
+            self.boards.settings_note.insert(
+                project,
+                format!(
+                    "Quick check: one line, up to {} characters",
+                    model::QUICK_CHECK_MAX
+                ),
+            );
+            cx.notify();
+            return;
+        };
         let repo = (repo != saved.repo).then_some(repo);
         let base_branch = (branch != saved.base_branch).then_some(branch);
-        if repo.is_none() && base_branch.is_none() {
+        let quick_check = (check != saved.quick_check).then_some(check);
+        if repo.is_none() && base_branch.is_none() && quick_check.is_none() {
             self.boards.settings_note.remove(&project);
             cx.notify();
             return;
@@ -2102,6 +2153,7 @@ impl Workspace {
                 repo,
                 base_branch,
                 pr_mode: None,
+                quick_check,
                 open_prs: None,
             },
             cx,
@@ -2262,7 +2314,8 @@ impl Workspace {
         {
             all.current = None;
             all.queue.clear();
-            all.stopped = Some("Connection lost. Check each pull request before merging again.".into());
+            all.stopped =
+                Some("Connection lost. Check each pull request before merging again.".into());
         }
         for board in self.boards.boards.values_mut() {
             board.interrupted();
@@ -2357,8 +2410,7 @@ impl Workspace {
         }
         if self.boards.composer.is_none() {
             let editor = cx.new(|cx| {
-                let mut editor =
-                    Editor::new(cx, "Describe a task — Enter adds it to To Do", false);
+                let mut editor = Editor::new(cx, "Describe a task — Enter adds it to To Do", false);
                 editor.min_height = gpui::px(22.);
                 editor
             });
@@ -2550,12 +2602,13 @@ impl Workspace {
             .body
             .iter()
             .map(|(_, editor)| editor.clone())
-            .chain(
-                self.boards
-                    .fields
-                    .iter()
-                    .flat_map(|fields| [fields.repo.clone(), fields.branch.clone()]),
-            )
+            .chain(self.boards.fields.iter().flat_map(|fields| {
+                [
+                    fields.repo.clone(),
+                    fields.branch.clone(),
+                    fields.quick_check.clone(),
+                ]
+            }))
             .collect()
     }
 
@@ -2621,7 +2674,8 @@ impl Workspace {
             Load::Ready(settings) => serde_json::json!({
                 "openPrs": settings.open_prs, "repo": settings.repo,
                 "baseBranch": settings.base_branch,
-                "prMode": format!("{:?}", settings.pr_mode).to_lowercase()}),
+                "prMode": format!("{:?}", settings.pr_mode).to_lowercase(),
+                "quickCheck": settings.quick_check}),
         };
         serde_json::json!({
             "open": boards.open, "settled": self.board_covers(), "progress": boards.progress,
@@ -2655,7 +2709,8 @@ impl Workspace {
             "settingsNote": boards.settings_note,
             "fields": boards.fields.as_ref().map(|fields| serde_json::json!({
                 "project": fields.project, "repo": fields.repo.read(cx).text,
-                "branch": fields.branch.read(cx).text, "filled": fields.filled})),
+                "branch": fields.branch.read(cx).text,
+                "quickCheck": fields.quick_check.read(cx).text, "filled": fields.filled})),
             "boardTile": boards.tile, "stageKey": self.stage_key(),
             "savedActive": boards.saved.as_ref().map(|saved| saved.active),
             "layoutTiles": self.layout_keys().len(),
@@ -2664,7 +2719,10 @@ impl Workspace {
     }
 }
 
-fn column_at(columns: &[Option<Bounds<Pixels>>; model::LANES], point: Point<Pixels>) -> Option<Status> {
+fn column_at(
+    columns: &[Option<Bounds<Pixels>>; model::LANES],
+    point: Point<Pixels>,
+) -> Option<Status> {
     columns
         .iter()
         .position(|bounds| bounds.is_some_and(|bounds| bounds.contains(&point)))

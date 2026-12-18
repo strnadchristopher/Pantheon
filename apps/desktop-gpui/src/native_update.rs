@@ -9,7 +9,7 @@
 //!   rolled back. The caller quits the old process once this returns `Ok`.
 //!
 //! Layout under the install root (`~/.local/share/pantheon-gpui` on Linux with symlinks,
-//! `%LOCALAPPDATA%\Hermes-Fork\gpui` on Windows with junctions):
+//! `%LOCALAPPDATA%\Pantheon\gpui` on Windows with junctions):
 //! `releases/<buildId>/`, `current -> releases/<buildId>`, `previous -> releases/<older>`.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -25,7 +25,11 @@ use std::{
 pub const RELEASE_FEED: &str =
     "https://github.com/strnadchristopher/Pantheon/releases/latest/download/latest.json";
 pub const RELEASE_PAGE: &str = "https://github.com/strnadchristopher/Pantheon/releases/latest";
-/// Stable follows versioned releases from main. Beta follows the fork branch tip.
+/// Rolling beta feed: CI rebuilds and republishes it on every push to `beta`.
+pub const BETA_FEED: &str =
+    "https://github.com/strnadchristopher/Pantheon/releases/download/channel-beta/latest.json";
+/// Stable follows versioned releases from main. Beta follows the prebuilt `channel-beta` feed,
+/// which CI publishes for every push to the beta branch.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
@@ -48,7 +52,7 @@ impl Channel {
     pub fn feed(self) -> &'static str {
         match self {
             Self::Stable => RELEASE_FEED,
-            Self::Beta => beta::TIP,
+            Self::Beta => BETA_FEED,
         }
     }
 }
@@ -242,8 +246,8 @@ fn agent(seconds: u64) -> ureq::Agent {
         .into()
 }
 
-pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<Option<Release>> {
-    let body = agent(20)
+fn fetch_manifest(feed: &str) -> Result<Vec<u8>> {
+    agent(20)
         .get(feed)
         .header("Cache-Control", "no-cache")
         .call()
@@ -252,9 +256,32 @@ pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<
         .with_config()
         .limit(65536)
         .read_to_vec()
-        .map_err(|_| "Could not read native update manifest")?;
-    let release = Release::parse(&body, platform)?;
+        .map_err(|_| "Could not read native update manifest".into())
+}
+
+pub fn check(feed: &str, platform: Platform, installed: Option<&str>) -> Result<Option<Release>> {
+    let release = Release::parse(&fetch_manifest(feed)?, platform)?;
     Ok(newer(&release.identity.build_id, installed).then_some(release))
+}
+
+/// The beta feed is the authority: offer its build whenever the installed commit differs.
+/// Build ids cannot be compared here, since a source-built beta install has `beta-<sha>`.
+pub fn beta_offer(release: Release, installed_commit: Option<&str>) -> Option<Release> {
+    (installed_commit != Some(release.identity.commit.as_str())).then_some(release)
+}
+
+/// Check the prebuilt beta feed (`HERMES_FORK_BETA_FEED` overrides it) against a commit.
+pub fn check_beta_feed(
+    feed: &str,
+    platform: Platform,
+    installed_commit: Option<&str>,
+) -> Result<Option<Release>> {
+    let release = Release::parse(&fetch_manifest(feed)?, platform)?;
+    Ok(beta_offer(release, installed_commit))
+}
+
+pub fn beta_feed() -> String {
+    std::env::var("HERMES_FORK_BETA_FEED").unwrap_or_else(|_| BETA_FEED.into())
 }
 
 /// Read the installed build identity from `fork-build.json` beside the executable,
@@ -359,7 +386,9 @@ pub fn check_channel(
     match channel {
         Channel::Beta => {
             let active = read_identity(&root(platform)?.join("current"));
-            check_beta(
+            check_beta_feed(
+                &beta_feed(),
+                platform,
                 active
                     .as_ref()
                     .or_else(|| installed_identity())
@@ -397,7 +426,8 @@ fn stable_baseline(
     None
 }
 
-pub fn check_beta(installed: Option<&str>) -> Result<Option<Release>> {
+/// Developer path: offer the beta branch tip as a local source build (no published archive).
+pub fn check_beta_source(installed: Option<&str>) -> Result<Option<Release>> {
     beta::check(installed)
 }
 
@@ -632,8 +662,54 @@ impl PreparedUpdate {
 
 pub fn windows_root() -> Result<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
+        .map(|p| PathBuf::from(p).join("Pantheon/gpui"))
+        .ok_or_else(|| "LOCALAPPDATA is unavailable".into())
+}
+
+/// Where Windows installs lived before the Pantheon rename. Nothing installs here any more;
+/// an existing install keeps running from it until its next update lands in [`windows_root`].
+pub fn legacy_windows_root() -> Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
         .map(|p| PathBuf::from(p).join("Hermes-Fork/gpui"))
         .ok_or_else(|| "LOCALAPPDATA is unavailable".into())
+}
+
+/// Finish a move from `legacy` to `root`: once `root` has a usable `current` and this process
+/// runs from it, drop the superseded tree. The directory is renamed first, which is atomic and
+/// fails untouched while any file in it is in use, so a still-running old build is never
+/// half-deleted. Returns true when the legacy tree is gone.
+pub fn retire_legacy_root(root: &Path, legacy: &Path, exe: &Path, platform: Platform) -> bool {
+    let (Ok(root_real), Ok(exe_real)) = (root.canonicalize(), exe.canonicalize()) else {
+        return false;
+    };
+    let ready =
+        exe_real.starts_with(&root_real) && root.join("current").join(platform.binary()).is_file();
+    // Only a real directory: a symlink or junction can point anywhere.
+    let is_dir = fs::symlink_metadata(legacy).is_ok_and(|meta| meta.is_dir());
+    if !ready || !is_dir || legacy.canonicalize().is_ok_and(|l| l == root_real) {
+        return false;
+    }
+    let retired = legacy.with_file_name("gpui.retired");
+    if fs::rename(legacy, &retired).is_err() {
+        return false;
+    }
+    let _ = fs::remove_dir_all(&retired);
+    true
+}
+
+/// Windows startup step: retire `%LOCALAPPDATA%\Hermes-Fork\gpui` once an update has moved this
+/// install to `%LOCALAPPDATA%\Pantheon\gpui`. Best effort; a failure only leaves the old tree.
+pub fn retire_legacy_windows_root() {
+    let Some(platform) = Platform::current() else {
+        return;
+    };
+    if let (Ok(root), Ok(legacy), Ok(exe)) = (
+        windows_root(),
+        legacy_windows_root(),
+        std::env::current_exe(),
+    ) {
+        retire_legacy_root(&root, &legacy, &exe, platform);
+    }
 }
 
 /// `$PANTHEON_GPUI_ROOT`, else `$XDG_DATA_HOME/pantheon-gpui`, else `~/.local/share/pantheon-gpui`.
@@ -653,6 +729,58 @@ pub fn root(platform: Platform) -> Result<PathBuf> {
     match platform {
         Platform::Windows => windows_root(),
         Platform::Linux => linux_root(),
+    }
+}
+
+/// Set on a relaunch through `current`, so the relaunched process never redirects again.
+pub const STALE_LAUNCH_ENV: &str = "PANTHEON_STALE_LAUNCH_REDIRECTED";
+
+/// The `current` executable to start instead when `exe` is an installed release that
+/// `current` no longer selects. A taskbar pin or shortcut made from a running window targets
+/// `releases\<build>\` directly, so it keeps starting that build after every update, while
+/// update checks compare the feed with `current` and report "up to date".
+pub fn stale_launch_target(root: &Path, exe: &Path, platform: Platform) -> Option<PathBuf> {
+    let running = exe.parent()?.canonicalize().ok()?;
+    let releases = root.join("releases").canonicalize().ok()?;
+    let current = root.join("current").canonicalize().ok()?;
+    if running.parent() != Some(releases.as_path()) || running == current {
+        return None;
+    }
+    let target = root.join("current").join(platform.binary());
+    (read_identity(&current).is_some() && target.is_file()).then_some(target)
+}
+
+/// Relaunch through `current` when this process is a stale installed release. Returns true
+/// when the replacement started and this process should exit without opening a window.
+pub fn redirect_stale_launch() -> bool {
+    if std::env::var_os(STALE_LAUNCH_ENV).is_some() {
+        return false;
+    }
+    let Some(platform) = Platform::current() else {
+        return false;
+    };
+    let (Ok(root), Ok(exe)) = (root(platform), std::env::current_exe()) else {
+        return false;
+    };
+    let Some(target) = stale_launch_target(&root, &exe, platform) else {
+        return false;
+    };
+    let mut launch = launcher(target.clone());
+    launch
+        .args(std::env::args_os().skip(1))
+        .env(STALE_LAUNCH_ENV, "1");
+    if let Some(dir) = target.parent() {
+        launch.current_dir(dir);
+    }
+    match launch.spawn() {
+        Ok(_) => true,
+        Err(error) => {
+            eprintln!(
+                "Could not start the current Pantheon release {}: {error}",
+                target.display()
+            );
+            false
+        }
     }
 }
 
@@ -805,9 +933,12 @@ pub fn prepare_update_with(
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
     phase(Phase::Downloading);
-    let mut prepared = prepare_staged_with(&root(platform)?, platform, release, |r, p, s, u, release| {
-        prepare_payload(r, p, s, u, release, phase)
-    })?;
+    let mut prepared = prepare_staged_with(
+        &root(platform)?,
+        platform,
+        release,
+        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase),
+    )?;
     prepared.release_preparation_lock()?;
     Ok(prepared)
 }

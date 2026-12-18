@@ -269,6 +269,7 @@ impl Workspace {
         self.pantheon.reset_profile();
         self.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
+        self.screen.disconnect(cx);
         self.screen = Default::default();
         self.system = Default::default();
         self.home = Default::default();
@@ -317,6 +318,7 @@ impl Workspace {
         self.machines.busy = true;
         self.machines.error = None;
         // Cancel the old socket before deleting credentials or changing login.
+        self.screen.disconnect(cx);
         self.screen = Default::default();
         self.disconnected(
             if sign_in {

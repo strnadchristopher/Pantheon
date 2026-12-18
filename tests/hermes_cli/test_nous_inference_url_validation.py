@@ -1,26 +1,13 @@
-"""Regression tests for Nous Portal inference_base_url host-allowlist validation.
+"""Regression tests for Nous inference endpoint validation.
 
-A poisoned ``inference_base_url`` from a Portal refresh response (network
-MITM, malicious response injection) would otherwise be persisted to
-auth.json and forwarded with the user's legitimate invoke JWT
-bearer on every subsequent proxy request, exfiltrating their inference
-budget and opening a response-injection channel into the IDE / chat
-client. ``_validate_nous_inference_url_from_network()`` blocks any URL
-outside the allowlist at the source.
-
-These tests verify:
-
-1. The validator's host + scheme rules.
-2. Each of the two NETWORK call sites in ``auth.py`` calls the validator
-   rather than the unrestricted ``_optional_base_url`` helper.
-3. The proxy adapter applies the validator as belt-and-suspenders.
-4. The env-var override path (``NOUS_INFERENCE_BASE_URL``) is NOT
-   gated by the validator — that's the documented dev/staging escape
-   hatch.
+The host allowlist covers network-sourced URLs. Explicit public API keys
+are restricted to the public endpoint, even with old Portal state or a
+configured endpoint override.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 
 import pytest
@@ -121,102 +108,35 @@ class TestHealsPoisonedStoredValue:
             f"got {result['inference_base_url']!r}"
         )
 
-@pytest.mark.usefixtures("legacy_nous_policy")
-class TestEnvOverrideWins:
-    """``NOUS_INFERENCE_BASE_URL`` must win over the stored value for the
-    URL used to build the inference client / returned to callers.
 
-    This is the documented dev/staging escape hatch. The breakage it
-    regresses against: the security allowlist (#30611) plus the refresh
-    heal (#49735) mean a staging login's stored ``inference_base_url`` is
-    rejected and rewritten to the production default, and the runtime
-    resolver previously read that stored (prod) value *before* the env
-    var — so an OAuth user could not reach staging at all, even with the
-    env override set. The override is consulted FIRST here, while the
-    PERSISTED value stays the validated, network-provenance one (the env
-    override is a runtime overlay, never written to auth.json).
-    """
+def test_public_api_key_uses_public_inference_url_with_old_portal_state(monkeypatch, tmp_path):
+    from hermes_cli.runtime_provider import resolve_runtime_provider
 
-    STAGING = "https://stg-inference-api.nousresearch.com/v1"
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("NOUS_API_KEY", "fixture-public-key")
+    monkeypatch.delenv("NOUS_INFERENCE_BASE_URL", raising=False)
+    auth_store = tmp_path / "auth.json"
+    saved = json.dumps({"version": 1, "providers": {"nous": {
+        "access_token": "old-portal-token",
+        "inference_base_url": "https://stg-inference-api.nousresearch.com/v1",
+    }}})
+    auth_store.write_text(saved, encoding="utf-8")
 
-    def _patch_no_refresh(self, monkeypatch, auth, state):
-        import hermes_cli.auth_nous as hermes_cli_auth_nous
-        import contextlib
+    runtime = resolve_runtime_provider(requested="nous")
 
-        # No refresh fires: the stored access token is a usable invoke JWT.
-        monkeypatch.setattr(auth, "_nous_invoke_jwt_status", lambda *a, **k: None)
-        monkeypatch.setattr(hermes_cli_auth_nous, "_nous_invoke_jwt_status", lambda *a, **k: None)
-        monkeypatch.setattr(
-            auth, "_auth_store_lock", lambda *a, **k: contextlib.nullcontext()
-        )
-        monkeypatch.setattr(auth, "_load_auth_store", lambda *a, **k: {})
-        monkeypatch.setattr(auth, "_load_provider_state", lambda store, pid: state)
-        monkeypatch.setattr(
-            auth,
-            "_load_provider_state_with_source",
-            lambda store, pid: (state, None),
-        )
-        monkeypatch.setattr(auth, "_save_provider_state", lambda *a, **k: None)
-        monkeypatch.setattr(auth, "_save_provider_state_to_source", lambda *a, **k: None)
-        monkeypatch.setattr(auth, "_save_auth_store", lambda *a, **k: None)
-        monkeypatch.setattr(auth, "_write_shared_nous_state", lambda *a, **k: None)
-        monkeypatch.setattr(hermes_cli_auth_nous, "_write_shared_nous_state", lambda *a, **k: None)
-        monkeypatch.setattr(auth, "_sync_nous_pool_from_auth_store", lambda *a, **k: None)
-        monkeypatch.setattr(hermes_cli_auth_nous, "_sync_nous_pool_from_auth_store", lambda *a, **k: None)
-        monkeypatch.setattr(auth, "_resolve_verify", lambda *a, **k: True)
-        monkeypatch.setattr(auth, "_assert_nous_inference_jwt_usable", lambda *a, **k: None)
-        monkeypatch.setattr(hermes_cli_auth_nous, "_assert_nous_inference_jwt_usable", lambda *a, **k: None)
-        monkeypatch.setattr(auth, "_select_nous_invoke_jwt", lambda *a, **k: None)
-        monkeypatch.setattr(hermes_cli_auth_nous, "_select_nous_invoke_jwt", lambda *a, **k: None)
-
-    def _base_state(self, auth, stored):
-        return {
-            "access_token": "tok",
-            "refresh_token": "rtok",
-            "client_id": "hermes-cli",
-            "portal_base_url": auth.DEFAULT_NOUS_PORTAL_URL,
-            "inference_base_url": stored,
-            "agent_key": "ak-123",
-        }
-
-    def test_no_refresh_env_override_not_persisted(self, monkeypatch):
-        """The env override is a runtime overlay: it must never be written
-        back into the stored state (auth.json)."""
-        from hermes_cli import auth
-
-        state = self._base_state(auth, auth.DEFAULT_NOUS_INFERENCE_URL)
-        self._patch_no_refresh(monkeypatch, auth, state)
-        monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", self.STAGING)
-
-        auth.resolve_nous_runtime_credentials()
-
-        assert state["inference_base_url"] == auth.DEFAULT_NOUS_INFERENCE_URL, (
-            "env override leaked into persisted state — it must stay a "
-            f"runtime overlay, got {state['inference_base_url']!r}"
-        )
-
-    def test_no_refresh_heals_poisoned_stored_without_env(self, monkeypatch):
-        """A poisoned stored staging host (persisted before the allowlist)
-        still heals to the default when no env override is present — the
-        #50265 no-refresh-read-path heal, folded in here."""
-        from hermes_cli import auth
-
-        state = self._base_state(auth, self.STAGING)
-        self._patch_no_refresh(monkeypatch, auth, state)
-        monkeypatch.delenv("NOUS_INFERENCE_BASE_URL", raising=False)
-
-        result = auth.resolve_nous_runtime_credentials()
-        assert result["base_url"] == auth.DEFAULT_NOUS_INFERENCE_URL, (
-            "poisoned stored URL must heal to the production default on the "
-            f"no-refresh read path, got {result['base_url']!r}"
-        )
+    assert runtime["base_url"] == DEFAULT_NOUS_INFERENCE_URL
+    assert runtime["api_key"] == "fixture-public-key"
+    assert runtime["api_mode"] == "chat_completions"
+    assert auth_store.read_text(encoding="utf-8") == saved
 
 
-def test_pantheon_public_key_cannot_follow_inference_url_override(monkeypatch):
+def test_pantheon_public_key_cannot_follow_inference_url_override(monkeypatch, tmp_path):
     from hermes_cli.auth import AuthError
-    from hermes_cli.auth_nous import public_api_credentials
+    from hermes_cli.runtime_provider import resolve_runtime_provider
 
-    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", TestEnvOverrideWins.STAGING)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("NOUS_API_KEY", "fixture-public-key")
+    monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", "https://stg-inference-api.nousresearch.com/v1")
     with pytest.raises(AuthError) as exc:
-        public_api_credentials(api_key="fixture-public-key")
+        resolve_runtime_provider(requested="nous")
     assert exc.value.code == "nous_custom_endpoint_required"

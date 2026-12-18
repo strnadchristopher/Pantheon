@@ -2,6 +2,8 @@
 import json
 import re
 import time
+import unicodedata
+from pathlib import Path
 
 from hermes_cli import project_pull_request
 from hermes_cli.github_pr_preview import PrPreviewError, validate_pr_ref
@@ -9,11 +11,34 @@ from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
 
 
+# The project's quick check is text for the agent: guidance names it, and the agent runs it through
+# its terminal tool under the normal approval policy. The gateway never executes it; a stored
+# command the gateway ran would be a new way to run code.
+QUICK_CHECK_MAX = 200
+# Control characters, invisible format characters (bidi overrides included) and line breaks.
+_NOT_ONE_LINE = {'Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp'}
+
+
+def valid_quick_check(value):
+    """One line of at most ``QUICK_CHECK_MAX`` characters with nothing hidden in it."""
+    return (len(value) <= QUICK_CHECK_MAX and value == value.strip()
+            and not any(unicodedata.category(ch) in _NOT_ONE_LINE for ch in value))
+
+
+def detected_quick_check(root):
+    """The repository's own quick check (``scripts/quick-check``) in the project folder, if any."""
+    try:
+        return 'scripts/quick-check' if root and (Path(root) / 'scripts' / 'quick-check').is_file() else ''
+    except OSError:
+        return ''
+
+
 def settings(db, pid=None):
     global_row = db.execute("SELECT value FROM project_meta WHERE key='open_prs'").fetchone()
-    values = dict(repo='', base_branch='', pr_mode='inherit')
+    values = dict(repo='', base_branch='', pr_mode='inherit', quick_check='')
     if pid is not None:
-        row = db.execute("SELECT repo, base_branch, pr_mode FROM projects WHERE id=?", (pid,)).fetchone()
+        row = db.execute("SELECT repo, base_branch, pr_mode, quick_check FROM projects WHERE id=?",
+                         (pid,)).fetchone()
         if row is None:
             raise AuthorityRefusal('not_found')
         values.update({key: row[key] or default for key, default in values.items()})
@@ -27,7 +52,7 @@ def configure(db, pid, changes):
             if pid is None and key == 'open_prs' and type(value) is bool:
                 db.execute("INSERT OR REPLACE INTO project_meta VALUES ('open_prs', ?)", ('on' if value else 'off',))
                 continue
-            if pid is None or key not in {'base_branch', 'repo', 'pr_mode'} or not isinstance(value, str):
+            if pid is None or key not in {'base_branch', 'repo', 'pr_mode', 'quick_check'} or not isinstance(value, str):
                 raise AuthorityRefusal('invalid_params', field=key)
             if key == 'repo' and value:
                 try:
@@ -41,20 +66,25 @@ def configure(db, pid, changes):
                 raise AuthorityRefusal('invalid_params', field=key)
             if key == 'pr_mode' and value not in {'inherit', 'on', 'off'}:
                 raise AuthorityRefusal('invalid_params', field=key)
+            if key == 'quick_check' and not valid_quick_check(value):
+                raise AuthorityRefusal('invalid_params', field=key)
             db.execute(f'UPDATE projects SET {key}=? WHERE id=?', (value, pid))
         return settings(db, pid)
 
 
 BOARD_GUIDANCE = ('This chat is a project board task. When your turn ends its card waits in Needs You for the user: '
                   'results, research reports, review findings, proposals and questions stay there. Call '
-                  'desktop_project complete only when the task is fully finished and verified and leaves nothing '
-                  'for the user to read, decide or approve. A pull request you open moves the card to PR Open, '
-                  'and to Done once merged. One opened other than by gh pr create, the GitHub pulls API or a GitHub '
-                  'tool needs desktop_project link_pr with its number.')
+                  'desktop_project complete only when the task is fully finished and verified (for a code change: '
+                  'its quick check passed) and leaves nothing for the user to read, decide or approve. A pull '
+                  'request you open moves the card to PR Open, and to Done once merged. One opened other than by '
+                  'gh pr create, the GitHub pulls API or a GitHub tool needs desktop_project link_pr with its number.')
 
 
-def guidance(config, on_board=False):
-    """Repo policy for any project chat, plus how a board task's card is settled."""
+def guidance(config, on_board=False, detected_check=''):
+    """Repo policy for any project chat, plus how a board task's card is settled.
+
+    ``detected_check`` is the repository's own quick check (``detected_quick_check``); the project's
+    ``quick_check`` setting wins over it. Either is named as text: the agent runs it, never the gateway."""
     parts = []
     if config['repo']:
         repo, branch = config['repo'], config['base_branch'] or "the repository's default branch"
@@ -63,6 +93,12 @@ def guidance(config, on_board=False):
                    if enabled else 'edit directly in the workspace')
         parts.append(f'For code changes in {repo} (base: {branch}), the project default is to {default}. '
                      'Explicit user instructions take precedence. Direct edits do not authorize a push or deployment.')
+        if enabled:
+            command = config.get('quick_check') or detected_check
+            check = (f'run the quick check (`{command}`)' if command
+                     else 'run the narrowest check that covers the files you changed')
+            parts.append(f'Make the change, {check}, open the pull request, and run heavier verification '
+                         '(full test suites, builds, UI journeys) only when the user asks.')
     if on_board:
         parts.append(BOARD_GUIDANCE)
     return ' '.join(parts)

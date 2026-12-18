@@ -350,16 +350,6 @@ def _print_nous_401_diagnostics(agent: Any, api_error: Exception) -> None:
     _plines(agent, "🔐 Nous 401 — Portal authentication failed.")
     if _body_text:
         _plines(agent, f"   Response: {_body_text}")
-    try:
-        from hermes_cli.anon_auth import is_anonymous_agent
-        if is_anonymous_agent(agent):
-            # The free tier has no credits, no agent key and no auth.json to inspect: its session
-            # ended and could not be replaced. The two doors are a sign-in or another provider.
-            _plines(agent, "   Your session ended and Hermes couldn't start a new one.",
-                    "   Sign in with a Nous account (it's free), or switch providers with /model.")
-            return
-    except Exception:
-        pass
     if not _print_nous_entitlement_guidance(agent, "Nous model access"):
         _plines(agent, "   Most likely: Portal OAuth expired, account out of credits, or agent key revoked.")
     _plines(
@@ -514,56 +504,6 @@ def _recover_format_errors(
     return False
 
 
-_WELCOME_ROUTE_HEAL_COPY = {
-    "anon_on_paid_host": "Reconnected to the free model's own route.",
-    "named_on_welcome_host": "Reconnected to your Nous account's own route.",
-    "session_expired": "Renewed the connection to the free model.",
-}
-
-
-def _recover_welcome_tier(agent: Any, classified: Any, _retry: TurnRetryState) -> bool:
-    """Two one-shot repairs for the Nous free tier, both silent on the wire and named once in chat.
-
-    ``model_not_free``: the session asked the welcome host for a model it does not serve; move
-    to the first alternate the gateway named (its own model) and retry, instead of failing the
-    turn. ``anon_on_paid_host`` / ``named_on_welcome_host``: this process is pointed at the other
-    identity's host (a stale route); re-read the credentials, which heals the URL, and retry. The
-    refresh reports False when the store yields the same route, so a user-set
-    ``NOUS_INFERENCE_BASE_URL`` falls straight through to the terminal copy. ``session_expired``
-    (403 ``invalid jwt``): the same forced refresh re-exchanges the free credential.
-
-    Reads the CLASSIFIER's context (``classified.error_context``): that is where
-    ``_nous_welcome_tier`` parks ``welcome_refusal`` / ``welcome_route``. The turn's other context
-    (``extract_api_error_context``) never carries them."""
-    ctx = getattr(classified, "error_context", None) or {}
-    refusal = ctx.get("welcome_refusal") if isinstance(ctx, dict) else None
-    if isinstance(refusal, dict) and refusal.get("reason") == "model_not_free" and not _retry.welcome_model_switch_attempted:
-        _retry.welcome_model_switch_attempted = True
-        alternates = [a for a in (refusal.get("alternates") or []) if isinstance(a, str) and a]
-        requested = str(getattr(agent, "model", "") or "")
-        target = alternates[0] if alternates else None
-        if target and target != requested:
-            try:
-                agent.model = target
-                agent._nous_model_switch = (requested, target)
-            except Exception:
-                return False
-            _vlines(agent, f"↪️  {requested} isn't available without signing in; using {target} for now. Retrying...")
-            logger.info("%sNous free tier: moved %s -> %s after model_not_free", agent.log_prefix, requested, target)
-            return True
-    route = ctx.get("welcome_route") if isinstance(ctx, dict) else None
-    if route in _WELCOME_ROUTE_HEAL_COPY and not _retry.welcome_route_heal_attempted:
-        _retry.welcome_route_heal_attempted = True
-        try:
-            healed = bool(agent._try_refresh_nous_client_credentials(force=True))
-        except Exception:
-            healed = False
-        if healed:
-            _vlines(agent, f"🔐 {_WELCOME_ROUTE_HEAL_COPY[route]} Retrying request...")
-            return True
-    return False
-
-
 def _clamp_to_affordable_budget(agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState) -> bool:
     """A credit-limited 402 (OpenRouter: "...requested up to 65536 tokens, but can only afford
     56272") means the account has credit and the output cap was too large: retry ONCE with the
@@ -659,7 +599,7 @@ def recover_after_classification(
 ) -> tuple[bool, bool]:
     """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
     generic retry path. Order is load-bearing (each branch may ``return`` early):
-    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
+    credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
     Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
     strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
     format-recovery strips.
@@ -668,7 +608,7 @@ def recover_after_classification(
 
     # The 402 clamp runs before pool rotation (which would bench a credential with credit). A ``reasoning.context``
     # 400 is reasoning_mandatory, whose rung drops the whole reasoning config; omit only the all_turns opt-in first.
-    if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
+    if _clamp_to_affordable_budget(
         agent, api_error, classified, _retry
     ) or (agent.api_mode == "codex_responses" and _reject_all_turns(agent, api_error)):
         return True, False
@@ -902,10 +842,8 @@ def _print_nonretryable_auth_guidance(
         else:  # nous
             _vlines(
                 agent,
-                "   💡 Nous Portal OAuth token was rejected (HTTP 401). Your token may be",
-                "      expired, revoked, or your account may be out of credits. To fix:",
-                "      1. Re-authenticate: hermes portal",
-                "      2. Check your portal account: https://portal.nousresearch.com",
+                f"   💡 The Nous API rejected the credential (HTTP {status_code}).",
+                "      Check NOUS_API_KEY in this profile or choose a provider with `hermes model`.",
             )
             # ``:free`` is OpenRouter slug syntax; Nous Portal will reject the model
             # name even after a successful re-auth.
@@ -934,66 +872,6 @@ def _print_nonretryable_auth_guidance(
     )
     if base_url_host_matches(str(base_url), "openrouter.ai"):
         _vlines(agent, "      • Check credits: https://openrouter.ai/settings/credits")
-
-
-def _welcome_tier_guidance(classified: Any, *, model: Any, in_chat: bool, door: bool = True) -> str:
-    """Copy for a Nous free-tier refusal the classifier parsed (``welcome_refusal`` /
-    ``welcome_route`` in ``error_context``); empty for every other error."""
-    ctx = getattr(classified, "error_context", None) or {}
-    refusal, route = ctx.get("welcome_refusal"), ctx.get("welcome_route")
-    if not refusal and not route:
-        return ""
-    from hermes_cli.anon_auth import welcome_refusal_copy, welcome_route_refusal_copy
-    if refusal:
-        return welcome_refusal_copy(refusal, model=str(model or ""), in_chat=in_chat, door=door)
-    return welcome_route_refusal_copy(str(route), in_chat=in_chat, door=door)
-
-
-# Closed table: every card kind the desktop has copy for. An unknown gateway reason lands on
-# "refused" (generic card, sentence kept) rather than a code the desktop cannot key on.
-_WELCOME_SURFACE_KINDS = {
-    "rate_limited": "rate_limited", "at_capacity": "at_capacity", "admission_closed": "at_capacity",
-    "model_not_free": "model_not_free", "feature_not_free": "model_not_free",
-}
-
-
-def _welcome_surface_kind(classified: Any) -> str:
-    """The free-tier failure kind a client renders its card from (``error_surface`` code
-    ``free_tier_<kind>``): the welcome refusal's reason, or the route refusal; "" otherwise."""
-    ctx = getattr(classified, "error_context", None) or {}
-    refusal = ctx.get("welcome_refusal") if isinstance(ctx, dict) else None
-    if isinstance(refusal, dict):
-        return _WELCOME_SURFACE_KINDS.get(str(refusal.get("reason") or ""), "refused")
-    route = ctx.get("welcome_route") if isinstance(ctx, dict) else None
-    if route == "tier_disabled":
-        return "disabled"
-    # The renewal failed but the tier is up: a plain Retry mints a new credential.
-    if route == "session_expired":
-        return "outage"
-    # A named account on the welcome host has already signed in: no sign-in card, copy only.
-    if route == "named_on_welcome_host":
-        return ""
-    return "route" if route else ""
-
-
-def _stamp_free_tier(result: dict[str, Any], kind: str, message: str) -> dict[str, Any]:
-    """Structured free-tier failure block: ``error_surface`` keys its code on ``kind`` and a client
-    shows ``message`` (the chat sentence) as the card body instead of its own generic copy."""
-    result["free_tier"] = {"kind": kind or "refused", "message": message}
-    return result
-
-
-def _welcome_outage_copy(agent: Any, base_url: Any, classified: Any) -> str:
-    """On the Nous free tier, a transport / server failure that outlived every retry reads as one
-    plain sentence (the free model is having trouble) rather than the technical summary. Empty
-    for every other route and for rate limits / billing, which have their own copy."""
-    from hermes_cli.anon_auth import FREE_TIER_OUTAGE_COPY, on_free_model
-    # Not ``unknown``: that is the classifier's catch-all for status-less local failures, which
-    # are not the free model's trouble.
-    if on_free_model(agent, base_url) and classified.reason in (
-            FailoverReason.timeout, FailoverReason.overloaded, FailoverReason.server_error):
-        return FREE_TIER_OUTAGE_COPY
-    return ""
 
 
 def _missing_vendor_prefix_suggestion(api_error: Exception, provider: Any, model: Any) -> Optional[str]:
@@ -1051,16 +929,11 @@ def nonretryable_client_error_result(
             f"   🔌 Provider: {provider}  Model: {model}  (HTTP {status_code})",
             f"   🌐 Endpoint: {base_url}",
         )
-    _welcome_hint = _welcome_tier_guidance(classified, model=model, in_chat=False)
     _prefix_suggestion = _missing_vendor_prefix_suggestion(api_error, provider, model)
     from hermes_cli.left_core_migration import host_install_hint
     if _moved_hint := host_install_hint(base_url):  # a host whose plugin left core: install it first
         _vlines(agent, f"   💡 {_moved_hint}")
-    if _welcome_hint:
-        # A free-tier gate or a wrong-host refusal: the way forward is a sign-in or another
-        # provider, never the key/credits advice below.
-        _vlines(agent, f"   💡 {_welcome_hint}")
-    elif classified.is_auth or classified.reason == FailoverReason.billing:
+    if classified.is_auth or classified.reason == FailoverReason.billing:
         _print_nonretryable_auth_guidance(
             agent, classified, status_code=status_code, provider=provider, base_url=base_url, model=model,
             api_error=api_error,
@@ -1147,16 +1020,10 @@ def nonretryable_client_error_result(
             api_call_count=api_call_count, provider=provider, base_url=base_url, model=model,
             usage_window=_usage_window_refusal(agent, classified, api_messages),
         )
-    if _welcome_hint:
-        # A free-tier refusal is fully explained by its own sentence; the raw provider summary
-        # (status codes, JSON) is for the log, not for a first-time user's chat.
-        _final_response = _welcome_tier_guidance(classified, model=model, in_chat=True)
-    else:
-        # Every surface reads final_response; the CLI hint lines above never reach chat.
-        _final_response = nonretryable_copy(
-            classified, provider=provider, model=model, summary=_nonretryable_summary,
-            prefix_suggestion=_prefix_suggestion, agent=agent,
-        )
+    _final_response = nonretryable_copy(
+        classified, provider=provider, model=model, summary=_nonretryable_summary,
+        prefix_suggestion=_prefix_suggestion, agent=agent,
+    )
     # Same verdict fields as the max-retries path: without them the UI descriptor
     # (agent/error_surface.py) reads a rejected OAuth token as a retryable
     # "Provider error" and offers Retry instead of a re-login.
@@ -1173,10 +1040,6 @@ def nonretryable_client_error_result(
     if _keep_partial:
         result["partial"] = True
     _stamp_limit_reset(result, agent, api_error, classified)
-    if _welcome_hint and (_kind := _welcome_surface_kind(classified)):
-        # The card form: the desktop renders the sign-in as a button, so no "To sign in" tail.
-        _stamp_free_tier(result, _kind,
-                         _welcome_tier_guidance(classified, model=model, in_chat=True, door=False))
     return result
 
 
@@ -1233,10 +1096,6 @@ def max_retries_exhausted_result(
     else:
         agent._emit_diagnostic_status(TerminalFailureText(f"❌ API failed after {attempts} retries — {_final_summary}"))
     _vlines(agent, f"   💀 Final error: {_final_summary}")
-    _welcome_hint = _welcome_tier_guidance(classified, model=model, in_chat=False)
-    if _welcome_hint:
-        _vlines(agent, f"   💡 {_welcome_hint}")
-
     # SSE stream-drop (e.g. "Network connection lost"): usually a proxy/CDN cutting a very
     # large tool call mid-response.
     _is_stream_drop = (
@@ -1268,7 +1127,6 @@ def max_retries_exhausted_result(
     agent._persist_session(messages, conversation_history)
     _billing_block = None
     _billing_unverified = False
-    _free_tier_kind = ""
     if _is_billing:
         _billing_unverified = classified.billing_unverified
         _final_response = _billing_terminal_label(_final_summary, _billing_unverified)
@@ -1286,11 +1144,6 @@ def max_retries_exhausted_result(
             classified.reason.value, label=provider_label_for(provider), attempts=attempts, error=api_error,
             summary=_final_summary, reset_seconds=_reset_at - time.time() if _reset_at else None,
         )
-        if _welcome_hint:
-            _final_response = _welcome_tier_guidance(classified, model=model, in_chat=True)
-            _free_tier_kind = _welcome_surface_kind(classified)
-        elif _outage := _welcome_outage_copy(agent, base_url, classified):
-            _final_response, _free_tier_kind = _outage, "outage"
     if _is_thinking_timeout:
         # Thinking-timeout guidance overrides stream-drop guidance, which would wrongly
         # suggest splitting large file writes.
@@ -1322,13 +1175,7 @@ def max_retries_exhausted_result(
     if _keep_partial:
         result["final_response"] = _final_response
         result["partial"] = True
-    # A used-up free allowance is several limits at once: the soonest reset is no promise.
-    if _free_tier_kind != "rate_limited":
-        _stamp_limit_reset(result, agent, api_error, classified)
-    if _free_tier_kind:
-        _stamp_free_tier(result, _free_tier_kind, (
-            _welcome_tier_guidance(classified, model=model, in_chat=True, door=False)
-            if _welcome_hint else _final_response))
+    _stamp_limit_reset(result, agent, api_error, classified)
     return result
 
 
@@ -1443,7 +1290,7 @@ def interruptible_backoff_sleep(
         _touch_counter += 1
         if _touch_counter % 150 == 0:  # 150 × 0.2s = 30s
             agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
-    # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
+    # A long wait can outlive a short-lived credential, and
     # the per-iteration pre-expiry adoption does not run between retries.
     agent._adopt_nous_key_before_expiry()
     return None
@@ -1485,7 +1332,6 @@ def compute_error_backoff(
         LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, jittered_backoff,
         provider_retry_after_seconds,
     )
-    from hermes_cli.anon_auth import on_free_model
 
     # Respect Retry-After on every retryable provider error, not just 429s. Retryable
     # 5xx responses (e.g. Cloudflare 520/524) also carry the header or a structured
@@ -1502,9 +1348,7 @@ def compute_error_backoff(
             retry_count, base_url=str(base_url), model=model, error=api_error, default_wait=wait_time,
         )
     _reset = reset_hint(api_error) if _adaptive else ""
-    _free_busy = is_rate_limited and on_free_model(agent, base_url)
-    _wait_reason = ("The free model is busy" if _free_busy
-                    else "Provider overloaded" if is_zai_coding_overload and not is_rate_limited else "Rate limited")
+    _wait_reason = "Provider overloaded" if is_zai_coding_overload and not is_rate_limited else "Rate limited"
     if _adaptive:
         _policy_note = _ZAI_POLICY_NOTES.get(_backoff_policy or "", "")
         _status = (f"⏱️ {_wait_reason}.{f' Resets in {_reset}.' if _reset else ''} Waiting {wait_time:.1f}s "
@@ -1525,7 +1369,7 @@ def compute_error_backoff(
     if _reset:
         _live_reason = f"{_wait_reason.lower()} — resets in {_reset},"
     else:
-        _live_reason = "the free model is busy —" if _free_busy else "waiting on provider —"
+        _live_reason = "waiting on provider —"
     agent._emit_diagnostic_wait(
         f"⏳ {_live_reason} retrying in {wait_time:.0f}s (attempt {retry_count}/{max_retries})"
     )
@@ -1535,22 +1379,6 @@ def compute_error_backoff(
         _backoff_policy or "default", api_error,
     )
     return wait_time
-
-
-def free_tier_cooldown_ends_turn(agent: Any, api_error: Exception, base_url: Any) -> bool:
-    """True when an attended session on the free model meets a cooldown longer than a person
-    sits through. The free tier's pause is service-wide: a 600 s retry met a second 429 while its
-    1069 s window ran, so the caller ends the attempt cycle now (fallback, or the reset time and
-    the sign-in / model doors). Every other provider, and every unattended run (cron, messaging,
-    ``hermes chat -q``), waits out its ``Retry-After``: a paid bucket reopens on time, and
-    ``fallback.min_switch_reset_seconds`` relies on that wait."""
-    from agent.retry_utils import LIVE_RETRY_WAIT_CAP_S, provider_retry_after_seconds
-    from agent.session_source import is_attended
-    from hermes_cli.anon_auth import on_free_model
-    if not (on_free_model(agent, base_url) and is_attended(agent)):
-        return False
-    cooldown = provider_retry_after_seconds(api_error)
-    return cooldown is not None and cooldown > LIVE_RETRY_WAIT_CAP_S
 
 
 def validate_response_shape(agent: Any, response: Any) -> tuple[bool, list[str]]:
@@ -1765,29 +1593,18 @@ def activate_codex_app_server_fallback(agent: Any, result: dict[str, Any]) -> bo
 
 def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context: Any, classified: Any = None) -> bool:
     """Record a genuine account-level Nous 429 to the cross-session breaker; upstream
-    capacity 429s (no exhausted bucket in headers or last-known state) are left alone.
-
-    *error_context* is the turn's (``extract_api_error_context``); *classified* brings the
-    classifier's own context, where a welcome-tier ``rate_limited`` refusal and its ``reset_at``
-    live. A long welcome reset is an exhausted allowance whatever the headers say, and the one
-    place the user is told that signing in lifts it."""
+    capacity 429s (no exhausted bucket in headers or last-known state) are left alone."""
     _genuine = False
     try:
         from agent.nous_rate_guard import (
-            is_genuine_nous_rate_limit, is_long_welcome_rate_limit, record_turn_rate_limit)
+            is_genuine_nous_rate_limit, record_nous_rate_limit)
         _err_resp = getattr(api_error, "response", None)
         _err_hdrs = getattr(_err_resp, "headers", None)
-        from hermes_cli.anon_auth import is_anonymous_agent
-        anonymous = is_anonymous_agent(agent)
         _classified_ctx = getattr(classified, "error_context", None) or {}
-        # Only an anonymous request's fairshare body is an allowance verdict; named
-        # requests keep the exhausted-bucket rule, whatever their host or body says.
-        _genuine = (
-            (anonymous and is_long_welcome_rate_limit(_classified_ctx))
-            or is_genuine_nous_rate_limit(headers=_err_hdrs, last_known_state=agent._rate_limit_state))
+        _genuine = is_genuine_nous_rate_limit(headers=_err_hdrs, last_known_state=agent._rate_limit_state)
         if _genuine:
             _merged = {**(error_context if isinstance(error_context, dict) else {}), **_classified_ctx}
-            record_turn_rate_limit(agent, _err_hdrs, _merged, classified, anonymous)
+            record_nous_rate_limit(headers=_err_hdrs, error_context=_merged)
         else:
             logger.info(
                 "Nous 429 looks like upstream capacity "

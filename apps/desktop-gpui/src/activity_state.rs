@@ -150,6 +150,19 @@ pub struct Activity {
     pub unsupported: BTreeSet<ReadKind>,
     /// The session's `/goal` (session control), not a worker's task.
     pub goal: crate::goal_status::GoalTrack,
+    /// Home's unfinished dispatched tasks from the gateway's dispatch ledger,
+    /// once a `subagent.list` reply carried them. `None` until then, and from
+    /// gateways that predate the field.
+    pub home_thralls: Option<Vec<HomeThrall>>,
+}
+
+/// One task Home dispatched that has not finished
+/// (`gateway.session_home_dispatch.roster`): `started`, `stalled` or `blocked`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct HomeThrall {
+    pub session: String,
+    pub title: String,
+    pub phase: String,
 }
 
 impl Activity {
@@ -283,7 +296,10 @@ impl Activity {
                 .total_cmp(&b.started_at.unwrap_or(f64::MAX))
                 .then_with(|| a.subagent_id.cmp(&b.subagent_id))
         });
-        let ids: BTreeSet<&str> = active.iter().map(|child| child.subagent_id.as_str()).collect();
+        let ids: BTreeSet<&str> = active
+            .iter()
+            .map(|child| child.subagent_id.as_str())
+            .collect();
         let mut out = Vec::with_capacity(active.len());
         let mut placed = BTreeSet::new();
         fn place<'a>(
@@ -297,7 +313,10 @@ impl Activity {
                 return;
             }
             out.push((child, level));
-            for sub in active.iter().filter(|sub| sub.parent_id == child.subagent_id) {
+            for sub in active
+                .iter()
+                .filter(|sub| sub.parent_id == child.subagent_id)
+            {
                 place(sub, level + 1, active, placed, out);
             }
         }
@@ -331,6 +350,9 @@ impl Activity {
         }
         for item in &snapshot.subagents {
             self.subagent_event("snapshot", item);
+        }
+        if snapshot.thralls.is_some() {
+            self.home_thralls = snapshot.thralls.clone();
         }
     }
 
@@ -493,6 +515,8 @@ pub struct ControlSnapshot {
 #[derive(Deserialize)]
 pub struct SubagentSnapshot {
     pub subagents: Vec<Value>,
+    #[serde(default)]
+    pub thralls: Option<Vec<HomeThrall>>,
 }
 #[derive(Deserialize)]
 pub struct ProcessSnapshot {
@@ -733,8 +757,23 @@ mod tests {
         );
         activity.reconcile_subagents(&SubagentSnapshot {
             subagents: Vec::new(),
+            thralls: None,
         });
         assert_eq!(activity.active_subagents().count(), 0);
+        assert_eq!(activity.home_thralls, None);
+        let home: SubagentSnapshot = serde_json::from_value(json!({
+            "subagents": [],
+            "thralls": [{"session": "stuck", "title": "Wait", "phase": "stalled"}],
+        }))
+        .unwrap();
+        activity.reconcile_subagents(&home);
+        assert_eq!(activity.home_thralls.as_ref().map(Vec::len), Some(1));
+        // A reply without the field (another session, an older gateway) keeps the ledger.
+        activity.reconcile_subagents(&SubagentSnapshot {
+            subagents: Vec::new(),
+            thralls: None,
+        });
+        assert_eq!(activity.home_thralls.as_ref().map(Vec::len), Some(1));
         activity.subagent_event("subagent.start", &json!({"subagent_id": "waiting"}));
         activity.subagent_event(
             "subagent.progress",
@@ -801,16 +840,22 @@ mod tests {
     #[test]
     fn continued_child_reopens_on_start_and_ignores_the_prior_runs_completion() {
         let mut state = Activity::default();
-        state.subagent_event("snapshot", &json!({
-            "subagent_id": "a", "child_session_id": "child", "status": "running",
-            "started_at": 10, "accepting_steer": true, "last_tool": "old_tool",
-        }));
+        state.subagent_event(
+            "snapshot",
+            &json!({
+                "subagent_id": "a", "child_session_id": "child", "status": "running",
+                "started_at": 10, "accepting_steer": true, "last_tool": "old_tool",
+            }),
+        );
         let finished = json!({"subagent_id": "a", "status": "completed", "started_at": 10});
         state.subagent_event("subagent.complete", &finished);
         for started_at in [10, 11] {
-            state.subagent_event("subagent.start", &json!({
-                "subagent_id": "a", "child_session_id": "child", "started_at": started_at,
-            }));
+            state.subagent_event(
+                "subagent.start",
+                &json!({
+                    "subagent_id": "a", "child_session_id": "child", "started_at": started_at,
+                }),
+            );
             assert_eq!(state.subagents["a"].active(), started_at == 11);
         }
         state.subagent_event("subagent.complete", &finished);
@@ -824,10 +869,12 @@ mod tests {
     #[test]
     fn only_the_current_roster_grants_steering() {
         let mut state = Activity::default();
-        let row = |accepting_steer| json!({
-            "subagent_id": "a", "status": "running", "started_at": 10,
-            "accepting_steer": accepting_steer,
-        });
+        let row = |accepting_steer| {
+            json!({
+                "subagent_id": "a", "status": "running", "started_at": 10,
+                "accepting_steer": accepting_steer,
+            })
+        };
         state.subagent_event("subagent.start", &row(Some(true)));
         assert_eq!(state.subagents["a"].accepting_steer, None);
         state.subagent_event("snapshot", &row(Some(true)));
@@ -1043,8 +1090,14 @@ mod tests {
                 &json!({"subagent_id": id, "parent_id": parent, "started_at": at, "goal": id}),
             );
         }
-        state.subagent_event("subagent.start", &json!({"subagent_id": "done", "started_at": 1.}));
-        state.subagent_event("subagent.complete", &json!({"subagent_id": "done", "status": "completed"}));
+        state.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id": "done", "started_at": 1.}),
+        );
+        state.subagent_event(
+            "subagent.complete",
+            &json!({"subagent_id": "done", "status": "completed"}),
+        );
         let tree: Vec<_> = state
             .thrall_tree()
             .into_iter()
@@ -1052,15 +1105,30 @@ mod tests {
             .collect();
         assert_eq!(
             tree,
-            [("root", 0), ("mid", 1), ("leaf", 2), ("orphan", 0), ("late", 0)]
+            [
+                ("root", 0),
+                ("mid", 1),
+                ("leaf", 2),
+                ("orphan", 0),
+                ("late", 0)
+            ]
         );
         // Later patches without a parent keep the nesting.
-        state.subagent_event("subagent.progress", &json!({"subagent_id": "mid", "text": "x"}));
+        state.subagent_event(
+            "subagent.progress",
+            &json!({"subagent_id": "mid", "text": "x"}),
+        );
         assert_eq!(state.subagents["mid"].parent_id, "root");
         // A cycle never hides a worker.
         let mut cyclic = Activity::default();
-        cyclic.subagent_event("subagent.start", &json!({"subagent_id": "a", "parent_id": "b"}));
-        cyclic.subagent_event("subagent.start", &json!({"subagent_id": "b", "parent_id": "a"}));
+        cyclic.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id": "a", "parent_id": "b"}),
+        );
+        cyclic.subagent_event(
+            "subagent.start",
+            &json!({"subagent_id": "b", "parent_id": "a"}),
+        );
         assert_eq!(cyclic.thrall_tree().len(), 2);
     }
 

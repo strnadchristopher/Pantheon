@@ -115,7 +115,11 @@ impl Reading {
     pub fn with_turn(&self, turn: Self) -> Self {
         Self {
             categories: self.categories.clone(),
-            model: if turn.model.is_empty() { self.model.clone() } else { turn.model },
+            model: if turn.model.is_empty() {
+                self.model.clone()
+            } else {
+                turn.model
+            },
             ..turn
         }
     }
@@ -148,8 +152,20 @@ impl Reading {
             .iter()
             .filter(|c| c.tokens > 0)
             .map(|c| {
-                let label = if c.label.is_empty() { c.id.replace('_', " ") } else { c.label.clone() };
-                (label, c.tokens, if total == 0 { 0 } else { (c.tokens * 100 + total / 2) / total })
+                let label = if c.label.is_empty() {
+                    c.id.replace('_', " ")
+                } else {
+                    c.label.clone()
+                };
+                (
+                    label,
+                    c.tokens,
+                    if total == 0 {
+                        0
+                    } else {
+                        (c.tokens * 100 + total / 2) / total
+                    },
+                )
             })
             .collect();
         rows.sort_by(|a, b| b.1.cmp(&a.1));
@@ -176,16 +192,26 @@ mod tests {
 
     #[test]
     fn unknown_values_stay_unknown() {
-        assert_eq!(Reading::from_usage(&json!({})), None, "no reading, nothing shown");
+        assert_eq!(
+            Reading::from_usage(&json!({})),
+            None,
+            "no reading, nothing shown"
+        );
         assert_eq!(Reading::from_usage(&json!({"context_used": 10})), None);
         let breakdown: Breakdown = serde_json::from_value(json!({
             "categories": [], "context_max": 0, "context_percent": 0, "context_used": 0,
             "estimated_total": 0, "context_estimated": false, "context_source": "provider_usage", "model": ""}))
         .unwrap();
         let reading = Reading::from_breakdown(breakdown);
-        assert_eq!((reading.percent(), reading.chip().as_str()), (None, "Context —"));
+        assert_eq!(
+            (reading.percent(), reading.chip().as_str()),
+            (None, "Context —")
+        );
         assert_eq!(reading.amount(), "No reading yet");
-        let sized = Reading { used: 1200, ..reading.clone() };
+        let sized = Reading {
+            used: 1200,
+            ..reading.clone()
+        };
         assert_eq!(sized.amount(), "1,200 tokens · window size unknown");
         assert_eq!(Source::parse("something_new"), Source::Unknown);
     }
@@ -205,13 +231,27 @@ mod tests {
         assert_eq!(reading.chip(), "Context 6%");
         assert_eq!(reading.amount(), "12,500 of 200,000 tokens");
         assert_eq!(reading.source, Source::Estimate);
-        assert_eq!(reading.split(), [("Conversation".to_owned(), 9000, 75), ("System prompt".to_owned(), 3000, 25)]);
+        assert_eq!(
+            reading.split(),
+            [
+                ("Conversation".to_owned(), 9000, 75),
+                ("System prompt".to_owned(), 3000, 25)
+            ]
+        );
 
         let turn = Reading::from_usage(&json!({"context_used": 150000, "context_max": 200000,
-            "context_percent": 75, "context_source": "provider_usage", "context_estimated": false})).unwrap();
+            "context_percent": 75, "context_source": "provider_usage", "context_estimated": false}))
+        .unwrap();
         let merged = reading.with_turn(turn);
-        assert_eq!((merged.chip().as_str(), merged.source), ("Context 75%", Source::Provider));
-        assert_eq!(merged.categories.len(), 3, "the older split is kept and marked older by the view");
+        assert_eq!(
+            (merged.chip().as_str(), merged.source),
+            ("Context 75%", Source::Provider)
+        );
+        assert_eq!(
+            merged.categories.len(),
+            3,
+            "the older split is kept and marked older by the view"
+        );
         assert_eq!(merged.model, "mock-model");
         assert_eq!(thousands(1_234_567), "1,234,567");
     }

@@ -410,8 +410,8 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
-    "billing", "moa", "debug", "init", "version", "diff", "update",
-    "refine", "review", "pause", "whoami", "platforms", "insights", "login",
+    "moa", "debug", "init", "version", "diff", "update",
+    "refine", "review", "pause", "whoami", "platforms", "insights",
     # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
     "discard",
     # One-time answer to the low-disk prompt; `/hermes autoprune on` reaches it.
@@ -465,7 +465,7 @@ def slack_app_manifest(
 
 def slack_subcommand_map() -> dict[str, str]:
     """name/alias -> "/command" for the Slack ``/hermes`` handler (input only), plugin commands and
-    retired names included: ``/hermes topup`` reaches the gateway as ``/topup`` and its rename notice."""
+    retired names included: ``/hermes commands`` reaches the gateway as ``/commands`` and its rename notice."""
     mapping: dict[str, str] = {
         name: f"/{name}"
         for cmd in _gateway_available_commands() for name in (cmd.name, *cmd.aliases)}

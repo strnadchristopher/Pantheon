@@ -579,7 +579,7 @@ async def connect(start, output):
                  if str(resp_headers.get(_WIRE_COMPRESSION_HEADER, "")).strip().lower() == _WIRE_COMPRESSION_ALGO
                  else None)
         output.send({"bridge": "connected", "instance_id": endpoint.instance_id,
-                     "profile_id": endpoint.profile_id})
+                     "profile_id": endpoint.profile_id, "api_origin": endpoint.api_origin})
         await relay(ws, endpoint, output, connection_log(endpoint.profile_id), codec=codec)
 
 

@@ -41,6 +41,14 @@ AMBIGUOUS_ENVELOPES = (
 _ENDPOINT_DOWN_CLAIMS = ("not running", "not responding", "unreachable", "not started", "is down")
 
 
+
+def _is_signin_reply(text):
+    """A credential-failure reply: the provider's 401 hint, or the unresolved-credentials reply
+    that sends the user to /model (never to a retired sign-in)."""
+    lowered = str(text).lower()
+    return "sign-in to the ai model service" in lowered or (
+        "couldn't connect to the ai model service" in lowered and "/model" in lowered)
+
 def _claims_the_endpoint_is_down(reply: str) -> bool:
     return any(claim in reply.lower() for claim in _ENDPOINT_DOWN_CLAIMS)
 
@@ -99,19 +107,20 @@ class TestGatewayConnectionErrorReply:
 
     def test_auth_and_rate_limit_preserved(self):
         auth_reply = _gateway_provider_error_reply("provider authentication failed")
-        assert "sign-in" in auth_reply.lower() and "/login" in auth_reply
+        assert _is_signin_reply(auth_reply) and "`hermes doctor`" in auth_reply
         assert "rate-limiting" in _gateway_provider_error_reply(
             "rate limited after 3 retries"
         ).lower()
 
     def test_every_reply_names_a_slash_command_and_no_jargon(self):
-        """Each shaped reply must give the chat user something they can run; 'provider' and
+        """Each shaped reply must give the chat user something to run (a slash command, or for a
+        credential failure the operator's `hermes doctor`); 'provider' and
         'gateway logs' are operator words (the log pointer is the `hermes logs` command)."""
         from agent.i18n import t
         from gateway.run import _PROVIDER_ERROR_REPLIES
         replies = [t(reply_key) for _, reply_key in _PROVIDER_ERROR_REPLIES] + [_gateway_provider_error_reply("zzz")]
         for reply in replies:
-            assert any(cmd in reply for cmd in ("/login", "/retry", "/model")), reply
+            assert any(cmd in reply for cmd in ("/retry", "/model", "`hermes doctor`")), reply
             assert "provider" not in reply.lower(), reply
 
 
@@ -176,7 +185,7 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
         reply = _gateway_provider_error_reply(
             "⚠️ Provider authentication failed: Codex provider quota exhausted (429); "
             "retry after 116168s. Credentials are still valid.")
-        assert "/login" not in reply and "resets in ~33h" in reply
+        assert not _is_signin_reply(reply) and "resets in ~33h" in reply
         body_reply = _gateway_provider_error_reply(
             "API call failed after 3 retries: Error code: 429 - "
             "{'error': {'type': 'usage_limit_reached', 'resets_in_seconds': 30995}}")
@@ -185,9 +194,9 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
         # A bare 401 inside a timestamp is not a sign-in failure; every real 401 envelope still is,
         # including the ``HTTP 401: Unauthorized`` shape _summarize_api_error emits (control).
         assert "rate-limiting" in _gateway_provider_error_reply("API call failed at 05:14:15,401 status 429")
-        assert "/login" not in _gateway_provider_error_reply("request 05:14:15,401 failed")
+        assert not _is_signin_reply(_gateway_provider_error_reply("request 05:14:15,401 failed"))
         for text in ("HTTP 401: Unauthorized", "returned 401.", "HTTP 401, re-authenticate", "Error code: 401 - token rejected"):
-            assert "/login" in _gateway_provider_error_reply(text), text
+            assert _is_signin_reply(_gateway_provider_error_reply(text)), text
 
     def test_turn_runner_resolution_quota_failure_names_reset_window_not_login(self, monkeypatch):
         """Production entry: TurnRunner.run_sync with credential resolution raising the quota
@@ -216,7 +225,7 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
                           session_key="slack:C1", user_config={}, message="Hi")
         result = TurnRunner(runner, ctx).run_sync()
         reply = result["final_response"]
-        assert "/login" not in reply and "resets in ~33h" in reply and result["api_calls"] == 0
+        assert not _is_signin_reply(reply) and "resets in ~33h" in reply and result["api_calls"] == 0
 
     def test_turn_runner_resolution_failure_is_a_failed_turn_with_local_detail(self, monkeypatch):
         """A pre-agent resolution failure is a FAILED result (one-shot exits non-zero, the turn
@@ -246,9 +255,9 @@ class TestQuotaExhaustedIsNotAnAuthFailure:
             assert result["failed"] is True and result["completed"] is False and result["api_calls"] == 0
             assert result["failure_reason"] and result["error"] == detail
             if platform == Platform.LOCAL:
-                assert detail in result["final_response"] and "/login" not in result["final_response"]
+                assert detail in result["final_response"] and not _is_signin_reply(result["final_response"])
             else:
-                assert detail not in result["final_response"] and "/login" in result["final_response"]
+                assert detail not in result["final_response"] and _is_signin_reply(result["final_response"])
 
 
 def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(monkeypatch):
@@ -295,9 +304,9 @@ def test_turn_runner_host_side_resolution_failure_does_not_send_user_to_login(mo
         result = TurnRunner(runner, ctx).run_sync()
         assert result["failed"] is True and result["api_calls"] == 0
         replies[label] = (result["final_response"], result["failure_reason"], result["failure_retryable"])
-    assert "/login" not in replies["oserror"][0] and "hermes logs" in replies["oserror"][0]
+    assert not _is_signin_reply(replies["oserror"][0]) and "hermes logs" in replies["oserror"][0]
     assert replies["oserror"][1:] == ("host_error", False)
     from agent.error_surface import LAYER_GATEWAY, _REASON_TO_LAYER
     assert _REASON_TO_LAYER["host_error"] == LAYER_GATEWAY  # no "Switch provider" for a host fault
     for label in ("auth", "mixed"):  # an AuthError anywhere in the chain is a credential verdict
-        assert "/login" in replies[label][0] and replies[label][1] == "auth_permanent", label
+        assert _is_signin_reply(replies[label][0]) and replies[label][1] == "auth_permanent", label

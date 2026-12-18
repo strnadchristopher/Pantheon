@@ -2,6 +2,28 @@
 
 Opt-in native client for local and remote canonical Hermes gateways, pinned to GPUI 0.2.2. The native worktree uses the supplied `Cargo.lock`.
 
+## Iterate on a change (agents start here)
+
+Work in a fresh worktree cut from `origin/beta` and open the pull request against `beta`. Beta is the test channel: `beta-release.yml` builds and publishes after the merge, so a beta PR needs a quick check, not a release rehearsal. Stable is where the long checks gate (`fork-release.yml`).
+
+```sh
+apps/desktop-gpui/scripts/where "the words of the request"  # find the code first
+scripts/quick-check                                          # only what the diff touches
+git push origin HEAD                                         # pre-push checks only the diff against its target
+gh pr create --base beta
+```
+
+`scripts/quick-check` reads the diff since the branch left `beta` and runs `cargo check` for Rust, ruff for Python and oxlint for JS/TS. A diff that touches only library modules (what `src/lib.rs` declares) checks `--no-default-features --lib`, which needs no GUI headers, so it runs on Noah. Other Rust changes check locally when the host has the toolchain and the GUI headers, and through `scripts/lane check` on a build host when it does not. It prints only failures, as `path:line`.
+
+Run `lane verify` when the user asks for it, and at promotion into `main` (`scripts/promote-check`, see [the fork README](../../scripts/desktop-fork/README.md)). Hosts without the GUI libraries (Noah) never build GPUI locally: `scripts/lane` mirrors the worktree to the least-loaded build host in `scripts/build-hosts`.
+
+```sh
+apps/desktop-gpui/scripts/lane verify --plan                 # which checks this diff needs
+apps/desktop-gpui/scripts/lane verify                        # run exactly those
+```
+
+`lane verify` reads the diff since the branch's target and picks `check`, `test` and the `PARITY_*` journeys that reach each changed file from `scripts/journeys`. A new file under `src/` needs a row there, or verify exits 3. Exit 4 means every failing step also fails on beta (`lane red` lists them): the change didn't cause it, and it didn't prove the change either. A result only counts for the platform it ran on (`LANE_TARGET`). `lane check|test|accept PARITY_*=1` still run single steps. `scripts/archie.sh` remains for pinned Archie runs and packaging.
+
 ## Run on Archie
 
 From the repository root:
@@ -294,3 +316,23 @@ Markdown editing uses Ctrl/Cmd+B, I, K and E (or backtick) for bold, italic,
 links and code on the selection or current word. Ctrl/Cmd+D toggles the left sidebar and
 Ctrl/Cmd+Shift+D toggles the right sidebar. Ctrl/Cmd+K opens the command palette
 from an empty editor. Ctrl/Cmd+P opens it from any editor state. Native plugin commands use the same palette.
+
+### Verify workspace motion
+
+Run the observed synthetic fixture on a private, unscaled X11 display with the
+native binary built with `--features plugin-parity`. The driver creates a disposable home and state
+directory for each run.
+
+```sh
+native_dir="$PWD/apps/desktop-gpui"
+python3 -B "$native_dir/scripts/workspace_motion_fixture.py" \
+  "$native_dir/target/debug/hermes-desktop-gpui"
+```
+
+The driver uses XTest to split and close a session, open and close the right
+sidebar, and open and close a synthetic plugin dock. It checks the surviving
+session's painted geometry and reports paint intervals for each transition. Run
+on the display you want to measure. Pass `--max-gap-ms` to enforce a paint
+interval budget for that display. A second launch checks that reduced motion
+lands each transition immediately. The timestamps come from the GPUI paint
+probe and measure application paint cadence.

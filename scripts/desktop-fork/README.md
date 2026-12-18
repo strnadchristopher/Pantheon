@@ -22,7 +22,7 @@ The profile's `upstream` block in `config.yaml` can specify `checkout`, `url`, a
 
 | Channel | Source | Apply |
 | --- | --- | --- |
-| **Beta** | Full commit SHA at `strnadchristopher/Pantheon:beta` | Build that commit locally from locked dependencies |
+| **Beta** | Every push to `strnadchristopher/Pantheon:beta`, built by `beta-release.yml` and published to the rolling `channel-beta` feed | Verify and install the published archive |
 | **Stable** | Versioned `fork-<buildId>` release from `main` | Verify and install the published archive, or build the tagged runtime |
 
 Desktop and backend channels are selectable independently. See the
@@ -37,6 +37,28 @@ requires every result to be successful and rechecks that the tested commit is
 still the tip of `main`. The workflow token publishes both verified archives,
 their installers and the shared size and SHA-256 manifest. Only the latest five
 stable releases are kept.
+
+### Checks by channel
+
+A change for beta needs only `scripts/quick-check` before its pull request: it runs
+`cargo check`, ruff or oxlint on what the diff touches. Beta publishes after the merge
+on its packages and install rehearsals; its GPUI tests and Python suite report there
+without holding the publish.
+
+The long checks belong to promotion into `main`. In a worktree checked out at the beta
+commit you mean to promote, run:
+
+```sh
+scripts/promote-check
+```
+
+It runs `apps/desktop-gpui/scripts/lane verify --base origin/main` and the full UI
+journey (`lane accept`, unless verify already ran it) on the build hosts. Each failed
+step is looked up in the beta red table (`lane red`); it prints only the steps that are
+newly red, or red on beta but failing differently. Exit 0 means nothing is newly red, 1
+means something is, 2 means a lane could not run, and 3 means a native file has no
+recorded proof in `apps/desktop-gpui/scripts/journeys`. It never pushes, merges or opens
+anything, and `fork-release.yml` still gates the stable publish on its own.
 
 ### Timing comparisons
 
