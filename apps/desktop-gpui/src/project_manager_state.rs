@@ -26,22 +26,20 @@ pub(crate) struct Divider {
     width: f32,
 }
 
-pub(crate) struct Manager {
-    /// Each project's Project Manager session, as the gateway resolved it.
-    sessions: BTreeMap<String, String>,
-    /// The resolve on its way: (project, token).
-    resolving: Option<(String, u64)>,
-    /// A resolve the gateway refused: (project, why).
-    pub error: Option<(String, String)>,
-    token: u64,
-    /// The conversation's own tile, when the project view made it.
-    pub tile: Option<u64>,
-    /// The tile showing the conversation: its own, or a workspace tile already showing it.
-    pub shown: Option<u64>,
+/// Whose pane: the project view's board, or Oracle's overview. Both are the same split.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pane {
+    Project,
+    Oracle,
+}
+
+/// A conversation with a pane on its right: the share each side gets, the divider, and the
+/// pane sliding in and out. The project view and Oracle each keep one.
+pub(crate) struct Split {
     /// The person hid the pane in a wide view (it is open by default).
     pub hidden: bool,
-    /// A view too narrow to share: the board slid over the conversation.
-    pub narrow_board: bool,
+    /// A view too narrow to share: the pane slid over the conversation.
+    pub narrow: bool,
     motion: Motion,
     pub progress: f32,
     pub moving: bool,
@@ -50,27 +48,15 @@ pub(crate) struct Manager {
     /// The pane's share in thousandths once the divider was dragged.
     pub permille: Option<u16>,
     pub divider: Option<Divider>,
-    /// The project view's width as last drawn (the split is laid out from it).
+    /// The view's width as last drawn (the split is laid out from it).
     pub width: Cell<f32>,
-    /// Empty lanes the person opened.
-    pub expanded: BTreeSet<Status>,
-    /// Each lane's own scroll, kept while a thread covers the board.
-    pub lanes: Vec<ScrollHandle>,
-    /// Board re-reads a `threads_changed` update started (for the probe).
-    pub threads_changed: u64,
 }
 
-impl Default for Manager {
+impl Default for Split {
     fn default() -> Self {
         Self {
-            sessions: BTreeMap::new(),
-            resolving: None,
-            error: None,
-            token: 0,
-            tile: None,
-            shown: None,
             hidden: false,
-            narrow_board: false,
+            narrow: false,
             motion: Motion::new(true),
             progress: 1.,
             moving: false,
@@ -78,27 +64,14 @@ impl Default for Manager {
             permille: None,
             divider: None,
             width: Cell::new(0.),
-            expanded: BTreeSet::new(),
-            lanes: lane_scrolls(),
-            threads_changed: 0,
         }
     }
 }
 
-fn lane_scrolls() -> Vec<ScrollHandle> {
-    pm::PANE_LANES.iter().map(|_| ScrollHandle::new()).collect()
-}
-
-impl Manager {
-    /// Another project's board: its lanes start folded as their cards say, scrolled to the top.
-    pub(crate) fn switch_project(&mut self) {
-        self.expanded.clear();
-        self.lanes = lane_scrolls();
-    }
-
-    /// A thread note's width in the conversation: its cap, or the stage's reading width when
-    /// that is narrower. GPUI measures wrapped text before a max width applies, so a note gets
-    /// a definite width rather than a full width capped.
+impl Split {
+    /// A note's width in the conversation: its cap, or the stage's reading width when that is
+    /// narrower. GPUI measures wrapped text before a max width applies, so a note gets a
+    /// definite width rather than a full width capped.
     pub(crate) fn note_width(&self, cap: f32) -> f32 {
         let total = self.width.get();
         let pane = if pm::side_by_side(total) {
@@ -123,12 +96,8 @@ impl Manager {
         if pm::side_by_side(self.width.get()) {
             !self.hidden
         } else {
-            self.narrow_board
+            self.narrow
         }
-    }
-
-    pub(crate) fn resolving(&self) -> bool {
-        self.resolving.is_some()
     }
 
     pub(crate) fn remember(&mut self, permille: Option<u16>, hidden: bool) {
@@ -136,6 +105,141 @@ impl Manager {
         self.hidden = hidden;
         self.motion = Motion::new(!hidden);
         self.progress = if hidden { 0. } else { 1. };
+    }
+
+    /// The toggle: hide or show when wide (a kept choice: true), slide over when narrow.
+    fn toggle(&mut self) -> bool {
+        if pm::side_by_side(self.width.get()) {
+            self.hidden = !self.hidden;
+            true
+        } else {
+            self.narrow = !self.narrow;
+            false
+        }
+    }
+
+    /// The pane comes into view (something opened in it while it was away). True: a kept
+    /// choice changed.
+    fn reveal(&mut self) -> bool {
+        if pm::side_by_side(self.width.get()) {
+            std::mem::replace(&mut self.hidden, false)
+        } else {
+            self.narrow = true;
+            false
+        }
+    }
+
+    /// The view closed: a narrow slide-over and a held divider do not outlive it.
+    pub(crate) fn leave(&mut self) {
+        self.narrow = false;
+        self.divider = None;
+    }
+
+    fn begin(&mut self, x: f32) {
+        let total = self.width.get();
+        self.divider = Some(Divider {
+            start: x,
+            width: self.pane_width(total),
+        });
+    }
+
+    fn drag(&mut self, x: f32) -> bool {
+        let Some(divider) = &self.divider else {
+            return false;
+        };
+        let total = self.width.get();
+        let ratio = pm::ratio_for(total, divider.width + (divider.start - x));
+        self.permille = Some((ratio * 1000.).round() as u16);
+        true
+    }
+
+    /// Before layout: carry the pane toward where it should be.
+    fn advance(&mut self, now: Instant, window: &mut Window) {
+        let beside = pm::side_by_side(self.width.get());
+        let wanted = self.wanted();
+        if wanted != self.motion.open() {
+            // A resize across the threshold re-lays the view; only the person's toggle slides.
+            let animate = beside == self.beside && !crate::shell_widgets::reduced_motion();
+            self.motion.set(wanted, now, animate);
+        }
+        self.beside = beside;
+        self.progress = self.motion.progress(now);
+        self.moving = self.motion.moving(now);
+        if self.moving {
+            window.request_animation_frame();
+        } else {
+            self.motion.settle(now);
+        }
+    }
+
+    /// The split as the probe reports it.
+    pub(crate) fn observation(&self) -> serde_json::Value {
+        let width = self.width.get();
+        serde_json::json!({
+            "width": width, "beside": pm::side_by_side(width),
+            "paneWidth": if pm::side_by_side(width) { self.pane_width(width) } else { width },
+            "paneOpen": self.wanted(), "paneProgress": self.progress,
+            "ratio": self.ratio(), "permille": self.permille,
+        })
+    }
+}
+
+pub(crate) struct Manager {
+    /// Each project's Project Manager session, as the gateway resolved it.
+    sessions: BTreeMap<String, String>,
+    /// The resolve on its way: (project, token).
+    resolving: Option<(String, u64)>,
+    /// A resolve the gateway refused: (project, why).
+    pub error: Option<(String, String)>,
+    token: u64,
+    /// The conversation's own tile, when the project view made it.
+    pub tile: Option<u64>,
+    /// The tile showing the conversation: its own, or a workspace tile already showing it.
+    pub shown: Option<u64>,
+    /// The conversation beside the board.
+    pub split: Split,
+    /// Empty lanes the person opened.
+    pub expanded: BTreeSet<Status>,
+    /// Each lane's own scroll, kept while a thread covers the board.
+    pub lanes: Vec<ScrollHandle>,
+    /// Board re-reads a `threads_changed` update started (for the probe).
+    pub threads_changed: u64,
+}
+
+impl Default for Manager {
+    fn default() -> Self {
+        Self {
+            sessions: BTreeMap::new(),
+            resolving: None,
+            error: None,
+            token: 0,
+            tile: None,
+            shown: None,
+            split: Split::default(),
+            expanded: BTreeSet::new(),
+            lanes: lane_scrolls(),
+            threads_changed: 0,
+        }
+    }
+}
+
+fn lane_scrolls() -> Vec<ScrollHandle> {
+    pm::PANE_LANES.iter().map(|_| ScrollHandle::new()).collect()
+}
+
+impl Manager {
+    /// Another project's board: its lanes start folded as their cards say, scrolled to the top.
+    pub(crate) fn switch_project(&mut self) {
+        self.expanded.clear();
+        self.lanes = lane_scrolls();
+    }
+
+    pub(crate) fn note_width(&self, cap: f32) -> f32 {
+        self.split.note_width(cap)
+    }
+
+    pub(crate) fn resolving(&self) -> bool {
+        self.resolving.is_some()
     }
 }
 
@@ -330,27 +434,41 @@ impl Workspace {
 
     // --- the pane --------------------------------------------------------------------------
 
-    pub(crate) fn toggle_board_pane(&mut self, cx: &mut Context<Self>) {
-        let pm = &mut self.boards.pm;
-        if pm::side_by_side(pm.width.get()) {
-            pm.hidden = !pm.hidden;
-            self.schedule_save(cx);
-        } else {
-            pm.narrow_board = !pm.narrow_board;
+    pub(crate) fn split(&self, pane: Pane) -> &Split {
+        match pane {
+            Pane::Project => &self.boards.pm.split,
+            Pane::Oracle => &self.home.overview.split,
+        }
+    }
+
+    fn split_mut(&mut self, pane: Pane) -> &mut Split {
+        match pane {
+            Pane::Project => &mut self.boards.pm.split,
+            Pane::Oracle => &mut self.home.overview.split,
+        }
+    }
+
+    /// A kept choice about a pane changed: it survives a restart.
+    fn split_kept(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if pane == Pane::Oracle {
+            let split = &self.home.overview.split;
+            self.home.saved.pane_permille = split.permille;
+            self.home.saved.pane_hidden = split.hidden;
+        }
+        self.schedule_save(cx);
+    }
+
+    pub(crate) fn toggle_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if self.split_mut(pane).toggle() {
+            self.split_kept(pane, cx);
         }
         cx.notify();
     }
 
     /// The pane comes into view (a thread opened in it while it was away).
-    pub(super) fn reveal_board_pane(&mut self, cx: &mut Context<Self>) {
-        let pm = &mut self.boards.pm;
-        if pm::side_by_side(pm.width.get()) {
-            if pm.hidden {
-                pm.hidden = false;
-                self.schedule_save(cx);
-            }
-        } else {
-            pm.narrow_board = true;
+    pub(super) fn reveal_pane(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        if self.split_mut(pane).reveal() {
+            self.split_kept(pane, cx);
         }
     }
 
@@ -364,39 +482,38 @@ impl Workspace {
         })
     }
 
-    pub(crate) fn begin_divider(&mut self, x: f32) {
-        let total = self.boards.pm.width.get();
-        self.boards.pm.divider = Some(Divider {
-            start: x,
-            width: self.boards.pm.pane_width(total),
-        });
+    pub(crate) fn begin_divider(&mut self, pane: Pane, x: f32) {
+        self.split_mut(pane).begin(x);
     }
 
-    /// The divider follows the pointer; both sides keep their minimum widths.
+    /// The divider held on either pane follows the pointer; both sides keep their minimums.
     pub(crate) fn drag_divider(&mut self, x: f32, cx: &mut Context<Self>) -> bool {
-        let Some(divider) = &self.boards.pm.divider else {
-            return false;
-        };
-        let total = self.boards.pm.width.get();
-        let ratio = pm::ratio_for(total, divider.width + (divider.start - x));
-        self.boards.pm.permille = Some((ratio * 1000.).round() as u16);
-        cx.notify();
-        true
+        let moved = [Pane::Project, Pane::Oracle]
+            .into_iter()
+            .any(|pane| self.split_mut(pane).drag(x));
+        if moved {
+            cx.notify();
+        }
+        moved
     }
 
     pub(crate) fn end_divider(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.boards.pm.divider.take().is_none() {
-            return false;
+        let mut ended = false;
+        for pane in [Pane::Project, Pane::Oracle] {
+            if self.split_mut(pane).divider.take().is_some() {
+                self.split_kept(pane, cx);
+                ended = true;
+            }
         }
-        self.schedule_save(cx);
-        true
+        ended
     }
 
     /// Double-click: the split goes back to its default.
-    pub(crate) fn reset_divider(&mut self, cx: &mut Context<Self>) {
-        self.boards.pm.divider = None;
-        self.boards.pm.permille = None;
-        self.schedule_save(cx);
+    pub(crate) fn reset_divider(&mut self, pane: Pane, cx: &mut Context<Self>) {
+        let split = self.split_mut(pane);
+        split.divider = None;
+        split.permille = None;
+        self.split_kept(pane, cx);
         cx.notify();
     }
 
@@ -472,30 +589,16 @@ impl Workspace {
 
     // --- per frame -------------------------------------------------------------------------
 
-    /// Before layout: carry the pane toward where it should be.
+    /// Before layout: carry each pane toward where it should be.
     pub(super) fn advance_manager(&mut self, window: &mut Window) {
         let now = Instant::now();
-        let pm = &mut self.boards.pm;
-        let beside = pm::side_by_side(pm.width.get());
-        let wanted = pm.wanted();
-        if wanted != pm.motion.open() {
-            // A resize across the threshold re-lays the view; only the person's toggle slides.
-            let animate = beside == pm.beside && !crate::shell_widgets::reduced_motion();
-            pm.motion.set(wanted, now, animate);
-        }
-        pm.beside = beside;
-        pm.progress = pm.motion.progress(now);
-        pm.moving = pm.motion.moving(now);
-        if pm.moving {
-            window.request_animation_frame();
-        } else {
-            pm.motion.settle(now);
-        }
+        self.boards.pm.split.advance(now, window);
+        self.home.overview.split.advance(now, window);
     }
 
     pub(crate) fn manager_observation(&self, cx: &gpui::App) -> serde_json::Value {
         let pm = &self.boards.pm;
-        let width = pm.width.get();
+        let split = &pm.split;
         let lanes: Vec<serde_json::Value> = self
             .boards
             .current()
@@ -527,7 +630,7 @@ impl Workspace {
                     .collect()
             })
             .unwrap_or_default();
-        serde_json::json!({
+        let mut state = serde_json::json!({
             "view": self.manager_view(),
             "supported": self.manager_supported(),
             "session": pm.shown.and_then(|key| self.tile_ref(key)).and_then(|tile| tile.stored.clone()),
@@ -536,14 +639,16 @@ impl Workspace {
             "resolving": pm.resolving(), "error": pm.error.as_ref().map(|(_, why)| why),
             "placeholder": pm.shown.and_then(|key| self.tile_ref(key))
                 .map(|tile| tile.draft.read(cx).placeholder.to_string()),
-            "width": width, "beside": pm::side_by_side(width),
-            "paneWidth": if pm::side_by_side(width) { pm.pane_width(width) } else { width },
-            "paneOpen": pm.wanted(), "paneProgress": pm.progress,
-            "ratio": pm.ratio(), "permille": pm.permille,
             "needsYou": self.board_needs_you(),
-            "dot": !pm.wanted() && pm.progress == 0. && self.board_needs_you(),
+            "dot": !split.wanted() && split.progress == 0. && self.board_needs_you(),
             "lanes": lanes,
             "threadsChanged": pm.threads_changed,
-        })
+        });
+        if let (Some(state), serde_json::Value::Object(fields)) =
+            (state.as_object_mut(), split.observation())
+        {
+            state.extend(fields);
+        }
+        state
     }
 }

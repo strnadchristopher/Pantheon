@@ -74,6 +74,8 @@ pub(crate) enum BoardOp {
         project: String,
         token: u64,
     },
+    /// `home.overview` for Oracle's pane.
+    Overview,
 }
 
 /// The right-click menu on a card: Delete on To Do, Mark done on Needs You.
@@ -425,15 +427,17 @@ impl Boards {
             drafts,
             seen,
             unread,
-            pane_permille: self.pm.permille,
-            pane_hidden: self.pm.hidden,
+            pane_permille: self.pm.split.permille,
+            pane_hidden: self.pm.split.hidden,
         }
     }
 
     pub(crate) fn remember(&mut self, memory: Memory) {
         self.menu_open = memory.menu_open;
         self.project = memory.project;
-        self.pm.remember(memory.pane_permille, memory.pane_hidden);
+        self.pm
+            .split
+            .remember(memory.pane_permille, memory.pane_hidden);
         self.restore = memory
             .drafts
             .into_iter()
@@ -533,6 +537,10 @@ impl Workspace {
     /// The tile the sessions area shows. While the board's own chat is the
     /// active tile, the sessions keep showing what the board set aside.
     pub(crate) fn stage_key(&self) -> u64 {
+        // A thread in Oracle's pane holds the keys; the stage keeps showing Oracle.
+        if let Some(key) = self.oracle_stage_key() {
+            return key;
+        }
         if self.is_board_tile(self.active)
             || (self.boards.open && self.boards.shown == Some(self.active))
         {
@@ -600,6 +608,8 @@ impl Workspace {
         if self.sidebar_sheet_open() {
             self.transition_overlay(OverlayAction::DismissSidebarSheet);
         }
+        // The board's thread host is the project's now; Oracle's pane goes back to its overview.
+        self.release_oracle_thread(cx);
         if !self.boards.open {
             self.boards.saved = Some(SavedView {
                 active: self.active,
@@ -654,8 +664,7 @@ impl Workspace {
         }
         self.close_board_panel(window, cx);
         self.drop_manager_tile(cx);
-        self.boards.pm.narrow_board = false;
-        self.boards.pm.divider = None;
+        self.boards.pm.split.leave();
         self.boards.closing = None;
         self.boards.panel_motion = Motion::new(false);
         self.boards.panel_progress = 0.;
@@ -697,7 +706,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn focus_board_next_frame(&self, focus: FocusHandle, window: &mut Window, cx: &Context<Self>) {
+    pub(super) fn focus_board_next_frame(
+        &self,
+        focus: FocusHandle,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) {
         let workspace = cx.entity().downgrade();
         let generation = self.connection;
         window.on_next_frame(move |window, cx| {
@@ -755,7 +769,7 @@ impl Workspace {
         }
         // The project view opens a thread in its pane, so the pane comes into view.
         if self.manager_view() {
-            self.reveal_board_pane(cx);
+            self.reveal_pane(super::manager::Pane::Project, cx);
         }
         if self.boards.panel.as_ref() == Some(&panel) {
             self.focus_board_panel();
@@ -1069,7 +1083,12 @@ impl Workspace {
 
     /// Show the card's chat in the panel: the very tile already showing it, else
     /// the panel's own tile with the chat's saved draft.
-    fn board_show_session(&mut self, sid: String, title: String, cx: &mut Context<Self>) {
+    pub(super) fn board_show_session(
+        &mut self,
+        sid: String,
+        title: String,
+        cx: &mut Context<Self>,
+    ) {
         let existing = self
             .tabs
             .iter()
@@ -1131,7 +1150,7 @@ impl Workspace {
     }
 
     /// The panel stops showing a chat.
-    fn board_unshow_tile(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn board_unshow_tile(&mut self, cx: &mut Context<Self>) {
         self.boards.shown = None;
         self.drop_board_tile(cx);
         // The keys go back to the Project Manager, else to the chat the board set aside.
@@ -2320,6 +2339,7 @@ impl Workspace {
                 }
             }
             BoardOp::Manager { project, token } => self.finish_manager(project, token, reply, cx),
+            BoardOp::Overview => self.finish_overview(reply, cx),
             BoardOp::Attach { project, id } => self.finish_board_attach(project, id, reply, cx),
             BoardOp::Detach { project, id } => self.finish_board_detach(project, id, reply),
             BoardOp::Delete { project, id } => {
@@ -2344,6 +2364,7 @@ impl Workspace {
     /// The connection dropped: nothing in flight will answer.
     pub(super) fn board_disconnected(&mut self) {
         self.manager_disconnected();
+        self.oracle_disconnected();
         self.boards.listing = None;
         self.boards.files.disconnected();
         self.boards.relist = false;
@@ -2438,6 +2459,7 @@ impl Workspace {
             self.retire_board_tiles(cx);
         }
         self.advance_manager(window);
+        self.advance_oracle(window, cx);
         // Drop targets are measured again as this frame paints them.
         self.boards.column_bounds.borrow_mut().clear();
         if self.boards.drag.is_none() {
