@@ -43,6 +43,13 @@ def get_project(authority, project_id):
     return project
 
 
+def active_projects(authority):
+    if not (authority_persistence(authority).scope.profile_dir / 'projects.db').is_file():
+        return []
+    with database(authority) as db:
+        return projects_db.list_projects(db)
+
+
 def short_line(value, limit):
     return ' '.join((value or '').split())[:limit]
 

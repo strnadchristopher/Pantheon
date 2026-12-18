@@ -4,20 +4,24 @@ from functools import partial
 import hashlib
 import json
 import logging
+import sqlite3
 import time
 
 from gateway import project_board_rpc as rpc, project_board_sessions as sessions
+from gateway import session_home_projects as home_projects
 from gateway.owner_identity import host_owner_subject
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor
 from gateway.session_cron import _admit_local_delivery
 from gateway.session_home_dispatch import recap
+from gateway.session_home_overview import publish_change
 from gateway.session_persistence import authority_persistence
-from gateway.session_project_manager import (NOTE_PRODUCER, UPDATE_PRODUCER, get_project, managers,
+from gateway.session_project_manager import (NOTE_PRODUCER, UPDATE_PRODUCER, active_projects, managers,
                                              short_line, sync_workspace)
 from gateway.session_runtime_workers import tracked_write
 from hermes_cli import project_board as board
 from hermes_cli.sqlite_util import write_txn
+from persistence.authority.vocabulary import HOME_SESSION_KEY
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
 
 logger = logging.getLogger(__name__)
@@ -105,7 +109,7 @@ def _record(db, authority, pid, sid, rows, cards):
 
 
 def _pending_notices(db, pid):
-    return db.execute('SELECT * FROM project_manager_notices WHERE project_id=? AND noted=0 ORDER BY rowid',
+    return db.execute('SELECT * FROM project_manager_notices WHERE project_id=? AND noted=0 AND home_kind IS NULL ORDER BY rowid',
                       (pid,)).fetchall()
 
 
@@ -117,6 +121,7 @@ def _mark_noted(db, pid, identity):
 def _batch(db, pid):
     with write_txn(db):
         pending = db.execute("""SELECT * FROM project_manager_notices WHERE project_id=? AND noted=1 AND announce=1
+                                AND home_kind IS NULL
                                 ORDER BY batch IS NULL,rowid""", (pid,)).fetchall()
         if not pending:
             return None, []
@@ -190,41 +195,61 @@ def _version(db, pid):
     return row[0] if row else 0
 
 
+def _read_boards(db, projects, actor):
+    return {project.id: (*rpc._rows(db, project.id, actor), _version(db, project.id)) for project in projects}
+
+
 async def _observe(authority):
-    bindings = await asyncio.to_thread(managers, authority_persistence(authority))
+    store = authority_persistence(authority)
+    bindings = {pid: sid for sid, pid in (await asyncio.to_thread(managers, store)).items()}
+    home_id = await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY)
+    home = await asyncio.to_thread(store.sessions.get, home_id) if home_id else None
+    if home is None and not bindings:
+        return False
     previous = authority.__dict__.setdefault('_project_manager_board_views', {})
-    actor = SessionActor(host_owner_subject(), authority.profile_id, frozenset({'session:read'}), 'project-manager-watch')
+    actor = SessionActor(host_owner_subject(), authority.profile_id, frozenset({'session:read', 'session:create'}),
+                         'project-manager-watch')
     read = partial(rpc._read, authority)
-    observing = False
-    for sid, pid in bindings.items():
-        try:
-            project = await asyncio.to_thread(get_project, authority, pid)
-            config, rows = await asyncio.to_thread(read, rpc._rows, pid, actor)
-        except AuthorityRefusal as exc:
-            if exc.reason == 'not_found':
-                continue
-            raise
-        observing = True
-        sync_workspace(authority, sid, project.primary_path)
+    active = await asyncio.to_thread(active_projects, authority)
+    observed = active if home is not None else [project for project in active if project.id in bindings]
+    boards = await asyncio.to_thread(read, _read_boards, observed, actor) if observed else {}
+    for project in observed:
+        pid = project.id
+        sid = bindings.get(pid)
+        config, rows, version = boards[pid]
+        if sid:
+            sync_workspace(authority, sid, project.primary_path)
         cards = []
-        version = await asyncio.to_thread(read, _version, pid)
         for row in rows:
             if card := await rpc._listed_card(authority, row, config):
                 cards.append(await asyncio.to_thread(sessions.named_card, authority, card))
         current = {card['id']: _digest(card) for card in cards}
-        old_config, old_cards, old_version = previous.get(pid, (None, {}, None))
-        if current != old_cards or config != old_config or version != old_version:
-            if live := authority.sessions.get(sid):
+        old_config, old_cards, old_version, old_sid = previous.get(pid, (None, {}, None, None))
+        if current != old_cards or config != old_config or version != old_version or sid != old_sid:
+            live = authority.sessions.get(sid)
+            if live:
                 live.event_stream.publish(sid, {'threads_changed': True}, event_type='session.updated')
             changed = [card for card in cards if current[card['id']] != old_cards.get(card['id'])]
-            if changed:
+            manager_changes = cards if sid != old_sid else changed
+            if manager_changes and sid:
                 # A settled turn may already project past its durable Running revision.
-                finished_ids = {card['id'] for card in changed if card['status'] != 'running'}
+                finished_ids = {card['id'] for card in manager_changes if card['status'] != 'running'}
                 started = [board.card(row) for row in rows if row['id'] in finished_ids and row['status'] == 'running']
-                await tracked_write(authority, partial(read, _record, authority, pid, sid, rows, started + changed))
-            previous[pid] = (config, current, version)
-        await _flush(authority, pid, sid)
-    return observing
+                await tracked_write(authority, partial(read, _record, authority, pid, sid, rows, started + manager_changes))
+            if home is not None and changed:
+                record_board = partial(home_projects.record_board, home_started=home.started_at or 0,
+                                       viewing_manager=bool(live and live.subscribers))
+                await tracked_write(authority, partial(read, record_board, project, changed))
+            previous[pid] = (config, current, version, sid)
+        if sid:
+            await _flush(authority, pid, sid)
+            if home is not None:
+                await tracked_write(authority, partial(read, home_projects.record_replies, authority, pid, sid))
+    if home is not None and active:
+        await home_projects.flush(authority, actor, bindings, _digest)
+    if home is not None:
+        await publish_change(authority, home_id, actor.subject)
+    return home is not None or bool(observed)
 
 
 async def _supervise(authority):
@@ -233,7 +258,7 @@ async def _supervise(authority):
             async with async_owner_scope(authority):
                 if not await _observe(authority):
                     return
-        except (AuthorityRefusal, OSError, *STORE_FAILURES):
+        except (AuthorityRefusal, OSError, sqlite3.Error, *STORE_FAILURES):
             logger.warning('Project Manager board observation deferred', exc_info=True)
         await asyncio.sleep(1)
 
@@ -245,5 +270,6 @@ def start_supervisor(authority):
 
 
 async def recover_supervision(authority):
-    if await asyncio.to_thread(managers, authority_persistence(authority)):
+    store = authority_persistence(authority)
+    if await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY) or await asyncio.to_thread(managers, store):
         start_supervisor(authority)

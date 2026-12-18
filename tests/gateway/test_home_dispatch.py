@@ -48,6 +48,7 @@ def _tool(authority, runner, event, action=None, *, name='home_dispatch'):
             return json.loads(registry.dispatch(name, action, session_id=sid))
         assert registry.get_entry(dispatch.TOOL) is None
         assert registry.get_entry('home_steer') is None
+        assert registry.get_entry('home_project') is None
         if event.internal and event.turn_origin() == 'home_completion':
             assert ctx.enabled_toolsets == [] and ctx.disabled_toolsets == ['all']
 
@@ -99,7 +100,8 @@ async def test_home_dispatch_session_link_resolves_and_opens_while_queued(tmp_pa
         await async_wait_until(lambda: not authority.persistence.admissions.list(session_id=parent),
                                what='Home reply settled')
         snapshot = await _resume(viewer)
-        reply, = [row['text'] for row in snapshot['display_messages'] if row['role'] == 'assistant']
+        reply, = [row['text'] for row in snapshot['display_messages']
+                  if row['role'] == 'assistant' and not _notices([row])]
         link = re.search(r'@session:(local-[0-9a-f]{64})$', reply)
         assert link is not None, reply
         sid = link[1]
