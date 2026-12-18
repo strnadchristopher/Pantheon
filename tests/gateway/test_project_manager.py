@@ -10,7 +10,7 @@ import pytest
 from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
 from agent.interrupt_control import InterruptControlMixin
 from agent.model_metadata import estimate_messages_tokens_rough
-from agent.turn_empty_response import REACTION_NO_REPLY_EXIT, recover_empty_response
+from agent.turn_empty_response import MACHINERY_NO_REPLY_ROW, REACTION_NO_REPLY_EXIT, recover_empty_response
 from gateway import project_board_sessions as sessions
 from gateway import session_home_dispatch as home
 from gateway import session_project_manager as manager
@@ -20,6 +20,7 @@ from gateway.run import _build_gateway_agent_history
 from gateway.session_coordinator_tools import reaction_scope
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
+from gateway.session_contract import SessionRef
 from gateway.session_controls import AuthorityConnection
 from gateway.session_home_threads import prepare_home_history
 from gateway.session_local import create_local_session
@@ -103,6 +104,37 @@ def tool_call(env, event, name=None, args=None):
         return json.loads(registry.dispatch(name, args, session_id=sid))
 
 
+def notices(env):
+    """The supervisor's durable facts, one per note it decided to post."""
+    with sessions.database(env.authority) as db:
+        return [json.loads(row['facts']) for row in db.execute(
+            'SELECT facts FROM project_manager_notices WHERE project_id=? ORDER BY rowid', (env.pid,))]
+
+
+def task_notes(env, sid):
+    return [row for row in transcript_rows(env.store, sid) if 'home_task' in (row.get('display_metadata') or {})]
+
+
+# WIRE CONTRACT item 4: Home's task note shape plus the optional question and card.
+NOTE_KEYS = {'session', 'title', 'phase', 'outcome', 'recap', 'pr', 'question', 'card'}
+
+
+def board_thread(env, cid):
+    """A thread the user started from the board, not through the manager."""
+    child = create_local_session(env.authority, env.owner, dict(source='gui', model='fixture', request_id=cid))
+    with sessions.database(env.authority) as db:
+        project_board.save(db, env.owner, env.pid, cid, None, cid.capitalize())
+        with write_txn(db):
+            project_board.update(db, project_board.get(db, env.pid, cid), session_id=child.session_id,
+                                 status='running')
+    return child.session_id
+
+
+def update_turns(env, sid):
+    return [row for row in env.store.admissions.list(session_id=sid)
+            if row.request_id.startswith(f'["{manager.UPDATE_PRODUCER}",')]
+
+
 @pytest.mark.asyncio
 async def test_manager_identity_is_owned_recoverable_and_excluded_from_the_board(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
@@ -131,10 +163,12 @@ async def test_manager_identity_is_owned_recoverable_and_excluded_from_the_board
 @pytest.mark.asyncio
 async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(supervisor, '_WINDOW', 3600)  # notes only: this test drives no update turn
         parent = (await resolve(env))['session_id']
         await rpc(env.viewer, 'session.resume', session_id=parent, include_inventory=False)
         monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
         release = asyncio.Event()
+        answered = asyncio.Event()
         started = asyncio.Event()
         launches, sends, received = [], [], []
         question = 'Which fixture should I use?'
@@ -169,6 +203,7 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
                 assert results[-1]['role'] == 'user' and 'Check the newest fixture first' in results[-1]['content']
                 response = question
             else:
+                await answered.wait()
                 await asyncio.to_thread(sessions.complete_from_agent, env.authority, sid)
                 response = 'Fixture checked.'
             seed_messages(env.store, sid, {'role': 'user', 'content': event.text},
@@ -184,6 +219,9 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
         sid = card['session_id']
         assert (card['title'], card['status'], sid) == ('Check fixtures', 'running', launches[0]['session_id'])
+        # The manager has the receipt and links the thread itself: no separate start note.
+        await supervisor._observe(env.authority)
+        assert notices(env) == []
         with monkeypatch.context() as waiting:
             waiting.setattr(env.authority.sessions[sid].controls, 'first_waiting',
                             lambda generation: {'kind': 'approval', 'command': 'test fixture'})
@@ -197,16 +235,31 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='thread question settled')
         card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
         assert (card['status'], card['detail']) == ('needs_you', question)
+        await supervisor._observe(env.authority)
+        await supervisor._observe(env.authority)
+        assert [(note['phase'], note.get('question'), note['session']) for note in notices(env)] == [
+            ('blocked', question, sid)]
+        await async_wait_until(lambda: any(row['display_metadata']['home_task'].get('question') == question
+                                           for row in task_notes(env, parent)), what='question note in the manager')
         await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='answer', text='Use the blue fixture.')
         await async_wait_until(lambda: len(received) == 2, what='answer submitted to the thread')
         assert received[1] == 'Use the blue fixture.'
         await async_wait_until(lambda: len(sends) == 2, what='answer receipt')
         assert sends[1]['session_id'] == sid
+        # The forwarded answer resumed the waiting thread: its card is Running again, with no start note.
+        card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
+        assert card['status'] == 'running'
+        await supervisor._observe(env.authority)
+        assert [note['phase'] for note in notices(env)] == ['blocked']
+        answered.set()
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='answered thread settled')
+        await supervisor._observe(env.authority)
+        assert [note['phase'] for note in notices(env)] == ['blocked', 'finished']
 
 
 @pytest.mark.asyncio
 async def test_coordinator_can_react_with_the_opt_in_off_and_the_turn_ends_quietly(tmp_path, monkeypatch):
-    from gateway.response_filters import is_intentional_silence_agent_result
+    from gateway.response_filters import is_intentional_silence_agent_result, is_intentional_silence_response
     async with project_gateway(tmp_path, monkeypatch) as env:
         sid = (await resolve(env))['session_id']
         monkeypatch.setattr('tools.desktop_ui.user_enabled', lambda *args, **kwargs: False)
@@ -220,6 +273,18 @@ async def test_coordinator_can_react_with_the_opt_in_off_and_the_turn_ends_quiet
         assert 'react_to_message' not in {tool['function']['name'] for tool in get_tool_definitions(
             enabled_toolsets=ctx.enabled_toolsets, quiet_mode=True, skip_tool_search_assembly=True)}
 
+        def offered(session_id):
+            scoped = SimpleNamespace(enabled_toolsets=['desktop_ui'])
+            source = env.authority.sessions[session_id].source
+            with reaction_scope(scoped, (env.authority, session_id, 1), policy_for_source(env.runner, source)):
+                return 'react_to_message' in {tool['function']['name'] for tool in get_tool_definitions(
+                    enabled_toolsets=scoped.enabled_toolsets, quiet_mode=True, skip_tool_search_assembly=True)}
+
+        # Home (the Oracle) reacts without the opt-in too; an ordinary chat still needs it.
+        home_sid = (await _resume(env.viewer))['session_id']
+        chat = create_local_session(env.authority, env.owner, dict(source='gui', model='fixture', request_id='chat'))
+        assert (offered(home_sid), offered(chat.session_id)) == (True, False)
+
         fake_result = json.dumps({'success': True, 'reactions': [{'author': 'agent', 'emoji': '👍'}]})
         messages = [{'role': 'user', 'content': 'Thanks.'},
                     {'role': 'tool', 'tool_name': 'react_to_message', 'content': fake_result}]
@@ -231,6 +296,9 @@ async def test_coordinator_can_react_with_the_opt_in_off_and_the_turn_ends_quiet
                                          preflight_compression_blocked=False)
         assert (verdict.action, verdict.final_response, verdict.api_call_count) == ('break', '', 2)
         assert verdict.turn_exit_reason == REACTION_NO_REPLY_EXIT
+        # The turn is closed with the silent marker, which no client shows as a reply.
+        assert (messages[-1]['role'], messages[-1]['content']) == ('assistant', MACHINERY_NO_REPLY_ROW)
+        assert is_intentional_silence_response(MACHINERY_NO_REPLY_ROW)
         result = {'turn_exit_reason': verdict.turn_exit_reason}
         assert is_intentional_silence_agent_result(result, '')
         assert env.runner._silence_allowed_for_source(live.source, None, True, result)
@@ -329,3 +397,130 @@ def test_hostile_board_fields_and_notes_have_hard_caps():
     done = [dict(id=str(i), title='x', status='done', moved_at=i) for i in range(50)]
     snapshot = manager.board_snapshot(done)
     assert [int(card['card']) for card in snapshot] == list(range(49, 9, -1))
+
+
+@pytest.mark.asyncio
+async def test_supervisor_posts_once_across_restart_folds_late_outcomes_and_reports_follow_ups(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(supervisor, '_WINDOW', 0)
+        parent = (await resolve(env))['session_id']
+        await rpc(env.viewer, 'session.resume', session_id=parent, include_inventory=False)
+        threads = [board_thread(env, cid) for cid in ('alpha', 'beta', 'gamma')]
+        turns = [start({'authority': env.authority}, sid, 'Work on it') for sid in threads]
+        await supervisor._observe(env.authority)
+        assert [note['phase'] for note in notices(env)] == ['started'] * 3
+        assert update_turns(env, parent) == []  # a start is a note only, never a model turn
+
+        def settle(index, claimed, reply):
+            sessions.complete_from_agent(env.authority, threads[index])
+            finish({'authority': env.authority}, claimed, reply)
+
+        settle(0, turns[0], 'Alpha done. Details follow.')
+        settle(1, turns[1], 'Beta done. Details follow.')
+        await supervisor._observe(env.authority)
+        first, = update_turns(env, parent)
+        # An outcome that lands while that update is pending is noted and waits for the next update.
+        settle(2, turns[2], 'Gamma done. Details follow.')
+        for _ in range(3):
+            await supervisor._observe(env.authority)
+        assert [row.admission_id for row in update_turns(env, parent)] == [first.admission_id]
+        # A restart forgets the observer's views; the durable facts still post each note once.
+        env.authority.__dict__.pop('_project_manager_board_views')
+        await supervisor._observe(env.authority)
+        assert [note['phase'] for note in notices(env)] == ['started'] * 3 + ['finished'] * 3
+        assert [row.admission_id for row in update_turns(env, parent)] == [first.admission_id]
+
+        observed = []
+
+        async def model(event):
+            await asyncio.to_thread(tool_call, env, event)
+            assert event.turn_origin() == 'project_manager_update'
+            observed.append([fact['title'] for fact in json.loads(event.text.split('\n\n', 1)[1])])
+            return 'Update posted.'
+
+        env.runner._handle_message = model
+        monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
+        env.authority._schedule(SessionRef(env.authority.profile_id, parent))
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=parent), what='first update settled')
+        await supervisor._observe(env.authority)
+        await async_wait_until(lambda: len(observed) == 2 and not env.store.admissions.list(session_id=parent),
+                               what='folded update settled')
+        assert observed == [['Alpha', 'Beta'], ['Gamma']]
+
+        # Follow-up work handed to the same thread reports its outcome again; its restart is not news.
+        follow = start({'authority': env.authority}, threads[0], 'One more change')
+        await supervisor._observe(env.authority)
+        settle(0, follow, 'Alpha changed again. Details follow.')
+        await supervisor._observe(env.authority)
+        await async_wait_until(lambda: len(observed) == 3 and not env.store.admissions.list(session_id=parent),
+                               what='follow-up update settled')
+        assert observed[2] == ['Alpha']
+        assert [note['phase'] for note in notices(env)] == ['started'] * 3 + ['finished'] * 4
+        rows = task_notes(env, parent)
+        assert len(rows) == 7 and {row['role'] for row in rows} == {'assistant'}
+        for row in rows:
+            task = row['display_metadata']['home_task']
+            assert set(task) <= NOTE_KEYS and task['card'] in {'alpha', 'beta', 'gamma'}
+            assert task['session'] == threads[['alpha', 'beta', 'gamma'].index(task['card'])]
+
+
+@pytest.mark.asyncio
+async def test_manager_guidance_holds_its_caps_with_hostile_project_data(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        parent = (await resolve(env))['session_id']
+        with sessions.database(env.authority) as db:
+            with write_txn(db):
+                db.execute('UPDATE projects SET name=?, instructions=? WHERE id=?', ('N' * 5000, 'I' * 5000, env.pid))
+            with pytest.raises(AuthorityRefusal):
+                project_board.project_notes(db, env.pid, 'P' * 5000)
+            project_board.project_notes(db, env.pid, 'P' * 4000)
+            for i in range(60):
+                project_board.save(db, env.owner, env.pid, f'card-{i}', None, 'B' * 5000)
+                with write_txn(db):
+                    project_board.update(db, project_board.get(db, env.pid, f'card-{i}'), title='T' * 5000,
+                                         detail='D\n' * 2500, status='needs_you')
+        monkeypatch.setattr(registry, 'get_entry', lambda name: object())  # as inside the manager's tool turn
+        text = await asyncio.to_thread(tools.guidance, env.authority, parent)
+        head, data = text.split('Live board data: ')
+        snapshot = json.loads(data)
+        assert 0 < len(snapshot) <= 40 and len(data) <= 6000
+        assert all(len(card['title']) <= 80 and len(card.get('detail', '')) <= 160 for card in snapshot)
+        assert 'I' * 2000 in head and 'I' * 2001 not in head
+        assert 'P' * 4000 in head and 'N' * 200 in head and 'N' * 201 not in head
+        assert len(text) <= len(tools._GUIDANCE) + 200 + 1000 + 2000 + 4000 + 6000 + 300
+
+
+@pytest.mark.asyncio
+async def test_replayed_notes_are_one_line_and_home_keeps_its_rollover_rules(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        parent = (await resolve(env))['session_id']
+        seed_messages(env.store, parent, {'role': 'user', 'content': 'Start the report.'},
+                      {'role': 'assistant', 'content': 'Started a thread.'})
+        for i in range(3):
+            env.store.messages.append_completion_note(
+                parent, f'note-{i}', 'Full thread reply\n' * 500, 'text',
+                {'completion_note': [f'["{manager.NOTE_PRODUCER}","route","{i}"]'],
+                 'home_task': {'card': 'report', 'session': 'thread', 'title': 'Report\n' * 100,
+                               'phase': 'finished', 'recap': 'Report written. ' * 100}}, role='assistant')
+        roomy = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
+                              'coordinator_history_tokens': 10 ** 9}}
+        entry = SimpleNamespace(session_id=parent, session_key=env.authority.sessions[parent].route)
+        replay = await prepare_home_history(env.runner, entry, conversation(env.store, parent), roomy)
+        notes = [row for row in replay if 'home_task' in (row.get('display_metadata') or {})]
+        assert len(notes) == 3 and HOME_HISTORY_DIGEST not in {row.get('display_kind') for row in replay}
+        for row in notes:
+            assert row['content'] == row['api_content'] and len(row['content']) <= 374 and '\n' not in row['content']
+        model_messages, _ = _build_gateway_agent_history(replay)
+        assert 'Full thread reply' not in json.dumps(model_messages)
+
+        # Home's history keeps today's idle and daily rules: the size budget is not switched on for it.
+        home = (await _resume(env.viewer))['session_id']
+        seed_messages(env.store, home, *[row for i in range(200) for row in (
+            {'role': 'user', 'content': f'Question {i}. ' + 'detail ' * 60},
+            {'role': 'assistant', 'content': f'Answer {i}. ' + 'detail ' * 60})])
+        history = conversation(env.store, home)
+        tight = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
+                              'coordinator_history_tokens': 10}}
+        home_entry = SimpleNamespace(session_id=home, session_key=env.authority.sessions[home].route)
+        assert await prepare_home_history(env.runner, home_entry, history, tight) == history
+        assert HOME_HISTORY_DIGEST not in {row.get('display_kind') for row in conversation(env.store, home)}
