@@ -254,11 +254,11 @@ fields, keep drafts and store their sent record using the board-state API.
 
 Exact reference source hashes are recorded in [plugins/REFERENCES.md](plugins/REFERENCES.md).
 The public schema is copied into `tests/fixtures/genui/catalog.json` with its
-upstream license. Its **39 public block types** are:
+upstream license. Its **40 public block types** are:
 
 `chart`, `kpis`, `timeline`, `images`, `table`, `callout`, `source`, `list`,
 `progress`, `streak`, `heatmap`, `flip`, `actions`, `tiles`, `checklist`,
-`calendar`, `upnext`, `weather`, `calculator`, `simulate`, `form`, `flow`,
+`calendar`, `upnext`, `weather`, `calculator`, `simulate`, `form`, `app`, `flow`,
 `steps`, `layers`, `row`, `section`, `grid`, `columns`, `tabs`, `include`,
 `heading`, `text`, `stat`, `divider`, `badge`, `link`, `button`, `image`, `bar`.
 
@@ -277,6 +277,11 @@ nested controls. It is checked by native tests.
 
 The calculator evaluates a bounded arithmetic grammar, comparisons, lazy `if`
 and financial helpers. It never evaluates a formula as host-language code.
+The `app` block (Pantheon fork) uses the same grammar for its results, notes,
+`{formula}` text holes and button `set` changes. The reader's numbers are saved
+under the block's own-content slot (`<slot>~app`); controls draw as `Control`
+nodes and results as `Readout` nodes that tick to new values. Charts keep their
+hover and pinned mark in GPUI element state; a mark is never written to the board.
 Calculator charts sample those same formulas at the declared x interval, with a
 500-point budget. Unknown readings remain unknown rather than becoming zero.
 

@@ -282,7 +282,9 @@ impl Workspace {
             | Kind::Streak { .. }
             | Kind::Week { .. }
             | Kind::Heat { .. }
-            | Kind::Weather { .. } => return None,
+            | Kind::Weather { .. }
+            | Kind::Readout { .. }
+            | Kind::Control { .. } => return None,
         };
         let text = if node.kind == Kind::Error {
             format!(
@@ -333,7 +335,9 @@ impl Workspace {
                 | Kind::Streak { .. }
                 | Kind::Week { .. }
                 | Kind::Heat { .. }
-                | Kind::Weather { .. } => palette.ink,
+                | Kind::Weather { .. }
+                | Kind::Readout { .. }
+                | Kind::Control { .. } => palette.ink,
             })
             .children(
                 node.icon
@@ -695,7 +699,7 @@ impl Workspace {
                     .host
                     .render(key)
                     .walk()
-                    .filter(|n| n.action.is_some() && !matches!(n.kind, Kind::Input { .. }))
+                    .filter(|n| n.action.is_some() && number_field(&n.kind).is_none())
                     .map(|n| (key.clone(), n.key.clone()))
                     .collect::<Vec<_>>()
             })
@@ -718,19 +722,10 @@ impl Workspace {
                     .render(key)
                     .walk()
                     .filter_map(|n| {
-                        if let Kind::Input { value, multiline } = &n.kind {
-                            n.action.as_ref().map(|a| {
-                                (
-                                    key.clone(),
-                                    n.key.clone(),
-                                    value.clone(),
-                                    *multiline,
-                                    a.clone(),
-                                )
-                            })
-                        } else {
-                            None
-                        }
+                        let (value, multiline) = number_field(&n.kind)?;
+                        n.action
+                            .as_ref()
+                            .map(|a| (key.clone(), n.key.clone(), value, multiline, a.clone()))
                     })
                     .collect::<Vec<_>>()
             })
@@ -1422,6 +1417,26 @@ impl Workspace {
         if result.is_err() {
             self.banner = Some("Plugin preferences could not be saved".into());
         }
+    }
+}
+
+/// The text an editor holds for a node that types: a text input, or an `app`
+/// block's number field (its bare value; money with its cents: 86.40).
+fn number_field(kind: &Kind) -> Option<(String, bool)> {
+    match kind {
+        Kind::Input { value, multiline } => Some((value.clone(), *multiline)),
+        Kind::Control {
+            style, value, unit, ..
+        } if style == "number" => {
+            let money = unit.chars().next().is_some_and(|c| "₹$€£¥".contains(c));
+            let text = if money && value.fract() != 0. {
+                format!("{value:.2}")
+            } else {
+                value.to_string()
+            };
+            Some((text, false))
+        }
+        _ => None,
     }
 }
 

@@ -1,4 +1,5 @@
 //! Port of hermes-genui's catalog and board/state doors. No browser runtime.
+mod app;
 mod forms;
 mod formula;
 mod identity;
@@ -31,6 +32,7 @@ pub const PUBLIC_TYPES: &[&str] = &[
     "calculator",
     "simulate",
     "form",
+    "app",
     "flow",
     "steps",
     "layers",
@@ -221,6 +223,8 @@ impl Plugin for GenUi {
             "table-send" => table::send(view, path),
             "form-field" => forms::change(view, a),
             "form-submit" => forms::submit(view, path),
+            "app-set" => app::set(view, a),
+            "app-press" => app::press(view, a),
             "assistant-item" => {
                 let id = a["id"].as_str().ok_or("Missing assistant item")?;
                 let status = a["status"].as_str().ok_or("Missing item status")?;
@@ -572,6 +576,7 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             root.children.push(rows);
         }
         "form" => return forms::draw(b, path, view),
+        "app" => return app::draw(b, path, view),
         "chart" => root.children.push(chart(b, &format!("{path}/chart"))),
         "flow" => {
             let mut flow = Node::new(
@@ -976,13 +981,31 @@ fn metric(b: &Value, path: &str) -> Node {
 }
 /// "72275" reads as "72,275"; fractions keep at most two places.
 pub(crate) fn pretty(n: f64) -> String {
-    let fixed = if n.fract().abs() < 1e-9 {
+    let plain = if n.fract().abs() < 1e-9 {
         format!("{n:.0}")
     } else {
         let s = format!("{n:.2}");
         s.trim_end_matches('0').trim_end_matches('.').to_string()
     };
-    let (whole, fraction) = fixed.split_once('.').unwrap_or((&fixed, ""));
+    grouped(&plain)
+}
+/// At exactly `decimals` places, grouped: (1234.5, 2) → "1,234.50".
+pub(crate) fn fixed(n: f64, decimals: u8) -> String {
+    let plain = format!("{n:.*}", usize::from(decimals.min(6)));
+    // "-0.00" reads as a loss of nothing.
+    let plain = if plain
+        .trim_start_matches('-')
+        .chars()
+        .all(|c| c == '0' || c == '.')
+    {
+        plain.trim_start_matches('-').to_string()
+    } else {
+        plain
+    };
+    grouped(&plain)
+}
+fn grouped(fixed: &str) -> String {
+    let (whole, fraction) = fixed.split_once('.').unwrap_or((fixed, ""));
     let (sign, digits) = whole
         .strip_prefix('-')
         .map_or(("", whole), |digits| ("-", digits));
@@ -1089,19 +1112,100 @@ fn series_label(series: &Value, chart: &Value) -> String {
         format!("{} ({unit})", named(series))
     }
 }
+const CHART_KINDS: [&str; 12] = [
+    "line",
+    "bar",
+    "area",
+    "stacked",
+    "hbar",
+    "combo",
+    "pie",
+    "donut",
+    "scatter",
+    "waterfall",
+    "histogram",
+    "range",
+];
+/// The kind the reference reader draws for the name written (blocks/chart.py chart_kind):
+/// "Donut" → donut, "stacked_bar" → stacked, "hist" → histogram, anything unknown → line.
+fn chart_kind(name: &str) -> String {
+    let plain: String = name
+        .to_lowercase()
+        .chars()
+        .filter(|c| !" _-".contains(*c))
+        .collect();
+    if CHART_KINDS.contains(&plain.as_str()) {
+        return plain;
+    }
+    match plain.as_str() {
+        "doughnut" => "donut",
+        "stackedbar" => "stacked",
+        "horizontalbar" | "barh" => "hbar",
+        "hist" => "histogram",
+        "rangebar" | "floatingbar" => "range",
+        _ => "line",
+    }
+    .into()
+}
+/// A scatter's series: each point's y, with its numeric x beside it, and the
+/// first series' point names (for a selected point's readout). Points may sit on
+/// the series or, for one series, on the block.
+fn scatter_series(b: &Value) -> (Vec<String>, Vec<Series>) {
+    let mut series: Vec<Value> = list(b, &["series"]).iter().take(2).cloned().collect();
+    if series.is_empty() {
+        series.push(json!({}));
+    }
+    if series[0]["points"].is_null() && b["points"].is_array() {
+        series[0]["points"] = b["points"].clone();
+    }
+    let points = |s: &Value| -> Vec<Value> {
+        list(s, &["points"])
+            .iter()
+            .filter(|p| p["x"].as_f64().is_some())
+            .take(200)
+            .cloned()
+            .collect()
+    };
+    let labels = points(&series[0])
+        .iter()
+        .map(|p| text(&p["label"]))
+        .collect();
+    let series = series
+        .iter()
+        .map(|s| {
+            let points = points(s);
+            Series {
+                name: series_label(s, b),
+                values: points.iter().map(|p| p["y"].as_f64()).collect(),
+                x: points.iter().filter_map(|p| p["x"].as_f64()).collect(),
+            }
+        })
+        .collect();
+    (labels, series)
+}
 fn chart(b: &Value, path: &str) -> Node {
-    Node::new(
-        path,
-        Kind::Chart {
-            kind: word(b, &["kind"]),
-            labels: list(b, &["x"]).iter().map(string).collect(),
-            series: list(b, &["series"])
+    let kind = chart_kind(&word(b, &["kind"]));
+    let (labels, series) = if kind == "scatter" {
+        scatter_series(b)
+    } else {
+        (
+            list(b, &["x"]).iter().map(string).collect(),
+            list(b, &["series"])
                 .iter()
                 .map(|s| Series {
                     name: series_label(s, b),
                     values: list(s, &["data"]).iter().map(Value::as_f64).collect(),
+                    x: vec![],
                 })
                 .collect(),
+        )
+    };
+    Node::new(
+        path,
+        Kind::Chart {
+            kind,
+            labels,
+            series,
             unit: text(&b["unit"]),
         },
         title(b),

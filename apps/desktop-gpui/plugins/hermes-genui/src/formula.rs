@@ -195,6 +195,11 @@ fn helper(name: &str, a: &[f64], fuel: &mut usize) -> Option<f64> {
         ("min", a) if !a.is_empty() => a.iter().copied().reduce(f64::min)?,
         ("max", a) if !a.is_empty() => a.iter().copied().reduce(f64::max)?,
         ("abs", [x]) => x.abs(),
+        ("floor", [x]) => x.floor(),
+        ("ceil", [x]) => x.ceil(),
+        ("clamp", [x, low, high]) if low <= high => x.clamp(*low, *high),
+        // Floored like Python's %: the sign follows the divisor, so mod(-1, 3) is 2.
+        ("mod", [a, b]) if *b != 0. => a - b * (a / b).floor(),
         ("round", [x]) => x.round(),
         ("round", [x, d]) => {
             let p = 10f64.powf(d.round());
@@ -428,6 +433,7 @@ fn sample_chart(chart: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node 
                     evaluate(&word(s, &["formula", "expr"]), &vars)
                 })
                 .collect(),
+            x: vec![],
         })
         .collect();
     Node::new(key, Kind::Column, "").children([Node::new(

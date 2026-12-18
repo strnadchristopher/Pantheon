@@ -106,6 +106,7 @@ fn every_catalog_block_has_a_native_tree() {
             "calculator" => "34712.93",
             "simulate" => "1744940",
             "form" => "Weekend",
+            "app" => "Each pays: $33.98",
             "flow" => "Tokens",
             "steps" => "Into",
             "layers" => "Routes packets",
@@ -1247,4 +1248,161 @@ fn a_later_reply_pasting_an_open_board_address_refetches_it() {
     // Distinct boards (fresh ids per round) never disturb each other.
     let rounds = BTreeMap::from([(board.clone(), 1), (other.clone(), 1)]);
     assert_eq!(directive_scan(&rounds, &rounds, |_| true), (vec![], vec![]));
+}
+
+fn app_board() -> Value {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/genui/all-blocks.json")).unwrap();
+    let app = fixture["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["type"] == "app")
+        .unwrap()
+        .clone();
+    json!({"version": 2, "blocks": [app]})
+}
+fn apply(h: &mut Host, key: &ViewKey, action: Action) -> Vec<Effect> {
+    let effects = h.act(key, &action).unwrap();
+    for effect in &effects {
+        if let Effect::Save { key: k, value } = effect {
+            h.saved(key, k.clone(), value.clone());
+        }
+    }
+    effects
+}
+fn reading(h: &Host, key: &ViewKey, label: &str) -> String {
+    h.render(key)
+        .walk()
+        .find(|n| matches!(&n.kind, Kind::Readout { label: l, .. } if l == label))
+        .map(|n| n.text.clone())
+        .unwrap()
+}
+fn control(h: &Host, key: &ViewKey, label: &str) -> Node {
+    h.render(key)
+        .walk()
+        .find(|n| matches!(n.kind, Kind::Control { .. }) && n.text == label)
+        .cloned()
+        .unwrap()
+}
+fn set(h: &mut Host, key: &ViewKey, label: &str, value: Value) -> Vec<Effect> {
+    let mut action = control(h, key, label).action.unwrap();
+    action.value["value"] = value;
+    apply(h, key, action)
+}
+
+#[test]
+fn an_app_works_its_results_out_from_controls_and_saves_them_with_the_board() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "a99b111e", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(&key, &scope(), "data", Ok(app_board()));
+    assert_eq!(reading(&h, &key, "Each pays"), "Each pays: $33.98");
+    assert!(matches!(
+        control(&h, &key, "Tip").kind,
+        Kind::Control { ref style, value, ref options, .. }
+            if style == "choice" && value == 18. && options.len() == 4 && options[2].label == "20%"
+    ));
+
+    // A stepper and a choice change the state; the results follow.
+    set(&mut h, &key, "People", json!(4.));
+    set(&mut h, &key, "Tip", json!(20.));
+    assert_eq!(reading(&h, &key, "Each pays"), "Each pays: $25.92");
+    assert_eq!(reading(&h, &key, "Total"), "Total: $103.68");
+    // The toggle rounds up; a bill mid-typing reads as far as it goes, an empty
+    // one changes nothing; a range clamps.
+    set(&mut h, &key, "Round up", json!(1.));
+    assert_eq!(reading(&h, &key, "Each pays"), "Each pays: $26.00");
+    assert_eq!(set(&mut h, &key, "Bill", json!("90.")).len(), 1);
+    assert!(set(&mut h, &key, "Bill", json!("")).is_empty());
+    set(&mut h, &key, "People", json!(99.));
+    assert!(
+        matches!(control(&h, &key, "People").kind, Kind::Control { value, .. } if value == 20.)
+    );
+    assert!(
+        h.act(&key, &{
+            let mut a = control(&h, &key, "Tip").action.unwrap();
+            a.value["value"] = json!(17.);
+            a
+        })
+        .is_err()
+    );
+
+    // The state is saved under the block's own-content slot, so a reload keeps it.
+    let saved = h.views[&key].view.saved.clone();
+    let (slot, state) = saved.iter().find(|(k, _)| k.ends_with("~app")).unwrap();
+    assert!(slot.starts_with("k:"));
+    assert_eq!(state["people"], json!(20.));
+    let mut reloaded = host();
+    reloaded.open(key.clone()).unwrap();
+    reloaded.finish(&key, &scope(), "saved", Ok(json!({"state": saved})));
+    reloaded.finish(&key, &scope(), "data", Ok(app_board()));
+    assert!(
+        matches!(control(&reloaded, &key, "People").kind, Kind::Control { value, .. } if value == 20.)
+    );
+    // The note shows while its formula holds, with its hole filled.
+    assert!(
+        reloaded
+            .render(&key)
+            .walk()
+            .any(|n| matches!(n.kind, Kind::Note { .. })
+                && n.text == "Big table: many places add a service charge for 20.")
+    );
+
+    // A button sets state with formulas worked out on the state before the press.
+    let reset = reloaded
+        .render(&key)
+        .walk()
+        .find(|n| n.text == "Reset")
+        .and_then(|n| n.action.clone())
+        .unwrap();
+    apply(&mut reloaded, &key, reset);
+    // 3 people, 18% tip, no rounding, on the $90 bill typed above.
+    assert_eq!(reading(&reloaded, &key, "Each pays"), "Each pays: $35.40");
+    assert!(
+        !reloaded
+            .render(&key)
+            .walk()
+            .any(|n| matches!(n.kind, Kind::Note { .. }))
+    );
+}
+
+#[test]
+fn an_app_formula_that_cannot_be_read_shows_a_dash_and_buttons_can_count_and_send() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "a99b111f", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks": [{"type": "app", "state": {"score": 0},
+        "controls": [{"kind": "toggle", "bind": "hard", "label": "Hard"}],
+        "show": [{"label": "Score", "formula": "score", "big": true},
+                 {"label": "Broken", "formula": "score >"},
+                 {"label": "Ratio", "formula": "score / 0"}],
+        "actions": [{"label": "+1", "set": {"score": "score + if(hard, 2, 1)"}},
+                    {"label": "Share", "send": "I scored {score}"}],
+        "text": "Score {score} of {nothing}"}]})),
+    );
+    assert_eq!(reading(&h, &key, "Broken"), "Broken: –");
+    assert_eq!(reading(&h, &key, "Ratio"), "Ratio: –");
+    let press = |h: &Host, label: &str| {
+        h.render(&key)
+            .walk()
+            .find(|n| n.text == label && n.kind == Kind::Button)
+            .and_then(|n| n.action.clone())
+            .unwrap()
+    };
+    let plus = press(&h, "+1");
+    apply(&mut h, &key, plus.clone());
+    set(&mut h, &key, "Hard", json!(1.));
+    apply(&mut h, &key, plus);
+    assert_eq!(reading(&h, &key, "Score"), "Score: 3");
+    assert!(h.render(&key).walk().any(|n| n.text == "Score 3 of –"));
+    let share = press(&h, "Share");
+    let sent = apply(&mut h, &key, share);
+    assert!(matches!(&sent[..], [Effect::Send { text, force: false }] if text == "I scored 3"));
 }
