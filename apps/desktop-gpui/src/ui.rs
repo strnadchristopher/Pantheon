@@ -4447,6 +4447,8 @@ impl Render for Workspace {
         let observation = self.probe.clone().map(|probe| {
             let mut state = self.render_state(palette.dark, window, cx);
             state["motion"] = motion;
+            // Travelling board cards: their anchors are not where a click would land yet.
+            state["motion"]["boardCards"] = self.boards.card_motion.borrow().moving().into();
             (probe, state)
         });
         if self.current_overlay() == Some(Overlay::History) {

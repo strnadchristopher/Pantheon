@@ -228,7 +228,16 @@ impl Workspace {
             .borrow()
             .iter()
             .map(|(_, bounds)| *bounds)
-            .reduce(|all, bounds| all.union(&bounds));
+            .reduce(|all, bounds| all.union(&bounds))
+            // Lanes scrolled out of the board are not a place to draw.
+            .map(|lanes| {
+                let board = self.boards.scroll.bounds();
+                if board.size.width > px(0.) {
+                    lanes.intersect(&board)
+                } else {
+                    lanes
+                }
+            });
         self.boards.lanes_clip.set(lanes);
         let (project, cards) = match self.boards.current() {
             Some((project, board)) => (

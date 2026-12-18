@@ -111,6 +111,87 @@ def drag(window, source, target, over, out=None, name=None):
     window.wait(lambda f: board(f)["drag"] is None, "the drop did not finish")
 
 
+def drag_to_composer(window, title, out, name):
+    """Hold a card over the panel's chat composer and let go: its reference goes in there."""
+    frame = window.wait(lambda f: f"board-card:{title}" in f["anchors"]
+                        and "composer-input-surface" in f["anchors"], f"{title} or the composer not painted")
+    sx, sy = center(frame["anchors"][f"board-card:{title}"])
+    tx, ty = center(frame["anchors"]["composer-input-surface"])
+    ids = window.ids
+    ids.move_in_client(window.window, round(sx), round(sy))
+    ids.button(True)
+    try:
+        for step in range(1, 13):
+            ids.move_in_client(window.window, round(sx + (tx - sx) * step / 12), round(sy + (ty - sy) * step / 12))
+            time.sleep(0.02)
+        window.wait(lambda f: (board(f)["drag"] or {}).get("composer") is not None
+                    and "composer-card-drop" in f["anchors"] and "board-ghost-chip" in f["anchors"],
+                    "the composer did not light up under the held card")
+        require(board(window.read())["drag"]["over"] is None, "a lane took the drop meant for the composer")
+        shot(window, out, name, settle=0.1)
+    finally:
+        ids.button(False)
+    window.wait(lambda f: board(f)["drag"] is None, "the drop did not finish")
+
+
+def check_drag_reference(window, out, log):
+    """Cards dragged onto the panel's chat: a To Do card drops `@card:<id>`, a card with a
+    thread drops that thread's `@session:` reference. Nothing moves on the board."""
+    frame = window.read()
+    left = apply_rect(frame["anchors"]["board-panel"])[0]
+
+    def exposed(f, item):
+        name = f"board-card:{item['title']}"
+        return name in f["anchors"] and visible(f, name) and apply_rect(f["anchors"][name])[2] < left
+
+    todo = next((item for item in cards(frame, "todo") if exposed(frame, item)), None)
+    threaded, lane = next(((item, status) for status, column in board(frame)["columns"].items() for item in column
+                           if item["session"] and exposed(frame, item)), (None, None))
+    require(todo and threaded, "no exposed To Do and threaded cards beside the panel")
+    acts = len(calls(log))
+    drag_to_composer(window, todo["title"], out, "drag-to-composer")
+    window.wait(lambda f: f"@card:{todo['id']}" in f["state"]["draft"], "the To Do card's reference was not inserted")
+    drag_to_composer(window, threaded["title"], out, "drag-thread-to-composer")
+    frame = window.wait(lambda f: f"{threaded['session']} " in f["state"]["draft"] + " "
+                        and "@session:" in f["state"]["draft"], "the thread's reference was not inserted")
+    require(card(frame, todo["title"])[0] == "todo" and card(frame, threaded["title"])[0] == lane,
+            "dropping on the composer moved a card")
+    require(not [c for c in calls(log)[acts:] if c["method"] == "projects.board.act"], "a composer drop acted on the board")
+    shot(window, out, "composer-references")
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.wait(lambda f: f["state"]["draft"] == "", "the references did not clear")
+
+
+def check_card_travel(window, out, log):
+    """A card the gateway moves (an outside merge) slides from its lane to Done instead of
+    popping: held part-way, it is drawn between the two."""
+    title = "Choose the icon set"
+    close_panel(window)
+    bring_into_view(window, f"board-card:{title}")
+    frame = window.read()
+    start = center(frame["anchors"][f"board-card:{title}"])[0]
+    card_id = card(frame, title)[1]["id"]
+    hold = window.observe.with_suffix(".board-card-animation-hold")
+    hold.write_text("90", encoding="utf-8")
+    try:
+        flag(log, "board-external-merge")
+        frame = window.wait(lambda f: card(f, title)[0] == "done"
+                            and card_id in board(f)["cardMotion"]["flights"], "the moved card did not travel")
+        time.sleep(0.2)
+        frame = window.read()
+        mid = center(frame["anchors"][f"board-card:{title}"])[0]
+        shot(window, out, "card-travel", settle=0)
+    finally:
+        hold.unlink(missing_ok=True)
+    frame = window.wait(lambda f: not board(f)["cardMotion"]["moving"], "the card never arrived")
+    end = center(frame["anchors"][f"board-card:{title}"])[0]
+    require(min(start, end) + 4 < mid < max(start, end) - 4,
+            f"the card was not drawn between its lanes mid-move: {start} {mid} {end}")
+    shot(window, out, "card-arrived")
+
+
 def close_panel(window):
     """Escape closes the panel, so the columns have the board's whole width."""
     if board(window.read())["panel"] is not None:
@@ -647,6 +728,7 @@ def journey(window, out, log):
         "the panel is not the real transcript")
     require(board(frame)["layoutTiles"] == baseline["tabs"], "the panel's chat joined the workspace layout")
     shot(window, out, "chat-panel")
+    check_drag_reference(window, out, log)
     # The chat's unsent words stay with the chat across switching; while a To Do
     # item shows, the keys are the workspace's own chat again.
     window.click("draft")
@@ -742,9 +824,8 @@ def journey(window, out, log):
             "the new confirmation is not the new head")
     window.click("board-merge-confirm")
     window.wait(lambda f: card(f, "Add dark theme tokens")[0] == "done", "the confirmed merge did not land")
-    # Merged elsewhere: the board follows.
-    flag(log, "board-external-merge")
-    window.wait(lambda f: card(f, "Choose the icon set")[0] == "done", "an outside merge was not reflected")
+    # Merged elsewhere: the board follows, the card sliding into Done.
+    check_card_travel(window, out, log)
 
     check_dates_and_dismiss(window, out, log)
 
