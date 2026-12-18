@@ -32,7 +32,9 @@ class ProjectBoardLane:
         self.open_prs = True
         self.settings = {}
         self.next_pr = 43
-        if not self.load() and os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1":
+        # The project view journey shows the same seeded board beside its Project Manager.
+        if not self.load() and "1" in (os.environ.get("PARITY_PROJECT_BOARD_ONLY"),
+                                       os.environ.get("PARITY_PROJECT_MANAGER_ONLY")):
             self.seed()
 
     # --- state -------------------------------------------------------------------

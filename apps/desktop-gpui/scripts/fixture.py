@@ -28,6 +28,8 @@ if "VoiceFixture" not in globals():
     from voice_fixture import CONTINUITY_RESULT, VoiceFixture
 if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
+if "ProjectManagerLane" not in globals():
+    from project_manager_fixture import ProjectManagerLane
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
@@ -263,6 +265,7 @@ class Fixture:
         self.profiles = {"default": {"name": "default", "path": PROFILE, "display_name": "Hermes",
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
         self.board = ProjectBoardLane(self)
+        self.pm = ProjectManagerLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
         self.rounds = (GenUiRoundsLane(self, Path(quota_log))
@@ -1226,7 +1229,7 @@ class Fixture:
         self.composer_log(method, p)
         for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
                         self.r5_request,
-                        self.home_request, self.board.request, self.goal.request,
+                        self.home_request, self.board.request, self.pm.request, self.goal.request,
                         self.prompt_history_request):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
@@ -1242,6 +1245,7 @@ class Fixture:
                     "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
+                    + (self.pm.capabilities() if self.board_on else [])
                     + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
@@ -1343,7 +1347,8 @@ class Fixture:
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
                  "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
-                    if self.r5_on else {})}
+                    if self.r5_on else {}),
+                 **({"project_manager": row["project_manager"]} if row.get("project_manager") else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
                 if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
                 and not (p.get("chats_only") and row.get("source") == "subagent")
@@ -1718,7 +1723,7 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if (self.rounds and self.rounds.submit(sid, text)) or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text):
+        if (self.rounds and self.rounds.submit(sid, text)) or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
             pass
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"
@@ -1777,6 +1782,7 @@ class Fixture:
             self.voice.record("fixture_task_finished")
 
     def release_stream(self):
+        self.pm.release()
         if self.canvas_pending is not None and self.canvas_media_delivered:
             sid, part = self.canvas_pending
             self.canvas_pending = None
@@ -1898,6 +1904,7 @@ def dispatch(fixture, request):
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     activity_tick(fixture)
     fixture.goal.tick()
+    fixture.pm.tick()
     if fixture.rounds:
         fixture.rounds.tick()
     try:
