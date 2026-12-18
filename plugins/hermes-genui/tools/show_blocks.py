@@ -36,18 +36,41 @@ def paste_instruction(block_id: str, includable: bool = False) -> str:
     return f"(To place this board inside a bigger layout instead, use {include} in show_blocks.)\n{paste}"
 
 
-# A refused board comes back with how to write the blocks it got wrong, for at most this many types.
+# A refused board comes back with how to write the blocks it got wrong, so one retry fixes it without block_guide:
+# each refused type's fields and example once, for at most this many types and this many characters in all.
 MAX_GUIDES = 3
+MAX_GUIDE_CHARS = 4_000
 
 
 def _not_drawn(problems: list[str], blocks: list | None = None) -> str:
     text = "Not drawn. Fix these and call show_blocks again:\n" + "\n".join(f"- {p}" for p in problems)
-    guides = [g for kind in _refused_kinds(problems, blocks or []) if (g := spec(kind))][:MAX_GUIDES]
+    guides = _guides(_refused_kinds(problems, blocks or []))
     if guides:
         text += f"\n\nHow to write {'it' if len(guides) == 1 else 'them'}:\n" + "\n".join(guides)
     if any("catalog icons" in p for p in problems):  # a made-up icon: say which ones there are
         text += "\n" + icons_line()
     return text
+
+
+def _guides(kinds: list[str]) -> list[str]:
+    """The specs of the refused types, in order, within MAX_GUIDES and MAX_GUIDE_CHARS: a spec that would pass the
+    budget is left out (the model can still ask block_guide for it), and a first one that alone passes it is cut.
+
+    ["table", "chart"] → [table's spec, chart's spec];  ["sundial"] → []
+    """
+    out: list[str] = []
+    used = 0
+    for kind in kinds:
+        found = spec(kind)
+        if not found:
+            continue
+        if not out and len(found) > MAX_GUIDE_CHARS:
+            found = found[: MAX_GUIDE_CHARS - 1] + "…"
+        if used + len(found) > MAX_GUIDE_CHARS or len(out) == MAX_GUIDES:
+            break
+        out.append(found)
+        used += len(found) + 1
+    return out
 
 
 def _refused_kinds(problems: list[str], blocks: list) -> list[str]:

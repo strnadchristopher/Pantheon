@@ -8,7 +8,7 @@ from .common import MAX_STRING, first_of, fmt_num, has_text, is_number, safe_tex
 
 # The calculator's formula helpers (the web side's web/src/lib/formula.ts): an input can't share a name with one.
 FORMULA_HELPERS = ("min", "max", "round", "abs", "if", "emi", "sip", "pct", "prepay_years", "prepay_interest",
-                   "balance", "principal_paid", "interest_paid", "sip_value")
+                   "balance", "principal_paid", "interest_paid", "sip_value", "floor", "ceil", "clamp", "mod")
 INPUT_ID = r"^[A-Za-z_][A-Za-z0-9_]{0,23}$"
 
 
@@ -233,9 +233,10 @@ FORMULA_TOKEN = re.compile(r"\s*(?:((?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9
                            r"(<=|>=|==|!=|[-+*/^(),<>]))")
 
 
-def formula_problem(formula: object, names: set[str]) -> str | None:
+def formula_problem(formula: object, names: set[str], known: str = "t, an input or a value") -> str | None:
     """What stops a formula being worked out with these names, or None: only numbers, the names, helpers called with
-    brackets, + - * / ^ ( ), comparisons and commas, brackets that match, at most 300 characters.
+    brackets, + - * / ^ ( ), comparisons and commas, brackets that match, at most 300 characters. `known` says what
+    the names are, for the problem about a name that isn't one.
 
     ("P * (1 + rate / 100) ^ years", {"P", "rate", "years"}) → None;  ("P * q", {"P"}) → 'formula uses "q", ...'
     ("fetch(P)", ...) → 'formula calls "fetch", ...';  ("P.x", ...) → "formula can't be read: ..."
@@ -256,5 +257,5 @@ def formula_problem(formula: object, names: set[str]) -> str | None:
         if called and part not in FORMULA_HELPERS:
             return f'formula calls "{part}", which is not a helper'
         if not called and part not in names:
-            return f'formula uses "{part}", which is not t, an input or a value'
+            return f'formula uses "{part}", which is not {known}'
     return "formula's brackets don't match" if depth != 0 else None

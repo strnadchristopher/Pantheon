@@ -10,6 +10,7 @@ chips render and open the pane, and only the explicit Refresh contacts
 providers. No user home, installed plugin, network or model request is used.
 """
 import argparse
+import importlib
 from itertools import pairwise
 import json
 import os
@@ -1275,6 +1276,18 @@ def ready_for_journey(window):
     window.ready()
 
 
+# Focused lanes that each start from a fresh chat and run their module's journey(window, out, log), in this order.
+FRESH_CHAT_LANES = {
+    "PARITY_GENUI_ROUNDS_ONLY": "genui_rounds_acceptance",
+    "PARITY_GENUI_APP_ONLY": "genui_app_acceptance",
+    "PARITY_GOAL_ONLY": "goal_acceptance",
+    "PARITY_FIVE_ONLY": "five_acceptance",
+    "PARITY_REVIVE_ONLY": "revive_acceptance",
+    "PARITY_VOICEUX_ONLY": "voiceux_acceptance",
+    "PARITY_MODEL_SWITCH_ONLY": "model_switch_acceptance",
+}
+
+
 def focused_chat_journey(window, out, log):
     if os.environ.get("PARITY_SESSION_AGENT_TRACKER_ONLY") == "1":
         from session_agent_tracker_acceptance import journey as session_agent_tracker
@@ -1291,42 +1304,12 @@ def focused_chat_journey(window, out, log):
         code_wrap_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
         return True
-    if os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1":
-        from genui_rounds_acceptance import journey as genui_rounds
-        reset_journey_chat(window)
-        genui_rounds(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_GOAL_ONLY") == "1":
-        from goal_acceptance import journey as goal
-        reset_journey_chat(window)
-        goal(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_FIVE_ONLY") == "1":
-        from five_acceptance import journey as five
-        reset_journey_chat(window)
-        five(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_REVIVE_ONLY") == "1":
-        from revive_acceptance import journey as revive
-        reset_journey_chat(window)
-        revive(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
-        from voiceux_acceptance import journey as voiceux
-        reset_journey_chat(window)
-        voiceux(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_MODEL_SWITCH_ONLY") == "1":
-        from model_switch_acceptance import journey as model_switch
-        reset_journey_chat(window)
-        model_switch(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
+    for flag, module in FRESH_CHAT_LANES.items():
+        if os.environ.get(flag) == "1":
+            reset_journey_chat(window)
+            importlib.import_module(module).journey(window, out, log)
+            window.png(out / "shell-quota-refreshed.png")
+            return True
     if os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
         from empty_tab_acceptance import journey as empty_tab
         empty_tab(window, out, log)
@@ -1838,7 +1821,7 @@ def main():
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PROJECT_MANAGER_ONLY",
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
-                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
+                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
                  "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"

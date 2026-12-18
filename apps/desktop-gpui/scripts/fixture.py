@@ -36,6 +36,8 @@ if "FiveLane" not in globals():
     from five_fixture import FiveLane
 if "GenUiRoundsLane" not in globals():
     from genui_rounds_fixture import GenUiRoundsLane
+if "GenUiAppLane" not in globals():
+    from genui_app_fixture import GenUiAppLane
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
 if "VoiceUxLane" not in globals():
@@ -270,6 +272,8 @@ class Fixture:
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
         self.rounds = (GenUiRoundsLane(self, Path(quota_log))
                        if quota_log and os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1" else None)
+        self.genui_app = (GenUiAppLane(self, Path(quota_log))
+                          if quota_log and os.environ.get("PARITY_GENUI_APP_ONLY") == "1" else None)
         self.voiceux = VoiceUxLane()
         # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
         self.five = FiveLane(self, Path(quota_log) if quota_log else None)
@@ -1001,6 +1005,8 @@ class Fixture:
             board = path.removeprefix("/blocks/").removesuffix("/state")
             if self.rounds and (read := self.rounds.read(path)) is not None:
                 return read
+            if self.genui_app and (read := self.genui_app.read(path, route)) is not None:
+                return read
             if self.pane_paste and board in PANE_BOARDS:
                 return {"state": {}} if path.endswith("/state") else PANE_BOARDS[board]
             staged = self.genui_acceptance_reply(route)
@@ -1723,7 +1729,8 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if (self.rounds and self.rounds.submit(sid, text)) or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
+        if (self.rounds and self.rounds.submit(sid, text)) or (self.genui_app and self.genui_app.submit(sid, text)) \
+                or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
             pass
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
             part = f"Here is the launcher preview.\n\nMEDIA:{CANVAS_MEDIA}\n"

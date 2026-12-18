@@ -69,6 +69,7 @@ If a loaded skill is wrong or missing a step you had to discover, fix it with sk
     - microsoft-office: Create, read, and edit Word, PowerPoint, and Excel files.
     - pdf: PDF files: create, read, merge, fill, OCR, edit text.
     - product-price-monitor: Watch product, flight, or listing prices; alert on target.
+    - project-board: Coordinate threads and manage a Pantheon project board.
     - teams-meeting-pipeline: Teams meeting summaries, job replay, Graph subscriptions.
     - weekly-review-planning: Weekly reset: commitments, stalled work, next-week plan.
   research:

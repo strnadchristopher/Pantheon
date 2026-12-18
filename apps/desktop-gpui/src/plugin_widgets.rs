@@ -1,12 +1,13 @@
-//! Purpose-built GenUI components: KPI tiles, charts, meters, list rows,
-//! streaks, heat grids and the weather hero. Pure painting; no behaviour.
+//! Purpose-built GenUI components: KPI tiles, meters, list rows, streaks, heat
+//! grids and the weather hero, plus the paint the charts share. Pure painting;
+//! no behaviour (the touchable charts are `plugin_chart.rs`).
 use crate::{
     icons::icon,
     theme::Palette,
     ui::{column, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::native_plugins::{Day, Kind, Mark, Node, Segment, Series};
+use hermes_desktop_gpui::native_plugins::{Day, Kind, Mark, Node, Segment};
 
 fn hue(palette: Palette, light: u32, dark: u32) -> Hsla {
     rgb(if palette.dark { dark } else { light }).into()
@@ -15,20 +16,20 @@ fn hue(palette: Palette, light: u32, dark: u32) -> Hsla {
 pub(super) fn accent(palette: Palette) -> Hsla {
     hue(palette, 0x2a78d6, 0x4c93f0)
 }
-fn good(palette: Palette) -> Hsla {
+pub(super) fn good(palette: Palette) -> Hsla {
     hue(palette, 0x0f8a5f, 0x34d399)
 }
 fn warn(palette: Palette) -> Hsla {
     hue(palette, 0xb97500, 0xfbbf24)
 }
-fn bad(palette: Palette) -> Hsla {
+pub(super) fn bad(palette: Palette) -> Hsla {
     hue(palette, 0xd03b3b, 0xfb7185)
 }
 fn ember(palette: Palette) -> Hsla {
     hue(palette, 0xe8590c, 0xff8a3d)
 }
 /// Categorical series colours in fixed order (blue, orange, aqua, yellow).
-fn series_color(index: usize, palette: Palette) -> Hsla {
+pub(super) fn series_color(index: usize, palette: Palette) -> Hsla {
     match index {
         0 => accent(palette),
         1 => hue(palette, 0xeb6834, 0xf0733f),
@@ -49,14 +50,14 @@ fn tone_color(tone: &str, palette: Palette) -> Option<Hsla> {
 pub(super) fn mono<T: Styled>(element: T) -> T {
     element.font_family("Geist Mono")
 }
-fn fade(angle: f32, from: Hsla, to: Hsla) -> Background {
+pub(super) fn fade(angle: f32, from: Hsla, to: Hsla) -> Background {
     linear_gradient(
         angle,
         linear_color_stop(from, 0.),
         linear_color_stop(to, 1.),
     )
 }
-fn glow(color: Hsla, blur: f32) -> Vec<BoxShadow> {
+pub(super) fn glow(color: Hsla, blur: f32) -> Vec<BoxShadow> {
     vec![BoxShadow {
         color,
         offset: point(px(0.), px(0.)),
@@ -200,7 +201,9 @@ pub(super) fn rich(node: &Node, glyph: Option<&'static str>, palette: Palette) -
         | Kind::TableHead
         | Kind::Num
         | Kind::Ghost
-        | Kind::Badge { .. } => div(),
+        | Kind::Badge { .. }
+        | Kind::Readout { .. }
+        | Kind::Control { .. } => div(),
     }
 }
 
@@ -339,7 +342,13 @@ fn sparkline(values: Vec<f64>, color: Hsla, palette: Palette) -> Div {
         .size_full(),
     )
 }
-fn dot(at: Point<Pixels>, radius: f32, color: Hsla, palette: Palette, window: &mut Window) {
+pub(super) fn dot(
+    at: Point<Pixels>,
+    radius: f32,
+    color: Hsla,
+    palette: Palette,
+    window: &mut Window,
+) {
     for (r, c) in [
         (radius + 5., color.opacity(0.18)),
         (radius + 1.5, palette.elevated),
@@ -358,7 +367,7 @@ fn dot(at: Point<Pixels>, radius: f32, color: Hsla, palette: Palette, window: &m
     }
 }
 /// One connected run: a soft area under a line.
-fn paint_series(
+pub(super) fn paint_series(
     points: &[Point<Pixels>],
     base: Pixels,
     color: Hsla,
@@ -407,7 +416,7 @@ fn paint_series(
     }
 }
 
-fn compact(v: f64) -> String {
+pub(super) fn compact(v: f64) -> String {
     let a = v.abs();
     let (n, suffix) = if a >= 1e9 {
         (v / 1e9, "B")
@@ -426,7 +435,7 @@ fn compact(v: f64) -> String {
     format!("{text}{suffix}")
 }
 /// The smallest of 1, 2, 2.5, 5 × 10ⁿ that covers `x`.
-fn nice(x: f64) -> f64 {
+pub(super) fn nice(x: f64) -> f64 {
     if x <= 0. || !x.is_finite() {
         return 1.;
     }
@@ -436,264 +445,6 @@ fn nice(x: f64) -> f64 {
         .map(|m| m * base)
         .find(|v| *v >= x * 0.999)
         .unwrap_or(base * 10.)
-}
-
-const PLOT: f32 = 156.;
-
-pub(super) fn chart(
-    title: &str,
-    unit: &str,
-    kind: &str,
-    labels: &[String],
-    series: &[Series],
-    palette: Palette,
-) -> Div {
-    let values: Vec<f64> = series
-        .iter()
-        .flat_map(|s| s.values.iter().flatten())
-        .copied()
-        .collect();
-    let max = values.iter().copied().fold(0., f64::max);
-    let min = values.iter().copied().fold(0., f64::min);
-    let step = nice((max - min).max(f64::EPSILON) * 1.08 / 4.);
-    let lo = (min / step).floor() * step;
-    let ticks = (((max - lo) * 1.04 / step).ceil() as usize).clamp(1, 8);
-    let hi = lo + step * ticks as f64;
-    let count = series
-        .iter()
-        .map(|s| s.values.len())
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let bars = matches!(kind, "bar" | "hbar" | "histogram" | "stacked");
-    let header = row()
-        .w_full()
-        .justify_between()
-        .items_start()
-        .gap(px(12.))
-        .child(
-            row()
-                .items_baseline()
-                .gap(px(7.))
-                .child(
-                    div()
-                        .text_size(crate::theme::scaled(14.))
-                        .line_height(crate::theme::scaled(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.ink)
-                        .child(title.to_string()),
-                )
-                .when(!unit.is_empty(), |r| {
-                    r.child(
-                        div()
-                            .text_size(crate::theme::scaled(11.5))
-                            .text_color(palette.muted)
-                            .child(unit.to_string()),
-                    )
-                }),
-        )
-        .when(series.len() > 1, |r| {
-            r.child(row().flex_wrap().justify_end().gap_x(px(12.)).children(
-                series.iter().enumerate().map(|(i, s)| {
-                    // The unit already sits beside the title.
-                    let name = s
-                        .name
-                        .strip_suffix(&format!(" ({unit})"))
-                        .unwrap_or(&s.name)
-                        .to_string();
-                    row()
-                        .gap(px(6.))
-                        .child(
-                            div()
-                                .size(px(8.))
-                                .rounded(px(2.5))
-                                .bg(series_color(i, palette)),
-                        )
-                        .child(
-                            div()
-                                .text_size(crate::theme::scaled(11.5))
-                                .line_height(crate::theme::scaled(20.))
-                                .text_color(palette.muted)
-                                .child(name),
-                        )
-                }),
-            ))
-        });
-    if values.is_empty() {
-        return card(palette).p(px(16.)).gap(px(8.)).child(header).child(
-            div()
-                .text_size(crate::theme::scaled(12.))
-                .text_color(palette.muted)
-                .child("No chart data"),
-        );
-    }
-    let axis = div()
-        .relative()
-        .flex_none()
-        .w(px(34.))
-        .h(px(PLOT))
-        .children((0..=ticks).map(|i| {
-            mono(div())
-                .absolute()
-                .left(px(0.))
-                .right(px(0.))
-                .top(px(PLOT * i as f32 / ticks as f32 - 7.))
-                .text_right()
-                .text_size(crate::theme::scaled(10.))
-                .line_height(crate::theme::scaled(14.))
-                .text_color(palette.muted.opacity(0.85))
-                .child(compact(hi - step * i as f64))
-        }));
-    let grid = (0..=ticks).map(|i| {
-        let zero = (hi - step * i as f64).abs() < step * 1e-6;
-        div()
-            .absolute()
-            .left(px(0.))
-            .right(px(0.))
-            .top(px(PLOT * i as f32 / ticks as f32))
-            .h(px(1.))
-            .bg(palette.ink.opacity(if zero { 0.16 } else { 0.06 }))
-    });
-    let plot = if bars && min >= 0. {
-        let labelled = count * series.len() <= 8;
-        div().relative().w_full().h(px(PLOT)).children(grid).child(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .children((0..count).map(|i| {
-                    div()
-                        .flex()
-                        .flex_1()
-                        .h_full()
-                        .items_end()
-                        .justify_center()
-                        .gap(px(4.))
-                        .px(px(6.))
-                        .children(series.iter().enumerate().filter_map(|(si, s)| {
-                            let v = s.values.get(i).copied().flatten()?;
-                            let color = series_color(si, palette);
-                            Some(
-                                column()
-                                    .flex_1()
-                                    .max_w(px(40.))
-                                    .h_full()
-                                    .justify_end()
-                                    .items_center()
-                                    .gap(px(4.))
-                                    .when(labelled, |bar| {
-                                        bar.child(
-                                            div()
-                                                .whitespace_nowrap()
-                                                .text_size(crate::theme::scaled(10.))
-                                                .line_height(crate::theme::scaled(12.))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(palette.ink.opacity(0.72))
-                                                .child(compact(v)),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .h(px((PLOT * (v / hi) as f32).max(2.)))
-                                            .rounded_t(px(5.))
-                                            .bg(fade(180., color, color.opacity(0.62))),
-                                    ),
-                            )
-                        }))
-                })),
-        )
-    } else {
-        let lines = series.to_vec();
-        div().relative().w_full().h(px(PLOT)).children(grid).child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
-                    let y =
-                        |v: f64| bounds.top() + bounds.size.height * ((hi - v) / (hi - lo)) as f32;
-                    let slot = bounds.size.width / count as f32;
-                    for (si, s) in lines.iter().enumerate().rev() {
-                        let color = series_color(si, palette);
-                        if bars {
-                            let width = (slot * 0.7 / lines.len() as f32).min(px(34.));
-                            for (i, v) in s.values.iter().enumerate() {
-                                let Some(v) = v else { continue };
-                                let left = bounds.left() + slot * (i as f32 + 0.5)
-                                    - width * (lines.len() as f32 * 0.5 - si as f32);
-                                let (a, b) = (y(*v), y(0.));
-                                window.paint_quad(
-                                    fill(
-                                        Bounds::from_corners(
-                                            point(left + px(1.5), a.min(b)),
-                                            point(left + width - px(1.5), a.max(b)),
-                                        ),
-                                        color,
-                                    )
-                                    .corner_radii(Corners::all(px(3.))),
-                                );
-                            }
-                            continue;
-                        }
-                        let mut run = vec![];
-                        let mut last = None;
-                        let whole = s.values.iter().all(Option::is_some);
-                        for (i, v) in s.values.iter().chain([&None]).enumerate() {
-                            match v {
-                                Some(v) => {
-                                    run.push(point(bounds.left() + slot * (i as f32 + 0.5), y(*v)))
-                                }
-                                None => {
-                                    paint_series(
-                                        &run,
-                                        y(lo.max(0.).min(hi)),
-                                        color,
-                                        2.,
-                                        whole && si == 0,
-                                        window,
-                                    );
-                                    last = run.last().copied().or(last);
-                                    run.clear();
-                                }
-                            }
-                        }
-                        if let Some(last) = last {
-                            dot(last, 3.5, color, palette, window);
-                        }
-                    }
-                },
-            )
-            .absolute()
-            .inset_0(),
-        )
-    };
-    // Few labels sit under their slots; many thin out to five across the span.
-    let names = if labels.len() <= 8 {
-        row().w_full().children(labels.iter().map(|label| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_center()
-                .truncate()
-                .child(label.clone())
-        }))
-    } else {
-        row()
-            .w_full()
-            .justify_between()
-            .children((0..5).map(|i| div().child(labels[i * (labels.len() - 1) / 4].clone())))
-    }
-    .pt(px(8.))
-    .text_size(crate::theme::scaled(11.))
-    .line_height(crate::theme::scaled(14.))
-    .text_color(palette.muted);
-    card(palette).p(px(16.)).gap(px(18.)).child(header).child(
-        div()
-            .flex()
-            .items_start()
-            .gap(px(10.))
-            .child(axis)
-            .child(column().flex_1().min_w_0().child(plot).child(names)),
-    )
 }
 
 fn item(node: &Node, glyph: Option<&'static str>, palette: Palette) -> Div {

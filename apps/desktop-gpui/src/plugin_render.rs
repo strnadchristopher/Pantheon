@@ -6,7 +6,11 @@ use crate::{
     ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::native_plugins::{Kind, Node, Series, ViewKey};
+use hermes_desktop_gpui::native_plugins::{Kind, Node, ViewKey};
+#[path = "plugin_app.rs"]
+mod app;
+#[path = "plugin_chart.rs"]
+mod chart;
 #[path = "plugin_widgets.rs"]
 mod widgets;
 use widgets::{accent, mono};
@@ -120,7 +124,32 @@ impl Workspace {
                 labels,
                 series,
                 unit,
-            } => root = native_chart(root, &node, palette, kind, labels, series, unit),
+            } => {
+                root = root.w_full().child(chart::Chart {
+                    id: node_id.clone(),
+                    key: node.key.clone(),
+                    prefix: prefix.clone(),
+                    title: node.text.clone(),
+                    unit: unit.clone(),
+                    kind: kind.clone(),
+                    labels: labels.clone(),
+                    series: series.clone(),
+                    palette,
+                    probe: self.probe.clone(),
+                })
+            }
+            Kind::Control { .. } => {
+                root = self.native_app_control(
+                    root,
+                    &node,
+                    &key,
+                    palette,
+                    &node_id,
+                    &observed_name,
+                    cx,
+                )
+            }
+            Kind::Readout { .. } => root = app::readout(root, &node, &node_id, palette),
             Kind::Image { url } => {
                 root = self.native_image(root, &node, palette, &node_id, url, cx)
             }
@@ -423,7 +452,9 @@ impl Workspace {
             | Kind::Streak { .. }
             | Kind::Week { .. }
             | Kind::Heat { .. }
-            | Kind::Weather { .. } => None,
+            | Kind::Weather { .. }
+            | Kind::Readout { .. }
+            | Kind::Control { .. } => None,
         };
         let label = node.text.clone();
         let action = node.action.clone().unwrap();
@@ -479,7 +510,9 @@ impl Workspace {
                     | Kind::Streak { .. }
                     | Kind::Week { .. }
                     | Kind::Heat { .. }
-                    | Kind::Weather { .. } => None,
+                    | Kind::Weather { .. }
+                    | Kind::Readout { .. }
+                    | Kind::Control { .. } => None,
                 })
                 .collect()
         } else {
@@ -754,7 +787,9 @@ fn native_base(kind: &Kind, palette: Palette) -> Div {
         | Kind::Streak { .. }
         | Kind::Week { .. }
         | Kind::Heat { .. }
-        | Kind::Weather { .. } => column().gap(px(4.)).min_w_0(),
+        | Kind::Weather { .. }
+        | Kind::Readout { .. }
+        | Kind::Control { .. } => column().gap(px(4.)).min_w_0(),
     }
 }
 
@@ -831,22 +866,6 @@ fn native_label(mut root: Div, node: &Node, palette: Palette) -> Div {
 /// A right-aligned, tabular numeric table cell.
 fn native_num(mut root: Div, cell_text: String) -> Div {
     root = root.flex_1().min_w(px(60.)).items_end().child(cell_text);
-    root
-}
-
-/// A chart under its title.
-fn native_chart(
-    mut root: Div,
-    node: &Node,
-    palette: Palette,
-    kind: &String,
-    labels: &Vec<String>,
-    series: &Vec<Series>,
-    unit: &String,
-) -> Div {
-    root = root.w_full().child(widgets::chart(
-        &node.text, unit, kind, labels, series, palette,
-    ));
     root
 }
 

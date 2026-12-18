@@ -41,6 +41,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/genui_rounds_fixture.py"),
     "\n",
+    include_str!("../scripts/genui_app_fixture.py"),
+    "\n",
     include_str!("../scripts/revive_screen_fixture.py"),
     "\n",
     include_str!("../scripts/revive_fixture.py"),
