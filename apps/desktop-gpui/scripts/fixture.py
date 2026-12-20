@@ -35,6 +35,14 @@ if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
+if "RoutinesLane" not in globals():
+    from routines_fixture import RoutinesLane, routines_enabled
+if "TurnRetryLane" not in globals():
+    from turn_retry_fixture import TurnRetryLane, turn_retry_enabled
+if "AgentSettingsLane" not in globals():
+    from agent_settings_fixture import AgentSettingsLane
+if "MediaLane" not in globals():
+    from media_fixture import MediaLane, media_enabled
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
@@ -275,6 +283,8 @@ class Fixture:
         self.pm = ProjectManagerLane(self)
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
         self.oracle = OracleOverviewLane(self)
+        self.routine_lane, self.turn_retry, self.media = RoutinesLane(self), TurnRetryLane(self), MediaLane(self)
+        self.agent_settings = AgentSettingsLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
         self.rounds = (GenUiRoundsLane(self, Path(quota_log))
@@ -1247,22 +1257,13 @@ class Fixture:
         for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
                         self.r5_request,
                         self.home_request, self.board.request, self.pm.request, self.oracle.request,
-                        self.goal.request,
-                        self.prompt_history_request):  # None: not theirs
+                        self.goal.request, self.media.request, self.routine_lane.request, self.turn_retry.request,
+                        self.agent_settings.request, self.prompt_history_request,
+                        *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
             handled = handler(method, p)
             if handled is not None:
                 return handled
         sid = p.get("session_id")
-        if self.voice and os.environ.get("PARITY_VOICEUX_ONLY") == "1":
-            if method == "voice.live_default":
-                chosen = self.voice.preferred
-                return {"engine": "gemini-live" if chosen == "auto" else chosen,
-                        "label": "Gemini" if chosen in ("auto", "gemini-live") else "GPT-Live API",
-                        "source": "last_used" if chosen == "auto" else "settings",
-                        "fallbacks": ["gemini-live", "gpt-live"]}
-            if method == "config.set" and p.get("key") == "voice.voice_chat_mode":
-                self.voice.preferred = p["value"]
-                return {"value": self.voice.preferred}
         if method == "client.capabilities":
             self.desktop = p == {"desktop_local": True}
             return {}
@@ -1280,54 +1281,10 @@ class Fixture:
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
-        if os.environ.get("PARITY_ROUTINES_ONLY") == "1":
-            if method == "routines.snapshot":
-                return self.routine_snapshot()
-            if method == "routines.action":
-                return self.routine_snapshot(p)
-            if method == "client.presence":
-                return {"foreground": p["foreground"]}
-        if method == "prompt.retry_with" and os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
-            row = self.sessions[p["session_id"]]
-            assert p["route"] == "claude-backup" and p["request_id"]
-            if row["messages"][-1].get("display_kind") == "failed_turn":
-                row["messages"].pop()
-            self.complete(p["session_id"], "The retry completed.")
-            return {"admission_id": p["request_id"], "status": "terminal", "session_id": p["session_id"]}
         if method == "fork.subscriptions":
             return self.subscription_summary()
         if method == "model.options":
             return self.composer_catalog()
-        if method == "plugins.list":
-            return {"plugins": []}
-        if method == "profiles.list":
-            return {"profiles": list(self.profiles.values())}
-        if method == "profiles.describe":
-            return self.profiles[p["name"]]
-        if method == "profiles.create":
-            if p["name"] in self.profiles:
-                raise ValueError("Profile already exists")
-            self.profiles[p["name"]] = {**p, "model": "mock-model"}
-            return {"ok": True}
-        if method == "profiles.configure":
-            self.profiles[p["name"]].update(p)
-            return {"ok": True}
-        if method == "plugins.manage":
-            return self.plugin_inventory(p)
-        if method == "skills.manage":
-            return {"skills": {"Productivity": ["calendar", "notes"], "Development": ["code-review"]}}
-        if method == "mcp.servers.list":
-            return {"servers": list(self.connections.values())}
-        if method == "mcp.catalog":
-            return {"servers": [{"name": "parity-files", "description": "Synthetic file inventory",
-                                 "installed": "parity-files" in self.connections, "requires": []}]}
-        if method == "mcp.servers.add":
-            name = p["name"]
-            self.connections[name] = {"name": name, "enabled": True, "transport": "http", **p.get("config", {"url": "https://example.invalid/mcp"})}
-            return {"ok": True}
-        if method == "mcp.servers.remove":
-            del self.connections[p["name"]]
-            return {"ok": True}
         if method == "setup.status":
             return {"provider_configured": True}
         if method in {"config.get", "config.set"} and self.desktop:
@@ -1488,13 +1445,6 @@ class Fixture:
             if self.model_switch:
                 row["generation"] += 1
             return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"], "provider": provider}
-        if method == "media.input_modes" and row and os.environ.get("PARITY_MEDIA_ONLY") == "1":
-            return {"audio": "native", "video": "text", "video_read": False, "model": "Fixture model"}
-        if method == "media.attach_bytes" and row and os.environ.get("PARITY_MEDIA_ONLY") == "1":
-            ext = p["ext"]
-            mime = {"wav": "audio/wav", "mp4": "video/mp4"}[ext]
-            assert len(p["content_base64"]) > 10 and p["filename"].endswith("." + ext)
-            return {"path": "/synthetic/attachments/" + p["filename"], "mime": mime}
         if method in ("image.attach_bytes", "file.attach") and row:
             name = p.get("name", "image.png")
             if name == "notes.txt":
@@ -1664,45 +1614,7 @@ class Fixture:
                 "message": "The release is selected.", "job": job}
 
     def routine_snapshot(self, action=None):
-        # Only the explicit routines journey supplies this synthetic profile.
-        file = self.quota_log_path.with_name("routines.json") if self.quota_log_path else None
-        snapshot = (json.loads(file.read_text(encoding="utf-8-sig")) if file and file.exists()
-                    else {"routines": [], "items": []})
-        for row in self.routines:
-            snapshot["routines"].insert(0, {
-                "id": row["id"], "name": row.get("name") or "Untitled", "schedule": row["schedule"],
-                "source": "cron", "state": "active", "mode": "script" if row.get("no_agent") else "agent",
-                "notify": row.get("routine_notify", "changes"), "lifetime": row.get("routine_lifetime", "review"),
-                "history": [],
-            })
-        snapshot["needs_you_count"] = sum(bool(row.get("needs_you")) for row in snapshot["routines"])
-        if action is None:
-            return snapshot
-        if not file or file.with_suffix(".offline").exists():
-            raise ValueError("Routine service is unavailable")
-        verb, key = action["action"], action["id"]
-        if verb == "dismiss":
-            snapshot["items"] = [item for item in snapshot["items"] if item["id"] != key]
-        else:
-            row = next(r for r in snapshot["routines"] if r["id"] == key)
-            if verb in ("pause", "resume"):
-                row["state"] = "paused" if verb == "pause" else "active"
-            elif verb == "run":
-                row["state"] = "running"
-            elif verb == "edit":
-                if not action["value"].startswith("every "):
-                    raise ValueError("invalid_params")
-                row.update(schedule=action["value"], schedule_text=action["value"])
-            elif verb in ("notify", "lifetime"):
-                row[verb] = action["value"]
-            elif verb == "care":
-                row["care"]["enabled"] = action["value"] == "on"
-            else:
-                raise ValueError("Unknown fixture action")
-        tmp = file.with_suffix(".writing")
-        tmp.write_text(json.dumps(snapshot), encoding="utf-8")
-        tmp.replace(file)
-        return snapshot
+        return self.routine_lane.snapshot(action)
 
     def http_post(self, route, params):
         if route == "/api/routines/action":
@@ -1798,18 +1710,10 @@ class Fixture:
             assert sid == self.voice.session
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
-        if os.environ.get("PARITY_MEDIA_ONLY") == "1":
-            self.quota_log_path.with_name("sent-media.json").write_text(json.dumps(p.get("attachments", [])))
+        self.media.record_sent(p)
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1" and text.startswith("Check the fixture"):
-            surface = {"kind": "subscription_exhausted",
-                       "sentence": "Claude Work has used its limit for this window.",
-                       "alternatives": [{"route": "claude-backup", "label": "Claude Backup", "model": "mock-model"}]}
-            self.append_message(sid, "assistant", surface["sentence"])
-            row["messages"][-1].update(display_kind="failed_turn", display_metadata={"error_surface": surface})
-            row["running"] = False
-            self.event(sid, "message.complete", {"status": "error", "text": None, "error_surface": surface})
-        elif (self.rounds and self.rounds.submit(sid, text)) or (self.genui_app and self.genui_app.submit(sid, text)) \
+        if self.turn_retry.submit(sid, text) or (self.rounds and self.rounds.submit(sid, text)) \
+                or (self.genui_app and self.genui_app.submit(sid, text)) \
                 or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
             pass
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
@@ -2055,27 +1959,22 @@ def main():
         features.extend(("active_chats", "session_latest"))
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
-    if os.environ.get("PARITY_ROUTINES_ONLY") == "1":
+    if routines_enabled():
         features.append("routines_needs_you")
-    if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
+    if turn_retry_enabled():
         features.append("retry_with")
-    if os.environ.get("PARITY_MEDIA_ONLY") == "1":
+    if media_enabled():
         features.append("media_input_modes")
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})
-    if fixture.active_chats or os.environ.get("PARITY_ROUTINES_ONLY") == "1":
+    if fixture.active_chats or routines_enabled():
         pending = b""
         while True:
             if fixture.active_chats:
                 fixture.active_chats.tick()
-            elif fixture.quota_log_path:
-                need = fixture.quota_log_path.with_name("routine-needs-event.json")
-                if need.exists():
-                    payload = json.loads(need.read_text(encoding="utf-8"))
-                    need.unlink()
-                    write({"jsonrpc": "2.0", "method": "event", "params": {
-                        "type": "routines.needs_you", "payload": payload}})
+            else:
+                fixture.routine_lane.push_needs(write)
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)

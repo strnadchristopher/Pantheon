@@ -26,6 +26,22 @@ class VoiceFixture:
         self.start_ms = self.end_ms = None
         self.preferred = "auto"
 
+    def default_engine_request(self, method, p):
+        """``voice.live_default`` and the chat-mode setting on the voice UX journey (`PARITY_VOICEUX_ONLY=1`),
+        as tui_gateway/voice_default.py answers them; None otherwise."""
+        if os.environ.get("PARITY_VOICEUX_ONLY") != "1":
+            return None
+        if method == "voice.live_default":
+            chosen = self.preferred
+            return {"engine": "gemini-live" if chosen == "auto" else chosen,
+                    "label": "Gemini" if chosen in ("auto", "gemini-live") else "GPT-Live API",
+                    "source": "last_used" if chosen == "auto" else "settings",
+                    "fallbacks": ["gemini-live", "gpt-live"]}
+        if method == "config.set" and p.get("key") == "voice.voice_chat_mode":
+            self.preferred = p["value"]
+            return {"value": self.preferred}
+        return None
+
     def record(self, kind, **data):
         with self.log.open("a", encoding="utf-8") as file:
             file.write(json.dumps({"kind": kind, "stream": self.stream, "session": self.session, **data}) + "\n")

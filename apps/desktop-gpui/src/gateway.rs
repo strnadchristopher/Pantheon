@@ -57,6 +57,14 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/workflow_routes.py"),
     "\n",
+    include_str!("../scripts/routines_fixture.py"),
+    "\n",
+    include_str!("../scripts/turn_retry_fixture.py"),
+    "\n",
+    include_str!("../scripts/media_fixture.py"),
+    "\n",
+    include_str!("../scripts/agent_settings_fixture.py"),
+    "\n",
     include_str!("../scripts/fixture.py")
 );
 
