@@ -424,6 +424,8 @@ class AuthorityConnection:
         handlers.update(routine_handlers(self))
         from tui_gateway.voice_default import handlers as voice_default_handlers
         handlers.update(voice_default_handlers(self))
+        from gateway.session_media_modes import handlers as media_mode_handlers
+        handlers.update(media_mode_handlers(self))
         handlers['session.poll_activity'] = partial(_poll_activity, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)

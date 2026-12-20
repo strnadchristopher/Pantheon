@@ -26649,6 +26649,88 @@
         "title": "MediaAttachParams",
         "type": "object"
       },
+      "MediaInputModesParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "MediaInputModesParams",
+        "type": "object"
+      },
+      "MediaInputModesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "enum": [
+              "native",
+              "text"
+            ],
+            "title": "Audio",
+            "type": "string"
+          },
+          "video": {
+            "enum": [
+              "native",
+              "text"
+            ],
+            "title": "Video",
+            "type": "string"
+          },
+          "video_read": {
+            "title": "Video Read",
+            "type": "boolean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          }
+        },
+        "required": [
+          "audio",
+          "video",
+          "video_read"
+        ],
+        "title": "MediaInputModesResult",
+        "type": "object"
+      },
       "MessageCompletePayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``).",
@@ -55505,6 +55587,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/KanbanRunResult"
+        }
+      }
+    },
+    {
+      "name": "media.input_modes",
+      "summary": "Whether this chat's model takes attached audio/video natively (ask before sending).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaInputModesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MediaInputModesResult"
         }
       }
     },

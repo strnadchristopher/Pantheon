@@ -6042,6 +6042,17 @@ export interface VoiceLiveDefaultResult {
   source: 'settings' | 'last_used' | 'default'
   fallbacks: string[]
 }
+export interface MediaInputModesParams {
+  profile?: string | null
+  session_id: string
+}
+export interface MediaInputModesResult {
+  audio: 'native' | 'text'
+  video: 'native' | 'text'
+  video_read: boolean
+  model?: string | null
+  provider?: string | null
+}
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
   capabilities?: ClientCapabilitiesParams | null
@@ -7935,6 +7946,8 @@ export interface CanonicalRpcMethods {
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
+  /** Whether this chat's model takes attached audio/video natively (ask before sending). */
+  'media.input_modes': { params: MediaInputModesParams; result: MediaInputModesResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
   /** Add a file to a To Do card. Starting the task gives it to the chat. */
@@ -8075,6 +8088,7 @@ export const CANONICAL_RPC_METHODS = [
   'inbox.list',
   'inbox.read',
   'kanban.run',
+  'media.input_modes',
   'profiles.list',
   'projects.board.act',
   'projects.board.attach',

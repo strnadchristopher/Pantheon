@@ -18,4 +18,6 @@ FEATURES = (
     'routines_needs_you',
     # G6: voice.live_default; a voice_live open frame with auto_engine: true lets the gateway pick.
     'voice_auto_engine',
+    # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.
+    'media_input_modes',
 )

@@ -757,3 +757,21 @@ class VoiceLiveDefaultResult(Result):
 
 canonical_method('voice.live_default', params=VoiceLiveDefaultParams, result=VoiceLiveDefaultResult,
                  doc="The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.")
+
+
+class MediaInputModesParams(ProfileParams):
+    session_id: str
+
+
+class MediaInputModesResult(Result):
+    # native: the model hears/sees the clip itself; text: it gets the file path (and may use a tool).
+    audio: Literal['native', 'text']
+    video: Literal['native', 'text']
+    # api.openai.com GPT-6.3 Astra reads the video file itself; elsewhere native video = sampled frames + soundtrack.
+    video_read: bool
+    model: str | None = None
+    provider: str | None = None
+
+
+canonical_method('media.input_modes', params=MediaInputModesParams, result=MediaInputModesResult,
+                 doc="Whether this chat's model takes attached audio/video natively (ask before sending).")
