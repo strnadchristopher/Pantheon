@@ -8,6 +8,7 @@ import uuid
 import pytest
 
 from gateway import project_board_sessions
+from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
@@ -70,6 +71,9 @@ def start(env, sid, text, automation=False):
         payload['local_automation_v1'] = {'display_kind': 'process_complete', 'display_text': 'Process finished'}
     ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
                  request_id=f'turn-{uuid.uuid4().hex}', payload=payload)
+    # The board check ``_claim_next`` makes before every local claim.
+    pending = [admission_row(row) for row in ledger.list(session_id=sid)]
+    assert not project_board_sessions.paused(authority, sid, pending=pending)
     claimed = ledger.claim(epoch=authority.epoch, session_id=sid)
     assert claimed, 'the synthetic turn was not claimed'
     return claimed
@@ -152,6 +156,27 @@ def test_a_pull_request_merged_before_the_board_looked_settles_the_card(env, mon
              *opened('create', f'gh -R {REPO} pr create --fill', f'https://github.com/{REPO}/pull/14'))
         card = await listed(env, pid)
         assert card['status'] == 'done' and card['pr']['number'] == 14, card
+    run(go(), env)
+
+
+def test_a_merge_reported_after_a_background_notification_stays_done(env, monkeypatch):
+    """A thread merges its pull request, then a process notice (a publish watch) wakes it and it
+    reports the shipped build: Done. A new request it answers with a question waits for the user."""
+    monkeypatch.setattr(project_pull_request, 'inspect',
+                        lambda repo, number, base: (pull_request(number, 'merged, clean, checks: success'), 'MERGED'))
+
+    async def go():
+        pid, sid = await board_chat(env)
+        turn(env, sid, 'Ship it', 'PR #14 merged into beta; watching the publish.',
+             *opened('create', f'gh -R {REPO} pr create --fill', f'https://github.com/{REPO}/pull/14'))
+        assert (await listed(env, pid))['status'] == 'done'
+        turn(env, sid, 'Background process proc_1 finished', 'Merged and published: beta build 20261218.1700 is live.',
+             automation=True)
+        card = await listed(env, pid)
+        assert (card['status'], card['pr']['number']) == ('done', 14), card
+        turn(env, sid, 'Backport it to main too', 'main has diverged here.\nShould I rebase or cherry-pick?')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Should I rebase or cherry-pick?'), card
     run(go(), env)
 
 

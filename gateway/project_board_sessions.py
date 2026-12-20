@@ -134,8 +134,10 @@ def paused(authority, sid, *, routing=False, pending=None):
         if row is None:
             return False
         if row['status'] not in {'todo', 'triage'}:
-            if pending:
-                # Recovery may claim an input committed just before its owner's projection write.
+            head = next((item for item in pending or () if item['status'] == 'queued'), None)
+            if head is not None and not _machinery_payload(head['payload']):
+                # Recovery may claim an input committed just before its owner's projection write. A
+                # background notification is not new work: the merged pull request still decides.
                 _retire_if_terminal(db, sid, row['pr'])
             return False
         if row['status'] == 'todo' or routing:
@@ -275,10 +277,13 @@ def latest_turn_seq(authority, sid):
     return turn.seq if turn else 0
 
 
+def _machinery_payload(payload):
+    return bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+
+
 def _machinery(admission):
     """A background notification or other automation wake, not something the user said."""
-    payload = admission.payload
-    return bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+    return _machinery_payload(admission.payload)
 
 
 def _silent(admission, result):
