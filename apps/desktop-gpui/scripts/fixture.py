@@ -1253,6 +1253,16 @@ class Fixture:
             if handled is not None:
                 return handled
         sid = p.get("session_id")
+        if self.voice and os.environ.get("PARITY_VOICEUX_ONLY") == "1":
+            if method == "voice.live_default":
+                chosen = self.voice.preferred
+                return {"engine": "gemini-live" if chosen == "auto" else chosen,
+                        "label": "Gemini" if chosen in ("auto", "gemini-live") else "GPT-Live API",
+                        "source": "last_used" if chosen == "auto" else "settings",
+                        "fallbacks": ["gemini-live", "gpt-live"]}
+            if method == "config.set" and p.get("key") == "voice.voice_chat_mode":
+                self.voice.preferred = p["value"]
+                return {"value": self.voice.preferred}
         if method == "client.capabilities":
             self.desktop = p == {"desktop_local": True}
             return {}
@@ -2004,6 +2014,8 @@ def main():
     features = []
     if fixture.active_chats:
         features.extend(("active_chats", "session_latest"))
+    if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
+        features.append("voice_auto_engine")
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})

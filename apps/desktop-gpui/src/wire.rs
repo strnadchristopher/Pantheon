@@ -43,6 +43,17 @@ pub struct PromptCap {
 method!(ReadLiveAccess, "config.get", LiveAccess, { pub key: &'static str });
 method!(SetLiveAuth, "config.set", LiveAuth, { pub key: &'static str, pub value: &'static str });
 
+method!(ReadLiveDefault, "voice.live_default", LiveDefault, {});
+method!(SetLiveDefault, "config.set", LiveAuth, { pub key: &'static str, pub value: String });
+
+#[derive(Debug, Deserialize)]
+pub struct LiveDefault {
+    pub engine: String,
+    pub label: String,
+    pub source: String,
+    pub fallbacks: Vec<String>,
+}
+
 /// `config.get voice.live_access`: each subscription-capable live engine's sign-in choice.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct LiveAccess {

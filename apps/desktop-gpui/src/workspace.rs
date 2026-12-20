@@ -1161,6 +1161,7 @@ enum Operation {
     PromptHistoryAdd,
     /// Settings → Voice: the profile's speech-to-text rows, and a pick of one by name.
     ReadStt,
+    VoiceDefault(bool),
     PickStt(String),
     BusyInput {
         tile: u64,
@@ -1661,6 +1662,7 @@ The quick brown fox jumps over the lazy dog.
         self.stt = Default::default();
         self.stt_scope = None;
         self.voice_access = Default::default();
+        self.clear_live_default();
         self.updates.busy = false;
         self.updates.opening = false;
         self.held.clear();
@@ -1785,6 +1787,7 @@ The quick brown fox jumps over the lazy dog.
         self.stt = Default::default();
         self.stt_scope = None;
         self.voice_access = Default::default();
+        self.clear_live_default();
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
@@ -2074,6 +2077,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::VoiceSteer(..)
                     | Operation::PromptHistoryAdd
                     | Operation::ReadStt
+                    | Operation::VoiceDefault(_)
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
                     | Operation::StageImage(..)
@@ -2203,6 +2207,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::PromptHistoryAdd
                         // Settings → Voice shows its own reasons beside the list.
                         | Operation::ReadStt
+                        | Operation::VoiceDefault(_)
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.
@@ -2661,6 +2666,7 @@ The quick brown fox jumps over the lazy dog.
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
             Operation::ReadStt => self.stt_read(reply),
+            Operation::VoiceDefault(writing) => self.live_default_reply(writing, reply, cx),
             Operation::PickStt(name) => self.stt_picked(name, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
             Operation::MessageRewound(key, text, typed) => {

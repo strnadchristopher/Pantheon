@@ -2,7 +2,7 @@
 
 One click on the live voice button starts a call; nobody is asked for a provider. The order tried:
 
-1. the engine Settings → Voice pins (``voice.chat_mode`` naming a native live engine),
+1. the engine Settings → Voice pins (``voice.voice_chat_mode`` naming a native live engine),
 2. the engine the last successful call used (remembered per profile),
 3. the rest in :data:`ORDER`.
 
@@ -60,7 +60,7 @@ def pinned(home) -> str | None:
         from tui_gateway.native_voice import profile_config_scope
         with profile_config_scope(Path(home)):
             voice = load_config().get('voice') or {}
-        mode = normalize_voice_chat_mode(voice.get('chat_mode')) if isinstance(voice, dict) else None
+        mode = normalize_voice_chat_mode(voice.get('voice_chat_mode')) if isinstance(voice, dict) else None
     except Exception:  # health: allow BLE001 -- an unreadable config pins nothing
         return None
     return mode if mode in ORDER else None

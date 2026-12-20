@@ -86,3 +86,12 @@ def test_the_open_frame_opts_in_with_auto_engine_and_keeps_a_named_engine(monkey
     asyncio.run(open_with(auto_engine=True, engine='grok-live'))
     asyncio.run(open_with())
     assert started == [True, False, False]
+
+
+def test_auto_voice_reads_the_live_mode_written_by_settings(tmp_path, monkeypatch):
+    from hermes_cli import config
+
+    monkeypatch.setattr(config, 'load_config', lambda: {'voice': {'voice_chat_mode': 'gemini-live'}})
+    result = voice_default.describe(tmp_path)
+    assert result['source'] == 'settings'
+    assert result['engine'] == result['fallbacks'][0] == 'gemini-live'
