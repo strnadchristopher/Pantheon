@@ -1203,9 +1203,13 @@ class AuthorityConnection:
                                               home_dispatch=True)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
-        # A chat the person just wrote to is one they have open, on every device (G2).
+        # A chat the person just wrote to is one they have open, on every device (G2), and its row
+        # shows the prompt until the turn's first action (G3).
         from gateway.session_active_chats import add_quietly
         await add_quietly(self.authority, ref.session_id)
+        from gateway import session_latest
+        if isinstance(original_text, str) and (line := session_latest.one_line(original_text)):
+            session_latest.push(self.authority, ref.session_id, line, 'user')
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:

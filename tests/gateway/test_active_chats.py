@@ -181,3 +181,18 @@ async def test_deleting_or_archiving_a_chat_takes_it_out_of_active_everywhere(tm
             assert ids(pushed(phone_frames)[-1]) == [kept]
         finally:
             await phone.close()
+
+
+@pytest.mark.asyncio
+async def test_a_sent_prompt_updates_every_clients_row_line_without_a_relist(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        phone, phone_frames = second_client(env)
+        try:
+            sid = chat(env, 'line')
+            await rpc(env.viewer, 'session.resume', session_id=sid)
+            await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='p1', text='Rename the **build** step\nplease')
+            event, = pushed(phone_frames, 'session.latest')
+            assert (event['session_id'], event['latest'], event['latest_kind']) == (
+                sid, 'Rename the build step please', 'user')
+        finally:
+            await phone.close()

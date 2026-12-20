@@ -133,6 +133,11 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
         if alternatives := failure_alternatives(authority, surface):
             complete['error_surface'] = {**surface, 'alternatives': alternatives}
     live.event_stream.publish(ref.session_id, complete)
+    # G3: every client's row for this chat shows the reply's first line without re-listing.
+    from gateway import session_latest
+    session_latest.forget(authority, ref.session_id)
+    if isinstance(response, str) and (line := session_latest.one_line(response)):
+        session_latest.push(authority, ref.session_id, line, 'assistant')
 
 
 RESTART_INTERRUPT_NOTICE = ('Gateway restarting: this turn was interrupted and will not be run again. '
