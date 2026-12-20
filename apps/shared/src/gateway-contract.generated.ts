@@ -6033,6 +6033,15 @@ export interface ClientPresenceParams {
 export interface ClientPresenceResult {
   foreground: boolean
 }
+export interface VoiceLiveDefaultParams {
+  profile?: string | null
+}
+export interface VoiceLiveDefaultResult {
+  engine: string
+  label: string
+  source: 'settings' | 'last_used' | 'default'
+  fallbacks: string[]
+}
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
   capabilities?: ClientCapabilitiesParams | null
@@ -8023,6 +8032,8 @@ export interface CanonicalRpcMethods {
   'upstream.open': { params: ProfileParams; result: UpdatesSession }
   /** Read the profile's upstream briefing. */
   'upstream.status': { params: ProfileParams; result: UpstreamStatus }
+  /** The live voice engine one click tries first; open with auto_engine: true to let the gateway pick. */
+  'voice.live_default': { params: VoiceLiveDefaultParams; result: VoiceLiveDefaultResult }
   /** Adopt a registered execution after verifying the live producer claim. */
   'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }
   /** Sequence-fenced typed persistence write from an adopted worker. */
@@ -8120,6 +8131,7 @@ export const CANONICAL_RPC_METHODS = [
   'upstream.decide',
   'upstream.open',
   'upstream.status',
+  'voice.live_default',
   'worker.adopt',
   'worker.persist',
   'worker.register'

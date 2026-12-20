@@ -739,3 +739,21 @@ canonical_method('client.presence', params=ClientPresenceParams, result=ClientPr
                  doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
 event("routines.needs_you", RoutineNeedsYouPayload,
       doc="A routine newly needs the person (failed, a review, an approval or a question); refetch routines.")
+
+
+class VoiceLiveDefaultParams(ProfileParams):
+    pass
+
+
+class VoiceLiveDefaultResult(Result):
+    # The engine one click tries first (chatgpt-live, gpt-live, grok-live, gemini-live, elevenlabs-live, nous-live).
+    engine: str
+    label: str
+    # settings (voice.chat_mode pins it), last_used (the last call that started), or default.
+    source: Literal['settings', 'last_used', 'default']
+    # Every engine in the order a call that names none tries them.
+    fallbacks: list[str]
+
+
+canonical_method('voice.live_default', params=VoiceLiveDefaultParams, result=VoiceLiveDefaultResult,
+                 doc="The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.")

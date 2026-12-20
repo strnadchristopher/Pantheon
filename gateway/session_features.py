@@ -16,4 +16,6 @@ FEATURES = (
     'retry_with',
     # G5: routines.snapshot / routines.action, needs_you rows, routines.needs_you push, client.presence.
     'routines_needs_you',
+    # G6: voice.live_default; a voice_live open frame with auto_engine: true lets the gateway pick.
+    'voice_auto_engine',
 )

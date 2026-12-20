@@ -53565,6 +53565,62 @@
         "title": "VoiceAside",
         "type": "object"
       },
+      "VoiceLiveDefaultParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "VoiceLiveDefaultParams",
+        "type": "object"
+      },
+      "VoiceLiveDefaultResult": {
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "settings",
+              "last_used",
+              "default"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "fallbacks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fallbacks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine",
+          "label",
+          "source",
+          "fallbacks"
+        ],
+        "title": "VoiceLiveDefaultResult",
+        "type": "object"
+      },
       "VoicePartialPayload": {
         "additionalProperties": false,
         "description": "``methods_voice`` voice.record ``on_partial`` \u2014 live STT text so far (``stt.streaming``).",
@@ -56457,6 +56513,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/UpstreamStatus"
+        }
+      }
+    },
+    {
+      "name": "voice.live_default",
+      "summary": "The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/VoiceLiveDefaultParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/VoiceLiveDefaultResult"
         }
       }
     },
