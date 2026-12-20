@@ -92,8 +92,8 @@ def check_slash_like_electron(window, need, require, draft, shot):
 
     window.ids.type_ascii("ship it /release-notes")
     frame = need(lambda f: f["state"]["slash"]["answered"] == "/release-notes", "the skill lookup did not settle")
-    require(not names(frame) and "composer-slash-popover" not in frame["anchors"],
-            "the list repeated the fully typed inline skill")
+    require(names(frame)[:1] == ["release-notes"] and "composer-slash-popover" in frame["anchors"],
+            "the fully typed inline skill must stay in the list, first")
     clear()
 
     window.ids.type_ascii("/st")
@@ -383,12 +383,13 @@ def journey(window, out, log):
     require(not any(role == "user" and (text or "").startswith("/status") for role, text in frame["state"]["messages"]),
             "a command must not become a user message")
     def command(text):
-        """A fully typed command runs with Enter without a completion step."""
+        """A fully typed command stays listed first and runs with Enter, no completion step."""
         window.click("draft")
         window.ids.type_ascii(text)
         frame = need(lambda f: draft(f) == text and f["state"]["slash"]["answered"] == text,
                      f"the {text} lookup did not settle")
-        require("composer-slash-popover" not in frame["anchors"], f"the list repeated {text}")
+        require((frame["state"].get("slashSkills") or [])[:1] == [text.lstrip("/")],
+                f"{text} must stay in the list, first")
         dispatched = len(calls(log, "command.dispatch"))
         window.ids.key("Return")
         need(lambda _: len(calls(log, "command.dispatch")) == dispatched + 1, f"Enter did not run {text}")
