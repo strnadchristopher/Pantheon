@@ -236,6 +236,64 @@ def _parse_resume_wire_options(params: dict) -> tuple[bool, bool, bool]:
     return omit, display_only, include_inventory
 
 
+async def _titled_session_page(authority, actor, title: str) -> dict:
+    """``session.list title=``: title-as-identity lookup (the Bots roster's forever-chat registry).
+
+    The same resolver `session.resume title=` uses, so a hidden canonical chat answers here instead of
+    being re-minted. Never confirms another principal's titles. A deliberately archived Bot Chat is
+    skipped inside sessions.get_by_title / resolve_by_title (#139779); recoverable auto-archives still
+    resolve."""
+    from gateway.session_local_title import resolve_titled_session
+    found = resolve_titled_session(authority, actor, title, missing_ok=True)
+    from gateway.project_board_sessions import paused
+    if found is None or await asyncio.to_thread(paused, authority, found.session_id):
+        return {'sessions': [], 'scope': 'stored'}
+    store = authority_persistence(authority)
+    row = store.sessions.get(found.session_id)
+    root = store.sessions.get(store.sessions.resolve_by_title(title) or found.session_id) or row
+    from gateway.session_project_manager import is_project_manager
+    project_manager = is_project_manager(store, found.session_id)
+    return {'sessions': [{'session_id': found.session_id,
+                          'id': (root.session_id if root is not None else None) or found.session_id,
+                          'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                          'root_title': (root.title if root is not None else None) or '',
+                          'source': row.source if row is not None else None,
+                          'started_at': row.started_at if row is not None else None,
+                          'message_count': row.message_count if row is not None else 0,
+                          'archived': bool(row.archived) if row is not None else False,
+                          'running': found.session_id in authority.sessions,
+                          **({'project_manager': project_manager} if project_manager else {})}],
+            'scope': 'stored'}
+
+
+def _live_archive_shown(row: dict, archived: str | None, include_hidden: bool) -> bool:
+    """The ``archived`` filter of the live feed; ``None`` when the caller did not pass one."""
+    hidden = not include_hidden and row.get('hidden')
+    if archived is None:
+        return not (hidden or (not include_hidden and row.get('archived')))
+    if archived == 'only':
+        return bool(row.get('archived'))
+    if archived == 'exclude':
+        return not (row.get('archived') or hidden)
+    return not hidden  # 'include'
+
+
+def _live_row_shown(entry, *, archived: str | None, include_hidden: bool, picker: bool) -> bool:
+    """Whether a live conversation passes the archive, picker and empty-draft filters of ``session.list``."""
+    row = entry.row
+    if not _live_archive_shown(row, archived, include_hidden):
+        return False
+    if picker and not row.get('has_user_message'):
+        return False
+    # An untitled desktop draft with nothing in it yet is noise unless hidden rows were asked for.
+    return (include_hidden
+            or row.get('source') != 'gui'
+            or bool((row.get('title') or '').strip())
+            or bool(row.get('has_any_message'))
+            or bool(row.get('has_admission'))
+            or bool(entry.pending))
+
+
 class AuthorityConnection:
     def __init__(self, authority, transport, identity, *, operator=False):
         self.authority = authority
@@ -824,32 +882,7 @@ class AuthorityConnection:
             return _finalize_stored_list_page(
                 page, compact=compact, has_inm=has_inm, if_none_match=if_none_match)
         if 'title' in params:
-            # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
-            # resolver `session.resume title=` uses, so a hidden canonical chat answers here
-            # instead of being re-minted. Never confirms another principal's titles.
-            # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
-            # resolve_by_title (#139779); recoverable auto-archives still resolve.
-            from gateway.session_local_title import resolve_titled_session
-            found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
-            from gateway.project_board_sessions import paused
-            if found is None or await asyncio.to_thread(paused, self.authority, found.session_id):
-                return {'sessions': [], 'scope': 'stored'}
-            store = authority_persistence(self.authority)
-            row = store.sessions.get(found.session_id)
-            root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
-            from gateway.session_project_manager import is_project_manager
-            project_manager = is_project_manager(store, found.session_id)
-            return {'sessions': [{'session_id': found.session_id,
-                                  'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
-                                  'root_title': (root.title if root is not None else None) or '',
-                                  'source': row.source if row is not None else None,
-                                  'started_at': row.started_at if row is not None else None,
-                                  'message_count': row.message_count if row is not None else 0,
-                                  'archived': bool(row.archived) if row is not None else False,
-                                  'running': found.session_id in self.authority.sessions,
-                                  **({'project_manager': project_manager} if project_manager else {})}],
-                    'scope': 'stored'}
+            return await _titled_session_page(self.authority, self.actor, params['title'])
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
         from gateway.session_live_listing import live_entries
         from gateway.session_project_manager import listed_as_chat, manager_ids
@@ -865,27 +898,8 @@ class AuthorityConnection:
             if (row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed
                     or not listed_as_chat(managers, entry.session_id, row.get('chat_id'))):
                 continue
-            if archived_explicit:
-                is_archived = bool(row.get('archived'))
-                if archived == 'only':
-                    if not is_archived:
-                        continue
-                elif archived == 'exclude':
-                    if is_archived or (not include_hidden and row.get('hidden')):
-                        continue
-                else:  # 'include'
-                    if not include_hidden and row.get('hidden'):
-                        continue
-            elif not include_hidden and (row.get('hidden') or row.get('archived')):
-                continue
-            if picker and not row.get('has_user_message'):
-                continue
-            if (not include_hidden
-                    and row.get('source') == 'gui'
-                    and not (row.get('title') or '').strip()
-                    and not row.get('has_any_message')
-                    and not row.get('has_admission')
-                    and not entry.pending):
+            if not _live_row_shown(entry, archived=archived if archived_explicit else None,
+                                   include_hidden=include_hidden, picker=picker):
                 continue
             sessions.append({'session_id': entry.session_id, 'id': entry.session_id, 'title': row.get('title') or '',
                              'source': row.get('source'), 'started_at': row.get('started_at'),
