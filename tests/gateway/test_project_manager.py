@@ -623,6 +623,8 @@ async def test_manager_is_never_a_chat_in_any_listing(tmp_path, monkeypatch):
                        {'scope': 'stored', 'picker': True, 'chats_only': True, 'include_hidden': True},
                        {'scope': 'stored', 'query': 'Project Manager'},
                        {'scope': 'stored', 'query': 'How is the project'},
+                       {'scope': 'stored', 'query': sid, 'picker': True, 'compact': True},
+                       {'scope': 'stored', 'query': sid, 'chats_only': True, 'include_hidden': True},
                        {}, {'include_hidden': True}):
             listed = ids(await rpc(env.viewer, 'session.list', **params))
             assert sid not in listed, params
