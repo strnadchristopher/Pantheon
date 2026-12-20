@@ -60,7 +60,8 @@ impl Workspace {
             if manager {
                 app.open_thread_note(session.clone(), card.clone(), title.clone(), window, cx);
             } else {
-                app.open_stored(session.clone(), title.clone(), window, cx);
+                // In Oracle's view the Thrall opens in its pane; elsewhere, as a chat.
+                app.open_oracle_thread(session.clone(), title.clone(), "Oracle".into(), window, cx);
             }
         };
         let open_click = opens.clone();

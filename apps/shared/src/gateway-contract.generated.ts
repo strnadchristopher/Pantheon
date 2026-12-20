@@ -4959,6 +4959,37 @@ export interface ManagerResolveResult {
   session_id: string
   created: boolean
 }
+export type HomeOverviewParams = Record<string, never>
+export interface HomeOverviewResult {
+  projects: HomeProjectOverview[]
+  threads: HomeOverviewThread[]
+}
+export interface HomeProjectOverview {
+  id: string
+  name: string
+  manager_session: string | null
+  counts: HomeProjectCounts
+  needs: HomeProjectNeed[]
+}
+export interface HomeProjectCounts {
+  needs_you: number
+  running: number
+  pr_open: number
+  todo: number
+}
+export interface HomeProjectNeed {
+  card: string
+  session: string | null
+  title: string
+  detail: string
+}
+export interface HomeOverviewThread {
+  session: string
+  title: string
+  phase: 'started' | 'blocked' | 'stalled'
+  activity?: string
+  detail?: string
+}
 export interface DecisionsListParams {
   profile?: string | null
   project_id: string
@@ -5588,7 +5619,7 @@ export interface CanonicalPendingAdmission {
   steering?: boolean | null
   client?: CanonicalClientLabel | null
   automation?: boolean | null
-  display_kind?: 'hidden' | null
+  display_kind?: 'hidden' | 'oracle_handoff' | null
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
@@ -6641,6 +6672,7 @@ export interface SessionTitlePayload {
 export interface SessionUpdatedPayload {
   transcript_changed?: boolean | null
   thralls_changed?: boolean | null
+  overview_changed?: boolean | null
   [key: string]: unknown
 }
 /** ``agent_callbacks`` reaction_callback. */
@@ -7784,6 +7816,7 @@ export interface CanonicalRpcMethods {
   /** Operator only: revoke one grant this gateway issued, by its exact room scope. */
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  'home.overview': { params: HomeOverviewParams; result: HomeOverviewResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
@@ -7911,6 +7944,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.register',
   'groups.peer.revoke',
   'groups.retry',
+  'home.overview',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',

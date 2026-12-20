@@ -89,7 +89,9 @@ Ask an agent to fix a crash and it might spend the next half hour reading code, 
 
 **Work in parallel.** Put the crash investigation beside the session writing the regression test. Each tile keeps its own draft. Open the changes panel to read the diff while the agent is still working.
 
-**Hand work off and hear back.** Ask **Oracle**, your Home chat, to take care of something and it dispatches a **Thrall**, a separate agent session for that task. One activity item counts the live Thralls. Open it to read any Thrall's transcript or steer it from its own composer. When a task ends, Oracle gets a small outcome card with a one-line recap and a link to the pull request the task opened, if it opened one. A mention like `@session:…` shows up as the session's title, and clicking it opens that session.
+**Hand work off and hear back.** Ask **Oracle**, your Home chat, to take care of something outside a project and it dispatches a **Thrall**, a separate agent session for that task. One activity item counts the live Thralls. Open it to read any Thrall's transcript or steer it from its own composer. When a task ends, Oracle gets a small outcome card with a one-line recap and a link to the pull request the task opened, if it opened one. A mention like `@session:…` shows up as the session's title, and clicking it opens that session.
+
+Oracle hands project work, status questions, and standing preferences to the project's manager. Ask what needs you for a quick view across project boards and loose assignments. Managers report back in short notes, and Oracle rolls long conversations into a compact digest while keeping the original transcript available for recall.
 
 **Talk it through.** With [GPT Live](speech/voice/live.py) configured, you can interrupt a spoken answer and keep talking while your agent works. The voice session hands tasks to the agent in the conversation you already have open. Its engine settings, such as `voice.gpt_live.auth`, can be set with `hermes config set`.
 

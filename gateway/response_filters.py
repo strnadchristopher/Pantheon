@@ -332,8 +332,11 @@ def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
     ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
     from gateway.session_display import admission_display
+    from gateway.session_home_dispatch import completion_turn
     if getattr(event, 'turn_origin', lambda: None)() == 'project_manager_update':
         return {'project_manager_update': True}
+    if completion_turn():
+        return {'home_completion': True}
     preview = admission_display(event).get("title_preview")
     return {**_producer_card(event), **({"title_preview": preview} if preview else {})}
 

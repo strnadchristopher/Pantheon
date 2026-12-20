@@ -1395,18 +1395,22 @@ def turn_activity_focus(window, out, log, mode):
 # Project journeys that run alone, by the flag that selects each.
 #   board: its own journey ends on a relaunched window it closes itself.
 #   manager: the project view, its Project Manager beside the board (`project-manager-v1`).
+#   oracle: Oracle's conversation beside the overview (`home-overview-v1`); it opens its own chat.
+# Each value is the journey's module and whether the chat is reset first.
 PROJECT_JOURNEYS = {
-    "PARITY_PROJECT_BOARD_ONLY": "project_board_acceptance",
-    "PARITY_PROJECT_MANAGER_ONLY": "project_manager_acceptance",
+    "PARITY_PROJECT_BOARD_ONLY": ("project_board_acceptance", True),
+    "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
+    "PARITY_ORACLE_OVERVIEW_ONLY": ("oracle_overview_acceptance", False),
 }
 
 
 def focused_project_journey(window, out, log):
     """Run the one project journey its flag selects; false when none is selected."""
     import importlib
-    for flag, module in PROJECT_JOURNEYS.items():
+    for flag, (module, reset) in PROJECT_JOURNEYS.items():
         if os.environ.get(flag) == "1":
-            reset_journey_chat(window)
+            if reset:
+                reset_journey_chat(window)
             importlib.import_module(module).journey(window, out, log)
             return True
     return False
@@ -1819,6 +1823,7 @@ def main():
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
                  "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PROJECT_MANAGER_ONLY",
+                 "PARITY_ORACLE_OVERVIEW_ONLY",
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
                  "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",

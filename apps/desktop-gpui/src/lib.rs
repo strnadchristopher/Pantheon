@@ -25,6 +25,7 @@ pub mod message_reactions;
 pub mod model_catalog;
 pub mod model_routing;
 pub mod mvp;
+pub mod oracle_overview;
 pub mod project_board;
 pub mod project_manager;
 pub mod quota_view;

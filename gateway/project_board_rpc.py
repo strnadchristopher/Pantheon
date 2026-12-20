@@ -48,9 +48,11 @@ class BoardCaller:
 
 
 def handlers(connection):
+    from gateway.session_home_overview import overview_rpc
     methods = {f'projects.board.{name}': partial(_handle, connection, name)
                for name in ('list', 'save', 'attach', 'detach', 'act', 'delete', 'settings', 'configure')}
-    return {**methods, 'projects.manager.resolve': partial(resolve_rpc, connection)}
+    return {**methods, 'projects.manager.resolve': partial(resolve_rpc, connection),
+            'home.overview': partial(overview_rpc, connection)}
 
 
 def _own(actor, row):

@@ -47,6 +47,10 @@ mod model_picker;
 mod model_switch_confirm;
 #[path = "workspace_next_prompt.rs"]
 mod next_prompt;
+#[path = "oracle_overview_state.rs"]
+pub(crate) mod oracle;
+#[path = "oracle_overview_ui.rs"]
+mod oracle_ui;
 #[path = "workspace_outbox.rs"]
 mod outbox;
 #[path = "pantheon_state.rs"]
@@ -3174,6 +3178,18 @@ The quick brown fox jumps over the lazy dog.
             self.manager_threads_changed(key, cx);
             return;
         }
+        // What Oracle's overview shows changed (`home-overview-v1`).
+        if event.kind == "session.updated"
+            && event.payload["overview_changed"].as_bool() == Some(true)
+            && home
+        {
+            self.overview_changed(cx);
+            // Announced together with a transcript change: read the conversation too.
+            if event.payload["transcript_changed"].as_bool() == Some(true) {
+                self.resume(key, cx);
+            }
+            return;
+        }
         if event.kind == "message.reaction" {
             self.apply_reaction(key, &event.payload);
             cx.notify();
@@ -3928,6 +3944,10 @@ The quick brown fox jumps over the lazy dog.
         if self.board_open() && !self.is_board_tile(key) && self.boards.shown != Some(key) {
             self.close_board(window, cx);
         }
+        // Going anywhere but Oracle puts the thread in Oracle's pane away.
+        if !self.board_open() && self.home.saved.key != Some(key) {
+            self.release_oracle_thread(cx);
+        }
         self.focus.focus(window);
         self.select_key(key, cx);
     }
@@ -4154,6 +4174,14 @@ The quick brown fox jumps over the lazy dog.
         if self.board_open() && (self.is_board_tile(key) || self.boards.shown == Some(key)) {
             // The board's panel shows this chat: closing it closes the panel.
             self.close_board_panel(window, cx);
+            return;
+        }
+        if !self.board_open()
+            && self.home.overview.thread.is_some()
+            && self.boards.shown == Some(key)
+        {
+            // Oracle's pane shows this chat: closing it goes back to the overview.
+            self.close_oracle_thread(window, cx);
             return;
         }
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {

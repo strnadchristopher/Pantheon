@@ -13,7 +13,7 @@ import re
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session_contract import SessionRef
-from gateway.session_home import COMPLETION_PRODUCER
+from gateway.session_home import COMPLETION_PRODUCER, PROJECT_NOTE_PRODUCER
 from gateway.session_project_manager import NOTE_PRODUCER, UPDATE_PRODUCER
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import GateRefusal
@@ -432,7 +432,7 @@ _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', '
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
     'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'home_result',
-    'home_routine', 'home_task'})
+    'home_routine', 'home_task', 'home_project'})
 
 
 def admission_display(payload):
@@ -669,6 +669,9 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
                   'route': entry.session_key, 'target': entry.session_id}
     if event.metadata.get('home_result') is True:
         descriptor['home_result'] = True
+        if identity.startswith(f'["{PROJECT_NOTE_PRODUCER}",'):
+            from tui_gateway.contracts.project_board import HomeProjectNote
+            descriptor['home_project'] = HomeProjectNote.model_validate(event.metadata.get('home_project')).model_dump()
         if isinstance(task := event.metadata.get('home_task'), dict):
             descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase', 'outcome',
                                                                   'recap', 'pr')

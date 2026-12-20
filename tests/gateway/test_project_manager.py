@@ -586,14 +586,20 @@ async def test_replayed_notes_are_one_line_and_home_keeps_its_rollover_rules(tmp
         model_messages, _ = _build_gateway_agent_history(replay)
         assert 'Full thread reply' not in json.dumps(model_messages)
 
-        # Home's history keeps today's idle and daily rules: the size budget is not switched on for it.
+        # Oracle (Home) is a long-lived coordinator too: the size budget applies to it. With the budget
+        # off, its idle and daily rules alone decide, and a busy conversation keeps its context.
         home = (await _resume(env.viewer))['session_id']
         seed_messages(env.store, home, *[row for i in range(200) for row in (
             {'role': 'user', 'content': f'Question {i}. ' + 'detail ' * 60},
             {'role': 'assistant', 'content': f'Answer {i}. ' + 'detail ' * 60})])
         history = conversation(env.store, home)
-        tight = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
-                              'coordinator_history_tokens': 10}}
         home_entry = SimpleNamespace(session_id=home, session_key=env.authority.sessions[home].route)
-        assert await prepare_home_history(env.runner, home_entry, history, tight) == history
+        off = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
+                            'coordinator_history_tokens': 0}}
+        assert await prepare_home_history(env.runner, home_entry, history, off) == history
         assert HOME_HISTORY_DIGEST not in {row.get('display_kind') for row in conversation(env.store, home)}
+        tight = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
+                              'coordinator_history_tokens': 4000}}
+        rolled = await prepare_home_history(env.runner, home_entry, history, tight)
+        assert [row['display_kind'] for row in rolled] == [HOME_HISTORY_DIGEST]
+        assert 'Question 199.' in rolled[0]['api_content']
