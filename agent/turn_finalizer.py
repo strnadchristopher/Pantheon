@@ -660,6 +660,18 @@ def _settle_leftover_steer(agent, result) -> None:
         note_leftover_aside(agent, leftover, vars(agent).get("_steer_leftover_voices") or [None])
 
 
+def _settle_turn_end_stop(agent) -> bool:
+    """Whether the person's Stop is pending at turn end (read live: a Stop during finalizer cleanup counts too). A
+    Stop also ends the route's open provider outage (agent/provider_outage_budget.py); a shutdown's interrupt
+    leaves it open for the step the next boot resumes."""
+    from agent.interrupt_control import is_user_stop
+    stopped = is_user_stop(agent)
+    if stopped:
+        from agent.provider_outage_budget import close_on_user_stop
+        close_on_user_stop(agent)
+    return stopped
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -900,8 +912,7 @@ def finalize_turn(
         result["interrupt_message"] = agent._interrupt_message
     # Read the user's Stop before the flags are cleared: a Stop landing after the loop (during finalizer
     # cleanup) does not set the loop's ``interrupted`` snapshot.
-    from agent.interrupt_control import is_user_stop
-    stopped = is_user_stop(agent)
+    stopped = _settle_turn_end_stop(agent)
     agent.clear_interrupt()
     agent._stream_callback = None  # don't leak into future calls
 

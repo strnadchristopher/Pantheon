@@ -1255,6 +1255,11 @@ def abort_turn_on_interrupt(
     agent._drop_trailing_empty_response_scaffolding(messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
     agent._persist_session(messages, conversation_history)
+    # The person's Stop also ends the route's open provider outage; a gateway shutdown leaves it open.
+    from agent.interrupt_control import is_user_stop
+    if is_user_stop(agent):
+        from agent.provider_outage_budget import close_on_user_stop
+        close_on_user_stop(agent)
     # The turn was stopped, not rebuilt: a pending steer was aimed at this turn's next
     # tool iteration, which will no longer happen — drop it (hard-cancel semantics).
     agent.clear_interrupt(hard_cancel=True)
@@ -1274,11 +1279,13 @@ def interruptible_backoff_sleep(
 
     On interrupt with ``_retry`` given and a redirect pending: preserve the redirect, arm
     ``_retry.restart_with_redirected_messages`` and return ``None`` (caller rebuilds the
-    turn). Otherwise return the ``interrupted`` result dict. ``None`` when the wait completed."""
+    turn). Otherwise return the ``interrupted`` result dict (a zero wait still honours a pending Stop).
+    ``None`` when the wait completed."""
     sleep_end = time.time() + wait_time
     _touch_counter = 0
-    while time.time() < sleep_end:
-        if agent._interrupt_requested:
+    while True:
+        # Checked before the deadline, so a zero wait still honours a pending Stop.
+        if agent._interrupt_requested is True:
             if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
                 _retry.restart_with_redirected_messages = True
                 return None
@@ -1286,6 +1293,8 @@ def interruptible_backoff_sleep(
                 agent, messages, conversation_history, api_call_count,
                 abort_message=abort_message, interrupt_text=interrupt_text,
             )
+        if time.time() >= sleep_end:
+            break
         time.sleep(0.2)
         _touch_counter += 1
         if _touch_counter % 150 == 0:  # 150 × 0.2s = 30s
