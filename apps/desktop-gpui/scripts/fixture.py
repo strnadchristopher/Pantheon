@@ -1280,6 +1280,13 @@ class Fixture:
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
+        if method == "prompt.retry_with" and os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
+            row = self.sessions[p["session_id"]]
+            assert p["route"] == "claude-backup" and p["request_id"]
+            if row["messages"][-1].get("display_kind") == "failed_turn":
+                row["messages"].pop()
+            self.complete(p["session_id"], "The retry completed.")
+            return {"admission_id": p["request_id"], "status": "terminal", "session_id": p["session_id"]}
         if method == "fork.subscriptions":
             return self.subscription_summary()
         if method == "model.options":
@@ -1770,7 +1777,15 @@ class Fixture:
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if (self.rounds and self.rounds.submit(sid, text)) or (self.genui_app and self.genui_app.submit(sid, text)) \
+        if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1" and text.startswith("Check the fixture"):
+            surface = {"kind": "subscription_exhausted",
+                       "sentence": "Claude Work has used its limit for this window.",
+                       "alternatives": [{"route": "claude-backup", "label": "Claude Backup", "model": "mock-model"}]}
+            self.append_message(sid, "assistant", surface["sentence"])
+            row["messages"][-1].update(display_kind="failed_turn", display_metadata={"error_surface": surface})
+            row["running"] = False
+            self.event(sid, "message.complete", {"status": "error", "text": None, "error_surface": surface})
+        elif (self.rounds and self.rounds.submit(sid, text)) or (self.genui_app and self.genui_app.submit(sid, text)) \
                 or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
             pass
         elif self.session_canvas and sid == CANVAS_CHAT and text == CANVAS_PROMPT:
@@ -2016,6 +2031,8 @@ def main():
         features.extend(("active_chats", "session_latest"))
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
+    if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
+        features.append("retry_with")
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})

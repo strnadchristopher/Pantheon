@@ -101,6 +101,8 @@ mod subscriptions;
 mod suggest;
 #[path = "system_ui.rs"]
 pub(crate) mod system;
+#[path = "workspace_turn_retry.rs"]
+mod turn_retry;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -341,6 +343,7 @@ pub struct Tile {
     pub(crate) optimistic: Option<hermes_desktop_gpui::optimistic_send::OptimisticSend>,
     pub outbox: Vec<OutboxPrompt>,
     pub notice: Option<String>,
+    turn_retry: Option<turn_retry::Offer>,
     pub stored: Option<String>,
     pub generation: u64,
     pub sequence: u64,
@@ -530,6 +533,7 @@ impl Tile {
             optimistic: None,
             outbox: Vec::new(),
             notice: None,
+            turn_retry: None,
             stored: None,
             generation: 0,
             sequence: 0,
@@ -583,6 +587,15 @@ impl Tile {
                 .is_some_and(|base| base <= self.messages.len());
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
+        let live_failure =
+            (same_session && !snapshot.running && self.generation == snapshot.execution_generation)
+                .then(|| self.messages.last())
+                .flatten()
+                .filter(|row| row.display_metadata["live_failure"].as_bool() == Some(true))
+                .cloned();
+        if !same_session || snapshot.running || self.generation != snapshot.execution_generation {
+            self.turn_retry = None;
+        }
         if !same_session || home {
             self.live_activity = Default::default();
         }
@@ -677,6 +690,17 @@ impl Tile {
             self.prefix_etag = snapshot.prefix_etag.clone();
             self.stored_message_count = snapshot.message_count.unwrap_or(0);
             self.stored_display_count = self.messages.len();
+        }
+        if !not_modified
+            && let Some(message) = live_failure
+            && self
+                .messages
+                .iter()
+                .rev()
+                .take_while(|row| row.role != "user")
+                .all(|row| row.display_kind.as_deref() != Some("failed_turn"))
+        {
+            self.push_message(message);
         }
         if let Some(send) = &mut self.optimistic {
             if send.reconcile(
@@ -1162,6 +1186,7 @@ enum Operation {
     /// Settings → Voice: the profile's speech-to-text rows, and a pick of one by name.
     ReadStt,
     VoiceDefault(bool),
+    RetryTurn(u64, String),
     PickStt(String),
     BusyInput {
         tile: u64,
@@ -1655,6 +1680,11 @@ The quick brown fox jumps over the lazy dog.
         self.active_chats = Default::default();
         self.disconnect_transcript_media(cx);
         self.requests.clear();
+        for tile in &mut self.tabs {
+            if let Some(offer) = &mut tile.turn_retry {
+                offer.pending = false;
+            }
+        }
         self.pantheon.disconnect_projects();
         self.native.host.disconnect();
         self.cleanup.reset();
@@ -2078,6 +2108,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::PromptHistoryAdd
                     | Operation::ReadStt
                     | Operation::VoiceDefault(_)
+                    | Operation::RetryTurn(..)
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
                     | Operation::StageImage(..)
@@ -2208,6 +2239,7 @@ The quick brown fox jumps over the lazy dog.
                         // Settings → Voice shows its own reasons beside the list.
                         | Operation::ReadStt
                         | Operation::VoiceDefault(_)
+                        | Operation::RetryTurn(..)
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.
@@ -2666,6 +2698,9 @@ The quick brown fox jumps over the lazy dog.
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
             Operation::ReadStt => self.stt_read(reply),
+            Operation::RetryTurn(key, request_id) => {
+                self.retry_turn_reply(key, request_id, reply, cx)
+            }
             Operation::VoiceDefault(writing) => self.live_default_reply(writing, reply, cx),
             Operation::PickStt(name) => self.stt_picked(name, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
@@ -3315,6 +3350,7 @@ The quick brown fox jumps over the lazy dog.
             self.observe_turn_edge(key, &event);
             self.next_prompt_turn_edge(key, &event, cx);
         }
+        let can_retry_turn = self.gateway_features.contains("retry_with");
         let tile = self.tile_mut(key).expect("located tile");
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);
@@ -3336,6 +3372,7 @@ The quick brown fox jumps over the lazy dog.
         }
         match event.kind.as_str() {
             "message.start" => {
+                tile.turn_retry = None;
                 if let Submission::AwaitingReceipt(sent) = &mut tile.submission
                     && sent
                         .voice_input
@@ -3472,16 +3509,19 @@ The quick brown fox jumps over the lazy dog.
                     .take_while(|message| message.role != "user")
                     .filter_map(|message| message.thinking_duration_s)
                     .sum::<u64>();
-                let final_message = (!text.is_empty()).then(|| {
-                    let mut message = Message::plain("assistant", text.clone());
-                    message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
-                        .as_u64()
-                        .filter(|&id| id > 0);
-                    message.duration_s = duration;
-                    message.thinking_duration_s =
-                        (thinking_duration_s > 0).then_some(thinking_duration_s);
-                    message
-                });
+                let failure = tile.turn_failure(&event, can_retry_turn);
+                let final_message = (failure.is_none() && !text.is_empty())
+                    .then(|| {
+                        let mut message = Message::plain("assistant", text.clone());
+                        message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
+                            .as_u64()
+                            .filter(|&id| id > 0);
+                        message.duration_s = duration;
+                        message.thinking_duration_s =
+                            (thinking_duration_s > 0).then_some(thinking_duration_s);
+                        message
+                    })
+                    .or(failure);
                 let should_drain = !tile_hidden
                     && !tile.is_scrolled_up()
                     && !tile.stream.is_empty()
@@ -3508,9 +3548,6 @@ The quick brown fox jumps over the lazy dog.
                         position.item_ix = index;
                         tile.list.scroll_to(position);
                     }
-                }
-                if event.text("status") == Some("error") {
-                    tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
                 }
                 // The owner may emit the final text before the submission response.
                 // Process its already-committed display snapshot after that reply.
@@ -4462,7 +4499,10 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
-        if tile.model_confirm.is_some() || tile.model_rollback.is_some() {
+        if tile.model_confirm.is_some()
+            || tile.model_rollback.is_some()
+            || tile.turn_retry.as_ref().is_some_and(|offer| offer.pending)
+        {
             return false;
         }
         if self.home_enabled()

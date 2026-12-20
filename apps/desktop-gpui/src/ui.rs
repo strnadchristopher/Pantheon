@@ -1720,7 +1720,7 @@ impl Workspace {
                         .children(probe.map(|p| p.region("transcript-background-result", None)))
                         .children(probe.map(|p| p.region("activity-result", None)))
                         .child(crate::activity_rows::render_background_result(
-                            item, &palette, cx,
+                            item, &palette, probe, cx,
                         ))
                         .into_any_element();
                 }

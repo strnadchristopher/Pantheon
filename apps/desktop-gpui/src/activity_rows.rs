@@ -89,11 +89,35 @@ fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
 pub fn render_background_result(
     msg: &Message,
     palette: &Palette,
+    probe: Option<&crate::probe::Probe>,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
     let palette = *palette;
     let metadata = metadata(msg);
     let kind = msg.display_kind.as_deref().unwrap_or("");
+    if kind == "failed_turn"
+        && let Some(sentence) = metadata["error_surface"]["sentence"].as_str()
+        && !sentence.trim().is_empty()
+    {
+        return row()
+            .relative()
+            .w_full()
+            .items_start()
+            .gap(px(8.))
+            .py(px(8.))
+            .children(probe.map(|probe| probe.region("turn-failure-sentence", None)))
+            .child(crate::icons::icon("cross", palette.error, 13.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(palette.error)
+                    .text_size(crate::theme::scaled(13.))
+                    .child(sentence.to_owned()),
+            )
+            .into_any_element();
+    }
+
     // The gateway already supplies a status followed by the raw command.
     // Keep that command inside the report, not in a second copy of the title.
     let process_status = (kind == "process_complete")

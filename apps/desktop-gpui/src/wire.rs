@@ -24,6 +24,34 @@ macro_rules! method {
     };
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TurnFailure {
+    pub kind: String,
+    pub sentence: String,
+    #[serde(default)]
+    pub alternatives: Vec<RetryRoute>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RetryRoute {
+    pub route: String,
+    pub label: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RetryReceipt {
+    pub admission_id: String,
+}
+
+method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
+    pub session_id: String,
+    pub route: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub request_id: String
+});
+
 method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });
 method!(Describe, "runtime.describe", Runtime, {});
 method!(SetupStatus, "setup.status", Readiness, {});
