@@ -162,6 +162,10 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     store = authority_persistence(authority)
     own_profile = _own_profile(store)
     rule = owner_rule()
+    from gateway.session_project_manager import is_project_manager, listed_as_chat, manager_ids
+    managers = manager_ids(store)
+    if managers and query is not None and is_project_manager(store, query, bindings=dict.fromkeys(managers, True)):
+        include_hidden = True  # a session link to a (hidden) Project Manager still resolves
     listing = SessionQuery(
         exclude_sources=(*_excluded_sources(), *(_AUTOMATED_SOURCES if chats_only else ())),
         order=SessionOrder.LAST_ACTIVE,
@@ -200,6 +204,10 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
             else:
                 sid, tip = row.session_id, row
             if tip is None:
+                continue
+            # A Project Manager is never a chat; only an exact-ID lookup (a session link) reaches it.
+            if not listed_as_chat(managers, row.session_id, entry.lineage_root_id, sid, tip.chat_id) and (
+                    query is None or query not in (row.session_id, sid, tip.chat_id)):
                 continue
             if not local:
                 # A messaging conversation, under its lineage root (the cold mount; the listing

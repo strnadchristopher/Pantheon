@@ -27,6 +27,20 @@ def managers(store):
     return {entry.value: entry.key[len(_KEY):] for entry in store.state_meta.list_prefix(_KEY)}
 
 
+def manager_ids(store):
+    """This profile's Project Manager session IDs: a chat list leaves them out (G1). A manager is
+    opened from its project, never listed as a chat, whatever flags the listing was asked for."""
+    try:
+        return frozenset(managers(store))
+    except Exception:  # health: allow BLE001 -- a store without state_meta has no managers
+        return frozenset()
+
+
+def listed_as_chat(ids, *candidates):
+    """False when any of *candidates* (a row's id, its lineage root, its tip) is a manager."""
+    return not ids or not any(candidate in ids for candidate in candidates if candidate)
+
+
 def is_project_manager(store, session_id, *, bindings=None):
     bindings = managers(store) if bindings is None else bindings
     if not bindings or session_id in bindings:
@@ -110,6 +124,7 @@ async def _resolve(authority, actor, project_id):
         saved = await asyncio.to_thread(store.state_meta.get, key)
         if saved:
             ref = resolve_local_target(authority, actor, store.lineage.tip(saved))
+            await _keep_out_of_chat_lists(authority, store, saved)
             sync_workspace(authority, ref.session_id, project.primary_path)
             return {'session_id': ref.session_id, 'created': False}
         if 'session:create' not in actor.capabilities:
@@ -129,8 +144,21 @@ async def _resolve(authority, actor, project_id):
         title = await asyncio.to_thread(store.sessions.next_title_in_lineage, 'Project Manager')
         if not store.sessions.get(sid).title:
             await tracked_write(authority, partial(title_new_session, authority, ref, title))
+        await _keep_out_of_chat_lists(authority, store, sid)
         await tracked_write(authority, partial(store.state_meta.set, key, sid))
         return {'session_id': ref.session_id, 'created': isinstance(staged, dict)}
+
+
+async def _keep_out_of_chat_lists(authority, store, sid):
+    """A manager's lineage is hidden: ``stage_local_session(hidden=True)`` only picks the launch policy,
+    so a manager created before this fix (or pinned since) was an ordinary visible ``gui`` chat."""
+    row = await asyncio.to_thread(store.sessions.get, sid)
+    if row is None:
+        return
+    if getattr(row, 'pinned', False):
+        await tracked_write(authority, partial(store.sessions.set_pinned, sid, False))
+    if not row.hidden or getattr(row, 'pinned', False):
+        await tracked_write(authority, partial(store.sessions.set_hidden, sid, True))
 
 
 def sync_workspace(authority, sid, folder):

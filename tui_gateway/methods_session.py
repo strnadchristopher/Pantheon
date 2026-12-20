@@ -125,9 +125,12 @@ def _auto_resume_denied_source(row: dict) -> bool:
 def _listing_rows(persistence, limit: int, **kwargs) -> list:
     """Human-facing listing rows (most recent first), deny-list applied."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+    from gateway.session_project_manager import listed_as_chat, manager_ids
     entries = persistence.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE, **kwargs),
                                                  SessionWindow(limit=limit), compact_rows=True)
-    return [row for row in (entry.as_list_row() for entry in entries) if not _denied_source(row)]
+    managers = manager_ids(persistence)  # a Project Manager is never a chat (G1)
+    return [row for row in (entry.as_list_row() for entry in entries)
+            if not _denied_source(row) and listed_as_chat(managers, row.get("id"), row.get("_lineage_root_id"))]
 
 
 def _snapshot_sessions(rid):

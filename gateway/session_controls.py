@@ -837,14 +837,18 @@ class AuthorityConnection:
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
         from gateway.session_live_listing import live_entries
+        from gateway.session_project_manager import listed_as_chat, manager_ids
         sessions = []
         include_hidden = bool(params.get('include_hidden'))
+        managers = await asyncio.to_thread(manager_ids, authority_persistence(self.authority))
         for entry in await live_entries(self.authority, self.actor):
             row = entry.row
             # The human picker feed (TUI switcher): kanban workers, `--source tool` integrations and
             # finite one-shot runs are not conversations, as on every other picker. Closed by its last
             # viewer and idle: main lists it as resumable (the stored feed), not as a live session.
-            if row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed:
+            # A Project Manager is opened from its project, never listed as a chat (G1).
+            if (row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed
+                    or not listed_as_chat(managers, entry.session_id, row.get('chat_id'))):
                 continue
             if archived_explicit:
                 is_archived = bool(row.get('archived'))
