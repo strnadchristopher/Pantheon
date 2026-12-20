@@ -740,6 +740,7 @@ impl Workspace {
         &self,
         palette: Palette,
         left: f32,
+        right: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if !self.screen.open {
@@ -754,7 +755,7 @@ impl Workspace {
                 .top_0()
                 .bottom_0()
                 .left(px(left))
-                .right_0()
+                .right(px(right))
                 .occlude()
                 // The board's surface: glass where the window is glass, opaque otherwise.
                 .bg(if palette.glass {

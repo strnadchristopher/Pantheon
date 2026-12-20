@@ -788,6 +788,9 @@ impl Workspace {
             }
             Err(reason) => tile.notice = Some(format!("Model unchanged · {reason}")),
         }
+        if saved {
+            self.read_media_modes(key, cx);
+        }
         self.settle_composer_settings(key, saved, cx);
         if saved && let Some(draft) = draft {
             if applied_now {

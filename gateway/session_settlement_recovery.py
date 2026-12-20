@@ -69,6 +69,11 @@ def completion_payload(row, settled, response, captured):
         surface = build_error_surface_from_result(
             captured_result, provider=str(captured_result.get('provider') or ''),
             model=str(captured_result.get('model') or ''))
+    if complete['status'] == 'error':
+        # Every failed turn says why (G4): a result with no classified failure (an exception the
+        # turn never caught, a lost worker) still gets a kind and a sentence instead of a bare failure.
+        from agent.turn_failure_kind import describe
+        surface = describe(surface if isinstance(surface, dict) else None)
     if isinstance(surface, dict):
         complete['error_surface'] = surface
     if captured_result.get('local_viewer'):
@@ -119,7 +124,20 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
         # ``warning`` is the slot every surface already renders on message.complete (Ink activity
         # line, Desktop toast), so a turn the owner's stop cut short says why (#134889 F1).
         complete['warning'] = notice
+        if notice in (RESTART_INTERRUPT_NOTICE, SHUTDOWN_INTERRUPT_NOTICE):
+            from agent.turn_failure_kind import describe
+            complete['error_surface'] = describe({'layer': 'gateway', 'code': 'gateway_restarting', 'retryable': True})
+    if isinstance(surface := complete.get('error_surface'), dict) and surface.get('kind'):
+        # G4: the logins that could take this turn instead (a spent or signed-out subscription).
+        from gateway.session_subscriptions import failure_alternatives
+        if alternatives := failure_alternatives(authority, surface):
+            complete['error_surface'] = {**surface, 'alternatives': alternatives}
     live.event_stream.publish(ref.session_id, complete)
+    # G3: every client's row for this chat shows the reply's first line without re-listing.
+    from gateway import session_latest
+    session_latest.forget(authority, ref.session_id)
+    if isinstance(response, str) and (line := session_latest.one_line(response)):
+        session_latest.push(authority, ref.session_id, line, 'assistant')
 
 
 RESTART_INTERRUPT_NOTICE = ('Gateway restarting: this turn was interrupted and will not be run again. '

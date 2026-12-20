@@ -50,8 +50,12 @@ fn boundary(message: &Message) -> bool {
     message.role == "user" || is_machine_notice(message)
 }
 
+/// A reaction is the emoji on the message it answers, never a step of the turn.
+const REACTION_TOOL: &str = "react_to_message";
+
 fn hidden(message: &Message) -> bool {
     message.display_kind.as_deref() == Some("hidden")
+        || (message.role == "tool" && message.name.as_deref() == Some(REACTION_TOOL))
 }
 
 /// The message carries (or is) the model's thinking: reasoning text, or a
@@ -76,6 +80,9 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
             }
         };
         let (name, args) = tool_input(messages, index, id);
+        if name == REACTION_TOOL {
+            return None;
+        }
         let state = match message.tool_status.as_deref() {
             Some("running") if live => State::Active,
             Some("failed" | "error" | "interrupted") => State::Failed,
@@ -209,6 +216,20 @@ mod tests {
         assert!(!has_current(&rows));
         rows.push(thought("plan"));
         assert!(has_current(&rows));
+    }
+
+    #[test]
+    fn a_reaction_is_never_a_step() {
+        let rows = vec![
+            user("Thanks, that's all"),
+            msg(json!({"role":"assistant","tool_calls":[
+                {"id":"r","function":{"name":"react_to_message","arguments":"{\"emoji\":\"👍\"}"}}
+            ]})),
+            msg(json!({"role":"tool","tool_call_id":"r","content":"{\"success\":true}"})),
+            tool("n", "react_to_message", "done"),
+        ];
+        assert!((0..rows.len()).all(|ix| step_at(&rows, ix, false).is_none()));
+        assert!(!is_step(&rows, 3));
     }
 
     #[test]

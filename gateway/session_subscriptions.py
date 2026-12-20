@@ -51,6 +51,27 @@ def stage_desktop_route(policy, config, params):
     return replace(policy, model=model, config_json=json.dumps(frozen))
 
 
+def task_model_params(authority, model):
+    """Resolve an optional thread model against the owner's configured subscription inventory."""
+    from gateway.session_policy import profile_config
+    config = profile_config(authority)
+    bound = subscriptions.bindings(config)
+    if not bound.enabled:
+        return {'model': model}
+    provider, _, name = model.partition(':')
+    if provider not in subscriptions.ROUTES:
+        catalog = subscriptions._cached_catalog(bound, refresh=False, non_blocking=True)
+        routes = [route for route, models in catalog.verified_models.items()
+                  if route in subscriptions.ROUTES and model in models] if catalog else []
+        if not routes:
+            raise AuthorityRefusal('model_resolution_failed',
+                                   detail='Choose a verified subscription model or use the default route.')
+        configured = config.get('model')
+        default = configured.get('provider') if isinstance(configured, dict) else None
+        provider, name = (default if default in routes else routes[0]), model
+    return {'provider': provider, 'model': name}
+
+
 def switch_result(model, provider, config, current_provider):
     from hermes_cli.model_switch import ModelSwitchResult
     if not subscriptions.bindings(config).enabled or provider not in subscriptions.ROUTES:
@@ -90,3 +111,52 @@ async def runtime_update(connection, ref, params):
             return inference_status()
 
     return await asyncio.to_thread(read)
+
+
+#: Failure kinds another login can fix (``agent/turn_failure_kind.py``).
+SWITCHABLE_KINDS = frozenset({'subscription_exhausted', 'auth_expired', 'rate_limited', 'model_unavailable'})
+
+
+def route_of_account(account_id):
+    return subscriptions.OPENAI_ROUTE if account_id == subscriptions.CODEX else account_id
+
+
+def usable_routes(config, *, exclude=()):
+    """Subscriptions that could take a turn now: ``[{route, label, model, remaining_pct}]``, most headroom first.
+
+    Reads only cached quota and catalog (never waits on a provider): a login whose fresh reading says a
+    window is spent is left out; an unread one is kept (it may well work) after the measured ones."""
+    bound = subscriptions.bindings(config)
+    if not bound.enabled:
+        return []
+    data = subscriptions.summary(config)
+    snapshot = subscriptions._cached_catalog(bound, refresh=False, non_blocking=True)
+    models = getattr(snapshot, 'verified_models', None) or {}
+    out = []
+    for row in data.get('accounts') or ():
+        route = route_of_account(row.get('id'))
+        if route not in subscriptions.ROUTES or route in exclude or not models.get(route):
+            continue
+        if subscriptions._spent(row, 'five_hour') or subscriptions._spent(row, 'weekly'):
+            continue
+        known = [window['remaining_pct'] for window in (row.get('five_hour') or {}, row.get('weekly') or {})
+                 if window.get('status') == 'known' and isinstance(window.get('remaining_pct'), (int, float))]
+        preferred = subscriptions.SOL if route == subscriptions.OPENAI_ROUTE else subscriptions.OPUS
+        model = preferred if preferred in models[route] else models[route][0]
+        out.append({'route': route, 'label': row.get('label') or route, 'model': model,
+                    'remaining_pct': min(known) if known else None})
+    out.sort(key=lambda item: (item['remaining_pct'] is None, -(item['remaining_pct'] or 0)))
+    return out
+
+
+def failure_alternatives(authority, surface):
+    """Other logins that could take a turn this failure stopped, for its card; [] when none or not relevant."""
+    if not isinstance(surface, dict) or surface.get('kind') not in SWITCHABLE_KINDS:
+        return []
+    try:
+        from gateway.run import _profile_runtime_scope
+        from hermes_cli.config import load_config
+        with _profile_runtime_scope(Path(authority.profile_id)):
+            return usable_routes(load_config(), exclude={surface.get('provider')})
+    except Exception:  # health: allow BLE001 -- the card still says what happened
+        return []

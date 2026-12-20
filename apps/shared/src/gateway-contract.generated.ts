@@ -4951,6 +4951,45 @@ export interface BoardConfigureParams {
   quick_check?: string
   open_prs?: boolean
 }
+export interface ManagerResolveParams {
+  profile?: string | null
+  project_id: string
+}
+export interface ManagerResolveResult {
+  session_id: string
+  created: boolean
+}
+export type HomeOverviewParams = Record<string, never>
+export interface HomeOverviewResult {
+  projects: HomeProjectOverview[]
+  threads: HomeOverviewThread[]
+}
+export interface HomeProjectOverview {
+  id: string
+  name: string
+  manager_session: string | null
+  counts: HomeProjectCounts
+  needs: HomeProjectNeed[]
+}
+export interface HomeProjectCounts {
+  needs_you: number
+  running: number
+  pr_open: number
+  todo: number
+}
+export interface HomeProjectNeed {
+  card: string
+  session: string | null
+  title: string
+  detail: string
+}
+export interface HomeOverviewThread {
+  session: string
+  title: string
+  phase: 'started' | 'blocked' | 'stalled'
+  activity?: string
+  detail?: string
+}
 export interface DecisionsListParams {
   profile?: string | null
   project_id: string
@@ -5094,7 +5133,7 @@ export interface SessionPruneResult {
   skipped?: number | null
   skipped_ids?: string[] | null
 }
-/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+/** Legacy response. The entries list is always empty. */
 export interface PromptHistoryListResult {
   entries: string[]
 }
@@ -5580,7 +5619,7 @@ export interface CanonicalPendingAdmission {
   steering?: boolean | null
   client?: CanonicalClientLabel | null
   automation?: boolean | null
-  display_kind?: 'hidden' | null
+  display_kind?: 'hidden' | 'oracle_handoff' | null
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
@@ -5713,7 +5752,11 @@ export interface CanonicalSessionListRow {
   last_active_at?: number | null
   pinned?: boolean | null
   project?: SessionProjectBadge | null
+  project_manager?: string | null
   unread?: boolean | null
+  latest?: string | null
+  latest_kind?: 'action' | 'assistant' | 'user' | null
+  active_since?: number | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null
@@ -5927,6 +5970,88 @@ export interface CanonicalPollActivityResult {
   sessions?: Record<string, Record<string, unknown>> | null
   git?: Record<string, unknown> | null
   active_sessions?: Record<string, unknown>[] | null
+}
+export interface ActiveChatsParams {
+  profile?: string | null
+}
+export interface ActiveChatsResult {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+}
+export interface ActiveChatParams {
+  profile?: string | null
+  session_id: string
+}
+export interface ActiveChatAddResult {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+  added: boolean
+}
+export interface ActiveChatRemoveResult {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+  removed: boolean
+  deleted: boolean
+  turn: 'continues' | 'none'
+}
+export interface RetryWithParams {
+  profile?: string | null
+  session_id: string
+  route: string
+  model?: string | null
+  request_id: string
+}
+export interface RetryWithResult {
+  session_id: string
+  route: string
+  model?: string | null
+  admission_id?: string | null
+  status?: string | null
+  replayed?: boolean | null
+  [key: string]: unknown
+}
+export interface RoutinesSnapshotParams {
+  profile?: string | null
+}
+/** ``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``, ``last_result``, ``why``, ``history``, …). */
+export interface RoutinesSnapshotResult {
+  routines: Record<string, unknown>[]
+  items: Record<string, unknown>[]
+  needs_you_count: number
+  [key: string]: unknown
+}
+export interface RoutinesActionParams {
+  profile?: string | null
+  action: string
+  id: string
+  value?: string | null
+}
+export interface ClientPresenceParams {
+  profile?: string | null
+  foreground: boolean
+}
+export interface ClientPresenceResult {
+  foreground: boolean
+}
+export interface VoiceLiveDefaultParams {
+  profile?: string | null
+}
+export interface VoiceLiveDefaultResult {
+  engine: string
+  label: string
+  source: 'settings' | 'last_used' | 'default'
+  fallbacks: string[]
+}
+export interface MediaInputModesParams {
+  profile?: string | null
+  session_id: string
+}
+export interface MediaInputModesResult {
+  audio: 'native' | 'text'
+  video: 'native' | 'text'
+  video_read: boolean
+  model?: string | null
+  provider?: string | null
 }
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
@@ -6441,6 +6566,7 @@ export interface GatewayReadyPayload {
   session_authority?: boolean | null
   skin_etag?: string
   resumed_handshake?: boolean | null
+  features?: string[] | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {
@@ -6467,6 +6593,9 @@ export interface ErrorSurface {
   layer: string
   code: string
   retryable: boolean
+  kind?: string | null
+  sentence?: string | null
+  alternatives?: FailureAlternative[] | null
   provider?: string | null
   model?: string | null
   resets_at?: number | null
@@ -6474,6 +6603,13 @@ export interface ErrorSurface {
   org_id?: string | null
   usage_limit?: UsageLimit | null
   [key: string]: unknown
+}
+/** A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``). */
+export interface FailureAlternative {
+  route: string
+  label: string
+  model: string
+  remaining_pct?: number | null
 }
 /** ``agent/plan_limits.py::LimitHit`` — a usage-window plan's limit: what ran out, when it resets, and the one-click ways on (switch to a recommended model, use / add credits). */
 export interface UsageLimit {
@@ -6632,6 +6768,7 @@ export interface SessionTitlePayload {
 export interface SessionUpdatedPayload {
   transcript_changed?: boolean | null
   thralls_changed?: boolean | null
+  overview_changed?: boolean | null
   [key: string]: unknown
 }
 /** ``agent_callbacks`` reaction_callback. */
@@ -6934,6 +7071,30 @@ export interface GroupsChangedPayload {
   room_ids?: string[] | null
   broadcast_id?: string | null
   [key: string]: unknown
+}
+/** The whole Active list after a change, pushed to every client of the profile within the change. */
+export interface ActiveChatsChangedPayload {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+  profile_id: string
+  profile?: string | null
+}
+/** A running chat's newest action, for its row's one line (at most once a second per chat). */
+export interface SessionLatestPayload {
+  session_id: string
+  latest: string
+  latest_kind: 'action' | 'assistant' | 'user'
+  at: number
+}
+/** A routine newly needs the person (pushed once per need to every socket of the profile). */
+export interface RoutineNeedsYouPayload {
+  routine_id: string
+  name: string
+  kind: 'failed' | 'review' | 'approval' | 'question'
+  reason: string
+  at?: string | number | null
+  session_id?: string | null
+  needs_you_count: number
 }
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
@@ -7744,6 +7905,8 @@ export interface CanonicalRpcMethods {
   'clarify.respond': { params: ClarifyRespondParams; result: PromptResponseResult }
   /** The client's FIRST frame after a ``resumed_handshake`` ready: apply its capabilities and answer the whole post-upgrade handshake in ONE response — ``capabilities_result`` (as ``client.capabilities`` answers), ``skin_etag``, one replay window per watermark and the deduped ``open_requests``. */
   'client.hello': { params: ClientHelloParams; result: SessionResumedResult }
+  /** Whether this client is in the foreground; with none in front, routine needs reach the phone. */
+  'client.presence': { params: ClientPresenceParams; result: ClientPresenceResult }
   /** Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired). */
   'command.observe': { params: CommandObserveParams; result: CommandObserveResult }
   'config.get': { params: ConfigGetParams; result: CanonicalConfigGetResult }
@@ -7775,6 +7938,7 @@ export interface CanonicalRpcMethods {
   /** Operator only: revoke one grant this gateway issued, by its exact room scope. */
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  'home.overview': { params: HomeOverviewParams; result: HomeOverviewResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
@@ -7782,6 +7946,8 @@ export interface CanonicalRpcMethods {
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
+  /** Whether this chat's model takes attached audio/video natively (ask before sending). */
+  'media.input_modes': { params: MediaInputModesParams; result: MediaInputModesResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
   /** Add a file to a To Do card. Starting the task gives it to the chat. */
@@ -7800,11 +7966,12 @@ export interface CanonicalRpcMethods {
   'projects.decisions.list': { params: DecisionsListParams; result: DecisionsListResult }
   /** Record a decision with its rationale, or correct an active one at its revision. */
   'projects.decisions.save': { params: DecisionSaveParams; result: DecisionResult }
+  'projects.manager.resolve': { params: ManagerResolveParams; result: ManagerResolveResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
-  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  /** Compatibility method for older composers. Returns an empty entries list. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }
@@ -7814,15 +7981,27 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
+  /** Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit. */
+  'prompt.retry_with': { params: RetryWithParams; result: RetryWithResult }
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
+  /** Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot. */
+  'routines.action': { params: RoutinesActionParams; result: RoutinesSnapshotResult }
+  /** Everything a Routines list and detail need in one read, with live needs-you state. */
+  'routines.snapshot': { params: RoutinesSnapshotParams; result: RoutinesSnapshotResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
   'runtime.describe': { params: RuntimeDescribeParams; result: RuntimeDescribeResult }
   /** The /usage account blocks for this session's route: provider plan limits, then the Nous balance. */
   'session.account_usage': { params: SessionAccountUsageParams; result: SessionAccountUsage }
+  /** The profile's shared Active list (every client sees the same one; survives a restart). */
+  'session.active_chats': { params: ActiveChatsParams; result: ActiveChatsResult }
+  /** Open a chat in Active on every client (first in the list); pushes active_chats.changed. */
+  'session.active_chats.add': { params: ActiveChatParams; result: ActiveChatAddResult }
+  /** Close a chat on every client; an empty never-used chat is deleted. Pushes active_chats.changed. */
+  'session.active_chats.remove': { params: ActiveChatParams; result: ActiveChatRemoveResult }
   /** Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision. */
   'session.archive': { params: CanonicalArchiveParams; result: CanonicalArchiveResult }
   /** The classic CLI's /goal, /subgoal, /loop, /heartbeat manager calls (state writes, the goal judge, quality gates), run by the owner on the session's row. */
@@ -7866,6 +8045,8 @@ export interface CanonicalRpcMethods {
   'upstream.open': { params: ProfileParams; result: UpdatesSession }
   /** Read the profile's upstream briefing. */
   'upstream.status': { params: ProfileParams; result: UpstreamStatus }
+  /** The live voice engine one click tries first; open with auto_engine: true to let the gateway pick. */
+  'voice.live_default': { params: VoiceLiveDefaultParams; result: VoiceLiveDefaultResult }
   /** Adopt a registered execution after verifying the live producer claim. */
   'worker.adopt': { params: WorkerScopeParams; result: WorkerExecution }
   /** Sequence-fenced typed persistence write from an adopted worker. */
@@ -7883,6 +8064,7 @@ export const CANONICAL_RPC_METHODS = [
   'clarify.lock',
   'clarify.respond',
   'client.hello',
+  'client.presence',
   'command.observe',
   'config.get',
   'config.set',
@@ -7901,10 +8083,12 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.register',
   'groups.peer.revoke',
   'groups.retry',
+  'home.overview',
   'image.attach_bytes',
   'inbox.list',
   'inbox.read',
   'kanban.run',
+  'media.input_modes',
   'profiles.list',
   'projects.board.act',
   'projects.board.attach',
@@ -7917,6 +8101,7 @@ export const CANONICAL_RPC_METHODS = [
   'projects.decisions.act',
   'projects.decisions.list',
   'projects.decisions.save',
+  'projects.manager.resolve',
   'prompt.cancel',
   'prompt.history.add',
   'prompt.history.list',
@@ -7924,11 +8109,17 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.replace_queued',
   'prompt.resolve_unknown',
   'prompt.resume_queue',
+  'prompt.retry_with',
   'prompt.steer_queued',
   'prompt.submit',
   'rollback.session_diff',
+  'routines.action',
+  'routines.snapshot',
   'runtime.describe',
   'session.account_usage',
+  'session.active_chats',
+  'session.active_chats.add',
+  'session.active_chats.remove',
   'session.archive',
   'session.automation',
   'session.create',
@@ -7954,6 +8145,7 @@ export const CANONICAL_RPC_METHODS = [
   'upstream.decide',
   'upstream.open',
   'upstream.status',
+  'voice.live_default',
   'worker.adopt',
   'worker.persist',
   'worker.register'
@@ -8035,6 +8227,8 @@ export const SERVER_REQUEST_METHODS = [
 
 // ── Notifications (`event` frames) ──
 export interface BackendGatewayEventMap {
+  /** The shared Active list changed (opened, closed, deleted); replace the local copy with sessions. */
+  'active_chats.changed': ActiveChatsChangedPayload
   /** A status line the agent printed during a local viewer's turn. */
   'agent.print': AgentPrintPayload
   /** Output chunk from an agent-owned background process. */
@@ -8129,10 +8323,14 @@ export interface BackendGatewayEventMap {
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
   'review.summary': ReviewSummaryPayload
+  /** A routine newly needs the person (failed, a review, an approval or a question); refetch routines. */
+  'routines.needs_you': RoutineNeedsYouPayload
   /** Persisted goal / loop / heartbeat state changed. */
   'session.control.update': SessionControlUpdatePayload
   /** Live session settings snapshot (``server._session_info``); also the ``info`` of create/resume/activate. */
   'session.info': SessionLiveInfo
+  /** A running chat's current action for its row's preview line; profile-wide, not only to subscribers. */
+  'session.latest': SessionLatestPayload
   /** The backend reclaimed a live session out from under its clients. */
   'session.reclaimed': SessionReclaimedPayload
   /** Deferred resume hydration progress. */
@@ -8198,6 +8396,7 @@ export interface BackendGatewayEventMap {
 }
 export type BackendGatewayEventName = keyof BackendGatewayEventMap
 export const GATEWAY_EVENT_TYPES = [
+  'active_chats.changed',
   'agent.print',
   'agent.terminal.output',
   'approval.cancelled',
@@ -8245,8 +8444,10 @@ export const GATEWAY_EVENT_TYPES = [
   'reasoning.delta',
   'request.cancel',
   'review.summary',
+  'routines.needs_you',
   'session.control.update',
   'session.info',
+  'session.latest',
   'session.reclaimed',
   'session.resume_progress',
   'session.title',

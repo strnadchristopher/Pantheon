@@ -1,0 +1,96 @@
+"""Routines as the dashboard and the gateway serve them (`PARITY_ROUTINES_ONLY=1`).
+
+The snapshot is ``routines.json`` beside the quota log (only the routines journey supplies it), with the
+routines this window created on top. ``routines.snapshot`` / ``routines.action`` answer it as
+gateway/routine_attention.py does, and ``routine-needs-event.json`` (written by the journey) is pushed
+once as a ``routines.needs_you`` event, as the gateway's watcher pushes a routine that newly needs you.
+"""
+import json
+import os
+
+
+def routines_enabled():
+    return os.environ.get("PARITY_ROUTINES_ONLY") == "1"
+
+
+def _routine_edit(row, action):
+    if not action["value"].startswith("every "):
+        raise ValueError("invalid_params")
+    row.update(schedule=action["value"], schedule_text=action["value"])
+
+
+def _routine_care(row, action):
+    row["care"]["enabled"] = action["value"] == "on"
+
+
+# verb -> (row, action) -> None, as the dashboard's routine actions (hermes_cli/web_server_routines.py).
+ROUTINE_ACTIONS = {
+    "pause": lambda row, action: row.update(state="paused"),
+    "resume": lambda row, action: row.update(state="active"),
+    "run": lambda row, action: row.update(state="running"),
+    "edit": _routine_edit,
+    "notify": lambda row, action: row.update(notify=action["value"]),
+    "lifetime": lambda row, action: row.update(lifetime=action["value"]),
+    "care": _routine_care,
+}
+
+
+class RoutinesLane:
+    def __init__(self, fixture):
+        self.fixture = fixture
+
+    def file(self):
+        path = self.fixture.quota_log_path
+        return path.with_name("routines.json") if path else None
+
+    def snapshot(self, action=None):
+        # Only the explicit routines journey supplies this synthetic profile.
+        file = self.file()
+        snapshot = (json.loads(file.read_text(encoding="utf-8-sig")) if file and file.exists()
+                    else {"routines": [], "items": []})
+        for row in self.fixture.routines:
+            snapshot["routines"].insert(0, {
+                "id": row["id"], "name": row.get("name") or "Untitled", "schedule": row["schedule"],
+                "source": "cron", "state": "active", "mode": "script" if row.get("no_agent") else "agent",
+                "notify": row.get("routine_notify", "changes"), "lifetime": row.get("routine_lifetime", "review"),
+                "history": [],
+            })
+        snapshot["needs_you_count"] = sum(bool(row.get("needs_you")) for row in snapshot["routines"])
+        if action is None:
+            return snapshot
+        if not file or file.with_suffix(".offline").exists():
+            raise ValueError("Routine service is unavailable")
+        verb, key = action["action"], action["id"]
+        if verb == "dismiss":
+            snapshot["items"] = [item for item in snapshot["items"] if item["id"] != key]
+        else:
+            row = next(r for r in snapshot["routines"] if r["id"] == key)
+            if verb not in ROUTINE_ACTIONS:
+                raise ValueError("Unknown fixture action")
+            ROUTINE_ACTIONS[verb](row, action)
+        tmp = file.with_suffix(".writing")
+        tmp.write_text(json.dumps(snapshot), encoding="utf-8")
+        tmp.replace(file)
+        return snapshot
+
+    def request(self, method, p):
+        """``routines.*`` and ``client.presence`` on the routines journey; None otherwise."""
+        if not routines_enabled():
+            return None
+        if method == "routines.snapshot":
+            return self.snapshot()
+        if method == "routines.action":
+            return self.snapshot(p)
+        if method == "client.presence":
+            return {"foreground": p["foreground"]}
+        return None
+
+    def push_needs(self, write):
+        """Push the journey's ``routine-needs-event.json`` once, as the gateway's watcher does."""
+        path = self.fixture.quota_log_path
+        need = path.with_name("routine-needs-event.json") if path else None
+        if need is None or not need.exists():
+            return
+        payload = json.loads(need.read_text(encoding="utf-8"))
+        need.unlink()
+        write({"jsonrpc": "2.0", "method": "event", "params": {"type": "routines.needs_you", "payload": payload}})

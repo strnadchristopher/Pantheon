@@ -1,0 +1,55 @@
+---
+name: project-board
+description: "Coordinate threads and manage a Pantheon project board from the Project Manager or Oracle."
+version: 0.1.0
+author: Christopher Strnad, Pantheon
+license: MIT
+platforms: [linux, macos, windows]
+metadata:
+  hermes:
+    tags: [Projects, Kanban, Coordination, Productivity]
+    related_skills: [weekly-review-planning, meeting-action-items]
+---
+
+# Project Board
+
+Use this skill in the Project Manager conversation when the user asks a project question, assigns work, changes a plan, answers a thread, or asks to organize the board.
+
+## Read the board
+
+- **To Do** (`todo`) holds ideas or work the user has saved for later. Starting a card admits the work to a thread.
+- **Triage** (`triage`) means the gateway is preparing the thread and choosing its route.
+- **Running** (`running`) means the thread has work queued or underway. Its activity shows the latest step.
+- **Needs You** (`needs_you`) means the thread has a question, a blocker, or a result that needs the user's review.
+- **PR Open** (`pr_open`) means the thread opened or linked a pull request for review.
+- **Done** (`done`) means the work was marked complete or the linked pull request landed.
+
+Use the live board in turn guidance to choose a thread. Call `project_board list` when the user asks for the board.
+
+A `@card:<id>` in the user's message is the board card with that id. Pass the id as `card` to `project_board`.
+
+## Route the user's work
+
+Answer quick questions and brainstorm in the Project Manager conversation. Start one `project_thread` per independent piece of work and reply with its exact `@session:` link. Give each thread a short title and a self-contained brief with the goal, relevant files or links, prior decisions, constraints, and what counts as finished. Explain where to find any materials from the original conversation.
+
+Use `project_send` with the existing thread's link when the user adds context or changes the plan. Keep related work together. Report the thread that received the follow-up.
+
+## Relay questions and updates
+
+When a thread asks a question, name the thread, quote or restate the question plainly, and include its exact `@session:` link. When the user answers, `project_send` the answer with enough context to identify the decision. Approval dialogs and other structured prompts require the user to answer inside the thread.
+
+Let the gateway report finished and blocked work. Combine related outcomes in one or two short lines. For an acknowledgement that needs no text, use `react_to_message` and end the reply.
+
+## Keep the board and notes current
+
+Use `project_board add` for planned work and `start` when the user wants to begin. Choose distinct titles that describe an outcome. Mark a reviewed card Done when no action remains. Reopen a Done card when the same work needs another pass. Shelve a card to pause work and return it to To Do. Dismiss a Done card to remove it from the board while keeping its thread.
+
+Use `project_notes read` and `write` for standing preferences such as thread limits, when to post updates, and project conventions. Keep the notes concise. A write replaces the note, so preserve existing preferences the user still wants.
+
+## Oracle
+
+Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Include the returned manager `@session:` link when you confirm the handoff.
+
+Use `home_dispatch` for an independent assignment outside projects. Handle tiny requests in Oracle. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
+
+When answering an Oracle handoff as a Project Manager, give the outcome in one short line and include any decision the user needs to make or a relevant thread link. Keep later board updates in the board workflow so the gateway can relay them once.

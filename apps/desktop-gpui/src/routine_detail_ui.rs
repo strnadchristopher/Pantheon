@@ -91,9 +91,64 @@ impl Workspace {
                     }),
             )
             .child(
-                muted(format!("{source} · {state} · {}", job.schedule), palette)
-                    .text_size(crate::theme::scaled(12.))
-                    .line_clamp(3),
+                muted(
+                    format!("{source} · {state} · {}", job.schedule_label()),
+                    palette,
+                )
+                .text_size(crate::theme::scaled(12.))
+                .line_clamp(3),
+            )
+            .when_some(job.needs_you.as_ref(), |body, need| {
+                body.child(
+                    column()
+                        .gap(px(6.))
+                        .p(px(10.))
+                        .rounded(px(8.))
+                        .bg(palette.elevated)
+                        .child(muted("Needs you", palette).text_color(palette.error))
+                        .child(div().child(need.reason.clone()))
+                        .when_some(need.session_id.clone(), |body, id| {
+                            body.child(self.session_link(
+                                "routine-open-run",
+                                "Open run",
+                                id,
+                                palette,
+                                cx,
+                            ))
+                        }),
+                )
+            })
+            .when(
+                job.source == Source::Cron && job.state != State::Finished,
+                |body| {
+                    body.child(
+                        row()
+                            .gap(px(8.))
+                            .flex_wrap()
+                            .when(
+                                self.gateway_features.contains("routines_needs_you"),
+                                |actions| {
+                                    actions.child(self.routine_action(
+                                        "routine-run",
+                                        "Run now",
+                                        job,
+                                        Action::Run,
+                                        None,
+                                        palette,
+                                        cx,
+                                    ))
+                                },
+                            )
+                            .child(self.routine_edit(
+                                Input::Schedule,
+                                job,
+                                &job.schedule,
+                                self.routines.writable(),
+                                palette,
+                                cx,
+                            )),
+                    )
+                },
             )
             .when_some(job.why.as_ref(), |body, why| {
                 body.child(
@@ -326,17 +381,7 @@ impl Workspace {
                         cx,
                     ))
                 },
-            )
-            .when(job.state != State::Finished, |body| {
-                body.child(self.routine_edit(
-                    Input::Schedule,
-                    job,
-                    &job.schedule,
-                    writable,
-                    palette,
-                    cx,
-                ))
-            });
+            );
         if let Some(care) = &job.care {
             let budget = care
                 .budget
@@ -495,12 +540,30 @@ impl Workspace {
             )
             .child(
                 div()
+                    .relative()
                     .px(px(8.))
                     .py(px(4.))
                     .bg(palette.composer)
                     .rounded(px(4.))
+                    .children(crate::probe::region(
+                        &self.probe,
+                        format!("{probe}-field"),
+                        None,
+                    ))
                     .child(self.routines.editor.clone()),
             )
+            .when_some(self.routines.input_error, |field, sentence| {
+                field.child(
+                    muted(sentence, palette)
+                        .relative()
+                        .text_color(palette.error)
+                        .children(crate::probe::region(
+                            &self.probe,
+                            "routine-input-error",
+                            None,
+                        )),
+                )
+            })
             .child(
                 row()
                     .gap(px(4.))

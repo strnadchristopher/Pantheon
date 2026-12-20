@@ -26,6 +26,8 @@ async def _local(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def synthetic_owner(monkeypatch):
     monkeypatch.setattr('gateway.session_home.host_owner_subject', lambda: 'test-owner')
+    # These fixtures control board observations explicitly and close their stores after each test.
+    monkeypatch.setattr('gateway.session_project_manager_supervisor.start_supervisor', lambda authority: None)
 
 
 def _viewer(authority, actor, frames):

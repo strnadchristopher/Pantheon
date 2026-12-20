@@ -11,6 +11,7 @@ that keeps unsent To Do text.
 """
 import base64
 import json
+import os
 import time
 
 from parity_driver import apply_rect, require
@@ -109,6 +110,109 @@ def drag(window, source, target, over, out=None, name=None):
     finally:
         ids.button(False)
     window.wait(lambda f: board(f)["drag"] is None, "the drop did not finish")
+
+
+def drag_to_composer(window, title, out, name):
+    """Hold a card over the panel's chat composer and let go: its reference goes in there."""
+    frame = window.wait(lambda f: f"board-card:{title}" in f["anchors"]
+                        and "composer-input-surface" in f["anchors"], f"{title} or the composer not painted")
+    sx, sy = center(frame["anchors"][f"board-card:{title}"])
+    tx, ty = center(frame["anchors"]["composer-input-surface"])
+    ids = window.ids
+    ids.move_in_client(window.window, round(sx), round(sy))
+    ids.button(True)
+    try:
+        for step in range(1, 13):
+            ids.move_in_client(window.window, round(sx + (tx - sx) * step / 12), round(sy + (ty - sy) * step / 12))
+            time.sleep(0.02)
+        window.wait(lambda f: (board(f)["drag"] or {}).get("composer") is not None
+                    and "composer-card-drop" in f["anchors"] and "board-ghost-chip" in f["anchors"],
+                    "the composer did not light up under the held card")
+        require(board(window.read())["drag"]["over"] is None, "a lane took the drop meant for the composer")
+        shot(window, out, name, settle=0.1)
+    finally:
+        ids.button(False)
+    window.wait(lambda f: board(f)["drag"] is None, "the drop did not finish")
+
+
+def check_drag_reference(window, out, log):
+    """Cards dragged onto the panel's chat: a To Do card drops `@card:<id>`, a card with a
+    thread drops that thread's `@session:` reference. Nothing moves on the board."""
+    frame = window.read()
+    left = apply_rect(frame["anchors"]["board-panel"])[0]
+
+    def exposed(f, item):
+        name = f"board-card:{item['title']}"
+        return name in f["anchors"] and visible(f, name) and apply_rect(f["anchors"][name])[2] < left
+
+    todo = next((item for item in cards(frame, "todo") if exposed(frame, item)), None)
+    require(todo, "no exposed To Do card beside the panel")
+    acts = len(calls(log))
+    drag_to_composer(window, todo["title"], out, "drag-to-composer")
+    window.wait(lambda f: any(chip["name"] == todo["title"] for chip in f["state"]["composerAttachments"]),
+                "the To Do card did not become a named chip")
+    # Scroll the lanes until a card with a thread shows beside the panel.
+    threaded = lane = None
+    scrolled = 0
+    for _ in range(8):
+        frame = window.read()
+        threaded, lane = next(((item, status) for status, column in board(frame)["columns"].items()
+                               for item in column if item["session"] and exposed(frame, item)), (None, None))
+        if threaded or "board-next" not in frame["anchors"]:
+            break
+        window.click("board-next")
+        scrolled += 1
+        time.sleep(0.25)
+    require(threaded, "no exposed threaded card beside the panel")
+    drag_to_composer(window, threaded["title"], out, "drag-thread-to-composer")
+    frame = window.wait(lambda f: any(chip["name"] == threaded["title"] for chip in f["state"]["composerAttachments"]),
+                        "the thread did not become a named chip")
+    require(card(frame, todo["title"])[0] == "todo" and card(frame, threaded["title"])[0] == lane,
+            "dropping on the composer moved a card")
+    require(not [c for c in calls(log)[acts:] if c["method"] == "projects.board.act"], "a composer drop acted on the board")
+    shot(window, out, "composer-references")
+    # Later steps expect the lanes where they were.
+    for _ in range(scrolled):
+        window.click("board-prev")
+        time.sleep(0.25)
+    for chip in frame["state"]["composerAttachments"]:
+        window.click(f"composer-attachment-remove/{chip['tile']}-{chip['id']}")
+    window.wait(lambda f: not f["state"]["composerAttachments"], "the reference chips did not clear")
+
+
+def check_card_travel(window, out, log):
+    """A card the gateway moves (an outside merge) slides from its lane to Done instead of
+    popping: held part-way, it is drawn between the two."""
+    title = "Choose the icon set"
+    # Focus is in the merged card's panel: close it the way a pointer user would.
+    if board(window.read())["panel"] is not None:
+        window.click("board-panel-close")
+        window.wait(lambda f: board(f)["panel"] is None and board(f)["panelProgress"] == 0,
+                    "the panel did not close before the outside merge")
+    bring_into_view(window, f"board-card:{title}")
+    frame = window.read()
+    start = center(frame["anchors"][f"board-card:{title}"])
+    card_id = card(frame, title)[1]["id"]
+    hold = window.observe.with_suffix(".board-card-animation-hold")
+    hold.write_text("90", encoding="utf-8")
+    try:
+        flag(log, "board-external-merge")
+        frame = window.wait(lambda f: card(f, title)[0] == "done"
+                            and card_id in board(f)["cardMotion"]["flights"], "the moved card did not travel")
+        time.sleep(0.2)
+        frame = window.read()
+        mid = center(frame["anchors"][f"board-card:{title}"])
+        shot(window, out, "card-travel", settle=0)
+    finally:
+        hold.unlink(missing_ok=True)
+    frame = window.wait(lambda f: not board(f)["cardMotion"]["moving"], "the card never arrived")
+    end = center(frame["anchors"][f"board-card:{title}"])
+    # Across lanes or down one: measured along the way it travels.
+    axis = 0 if abs(end[0] - start[0]) >= abs(end[1] - start[1]) else 1
+    require(abs(end[axis] - start[axis]) > 8, f"the merge did not move the card: {start} {end}")
+    require(min(start[axis], end[axis]) + 4 < mid[axis] < max(start[axis], end[axis]) - 4,
+            f"the card was not drawn between its lanes mid-move: {start} {mid} {end}")
+    shot(window, out, "card-arrived")
 
 
 def close_panel(window):
@@ -340,6 +444,8 @@ def check_unread(window, out, log):
     close_panel(window)
     # Opening the other card's chat from the sidebar reads it too (the board steps aside).
     login = card(window.read(), "Fix the login timeout")[1]["session"]
+    from shell_acceptance import reveal_row
+    reveal_row(window, f"stored:{login}")
     window.click(f"stored:{login}")
     frame = window.wait(lambda f: f["state"]["session"] == login and board(f)["unreadTotal"] == 0
                         and "projects-unread" not in f["anchors"]
@@ -479,23 +585,24 @@ def check_card_start(window, out, log):
     bring_into_view(window, f"board-card-start:{quick_id}")
     window.wait(lambda f: visible(f, f"board-card-start:{quick_id}"), "the To Do card offers no Start of its own")
     shot(window, out, "todo-card-start")
-    flag(log, "board-run-hold")
-    window.click(f"board-card-start:{quick_id}")
-    window.wait(lambda f: card(f, quick)[0] == "triage" and card(f, quick)[1]["pending"] is None,
-                "the card's Start did not put it in Triage")
-    require(board(window.read())["panel"] is None, "the card's Start opened the card")
-    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
-                and c["params"]["id"] == quick_id for c in calls(log)), "the card's Start sent no triage")
-    require(f"board-card-start:{quick_id}" not in window.read()["anchors"], "a Triage card still offers Start")
-    # Put the board back as the later steps expect it: stopped, then deleted.
-    bring_into_view(window, "board-column:todo")
-    drag(window, f"board-card:{quick}", "board-column:todo", "todo")
-    window.wait(lambda f: card(f, quick)[0] == "todo" and card(f, quick)[1]["pending"] is None,
-                "the started card did not return to To Do")
+    flag(log, "board-triage-hold")
+    try:
+        window.click(f"board-card-start:{quick_id}")
+        window.wait(lambda f: card(f, quick)[0] == "triage" and card(f, quick)[1]["pending"] is None,
+                    "the card's Start did not put it in Triage")
+        require(board(window.read())["panel"] is None, "the card's Start opened the card")
+        require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
+                    and c["params"]["id"] == quick_id for c in calls(log)), "the card's Start sent no triage")
+        require(f"board-card-start:{quick_id}" not in window.read()["anchors"], "a Triage card still offers Start")
+        bring_into_view(window, "board-column:todo")
+        drag(window, f"board-card:{quick}", "board-column:todo", "todo")
+        window.wait(lambda f: card(f, quick)[0] == "todo" and card(f, quick)[1]["pending"] is None,
+                    "the started card did not return to To Do")
+    finally:
+        flag(log, "board-triage-hold", False)
     window.right_click(f"board-card:{quick}")
     window.click("board-card-delete")
     window.wait(lambda f: card(f, quick)[1] is None, "the second task is still on the board")
-    flag(log, "board-run-hold", False)
 
 
 def check_show_sidebar(window, out):
@@ -514,10 +621,8 @@ def check_show_sidebar(window, out):
     shot(window, out, "sidebar-shown")
 
 
-def journey(window, out, log):
-    baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
-    check_show_sidebar(window, out)
-    # Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there.
+def check_keyboard(window):
+    """Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there."""
     for _ in range(16):
         window.ids.key("Tab")
         time.sleep(0.05)
@@ -532,8 +637,10 @@ def journey(window, out, log):
     window.wait(lambda f: board(f)["panel"] is None and card(f, focused[0]["title"])[1]["focused"],
                 "Escape did not close the panel back onto its card")
 
-    # Editing To Do text: Shift+Enter writes a line (plain Enter starts the
-    # task); nothing is sent to any chat.
+
+def check_todo_editing(window, out, log):
+    """Editing To Do text: Shift+Enter writes a line (plain Enter starts the task); nothing is sent to any
+    chat."""
     bring_into_view(window, "board-card:Plan the onboarding tour")
     window.click("board-card:Plan the onboarding tour")
     window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the To Do card did not open")
@@ -551,6 +658,28 @@ def journey(window, out, log):
     shot(window, out, "todo-panel")
     close_panel(window)
 
+
+def reference_journey(window, out, log):
+    """Start with an existing threaded card to prove the drop gesture on its own."""
+    window.click("projects-menu")
+    window.click(f"projects-menu-item:{BOARD_TITLE}")
+    window.wait(lambda f: board(f)["settled"] and board(f)["loaded"], "the project board did not load")
+    bring_into_view(window, "board-card:Fix the login timeout")
+    window.click("board-card:Fix the login timeout")
+    window.wait(lambda f: board(f)["panelProgress"] == 1 and f["state"]["session"] == "board-login",
+                "the board thread did not open")
+    check_drag_reference(window, out, log)
+    print("Board card reference acceptance passed", flush=True)
+
+
+def journey(window, out, log):
+    if os.environ.get("PARITY_CARD_REFS_ONLY") == "1":
+        reference_journey(window, out, log)
+        return
+    baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
+    check_show_sidebar(window, out)
+    check_keyboard(window)
+    check_todo_editing(window, out, log)
     check_card_start(window, out, log)
 
     # The composer: pick a model, type, Enter. The words become one new To Do
@@ -647,6 +776,7 @@ def journey(window, out, log):
         "the panel is not the real transcript")
     require(board(frame)["layoutTiles"] == baseline["tabs"], "the panel's chat joined the workspace layout")
     shot(window, out, "chat-panel")
+    check_drag_reference(window, out, log)
     # The chat's unsent words stay with the chat across switching; while a To Do
     # item shows, the keys are the workspace's own chat again.
     window.click("draft")
@@ -742,11 +872,10 @@ def journey(window, out, log):
             "the new confirmation is not the new head")
     window.click("board-merge-confirm")
     window.wait(lambda f: card(f, "Add dark theme tokens")[0] == "done", "the confirmed merge did not land")
-    # Merged elsewhere: the board follows.
-    flag(log, "board-external-merge")
-    window.wait(lambda f: card(f, "Choose the icon set")[0] == "done", "an outside merge was not reflected")
-
     check_dates_and_dismiss(window, out, log)
+
+    # Merged elsewhere: the board follows, the card sliding into Done.
+    check_card_travel(window, out, log)
 
     check_board_settings(window, out)
 

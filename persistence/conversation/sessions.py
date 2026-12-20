@@ -1347,6 +1347,10 @@ class SessionRepository(Protocol):
         """The picker's facts in one read: the ``roots`` of ``root_ids``, the picker columns of ``segment_ids`` and the last reply of each of ``reply_ids``."""
         ...
 
+    def latest_messages(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, tuple[str, str]]:
+        """Per id, the newest shown user or assistant message with text as ``(role, text)``: the text as a display read shows it, flattened to one line and cut at 600 characters; ids with none are absent. Ids are physical segments (a compression tip), never walked."""
+        ...
+
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         """Ids of the ``subagent``-sourced sessions whose ``model_config`` holds ``subagent_id`` under ``marker_key``, newest ``started_at`` first (ties: id descending). Proves no ownership."""
         ...

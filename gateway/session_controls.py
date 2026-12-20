@@ -174,10 +174,14 @@ def _compact_list_row(row: dict) -> dict:
         out['pinned'] = True
     if row.get('project') is not None:
         out['project'] = row['project']
+    if row.get('project_manager') is not None:
+        out['project_manager'] = row['project_manager']
     if row.get('unread') is not None:
         out['unread'] = bool(row['unread'])
     if row.get('archived') is True:
         out['archived'] = True
+    if row.get('latest'):
+        out['latest'], out['latest_kind'] = row['latest'], row.get('latest_kind')
     return out
 
 
@@ -230,6 +234,64 @@ def _parse_resume_wire_options(params: dict) -> tuple[bool, bool, bool]:
     if type(include_inventory) is not bool:
         raise AuthorityRefusal('invalid_params', field='include_inventory')
     return omit, display_only, include_inventory
+
+
+async def _titled_session_page(authority, actor, title: str) -> dict:
+    """``session.list title=``: title-as-identity lookup (the Bots roster's forever-chat registry).
+
+    The same resolver `session.resume title=` uses, so a hidden canonical chat answers here instead of
+    being re-minted. Never confirms another principal's titles. A deliberately archived Bot Chat is
+    skipped inside sessions.get_by_title / resolve_by_title (#139779); recoverable auto-archives still
+    resolve."""
+    from gateway.session_local_title import resolve_titled_session
+    found = resolve_titled_session(authority, actor, title, missing_ok=True)
+    from gateway.project_board_sessions import paused
+    if found is None or await asyncio.to_thread(paused, authority, found.session_id):
+        return {'sessions': [], 'scope': 'stored'}
+    store = authority_persistence(authority)
+    row = store.sessions.get(found.session_id)
+    root = store.sessions.get(store.sessions.resolve_by_title(title) or found.session_id) or row
+    from gateway.session_project_manager import is_project_manager
+    project_manager = is_project_manager(store, found.session_id)
+    return {'sessions': [{'session_id': found.session_id,
+                          'id': (root.session_id if root is not None else None) or found.session_id,
+                          'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
+                          'root_title': (root.title if root is not None else None) or '',
+                          'source': row.source if row is not None else None,
+                          'started_at': row.started_at if row is not None else None,
+                          'message_count': row.message_count if row is not None else 0,
+                          'archived': bool(row.archived) if row is not None else False,
+                          'running': found.session_id in authority.sessions,
+                          **({'project_manager': project_manager} if project_manager else {})}],
+            'scope': 'stored'}
+
+
+def _live_archive_shown(row: dict, archived: str | None, include_hidden: bool) -> bool:
+    """The ``archived`` filter of the live feed; ``None`` when the caller did not pass one."""
+    hidden = not include_hidden and row.get('hidden')
+    if archived is None:
+        return not (hidden or (not include_hidden and row.get('archived')))
+    if archived == 'only':
+        return bool(row.get('archived'))
+    if archived == 'exclude':
+        return not (row.get('archived') or hidden)
+    return not hidden  # 'include'
+
+
+def _live_row_shown(entry, *, archived: str | None, include_hidden: bool, picker: bool) -> bool:
+    """Whether a live conversation passes the archive, picker and empty-draft filters of ``session.list``."""
+    row = entry.row
+    if not _live_archive_shown(row, archived, include_hidden):
+        return False
+    if picker and not row.get('has_user_message'):
+        return False
+    # An untitled desktop draft with nothing in it yet is noise unless hidden rows were asked for.
+    return (include_hidden
+            or row.get('source') != 'gui'
+            or bool((row.get('title') or '').strip())
+            or bool(row.get('has_any_message'))
+            or bool(row.get('has_admission'))
+            or bool(entry.pending))
 
 
 class AuthorityConnection:
@@ -412,6 +474,16 @@ class AuthorityConnection:
         handlers['session.activity'] = partial(activity, self)
         from gateway.session_active_list import active_list
         handlers['session.active_list'] = partial(active_list, self)
+        from gateway.session_active_chats import handlers as active_chat_handlers
+        handlers.update(active_chat_handlers(self))
+        from gateway.session_retry_with import handlers as retry_with_handlers
+        handlers.update(retry_with_handlers(self))
+        from gateway.routine_attention import handlers as routine_handlers
+        handlers.update(routine_handlers(self))
+        from tui_gateway.voice_default import handlers as voice_default_handlers
+        handlers.update(voice_default_handlers(self))
+        from gateway.session_media_modes import handlers as media_mode_handlers
+        handlers.update(media_mode_handlers(self))
         handlers['session.poll_activity'] = partial(_poll_activity, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)
@@ -746,6 +818,7 @@ class AuthorityConnection:
         with contextlib.suppress(AttributeError, TypeError):
             self.transport.canonical_attachments = True
         from gateway.session_policy import CREATE_FIELDS, SURFACES
+        from gateway.session_home_overview import CAPABILITY as HOME_OVERVIEW
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
                 'authority_epoch': self.authority.epoch,
@@ -755,7 +828,7 @@ class AuthorityConnection:
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
                                  'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
-                                 'outbox-replay-v1'],
+                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -801,66 +874,32 @@ class AuthorityConnection:
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
             page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
+            if picker or params.get('query') is not None:
+                from gateway.session_latest import attach_latest
+                await asyncio.to_thread(attach_latest, self.authority, page['sessions'])
             if params.get('cursor') is None and params.get('query') is None:
                 self._read_ahead(page['sessions'])
             return _finalize_stored_list_page(
                 page, compact=compact, has_inm=has_inm, if_none_match=if_none_match)
         if 'title' in params:
-            # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
-            # resolver `session.resume title=` uses, so a hidden canonical chat answers here
-            # instead of being re-minted. Never confirms another principal's titles.
-            # A deliberately archived Bot Chat is skipped inside sessions.get_by_title /
-            # resolve_by_title (#139779); recoverable auto-archives still resolve.
-            from gateway.session_local_title import resolve_titled_session
-            found = resolve_titled_session(self.authority, self.actor, params['title'], missing_ok=True)
-            from gateway.project_board_sessions import paused
-            if found is None or await asyncio.to_thread(paused, self.authority, found.session_id):
-                return {'sessions': [], 'scope': 'stored'}
-            store = authority_persistence(self.authority)
-            row = store.sessions.get(found.session_id)
-            root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
-            return {'sessions': [{'session_id': found.session_id,
-                                  'id': (root.session_id if root is not None else None) or found.session_id,
-                                  'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
-                                  'root_title': (root.title if root is not None else None) or '',
-                                  'source': row.source if row is not None else None,
-                                  'started_at': row.started_at if row is not None else None,
-                                  'message_count': row.message_count if row is not None else 0,
-                                  'archived': bool(row.archived) if row is not None else False,
-                                  'running': found.session_id in self.authority.sessions}],
-                    'scope': 'stored'}
+            return await _titled_session_page(self.authority, self.actor, params['title'])
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
         from gateway.session_live_listing import live_entries
+        from gateway.session_project_manager import listed_as_chat, manager_ids
         sessions = []
         include_hidden = bool(params.get('include_hidden'))
+        managers = await asyncio.to_thread(manager_ids, authority_persistence(self.authority))
         for entry in await live_entries(self.authority, self.actor):
             row = entry.row
             # The human picker feed (TUI switcher): kanban workers, `--source tool` integrations and
             # finite one-shot runs are not conversations, as on every other picker. Closed by its last
             # viewer and idle: main lists it as resumable (the stored feed), not as a live session.
-            if row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed:
+            # A Project Manager is opened from its project, never listed as a chat (G1).
+            if (row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed
+                    or not listed_as_chat(managers, entry.session_id, row.get('chat_id'))):
                 continue
-            if archived_explicit:
-                is_archived = bool(row.get('archived'))
-                if archived == 'only':
-                    if not is_archived:
-                        continue
-                elif archived == 'exclude':
-                    if is_archived or (not include_hidden and row.get('hidden')):
-                        continue
-                else:  # 'include'
-                    if not include_hidden and row.get('hidden'):
-                        continue
-            elif not include_hidden and (row.get('hidden') or row.get('archived')):
-                continue
-            if picker and not row.get('has_user_message'):
-                continue
-            if (not include_hidden
-                    and row.get('source') == 'gui'
-                    and not (row.get('title') or '').strip()
-                    and not row.get('has_any_message')
-                    and not row.get('has_admission')
-                    and not entry.pending):
+            if not _live_row_shown(entry, archived=archived if archived_explicit else None,
+                                   include_hidden=include_hidden, picker=picker):
                 continue
             sessions.append({'session_id': entry.session_id, 'id': entry.session_id, 'title': row.get('title') or '',
                              'source': row.get('source'), 'started_at': row.get('started_at'),
@@ -870,7 +909,11 @@ class AuthorityConnection:
         sessions.sort(key=lambda row: row['started_at'] or 0, reverse=True)
         from gateway.session_picker_fields import live_picker_page
         rows = await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker)
-        return {'sessions': await asyncio.to_thread(decorate_rows, self.authority, rows), 'scope': 'live'}
+        rows = await asyncio.to_thread(decorate_rows, self.authority, rows)
+        if picker:
+            from gateway.session_latest import attach_latest
+            await asyncio.to_thread(attach_latest, self.authority, rows)
+        return {'sessions': rows, 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
         if live.source is None:
@@ -1135,12 +1178,14 @@ class AuthorityConnection:
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
-    async def submit(self, ref, params):
+    async def submit(self, ref, params, *, _retry_rewrite=None):
         original_text = params.get('text')
-        if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
+        if _retry_rewrite is None and (
+                self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params)):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
-        if ref.session_id in self.subscriptions and 'session:submit' in self.actor.capabilities:
+        await self._attach_for_send(ref)
+        if _retry_rewrite is None and ref.session_id in self.subscriptions and 'session:submit' in self.actor.capabilities:
             # Desktop assists (Auto routing, project detection, enhancement) run before admission,
             # on an attached viewer's input only; a stranger is refused by ``submission`` below.
             from gateway.session_assist import prepare_submit
@@ -1151,12 +1196,12 @@ class AuthorityConnection:
             params = await prepare_submit(self, ref, dict(params))
         elif 'enhance' in params:
             params = {key: value for key, value in params.items() if key != 'enhance'}
-        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        submission = self.submission(ref, params, use_staged_images=_retry_rewrite is None)
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
         # A plain send's first success records its attachment choice (even none), so its retry
         # replays that choice instead of picking up images staged after it.
-        records_staged = (not explicit_attachments and not self.explicit_attachments_client()
+        records_staged = (_retry_rewrite is None and not explicit_attachments and not self.explicit_attachments_client()
                           and staged_key not in self._admitted_staged)
         consumed_staged = list(submission.payload.get('attachments') or ()) if records_staged else []
         self.authority.authorize(self.actor, ref, 'session:submit')
@@ -1164,13 +1209,23 @@ class AuthorityConnection:
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
-        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
+        # An attached person's send during a restart's after-turn wait is queued for the next owner (an
+        # operator socket's always was): a phone or remote desktop sending then lost the message.
+        queue = self._operator is True or ref.session_id in self.subscriptions
+        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=queue,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
                                               resume_interrupted=not params.get('outbox_replay', False),
-                                              home_dispatch=True)
+                                              home_dispatch=True, _retry_rewrite=_retry_rewrite)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
-        if explicit_attachments:
+        # A chat the person just wrote to is one they have open, on every device (G2), and its row
+        # shows the prompt until the turn's first action (G3).
+        from gateway.session_active_chats import add_quietly
+        await add_quietly(self.authority, ref.session_id)
+        from gateway import session_latest
+        if isinstance(original_text, str) and (line := session_latest.one_line(original_text)):
+            session_latest.push(self.authority, ref.session_id, line, 'user')
+        if explicit_attachments and _retry_rewrite is None:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
             current = self.staged_images.get(ref.session_id)
@@ -1182,6 +1237,18 @@ class AuthorityConnection:
             while len(self._admitted_staged) > 64:
                 self._admitted_staged.pop(next(iter(self._admitted_staged)))
         return asdict(receipt)
+
+    async def _attach_for_send(self, ref):
+        """A socket that reconnected and sends before it resumed the chat (the phone after a background
+        wake, a desktop after a network blip) was refused ``resume required`` and showed a failed send.
+        The person's own socket attaches here instead, as a resume would; anyone else is still refused."""
+        if (ref.session_id in self.subscriptions or not ref.session_id
+                or not {'session:submit', 'session:read'} <= self.actor.capabilities):
+            return
+        try:
+            await self.resume(ref, {})
+        except AuthorityRefusal:
+            return  # ``submission`` below gives the refusal it always gave
 
     def _voice_stop_key(self, ref, params):
         request_id = params.get('submission_id') or params.get('input_id')
@@ -1293,6 +1360,9 @@ class AuthorityConnection:
         if params.get('operation') == 'model':
             from gateway.session_assist import mark_manual
             await asyncio.to_thread(mark_manual, self.authority, ref.session_id)
+        if params.get('operation') in ('delete', 'archive'):
+            from gateway.session_active_chats import drop_quietly
+            await drop_quietly(self.authority, ref.session_id)
         # The branching viewer navigates straight into its new child; attach it
         # here (create parity) so the first submit is not refused as a stranger.
         child = result.get('branched_session_id') if isinstance(result, dict) else None
@@ -1352,22 +1422,8 @@ class AuthorityConnection:
             self.actor, ref, params['admission_id'], params['execution_generation']))
 
     async def interrupt(self, ref, params):
-        from gateway.session_managed_worker import interrupt_managed
-        from gateway.session_queue_hold import hold
-        if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
-            handle = self.authority._handle(ref)
-        else:
-            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
-        # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
-        # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
-        if params.get('hold_queue') is True:
-            hold(self.authority, ref, params.get('execution_generation'))
-            # Durable before the stop settles: a process that dies first must not resume this turn.
-            from gateway.session_persistence import authority_persistence
-            from gateway.session_restart_resume import note_stop
-            await asyncio.to_thread(note_stop, authority_persistence(self.authority), ref.session_id,
-                                    params.get('execution_generation'))
-        return asdict(handle)
+        from gateway.session_busy_controls import interrupt_session
+        return await interrupt_session(self.authority, self.actor, ref, params)
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen

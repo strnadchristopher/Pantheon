@@ -144,13 +144,13 @@ def find_session_admission(holder, *, principal_id: str, session_id: str, reques
                                  'AND request_id=?', (principal_id, session_id, request_id)).fetchone())
 
 
-def list_session_admissions(holder, *, session_id: str, pending_only: bool = True) -> list[dict]:
+def list_session_admissions(holder, *, session_id: str, pending_only: bool = True, after_seq: int = 0) -> list[dict]:
     with holder._read_ctx() as conn:
         # Pending is an explicit index-range IN, not ``!='terminal'``: a negated status cannot
         # bound the (target, status, seq) index, so every probe scanned the session's history.
-        sql = ("SELECT * FROM session_admissions WHERE target_session_id=? "
+        sql = ("SELECT * FROM session_admissions WHERE target_session_id=? AND seq>? "
                + ("AND status IN ('queued','started','unknown') " if pending_only else "") + "ORDER BY seq")
-        return [_row(row) for row in conn.execute(sql, (session_id,))]
+        return [_row(row) for row in conn.execute(sql, (session_id, after_seq))]
 
 
 _ADMISSION_STATUSES = ('queued', 'started', 'unknown', 'terminal')  # the table's status CHECK
@@ -404,7 +404,7 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
 
 
 def recover_session_inputs(holder, *, epoch: int) -> int:
-    """Fence lost work. Only Home notes can replay: their transcript insert is keyed by admission."""
+    """Fence lost work. Coordinator notes can replay: their transcript insert is keyed by admission."""
     def write(conn):
         _epoch(conn, epoch)
         from ..workers._runtime_workers import retire_stale_children
@@ -416,7 +416,7 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         conn.execute(
             """UPDATE session_admissions SET status='queued', owner_epoch=NULL, generation=NULL
                WHERE status='started' AND owner_epoch!=? AND principal_id LIKE 'automation:%'
-                 AND request_id LIKE '["cron",%'
+                 AND (request_id LIKE '["cron",%' OR request_id LIKE '["project-manager-note",%')
                  AND json_extract(payload_json, '$.local_automation_v1.home_result') = 1""",
             (epoch,),
         )

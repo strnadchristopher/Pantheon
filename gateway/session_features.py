@@ -1,0 +1,23 @@
+"""Named gateway features a client can check in ``gateway.ready`` ``features`` before using them.
+
+A feature is listed only by a socket bound to a session authority (the canonical wire). Older gateways
+send no ``features``; a client treats that as an empty list and keeps its previous behaviour.
+"""
+
+FEATURES = (
+    # G1: no chat listing returns a Project Manager (an exact-ID stored query still resolves one).
+    'project_managers_unlisted',
+    # G2: session.active_chats / .add / .remove and the active_chats.changed push.
+    'active_chats',
+    # G3: list rows carry latest / latest_kind; session.latest pushes a running chat's action.
+    'session_latest',
+    # G4: every failed turn's error_surface has kind + sentence (+ alternatives); prompt.retry_with.
+    'turn_failure_kind',
+    'retry_with',
+    # G5: routines.snapshot / routines.action, needs_you rows, routines.needs_you push, client.presence.
+    'routines_needs_you',
+    # G6: voice.live_default; a voice_live open frame with auto_engine: true lets the gateway pick.
+    'voice_auto_engine',
+    # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.
+    'media_input_modes',
+)

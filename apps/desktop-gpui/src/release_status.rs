@@ -215,53 +215,6 @@ impl Workspace {
         .detach();
     }
 
-    /// Settings → "Use Electron app instead": point the launcher at the Electron app, start it
-    /// and quit. When it is not installed, open the release page that carries its archive.
-    pub fn use_electron_instead(&mut self, cx: &mut Context<Self>) {
-        use hermes_desktop_gpui::frontend_switch::{Layout, switch_to_electron};
-        let layout = match Layout::current() {
-            Ok(layout) => layout,
-            Err(error) => {
-                self.report_error(error);
-                cx.notify();
-                return;
-            }
-        };
-        if !layout.electron_installed() {
-            cx.open_url(native_update::RELEASE_PAGE);
-            self.report_error(
-                "The Electron app is not installed. Opened the release page: download the Electron archive for your system and extract it, then try again."
-                    .into(),
-            );
-            cx.notify();
-            return;
-        }
-        if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
-            self.report_error("Wait for active work and queued prompts before switching.".into());
-            cx.notify();
-            return;
-        }
-        if !self.flush_workspace(cx) {
-            self.report_error("Save the native workspace before switching.".into());
-            cx.notify();
-            return;
-        }
-        let task = cx
-            .background_executor()
-            .spawn(async move { switch_to_electron(&layout) });
-        cx.spawn(async move |app, cx| {
-            let result = task.await;
-            let _ = app.update(cx, |app, cx| match result {
-                Ok(()) => cx.quit(),
-                Err(error) => {
-                    app.report_error(error);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// Update app. Its action follows the real state: a prepared update restarts into it;
     /// anything else checks the current channel first and downloads only what that finds.
     /// Clicks while checking, preparing or waiting do nothing, so a double click starts one run.

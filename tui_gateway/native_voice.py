@@ -38,6 +38,10 @@ _GEMINI_LIVE = "gemini-live"
 _GPT_ENGINES = {_GPT_LIVE, _CHATGPT_LIVE, _NOUS_LIVE}
 _RTC_ENGINES = {_CHATGPT_LIVE, _NOUS_LIVE}
 _ENGINES = _GPT_ENGINES | {_GEMINI_LIVE, "elevenlabs-live", "grok-live"}
+# An engine that ended a call this way never started it: a call that named no engine tries the next.
+_FALL_THROUGH = frozenset({"no_key", "missing_credential", "api_key_rejected", "provider_error", "allowance",
+                           "billing_choice", "missing_webrtc", "custom_origin", "nous_refused",
+                           "nous_refused_401", "nous_refused_403", "nous_refused_429", "closed"})
 _APPEND_EVENTS = {"session.thinking.append", "session.commentary.append"}
 _TRANSCRIPTS = {"session.input_transcript.delta", "session.output_transcript.delta"}
 # A refused key's setting name (``KeyRejected.key``): an env var or a ``voice.*`` config path.
@@ -183,6 +187,7 @@ class NativeVoice:
         self.engine = _GPT_LIVE
         self.billing = None
         self.explicit_engine = False
+        self.auto = self.started = False
         self.append_sequence = 0
         # (credential, gateway session id) of a GPT-Live call on Nous credits, closed at hang-up.
         self.release = None
@@ -221,6 +226,9 @@ class NativeVoice:
                 await self._write_audio_frame("closed", stream, reason="unauthorized")
                 return
             engine = frame.get("engine", _GPT_LIVE)
+            # ``auto_engine: true`` without ``engine`` (G6): the gateway picks, and falls through engines
+            # that cannot start. A frame naming an engine keeps exactly that engine.
+            self.auto = frame.get("auto_engine") is True and "engine" not in frame
             if not isinstance(engine, str) or engine not in _ENGINES:
                 self._reset()
                 await self._write_audio_frame("closed", stream, reason="unsupported_engine")
@@ -234,7 +242,7 @@ class NativeVoice:
                 return
             self.engine = engine
             self.billing = billing
-            self.explicit_engine = "engine" in frame
+            self.explicit_engine = "engine" in frame and not self.auto
             self.queue = asyncio.Queue(50)
             self.task = asyncio.create_task(self._run(stream, _history(frame.get("history"))))
             return
@@ -469,7 +477,7 @@ class NativeVoice:
             return "provider_error"
         if not self._attached() or not self._authorize(self.session_id):
             return "unauthorized"
-        self.ready = True
+        self.ready = self.started = True
         started = {"type": "session.started", **public, "engine": self.engine,
                    "can_interrupt": bool(getattr(socket, "can_interrupt", False))}
         if not await self._write_audio_frame("message", stream, message=started):
@@ -486,6 +494,33 @@ class NativeVoice:
             await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _run(self, stream, recent):
+        """One call. A client that named no engine gets the gateway's choice (``voice_default``): the
+        engine Settings pins, else the last one that worked, else the default order; an engine that
+        cannot start hands the call to the next one. The first that starts is remembered."""
+        from tui_gateway import voice_default
+        home = self.connection.actor.profile_id if self.connection is not None else None
+        engines = voice_default.candidates(home) if self.auto and home is not None else [self.engine]
+        reason, detail = "provider_error", {}
+        try:
+            for index, engine in enumerate(engines):
+                self.engine, self.started = engine, False
+                reason, detail = await self._attempt(stream, recent)
+                if self.started:
+                    if self.auto:
+                        voice_default.remember(home, engine)
+                    break
+                if reason not in _FALL_THROUGH or index == len(engines) - 1 or not self._attached():
+                    break
+                await self._end_attempt(home)
+        finally:
+            try:
+                await self._end_attempt(home)
+            finally:
+                self._reset()
+        await self._write_audio_frame("closed", stream, reason=reason, **detail)
+
+    async def _attempt(self, stream, recent):
+        """One engine's call: ``(reason it ended, detail)``."""
         detail = {}
         try:
             reason = await self._exchange(stream, recent)
@@ -516,28 +551,28 @@ class NativeVoice:
         except Exception:  # health: allow BLE001 -- the vendor boundary redacts all exception payloads
             # Vendor exceptions can contain tokens, SDP, or untrusted response text.
             reason = "provider_error"
+        return reason, detail
+
+    async def _end_attempt(self, home):
+        """Close this engine's socket and release its Nous session; the call's stream stays open."""
+        socket, ready = self.socket, self.ready
+        self.socket, self.ready = None, False
+        try:
+            if socket is not None:
+                try:
+                    if ready and self.engine in _GPT_ENGINES:
+                        await _finish(socket)
+                finally:
+                    with suppress(Exception):
+                        async with asyncio.timeout(2):
+                            await socket.close()
         finally:
-            socket, ready = self.socket, self.ready
-            self.socket, self.ready = None, False
-            try:
-                if socket is not None:
-                    try:
-                        if ready and self.engine in _GPT_ENGINES:
-                            await _finish(socket)
-                    finally:
-                        with suppress(Exception):
-                            async with asyncio.timeout(2):
-                                await socket.close()
-            finally:
-                home = self.connection.actor.profile_id if self.connection is not None else None
-                release, self.release = self.release, None
-                self._reset()
-                if release is not None and home is not None:
-                    # Closing the Nous gateway session must not hold up the client's "closed".
-                    closing = asyncio.get_running_loop().create_task(self._release(home, release))
-                    _RELEASES.add(closing)
-                    closing.add_done_callback(_RELEASES.discard)
-        await self._write_audio_frame("closed", stream, reason=reason, **detail)
+            release, self.release = self.release, None
+            if release is not None and home is not None:
+                # Closing the Nous gateway session must not hold up the client's "closed".
+                closing = asyncio.get_running_loop().create_task(self._release(home, release))
+                _RELEASES.add(closing)
+                closing.add_done_callback(_RELEASES.discard)
 
     def _reset(self):
         self.stream = self.session_id = self.subscription = self.queue = self.task = None

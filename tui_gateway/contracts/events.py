@@ -71,6 +71,9 @@ class GatewayReadyPayload(Payload):
     #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
     #: no session authority does not advertise it.
     resumed_handshake: bool | None = None
+    #: Named features this connection's authority serves (``gateway/session_features.py``), e.g.
+    #: ``active_chats``. Absent on older gateways and on a socket with no session authority.
+    features: list[str] | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -264,6 +267,15 @@ class UsageLimit(Payload):
     current_model: str = ""
 
 
+class FailureAlternative(Payload):
+    """A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``)."""
+
+    route: str
+    label: str
+    model: str
+    remaining_pct: float | None = None
+
+
 class ErrorSurface(Payload):
     """``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint,
     + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a
@@ -272,6 +284,12 @@ class ErrorSurface(Payload):
     layer: str
     code: str
     retryable: bool
+    #: G4 (``agent/turn_failure_kind.py``): subscription_exhausted, auth_expired, rate_limited, network,
+    #: model_unavailable, gateway_restarting, cancelled or internal; and one plain sentence to show.
+    kind: str | None = None
+    sentence: str | None = None
+    #: Other logins that could take the turn (``prompt.retry_with`` takes one's ``route``).
+    alternatives: list[FailureAlternative] | None = None
     provider: str | None = None
     model: str | None = None
     resets_at: float | None = None
@@ -409,6 +427,8 @@ class SessionUpdatedPayload(OpenPayload):
     transcript_changed: bool | None = None
     # Home only: a dispatched task stalled or recovered; re-read ``subagent.list`` ``thralls``.
     thralls_changed: bool | None = None
+    # Home only: re-read ``home.overview``.
+    overview_changed: bool | None = None
 
 
 event("session.updated", SessionUpdatedPayload, doc="A session changed; refresh its transcript when requested.")

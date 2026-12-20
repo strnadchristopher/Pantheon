@@ -371,6 +371,9 @@ def _error_info_reasons(c: _Ctx) -> set[str]:
 # model_not_found triggers fallback instead of burning retries.
 # Codex ChatGPT-account entitlement 400 — the account can never use the named slug (#71970, #106475).
 CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER = "model is not supported when using codex with a chatgpt account"
+# Claude plan without the model in its allowance (Fable on a Pro or Team standard seat with no usage
+# credits). Anthropic sends it as a 429, but no wait fixes it: another login whose plan includes the model does.
+CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER = "usage credits are required for this model"
 
 # Account gating of the model itself ("The model X is not supported for this account"); an id carries a
 # digit, separator or quote, so a feature or parameter named first is not gating.
@@ -1351,6 +1354,9 @@ def _status_429(c: _Ctx) -> Verdict:
     # this handler always returns, so _by_error_code never sees the code.
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
+    # A Claude plan that lacks the model: rotate to a login whose plan has it, never wait on this one.
+    if CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in c.msg:
+        return _V_MODEL_ENTITLEMENT
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
@@ -1475,7 +1481,7 @@ def _classify_400(c: _Ctx) -> Verdict:
         return verdict
     # Codex ChatGPT-account model rejection: exact normalized text only, so arbitrary 400s never
     # rotate. Before request-validation, whose "not supported" wording would abort as format_error (#71970).
-    if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg:
+    if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg or CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in msg:
         return _V_MODEL_ENTITLEMENT
     # Invalid encrypted reasoning replay blob (OpenAI Responses); before
     # overflow because "encrypted content … could not be verified" trips it.

@@ -1,7 +1,9 @@
 """Native Projects on the canonical session authority."""
 from typing import Literal
 
-from .base import Result
+from pydantic import Field
+
+from .base import Params, Result
 from .common import ProfileParams
 from .registry import canonical_method
 
@@ -49,6 +51,62 @@ class ProjectCard(Result):
 
 class BoardProjectParams(ProfileParams):
     project_id: str
+
+
+class ManagerResolveParams(ProfileParams):
+    project_id: str = Field(min_length=1, max_length=200, pattern=r'\S')
+
+
+class ManagerResolveResult(Result):
+    session_id: str
+    created: bool
+
+
+class HomeProjectNote(Result):
+    project: str = Field(max_length=160)
+    name: str = Field(max_length=200)
+    manager_session: str = Field(max_length=160)
+    kind: Literal['reply', 'needs_you', 'finished']
+    line: str = Field(max_length=280)
+
+
+class HomeOverviewParams(Params):
+    pass
+
+
+class HomeProjectCounts(Result):
+    needs_you: int
+    running: int
+    pr_open: int
+    todo: int
+
+
+class HomeProjectNeed(Result):
+    card: str = Field(max_length=160)
+    session: str | None
+    title: str = Field(max_length=80)
+    detail: str = Field(max_length=160)
+
+
+class HomeProjectOverview(Result):
+    id: str
+    name: str = Field(max_length=200)
+    manager_session: str | None
+    counts: HomeProjectCounts
+    needs: list[HomeProjectNeed] = Field(max_length=3)
+
+
+class HomeOverviewThread(Result):
+    session: str
+    title: str = Field(max_length=80)
+    phase: Literal['started', 'blocked', 'stalled']
+    activity: str = Field(default='', max_length=120)
+    detail: str = Field(default='', max_length=160)
+
+
+class HomeOverviewResult(Result):
+    projects: list[HomeProjectOverview] = Field(max_length=50)
+    threads: list[HomeOverviewThread] = Field(max_length=50)
 
 
 class BoardListResult(Result):
@@ -128,3 +186,5 @@ canonical_method('projects.board.delete', params=BoardDeleteParams, result=Board
                  doc='Delete a To Do card. A chat it was linked to is kept.')
 canonical_method('projects.board.settings', params=BoardSettingsParams, result=BoardSettings)
 canonical_method('projects.board.configure', params=BoardConfigureParams, result=BoardSettings)
+canonical_method('projects.manager.resolve', params=ManagerResolveParams, result=ManagerResolveResult)
+canonical_method('home.overview', params=HomeOverviewParams, result=HomeOverviewResult)

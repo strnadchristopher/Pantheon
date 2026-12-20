@@ -25,6 +25,7 @@ from typing import Optional
 from gateway.project_board_sessions import shelved_sessions, visible_rows
 from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
+from gateway.session_project_manager import is_project_manager, managers
 from hermes_cli import session_assist_db as assist
 from persistence.core.errors import AuthorityRefusal
 
@@ -141,10 +142,14 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
         for row in rows if not facts.get(row['session_id'], (None, False))[0]})
     facts = {key: (pid or (inferred.get(key) or {}).get('id'), unread) for key, (pid, unread) in facts.items()}
     badges = project_badges(home, (pid for pid, _ in facts.values()))
+    manager_bindings = managers(store)
     for row in rows:
         pid, unread = facts.get(row['session_id'], (None, False))
         row['project'] = badges.get(pid) if pid else None
         row['unread'] = unread
+        sid = row.get('resolved_id') or row['session_id']
+        if manager_project := is_project_manager(store, sid, bindings=manager_bindings):
+            row['project_manager'] = manager_project
     return rows
 
 
@@ -523,6 +528,8 @@ async def _prepare(connection, ref, params, text, input_id, enhance, *, triage=F
     from gateway.session_policy import profile_config
     authority, home = connection.authority, _home(connection.authority)
     store = authority_persistence(authority)
+    if await asyncio.to_thread(is_project_manager, store, ref.session_id):
+        return params  # The manager gets a bounded project block as turn guidance.
     config = await asyncio.to_thread(profile_config, authority)
     facts = await asyncio.to_thread(_gather, authority, ref.session_id, config)
     record = facts['record']

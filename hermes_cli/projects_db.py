@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS projects (
     color         TEXT,
     board_slug    TEXT,
     primary_path  TEXT,
+    manager_notes TEXT CHECK(length(manager_notes) <= 4000),
     created_at    INTEGER NOT NULL,
     archived      INTEGER NOT NULL DEFAULT 0
 );
@@ -82,6 +83,42 @@ CREATE TABLE IF NOT EXISTS project_cards (
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
+
+CREATE TABLE IF NOT EXISTS project_board_versions (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL
+);
+
+CREATE TRIGGER IF NOT EXISTS project_cards_version_insert AFTER INSERT ON project_cards BEGIN
+    INSERT INTO project_board_versions VALUES (NEW.project_id, 1)
+    ON CONFLICT(project_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS project_cards_version_update AFTER UPDATE ON project_cards
+WHEN NEW.revision IS NOT OLD.revision OR NEW.title IS NOT OLD.title BEGIN
+    INSERT INTO project_board_versions VALUES (NEW.project_id, 1)
+    ON CONFLICT(project_id) DO UPDATE SET version=version+1;
+    INSERT INTO project_board_versions SELECT OLD.project_id, 1 WHERE OLD.project_id != NEW.project_id
+    ON CONFLICT(project_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS project_cards_version_delete AFTER DELETE ON project_cards
+WHEN EXISTS (SELECT 1 FROM projects WHERE id=OLD.project_id) BEGIN
+    INSERT INTO project_board_versions VALUES (OLD.project_id, 1)
+    ON CONFLICT(project_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TABLE IF NOT EXISTS project_manager_notices (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    facts TEXT NOT NULL,
+    observed_at REAL NOT NULL,
+    noted INTEGER NOT NULL DEFAULT 0,
+    announce INTEGER NOT NULL DEFAULT 0,
+    batch TEXT,
+    home_kind TEXT,
+    PRIMARY KEY(project_id, id)
+);
 
 -- A project's decision ledger (hermes_cli/project_decisions.py): what was decided and why.
 -- Corrections are compare-and-swap on revision; a dismissal keeps the row until restored.
@@ -184,6 +221,9 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode", "quick_check"):
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
+        if "manager_notes" not in cols:
+            _add_column_if_missing(conn, "projects", "manager_notes",
+                                   "manager_notes TEXT CHECK(length(manager_notes) <= 4000)")
         if "auto_created" not in cols:
             _add_column_if_missing(conn, "projects", "auto_created", "auto_created INTEGER NOT NULL DEFAULT 0")
         # Card timestamps (epoch seconds) arrived after v1; legacy rows keep NULL, meaning unknown.
@@ -194,6 +234,10 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
         for col, kind in _CARD_STATE_COLUMNS:
             if col not in card_cols:
                 _add_column_if_missing(conn, "project_cards", col, f"{col} {kind}")
+        if "home_kind" not in {row["name"] for row in conn.execute("PRAGMA table_info(project_manager_notices)")}:
+            _add_column_if_missing(conn, "project_manager_notices", "home_kind", "home_kind TEXT")
+        conn.execute("""CREATE INDEX IF NOT EXISTS idx_project_manager_home_pending
+                        ON project_manager_notices(observed_at) WHERE home_kind IS NOT NULL AND (noted=0 OR announce=1)""")
         if _get_meta(conn, _PR_SCAN_META_KEY) != _PR_SCAN_VERSION:
             # The pull request matcher learned more forms: unlinked cards read their chats again.
             with write_txn(conn):

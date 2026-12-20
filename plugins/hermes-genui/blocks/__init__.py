@@ -10,6 +10,7 @@ Adding a type: a module here with check_<x> and text_<x>, and one line in TYPES 
 """
 
 from .actions import check_actions, check_button, text_actions, text_button
+from .app import check_app, text_app
 from .atoms import (
     check_badge,
     check_bar,
@@ -77,6 +78,7 @@ TYPES = {
     "calculator": (check_calculator, text_calculator),
     "simulate": (check_simulate, text_simulate),
     "form": (check_form, text_form),
+    "app": (check_app, text_app),
     "flow": (check_flow, text_flow),
     "steps": (check_steps, text_steps),
     "layers": (check_layers, text_layers),

@@ -104,6 +104,21 @@ def guidance(config, on_board=False, detected_check=''):
     return ' '.join(parts)
 
 
+PROJECT_NOTES_LIMIT = 4000
+
+
+def project_notes(db, pid, text=None):
+    if text is not None:
+        if len(text) > PROJECT_NOTES_LIMIT or '\x00' in text:
+            raise AuthorityRefusal('invalid_params', field='text')
+        with write_txn(db):
+            db.execute('UPDATE projects SET manager_notes=? WHERE id=? AND archived=0', (text, pid))
+    row = db.execute('SELECT manager_notes FROM projects WHERE id=? AND archived=0', (pid,)).fetchone()
+    if row is None:
+        raise AuthorityRefusal('not_found', field='project_id')
+    return (row['manager_notes'] or '')[:PROJECT_NOTES_LIMIT]
+
+
 def title(body):
     return (body.strip().splitlines() or ['Untitled'])[0].lstrip('#').strip()[:120] or 'Untitled'
 
@@ -134,6 +149,8 @@ def card(row):
     for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark'):
         values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
+    if values['status'] == 'needs_you' and values['detail']:
+        values['detail'] = ' '.join(values['detail'].split())[:160]
     # The stored file name stays on the gateway.
     values['attachments'] = [{key: item[key] for key in ('id', 'name', 'kind', 'size')} for item in attachments(row)]
     return values
@@ -178,7 +195,7 @@ def require_revision(row, revision):
         raise AuthorityRefusal('revision_conflict')
 
 
-def save(db, actor, pid, cid, revision, body):
+def save(db, actor, pid, cid, revision, body, *, name=None):
     from gateway.owner_identity import same_owner
     if not cid.strip() or not body.strip() and revision is None:
         raise AuthorityRefusal('invalid_params')
@@ -188,7 +205,7 @@ def save(db, actor, pid, cid, revision, body):
             inserted = db.execute(
                 "INSERT OR IGNORE INTO project_cards(project_id,id,owner,title,body,status,created_at,moved_at) "
                 "VALUES(?,?,?,?,?,'todo',?,?)",
-                (pid, cid, actor.subject, title(body), body, now(), now()))
+                (pid, cid, actor.subject, name or title(body), body, now(), now()))
             if not inserted.rowcount:
                 raise AuthorityRefusal('revision_conflict')
         row = get(db, pid, cid)

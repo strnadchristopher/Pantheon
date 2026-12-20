@@ -441,9 +441,12 @@ async def _admission_scope(authority, ref, home, row, event, captured):
     turn (``session_producer_lifecycle``; a no-op for every other admission)."""
     from agent.runtime_scope import bind_turn, claim_fence
     from gateway.session_home_dispatch import input_scope
+    from gateway.session_project_manager_tools import input_scope as manager_input_scope
     async with producer_turn(authority, row, event, captured):
         with (await _execution_scope(authority, home), bind_turn(ref.session_id, row['admission_id'], claim_fence(row)),
-              input_scope(authority, ref, row, completion=event.turn_origin() == 'home_completion')):
+              input_scope(authority, ref, row, completion=event.turn_origin() in {
+                  'home_completion', 'project_manager_update'}),
+              manager_input_scope(authority, ref, row, update=event.turn_origin() == 'project_manager_update')):
             yield
 
 

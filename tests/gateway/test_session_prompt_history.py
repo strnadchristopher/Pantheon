@@ -1,4 +1,4 @@
-"""Desktop's composer completes from the same prompt history the classic CLI and the TUI keep."""
+"""Desktop appends to the prompt history the classic CLI and the TUI keep, and never reads it back (D2)."""
 from types import SimpleNamespace
 
 import pytest
@@ -29,14 +29,15 @@ def connect(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_owner_reads_and_appends_the_cli_history_file(connect):
+async def test_owner_appends_to_the_cli_history_file_and_no_client_reads_it_back(connect):
     connect, path = connect
     cli = FileHistory(str(path))
     for typed in ('fix the tests', 'deploy staging', 'fix the tests'):
         cli.store_string(typed)
     call = connect({'user_id': 'web', 'provider': 'session-token'})  # a Webapp/Desktop sign-in: the owner
 
-    assert (await call('prompt.history.list', {}))['result'] == {'entries': ['fix the tests', 'deploy staging']}
+    # Older clients can still call the method, and receive no past prompts to suggest.
+    assert (await call('prompt.history.list', {}))['result'] == {'entries': []}
     await call('prompt.history.add', {'text': 'ship the desktop build\n'})
     await call('prompt.history.add', {'text': 'ship the desktop build'})  # repeat of the newest: not stored
 

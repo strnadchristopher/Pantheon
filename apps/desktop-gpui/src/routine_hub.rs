@@ -1,9 +1,10 @@
 use super::{Boot, Operation, Workspace};
 use crate::{editor::Editor, pages::Page};
-use gpui::{AppContext, Context, Entity};
+use gpui::{AppContext, Context, Entity, Window, WindowHandle};
 use hermes_desktop_gpui::{
     gateway::Reply,
-    routines::{Read, Snapshot, Write},
+    routines::{NeedEvent, Presence, Read, ReadShared, Snapshot, Write, WriteShared},
+    wire::Event,
     workflow_reads::{CreateRoutine, Routines},
 };
 use std::time::{Duration, Instant};
@@ -11,8 +12,11 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Request {
     Read,
+    ReadShared,
     Legacy,
     Write,
+    WriteShared,
+    Presence,
     Create,
 }
 
@@ -31,9 +35,14 @@ pub(crate) struct Hub {
     pub(super) selected: Option<String>,
     pub(super) controls: bool,
     pub(super) input: Option<Input>,
+    pub(super) input_error: Option<&'static str>,
     pub(super) editor: Entity<Editor>,
     pending: Option<Request>,
     next_read: Option<Instant>,
+    pub(super) window: Option<WindowHandle<Workspace>>,
+    foreground: Option<bool>,
+    pub(super) needs_you_count: usize,
+    dirty: bool,
 }
 
 impl Hub {
@@ -41,6 +50,7 @@ impl Hub {
         let editor = cx.new(|cx| Editor::new(cx, "", true));
         cx.observe(&editor, |app, _, cx| {
             if app.routines.input.is_some() {
+                app.routines.input_error = None;
                 cx.notify();
             }
         })
@@ -54,9 +64,14 @@ impl Hub {
             selected: None,
             controls: false,
             input: None,
+            input_error: None,
             editor,
             pending: None,
             next_read: None,
+            window: None,
+            foreground: None,
+            needs_you_count: 0,
+            dirty: false,
         }
     }
 
@@ -86,10 +101,14 @@ impl Hub {
 
     pub(super) fn disconnect(&mut self) {
         self.online = false;
-        if matches!(self.pending.take(), Some(Request::Write | Request::Create)) {
+        if matches!(
+            self.pending.take(),
+            Some(Request::Write | Request::WriteShared | Request::Create)
+        ) {
             self.error = Some("Connection lost. Refresh to check whether the change was saved.");
         }
         self.next_read = None;
+        self.foreground = None;
     }
 
     pub(super) fn select(&mut self, id: Option<String>) {
@@ -97,6 +116,7 @@ impl Hub {
             self.selected = id;
             self.controls = false;
             self.input = None;
+            self.input_error = None;
         }
     }
 
@@ -108,6 +128,7 @@ impl Hub {
         {
             self.select(None);
         }
+        self.needs_you_count = snapshot.needs_you_count;
         self.snapshot = Some(snapshot);
         self.unsupported = false;
         self.legacy = None;
@@ -116,6 +137,78 @@ impl Hub {
 }
 
 impl Workspace {
+    pub(crate) fn sync_routine_window(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.routines.window = window.window_handle().downcast();
+        let foreground = window.is_window_active();
+        if self.boot == Boot::Ready
+            && self.gateway_features.contains("routines_needs_you")
+            && self.routines.foreground != Some(foreground)
+            && self.call(
+                Operation::Routines(Request::Presence),
+                Presence { foreground },
+                cx,
+            )
+        {
+            self.routines.foreground = Some(foreground);
+        }
+    }
+
+    pub(super) fn routine_attention(&mut self, event: Event, cx: &mut Context<Self>) {
+        let Ok(need) = serde_json::from_value::<NeedEvent>(event.payload) else {
+            return;
+        };
+        self.routines.needs_you_count = need.needs_you_count;
+        self.routines.dirty = true;
+        self.refresh_routines(true, cx);
+        #[cfg(target_os = "linux")]
+        if let Some(handle) = self.routines.window {
+            use std::process::Command;
+            let profile = self
+                .identity
+                .as_ref()
+                .map(|identity| identity.profile_id.clone());
+            let id = need.routine_id;
+            let title: String = need.name.chars().take(160).collect();
+            let reason: String = need.reason.chars().take(480).collect();
+            let output = cx.background_executor().spawn(async move {
+                Command::new("notify-send")
+                    .args([
+                        "--app-name=Pantheon",
+                        "--icon=ai.nous.hermes.gpui",
+                        "--expire-time=15000",
+                        "--action=default=Open routine",
+                        "--",
+                    ])
+                    .arg(title)
+                    .arg(reason)
+                    .output()
+            });
+            cx.spawn(async move |_, cx| {
+                if output.await.is_ok_and(|result| {
+                    result.status.success()
+                        && String::from_utf8_lossy(&result.stdout).trim() == "default"
+                }) {
+                    let _ = handle.update(cx, |app, window, cx| {
+                        if app.identity.as_ref().map(|identity| &identity.profile_id)
+                            == profile.as_ref()
+                        {
+                            cx.activate(true);
+                            window.activate_window();
+                            app.routines.select(Some(id));
+                            if app.visible_page() != Some(Page::Routines) {
+                                app.show(super::Overlay::Page(Page::Routines), window, cx);
+                            }
+                            app.refresh_routines(true, cx);
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn routines_loaded(&self) -> bool {
         self.routines.loaded()
     }
@@ -127,9 +220,7 @@ impl Workspace {
     }
 
     pub(super) fn routine_poll(&mut self, cx: &mut Context<Self>) {
-        let visible = self.right_sidebar.prefs.open
-            && self.right_sidebar.prefs.tab == super::right_sidebar::RightTab::Routines
-            || self.visible_page() == Some(Page::Routines);
+        let visible = self.visible_page() == Some(Page::Routines);
         if visible
             && self.boot == Boot::Ready
             && self
@@ -157,8 +248,20 @@ impl Workspace {
         }
         self.routines.next_read = None;
         self.routines.error = None;
-        if self.call(Operation::Routines(Request::Read), Read {}, cx) {
-            self.routines.pending = Some(Request::Read);
+        let shared = self.gateway_features.contains("routines_needs_you");
+        let request = if shared {
+            Request::ReadShared
+        } else {
+            Request::Read
+        };
+        let sent = if shared {
+            self.call(Operation::Routines(request), ReadShared {}, cx)
+        } else {
+            self.call(Operation::Routines(request), Read {}, cx)
+        };
+        if sent {
+            self.routines.dirty = false;
+            self.routines.pending = Some(request);
         } else {
             self.routines.error = Some("Could not load routines. Retry when connected.");
         }
@@ -167,8 +270,7 @@ impl Workspace {
 
     pub(super) fn reconnect_routines(&mut self, cx: &mut Context<Self>) {
         self.routines.online = true;
-        if self.right_sidebar.prefs.open
-            && self.right_sidebar.prefs.tab == super::right_sidebar::RightTab::Routines
+        if self.gateway_features.contains("routines_needs_you")
             || self.visible_page() == Some(Page::Routines)
         {
             self.refresh_routines(true, cx);
@@ -185,9 +287,21 @@ impl Workspace {
         {
             return;
         }
+        self.routines.input_error = None;
         self.routines.next_read = None;
-        if self.call(Operation::Routines(Request::Write), request, cx) {
-            self.routines.pending = Some(Request::Write);
+        let shared = self.gateway_features.contains("routines_needs_you");
+        let kind = if shared {
+            Request::WriteShared
+        } else {
+            Request::Write
+        };
+        let sent = if shared {
+            self.call(Operation::Routines(kind), WriteShared(request), cx)
+        } else {
+            self.call(Operation::Routines(kind), request, cx)
+        };
+        if sent {
+            self.routines.pending = Some(kind);
         } else {
             self.routines.error = Some("Could not reach the gateway. Refresh before retrying.");
         }
@@ -218,7 +332,11 @@ impl Workspace {
             return;
         }
         match request {
-            Request::Read => match reply.decode::<Read>() {
+            Request::Read | Request::ReadShared => match if request == Request::ReadShared {
+                reply.decode::<ReadShared>()
+            } else {
+                reply.decode::<Read>()
+            } {
                 Ok(snapshot) => {
                     self.routines.install(snapshot);
                 }
@@ -242,10 +360,22 @@ impl Workspace {
                         Some("Could not load the cron inventory. Retry to refresh.")
                 }
             },
-            Request::Write => match reply.decode::<Write>() {
+            Request::Write | Request::WriteShared => match if request == Request::WriteShared {
+                reply.decode::<WriteShared>()
+            } else {
+                reply.decode::<Write>()
+            } {
                 Ok(snapshot) => {
                     self.routines.input = None;
                     self.routines.install(snapshot);
+                }
+                Err(reason) if reason == "invalid params" && self.routines.input.is_some() => {
+                    self.routines.input_error = Some(match self.routines.input {
+                        Some(Input::Schedule) => {
+                            "Enter a schedule such as every 2h or 0 9 * * 1-5."
+                        }
+                        _ => "Enter a whole number of tokens.",
+                    });
                 }
                 Err(reason) => {
                     self.routines.error = Some(if reason == "routine action rejected" {
@@ -255,6 +385,7 @@ impl Workspace {
                     });
                 }
             },
+            Request::Presence => return,
             Request::Create => match reply.decode::<CreateRoutine>() {
                 Ok(_) => {
                     self.close_routine_form();
@@ -272,6 +403,9 @@ impl Workspace {
                     );
                 }
             },
+        }
+        if self.routines.dirty {
+            self.refresh_routines(true, cx);
         }
         cx.notify();
     }

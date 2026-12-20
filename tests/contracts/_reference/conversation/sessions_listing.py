@@ -844,6 +844,28 @@ class SessionListingMixin:
                 return text
         return None
 
+    def latest_messages(self, session_ids: Sequence[SessionId]) -> Mapping[SessionId, tuple[str, str]]:
+        """Each segment's newest shown user or assistant message with text, as a display read shows it."""
+        from session_rules.turns import flatten_message_text, project_compaction_message_for_display
+
+        scope = self._backend.scope
+        found: dict[SessionId, tuple[str, str]] = {}
+        for sid in dict.fromkeys(session_ids):
+            transcript = self._transcripts(scope).get(sid)
+            rows = [row for row in (transcript.rows if transcript is not None else ())
+                    if row.message.role in ("user", "assistant") and row.visibility is not RowVisibility.REWOUND
+                    and row.message.content not in (None, "") and row.message.display_kind not in ("hidden", "failed_turn")
+                    and not (row.message.display_metadata or {}).get("model_only")]
+            for row in sorted(rows, key=lambda row: row.id, reverse=True)[:8]:
+                shown = project_compaction_message_for_display(
+                    {"role": row.message.role, "content": row.message.content,
+                     "_compressed_summary": row.message.compressed_summary, "tool_calls": row.message.tool_calls})
+                text = " ".join(str(flatten_message_text(shown["content"]) or "").split())[:600] if shown else ""
+                if text:
+                    found[SessionId(sid)] = (row.message.role, text)
+                    break
+        return found
+
     def subagent_session_ids(self, subagent_id: str, marker_key: str) -> tuple[SessionId, ...]:
         rows = [row for row in self._table(self._backend.scope).values()
                 if row["source"] == "subagent" and (row["model_config"] or {}).get(marker_key) == subagent_id]

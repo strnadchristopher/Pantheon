@@ -24,21 +24,6 @@ pub fn token(profile: Option<&str>, session_id: &str) -> Option<String> {
     })
 }
 
-/// What to insert between `before` and `after` so the reference stands as its
-/// own word, with a trailing space to keep typing after it.
-pub fn padded(before: &str, after: &str, token: &str) -> String {
-    let lead = before
-        .chars()
-        .next_back()
-        .is_some_and(|c| !c.is_whitespace());
-    let trail = after.chars().next().is_none_or(|c| !c.is_whitespace());
-    format!(
-        "{}{token}{}",
-        if lead { " " } else { "" },
-        if trail { " " } else { "" }
-    )
-}
-
 /// Byte length of the reference `text` opens with. Trailing sentence
 /// punctuation stays prose.
 pub fn span_len(text: &str) -> Option<usize> {
@@ -326,16 +311,6 @@ mod tests {
         for id in ["", "  ", "a/b", "a b"] {
             assert_eq!(token(Some("default"), id), None);
         }
-    }
-
-    #[test]
-    fn padding_keeps_the_reference_a_word() {
-        let t = "@session:default/s1";
-        assert_eq!(padded("", "", t), "@session:default/s1 ");
-        assert_eq!(padded("See", "", t), " @session:default/s1 ");
-        assert_eq!(padded("See ", " now", t), "@session:default/s1");
-        assert_eq!(padded("See\n", "now", t), "@session:default/s1 ");
-        assert_eq!(padded("See\u{2003}", "now", t), "@session:default/s1 ");
     }
 
     #[test]

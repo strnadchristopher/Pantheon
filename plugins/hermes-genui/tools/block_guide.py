@@ -1,4 +1,5 @@
-"""block_guide: the fields and example of the blocks the model is about to draw, in the menu guide (#42).
+"""block_guide: the fields and example of blocks the model hasn't drawn yet, in the menu guide (#42). Optional: the
+model calls show_blocks directly for blocks it knows, and a refusal carries the refused blocks' fields itself.
 
 block_guide({"blocks": ["table", "chart"]}) → table's spec, a blank line, chart's spec (core.catalog_text.spec).
 """
@@ -30,8 +31,8 @@ def block_guide(params: dict, **kwargs) -> str:
 
 BLOCK_GUIDE_SCHEMA = {
     "name": "block_guide",
-    "description": "The fields and an example for each block you'll draw. Call it with their names from the "
-                   "show_blocks menu before calling show_blocks.",
+    "description": "Optional: the fields and an example for blocks you haven't used in this conversation. Call "
+                   "show_blocks directly for blocks you know; a refused block comes back with its fields.",
     "parameters": {
         "type": "object",
         "properties": {

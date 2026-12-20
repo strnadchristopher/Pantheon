@@ -231,6 +231,39 @@ pub enum Kind {
         low: Option<f64>,
         now: Option<f64>,
     },
+    /// One live result of a model-authored tool. `Node.text` keeps the plain
+    /// reading ("Each pays: $33.98"); the host ticks the number to each new value.
+    Readout {
+        label: String,
+        /// None when the formula can't be worked out: drawn as "–".
+        value: Option<f64>,
+        /// Unit drawn before the value (a currency sign).
+        prefix: String,
+        unit: String,
+        /// Fractional digits, fixed so a ticking number never jitters.
+        decimals: u8,
+        /// The tool's main result.
+        big: bool,
+    },
+    /// A tactile control of a model-authored tool. `Node.text` is its label. The
+    /// host merges `{"value": <number>}` into `Node.action` when the reader
+    /// changes it. `style`: number, stepper, slider, choice or toggle.
+    Control {
+        style: String,
+        value: f64,
+        min: Option<f64>,
+        max: Option<f64>,
+        step: f64,
+        /// The value as read, with its unit ("18%", "$86.40").
+        shown: String,
+        unit: String,
+        options: Vec<Choice>,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Choice {
+    pub label: String,
+    pub value: f64,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Mark {
@@ -252,10 +285,13 @@ pub struct Day {
     pub today: bool,
     pub count: u32,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     pub name: String,
     pub values: Vec<Option<f64>>,
+    /// A scatter's numeric x for each value; empty when x is the chart's labels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub x: Vec<f64>,
 }
 impl Node {
     pub fn new(key: impl Into<String>, kind: Kind, text: impl Into<String>) -> Self {

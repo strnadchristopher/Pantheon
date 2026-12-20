@@ -733,6 +733,79 @@
           }
         }
       ]
+    },
+    {
+      "type": "app",
+      "title": "Split the bill",
+      "state": {
+        "total": 86.4,
+        "people": 3,
+        "tip": 18,
+        "round_up": false
+      },
+      "controls": [
+        {
+          "kind": "number",
+          "bind": "total",
+          "label": "Bill",
+          "unit": "$"
+        },
+        {
+          "kind": "stepper",
+          "bind": "people",
+          "label": "People",
+          "min": 1,
+          "max": 20
+        },
+        {
+          "kind": "choice",
+          "bind": "tip",
+          "label": "Tip",
+          "options": [15, 18, 20, 25],
+          "unit": "%"
+        },
+        {
+          "kind": "toggle",
+          "bind": "round_up",
+          "label": "Round up"
+        }
+      ],
+      "show": [
+        {
+          "label": "Each pays",
+          "formula": "if(round_up, ceil(total*(1+tip/100)/people), total*(1+tip/100)/people)",
+          "unit": "$",
+          "big": true
+        },
+        {
+          "label": "Tip",
+          "formula": "total*tip/100",
+          "unit": "$"
+        },
+        {
+          "label": "Total",
+          "formula": "total*(1+tip/100)",
+          "unit": "$"
+        }
+      ],
+      "actions": [
+        {
+          "label": "Reset",
+          "set": {
+            "people": 3,
+            "tip": 18,
+            "round_up": 0
+          }
+        }
+      ],
+      "when": [
+        {
+          "if": "people>8",
+          "text": "Big table: many places add a service charge for {people}.",
+          "tone": "warn"
+        }
+      ],
+      "text": "{people} people, {tip}% tip."
     }
   ]
 }

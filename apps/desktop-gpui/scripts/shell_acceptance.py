@@ -10,6 +10,7 @@ chips render and open the pane, and only the explicit Refresh contacts
 providers. No user home, installed plugin, network or model request is used.
 """
 import argparse
+import importlib
 from itertools import pairwise
 import json
 import os
@@ -488,7 +489,7 @@ def rightbar_journey(window, out):
 
 QUOTA_RINGS = ("rightbar-quota-ring-0-5h", "rightbar-quota-ring-0-week", "rightbar-quota-ring-1-week",
                "rightbar-quota-ring-2-5h", "rightbar-quota-ring-2-week")
-RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-routines", "rightbar-quota")
+RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-quota")
 
 
 def rightbar_width(frame):
@@ -524,7 +525,8 @@ def check_rightbar_header(frame, where):
     anchors = frame["anchors"]
     missing = [name for name in RIGHTBAR_TABS + ("rightbar-close",) if name not in anchors]
     require(not missing, f"{where}: header controls missing: {missing}")
-    require("rightbar-praxis" not in anchors, f"{where}: the removed Praxis tab is back")
+    require("rightbar-praxis" not in anchors and "rightbar-routines" not in anchors,
+            f"{where}: an obsolete tab returned")
     panel = apply_rect(anchors["rightbar-panel"])
     tabs = [apply_rect(anchors[name]) for name in RIGHTBAR_TABS]
     controls = [apply_rect(anchors[name]) for name in ("rightbar-refresh", "rightbar-quota-refresh", "rightbar-close")
@@ -538,7 +540,7 @@ def check_rightbar_header(frame, where):
 
 
 def quota_header_journey(window, out):
-    """The four-tab header at the widest, default and floor widths, for the Quota
+    """The three-tab header at the widest, default and floor widths, for the Quota
     tab (icon Refresh) and the Changes tab (text Refresh where it fits)."""
     original = rightbar_width(window.read())
     needs = {}
@@ -555,7 +557,7 @@ def quota_header_journey(window, out):
         time.sleep(0.2)
         needs[name]["changes"] = check_rightbar_header(window.read(), f"{name} Changes")
         if name == "narrow":
-            shell_hover(window, "rightbar-routines", settle=1.2)
+            shell_hover(window, "rightbar-quota", settle=1.2)
             window.png(out / "rightbar-header-narrow-tooltip.png")
             window.ids.move(0, 0)
         window.click("rightbar-quota")
@@ -771,11 +773,7 @@ def shell_sidebar(window, out):
     require(victim not in window.read()["anchors"], "archived chat is still in the list")
 
     # Archived list: open, restore one, go back.
-    for _ in range(40):
-        frame = window.read()
-        if "sidebar-archived" in frame["anchors"]:
-            break
-        scroll_rows(window, (170, 400), 6)
+    reveal_row(window, "sidebar-archived")
     window.click("sidebar-archived")
     shell_look(window, archivedOpen=True)
     window.wait(lambda f: "stored:archived-001" in f["anchors"], "archived rows did not paint")
@@ -795,7 +793,10 @@ def shell_tiles(window, out):
     frame = window.state(tabs=1)
     draft_close = [name for name in frame["anchors"] if name.startswith("tile-close-")]
     require(len(draft_close) == 1, f"expected one tile close button, saw {draft_close}")
-    first = shell_visible_rows(frame)[0]
+    found = rows(frame)
+    require(found, "no fixture chat rows to open in a tile")
+    first = min(found, key=lambda name: found[name][1])
+    reveal_row(window, first)
     window.click(first)
     window.wait(lambda f: f["state"]["session"] == first.split(":", 1)[1], "stored chat did not open")
     # Opening a chat from the sidebar replaces the lone empty draft: the chat stands alone.
@@ -1111,7 +1112,7 @@ def ux_journey(window, out):
     left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
     for _ in range(20):
         frame = window.read()
-        end = frame["anchors"].get("use-electron")
+        end = frame["anchors"].get("cleanup-settings")
         if end and apply_rect(end)[3] <= bottom - 8:
             break
         scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 8)
@@ -1275,6 +1276,21 @@ def ready_for_journey(window):
     window.ready()
 
 
+# Focused lanes that each start from a fresh chat and run their module's journey(window, out, log), in this order.
+FRESH_CHAT_LANES = {
+    "PARITY_ACTIVE_CHATS_ONLY": "active_chats_acceptance",
+    "PARITY_TURN_RETRY_ONLY": "turn_retry_acceptance",
+    "PARITY_MEDIA_ONLY": "media_acceptance",
+    "PARITY_GENUI_ROUNDS_ONLY": "genui_rounds_acceptance",
+    "PARITY_GENUI_APP_ONLY": "genui_app_acceptance",
+    "PARITY_GOAL_ONLY": "goal_acceptance",
+    "PARITY_FIVE_ONLY": "five_acceptance",
+    "PARITY_REVIVE_ONLY": "revive_acceptance",
+    "PARITY_VOICEUX_ONLY": "voiceux_acceptance",
+    "PARITY_MODEL_SWITCH_ONLY": "model_switch_acceptance",
+}
+
+
 def focused_chat_journey(window, out, log):
     if os.environ.get("PARITY_SESSION_AGENT_TRACKER_ONLY") == "1":
         from session_agent_tracker_acceptance import journey as session_agent_tracker
@@ -1291,42 +1307,12 @@ def focused_chat_journey(window, out, log):
         code_wrap_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
         return True
-    if os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1":
-        from genui_rounds_acceptance import journey as genui_rounds
-        reset_journey_chat(window)
-        genui_rounds(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_GOAL_ONLY") == "1":
-        from goal_acceptance import journey as goal
-        reset_journey_chat(window)
-        goal(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_FIVE_ONLY") == "1":
-        from five_acceptance import journey as five
-        reset_journey_chat(window)
-        five(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_REVIVE_ONLY") == "1":
-        from revive_acceptance import journey as revive
-        reset_journey_chat(window)
-        revive(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
-        from voiceux_acceptance import journey as voiceux
-        reset_journey_chat(window)
-        voiceux(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_MODEL_SWITCH_ONLY") == "1":
-        from model_switch_acceptance import journey as model_switch
-        reset_journey_chat(window)
-        model_switch(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
+    for flag, module in FRESH_CHAT_LANES.items():
+        if os.environ.get(flag) == "1":
+            reset_journey_chat(window)
+            importlib.import_module(module).journey(window, out, log)
+            window.png(out / "shell-quota-refreshed.png")
+            return True
     if os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
         from empty_tab_acceptance import journey as empty_tab
         empty_tab(window, out, log)
@@ -1409,6 +1395,31 @@ def turn_activity_focus(window, out, log, mode):
         activity_journey(window, out, log)
 
 
+# Project journeys that run alone, by the flag that selects each.
+#   board: its own journey ends on a relaunched window it closes itself.
+#   manager: the project view, its Project Manager beside the board (`project-manager-v1`).
+#   oracle: Oracle's conversation beside the overview (`home-overview-v1`); it opens its own chat.
+# Each value is the journey's module and whether the chat is reset first.
+PROJECT_JOURNEYS = {
+    "PARITY_PROJECT_BOARD_ONLY": ("project_board_acceptance", True),
+    "PARITY_CARD_REFS_ONLY": ("project_board_acceptance", True),
+    "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
+    "PARITY_ORACLE_OVERVIEW_ONLY": ("oracle_overview_acceptance", False),
+}
+
+
+def focused_project_journey(window, out, log):
+    """Run the one project journey its flag selects; false when none is selected."""
+    import importlib
+    for flag, (module, reset) in PROJECT_JOURNEYS.items():
+        if os.environ.get(flag) == "1":
+            if reset:
+                reset_journey_chat(window)
+            importlib.import_module(module).journey(window, out, log)
+            return True
+    return False
+
+
 def journey(window, out, log):
     ready_for_journey(window)
     if focused_update_journey(window, out):
@@ -1478,11 +1489,7 @@ def journey(window, out, log):
         turn_activity_focus(window, out, log, mode)
         window.png(out / "shell-quota-refreshed.png")
         return
-    if os.environ.get("PARITY_PROJECT_BOARD_ONLY") == "1":
-        # Project boards: its own journey ends on a relaunched window it closes itself.
-        from project_board_acceptance import journey as project_board_journey
-        reset_journey_chat(window)
-        project_board_journey(window, out, log)
+    if focused_project_journey(window, out, log):
         return
     if os.environ.get("PARITY_R5_ONLY"):
         # Round 5 iteration: only its own journey (the full run still ends here too).
@@ -1523,18 +1530,8 @@ def journey(window, out, log):
         (out / f"shell-{view}.json").write_text(json.dumps(frame), encoding="utf-8")
 
     window.resize("wide")
-    frame = window.wait(lambda f: len(rows(f)) >= 20, "wide rows did not repaint")
-    left, top, right, bottom = min(rows(frame).values(), key=lambda rect: rect[1])
-    # Keep the pointer over the scroll viewport, not the row that moves out of it.
-    position = (round((left + right) / 2), round((top + bottom) / 2))
-    _, _, _, sidebar_bottom = apply_rect(frame["anchors"]["sidebar"])
-    for _ in range(40):
-        frame = window.read()
-        if "load-more" in frame["anchors"] and apply_rect(frame["anchors"]["load-more"])[3] <= sidebar_bottom:
-            break
-        scroll_rows(window, position, 6)
-    else:
-        raise RuntimeError("scrolling the session list never revealed Load more")
+    window.wait(lambda f: len(rows(f)) >= 20, "wide rows did not repaint")
+    reveal_row(window, "load-more")
     check_rows(window.read(), "scrolled")
     window.click("load-more")
     paged = window.wait(lambda f: len(rows(f)) == SESSION_ROWS and "load-more" not in f["anchors"],
@@ -1672,8 +1669,9 @@ def composer_journey(window, out, quota_log):
     window.wait(lambda frame: bool(frame["state"]["session"]) and not frame["state"]["running"], "first send did not create and settle a session")
     window.click("draft")
     window.ids.key("Up")
-    window.state(draft="Composer acceptance chat")
-    clear()
+    time.sleep(0.3)
+    # Up in an empty composer never brings the last message back (D2: no input-history recall).
+    window.state(draft="")
     model_open_at = time.monotonic()
     window.click("model-pill")
     window.state(overlay="model-picker")
@@ -1819,10 +1817,12 @@ def main():
                         ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
         env[key] = str(private / folder)
     for flag in ("PARITY_SESSION_CANVAS", "PARITY_PANE_PASTE", "PARITY_STUDIO_ONLY", "PARITY_SEND_ONLY",
-                 "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PLUGINS_INVENTORY_ONLY",
+                 "PARITY_PRAXIS_VOICE", "PARITY_PROJECT_BOARD_ONLY", "PARITY_PROJECT_MANAGER_ONLY",
+                 "PARITY_ORACLE_OVERVIEW_ONLY", "PARITY_CARD_REFS_ONLY",
+                 "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
-                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
-                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY"):
+                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
+                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_TURN_RETRY_ONLY", "PARITY_MEDIA_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):

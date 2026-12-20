@@ -714,6 +714,90 @@
    }
   },
   {
+   "kind": "app",
+   "for": "A small live tool with its own state: controls change named numbers, results and notes follow, buttons set state.",
+   "use_when": "Bill splitter, counter, score keeper, quiz, converter, tracker, guessing game: anything the reader plays with. Sliders and a chart over one formula: a calculator.",
+   "fields": "title. state ≤8: {name: number or true/false}. controls ≤6: [{kind: number|stepper|slider|choice|toggle, bind: a state name, label, unit, min, max, step; choice: options 2-6, numbers or {value, label}}]; a toggle is 0/1. show ≤6: [{label, formula, unit, big: true for the one main result, decimals 0-4}]. actions ≤4: [{label, set: {name: formula on the current state, e.g. \"score+1\"}, send: a message to post}]. when ≤4: [{if: formula, text, tone: good|warn|bad|info}], shown while true. text: a line with {formula} holes. Formulas: the calculator's (state names, numbers, + - * / ^ ( ) < > <= >= == !=, if(c, a, b), min, max, round(x, n), floor, ceil, clamp(x, lo, hi), mod(a, b), abs, pct). No loops, no text maths.",
+   "example": {
+    "type": "app",
+    "title": "Split the bill",
+    "state": {
+     "total": 86.4,
+     "people": 3,
+     "tip": 18,
+     "round_up": false
+    },
+    "controls": [
+     {
+      "kind": "number",
+      "bind": "total",
+      "label": "Bill",
+      "unit": "$"
+     },
+     {
+      "kind": "stepper",
+      "bind": "people",
+      "label": "People",
+      "min": 1,
+      "max": 20
+     },
+     {
+      "kind": "choice",
+      "bind": "tip",
+      "label": "Tip",
+      "options": [
+       15,
+       18,
+       20,
+       25
+      ],
+      "unit": "%"
+     },
+     {
+      "kind": "toggle",
+      "bind": "round_up",
+      "label": "Round up"
+     }
+    ],
+    "show": [
+     {
+      "label": "Each pays",
+      "formula": "if(round_up, ceil(total*(1+tip/100)/people), total*(1+tip/100)/people)",
+      "unit": "$",
+      "big": true
+     },
+     {
+      "label": "Tip",
+      "formula": "total*tip/100",
+      "unit": "$"
+     },
+     {
+      "label": "Total",
+      "formula": "total*(1+tip/100)",
+      "unit": "$"
+     }
+    ],
+    "actions": [
+     {
+      "label": "Reset",
+      "set": {
+       "people": 3,
+       "tip": 18,
+       "round_up": 0
+      }
+     }
+    ],
+    "when": [
+     {
+      "if": "people>8",
+      "text": "Big table: many places add a service charge for {people}.",
+      "tone": "warn"
+     }
+    ],
+    "text": "{people} people, {tip}% tip."
+   }
+  },
+  {
    "kind": "row",
    "group": "container",
    "for": "2-3 small blocks side by side; they stack when narrow.",

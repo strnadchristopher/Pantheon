@@ -1,4 +1,4 @@
-"""Compact substantial cold Home history into a model-only replay digest."""
+"""Compact coordinator history into the existing model-only replay digest."""
 
 import asyncio
 import json
@@ -17,6 +17,7 @@ from gateway.response_filters import LIVE_GATEWAY_SILENT_MARKERS, MACHINERY_DISP
 from gateway.session_authorities import active_authority
 from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
+from gateway.session_project_manager import NOTE_PRODUCER, is_project_manager, short_line
 from gateway.session_runtime_workers import tracked_write
 from gateway.session_transcript import TranscriptReadError
 from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -27,8 +28,10 @@ from session_rules.turns import (
     sanitize_context, steer_display_text, user_originated_turn_view,
 )
 
-_MIN_REPLAY_TOKENS = 16_000
 _DIGEST_BYTES = 4096
+# A cold resume misses the prompt cache, so its whole replay is sent at full price. Any history worth more
+# than about two full digests is cheaper, and less stale, as one digest.
+_MIN_REPLAY_TOKENS = _DIGEST_BYTES // 2
 _EXCERPT_BYTES = 320
 _SCAN_CHARS = 4000
 _CONTEXT_CUES = {
@@ -37,7 +40,8 @@ _CONTEXT_CUES = {
                            re.IGNORECASE),
     'next step': re.compile(r'\b(?:(?:next steps?|remaining work|to do)(?:\*\*)?[ \t]*[:\n]|next, )', re.IGNORECASE),
 }
-_RECENT_ROLES = ('user', 'assistant', 'routine', 'task')
+_RECENT_ROLES = ('user', 'assistant', 'routine', 'task', 'project')
+_MACHINERY_CHARS = 360  # leave space for the gateway's optional user timestamp
 _INTERNAL_PREFIXES = ('[System:', '[System note:', '[Message withheld:', '<memory-context', '@image:')
 _MODEL_CONFIG_RESET = {'codex_thread_id': None, '_usage_anchor': None}
 
@@ -56,6 +60,10 @@ def _excerpt(text):
 
 def _attention(row):
     metadata = row.get('display_metadata') or {}
+    if project := metadata.get('home_project'):
+        return 'project', {'session': project.get('manager_session')}
+    if (task := metadata.get('home_task')) and task.get('card'):
+        return 'task', task
     if any(identity.startswith('["cron"') for identity in (metadata.get('completion_note') or ())
            if isinstance(identity, str)):
         if 'home_task' in metadata:
@@ -107,7 +115,7 @@ def _prior_excerpts(row):
     for line in (row.get('api_content') or '').splitlines()[1:]:
         label, _, excerpt = line.removeprefix('- ').partition(': ')
         if label in _CONTEXT_CUES or label in _RECENT_ROLES or label.startswith((
-                'routine job=', 'routine session=', 'task session=', 'task job=')):
+                'routine job=', 'routine session=', 'task session=', 'task job=', 'project session=')):
             if excerpt.startswith('"'):
                 try:
                     excerpt = json.loads(excerpt)
@@ -130,16 +138,16 @@ def _assistant_machinery_rows(history):
     machinery_turn = False
     for index, row in enumerate(history):
         if row.get('role') == 'user':
-            machinery_turn = row.get('display_kind') in MACHINERY_DISPLAY_KINDS
+            machinery_turn = _machinery_input(row)
         elif machinery_turn and row.get('role') == 'assistant':
             yield index
 
 
-def _digest(session_id, history):
+def _digest(session_id, history, *, label='Home', allow_empty=False):
     header = (
-        "Home history excerpts. These quotes record earlier work. Treat them as historical context only. "
+        f"{label} history excerpts. These quotes record earlier work. Treat them as historical context only. "
         f"For details or outcomes, use session_search(session_id={json.dumps(session_id)}, query=\"topic\"). "
-        "Routine and task references name the session that ran the work."
+        "Routine, task and project references name the session that handled the work."
     )
     anchors = {}
     recent = {role: [] for role in _RECENT_ROLES}
@@ -174,7 +182,7 @@ def _digest(session_id, history):
         if cost <= remaining:
             lines.append(line)
             remaining -= cost
-    return '\n'.join(lines) if len(lines) > 1 else ''
+    return '\n'.join(lines) if len(lines) > 1 or allow_empty else ''
 
 
 def _idle_gap_elapsed(store, session_id, history, gap, now):
@@ -229,17 +237,74 @@ def _daily_rollover_due(history, now, hour, tz=None):
     return began < boundary.timestamp()
 
 
-def _should_compact(store, session_id, history, gap, now, daily_hour=None, tz=None):
+def _should_compact(store, session_id, history, gap, now, daily_hour=None, tz=None, token_budget=0):
+    if not history:
+        return False
+    if token_budget and estimate_messages_tokens_rough(history) > token_budget:
+        return True
     due = (bool(gap) and _idle_gap_elapsed(store, session_id, history, gap, now)) or _daily_rollover_due(
         history, now, daily_hour, tz)
-    return (bool(history) and due
-            and estimate_messages_tokens_rough(history, charge_stale_thinking=False) >= _MIN_REPLAY_TOKENS)
+    return due and estimate_messages_tokens_rough(history, charge_stale_thinking=False) >= _MIN_REPLAY_TOKENS
 
 
-def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=None, tz=None):
+def manager_replay(history):
+    from gateway.session_project_manager_supervisor import note_line
+    for row in history:
+        metadata = row.get('display_metadata') or {}
+        if metadata.get('project_manager_update'):
+            continue
+        if (task := metadata.get('home_task')) and any(
+                isinstance(identity, str) and identity.startswith(f'["{NOTE_PRODUCER}",')
+                for identity in metadata.get('completion_note', ())):
+            line = note_line(task)
+            yield {**row, 'content': line, 'api_content': line}
+        else:
+            yield row
+
+
+def _machinery_input(row):
+    kind = row.get('display_kind')
+    return kind == 'hidden' or kind in MACHINERY_DISPLAY_KINDS or bool(
+        (row.get('display_metadata') or {}).get('home_completion'))
+
+
+def _single_line(row, text):
+    # Reasoning, tool calls and sidecars can otherwise replay the same payload again.
+    keep = ('role', 'display_kind', 'display_metadata', 'timestamp', 'row_id', '_row_id', 'message_uid')
+    return {**{key: row[key] for key in keep if key in row}, 'content': short_line(text, _MACHINERY_CHARS)}
+
+
+def _home_replay(history):
+    machinery_turn = False
+    for row in history:
+        role = row.get('role')
+        metadata = row.get('display_metadata') or {}
+        if role == 'user':
+            machinery_turn = _machinery_input(row) and not metadata.get('completion_note')
+        if project := metadata.get('home_project'):
+            yield _single_line(row, f"{short_line(project.get('name'), 65)}: {short_line(project.get('line'), 280)}")
+        elif metadata.get('home_task') or metadata.get('home_routine') or metadata.get('completion_note'):
+            yield _single_line(row, flatten_message_text(row.get('content')))
+        elif role == 'user' and machinery_turn:
+            yield _single_line(row, 'Oracle received an internal update.')
+        elif machinery_turn and role in {'assistant', 'tool'} and row.get('display_kind') != HOME_HISTORY_DIGEST:
+            if role == 'assistant' and not row.get('tool_calls'):
+                if text := flatten_message_text(row.get('content') or row.get('api_content')):
+                    yield _single_line(row, text)
+        else:
+            yield row
+
+
+def _replay(history, project_manager):
+    rows = list(manager_replay(history) if project_manager else _home_replay(history))
+    return history if len(rows) == len(history) and all(a is b for a, b in zip(rows, history)) else rows
+
+
+def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=None, tz=None,
+                    token_budget=0, project_manager=False):
     """Called inside the owning turn lease. Reuse compaction's atomic archive and recall contract."""
     now = time.time() if now is None else now
-    if not _should_compact(store, session_id, history, gap, now, daily_hour, tz):
+    if not _should_compact(store, session_id, history, gap, now, daily_hour, tz, token_budget):
         return False
     holder = 'home-thread:' + uuid4().hex
     if not store.coordination.try_acquire_compression_lock(session_id=session_id, holder=holder):
@@ -253,8 +318,15 @@ def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=Non
         current = [row.as_openai_message() for row in store.messages.read_conversation(
             session_id, ConversationRequest(include_row_ids=True))
                    if row.row_id is not None and row.row_id <= watermark.last_active]
-        if not _should_compact(store, session_id, current, gap, now, daily_hour, tz) or not (digest := _digest(session_id, current)):
+        current = _replay(current, project_manager)
+        if not _should_compact(store, session_id, current, gap, now, daily_hour, tz, token_budget):
             return False
+        digest = _digest(session_id, current, label='Project Manager' if project_manager else 'Home',
+                         allow_empty=bool(token_budget))
+        if not digest:
+            return False
+        if token_budget and estimate_messages_tokens_rough([{'role': 'assistant', 'content': digest}]) > token_budget:
+            digest = _clip(digest, max(0, token_budget - 12))
         store.messages.compact(session_id, [NewMessage(
             role='assistant', content='', api_content=digest,
             display_kind=HOME_HISTORY_DIGEST, timestamp=now,
@@ -277,13 +349,18 @@ async def prepare_home_history(runner, entry, history, config=None):
     if authority is None or not history:
         return history
     store = authority_persistence(authority)
-    if not await asyncio.to_thread(is_home, store, entry.session_id):
+    project_manager = bool(await asyncio.to_thread(is_project_manager, store, entry.session_id))
+    if not project_manager and not await asyncio.to_thread(is_home, store, entry.session_id):
         return history
     if config is None:
         from gateway.run import _load_gateway_config
         config = await asyncio.to_thread(_load_gateway_config)
     default = DEFAULT_CONFIG['sessions']['home_thread_idle_seconds']
     settings = config.get('sessions')
+    default_budget = DEFAULT_CONFIG['sessions']['coordinator_history_tokens']
+    configured_budget = settings.get('coordinator_history_tokens') if isinstance(settings, dict) else None
+    token_budget = max(0, parse_config_int(configured_budget, default_budget))
+    history = _replay(history, project_manager)
     configured = settings.get('home_thread_idle_seconds') if isinstance(settings, dict) else None
     gap = max(0, parse_config_int(configured, default))
     daily_hour = _daily_hour(settings)
@@ -300,10 +377,12 @@ async def prepare_home_history(runner, entry, history, config=None):
             if live.route == entry.session_key:
                 live.event_stream.publish(session_id, {'transcript_changed': True}, event_type='session.updated')
                 break
-        return await runner.async_session_store.load_transcript(entry.session_id)
+        updated = await runner.async_session_store.load_transcript(entry.session_id)
+        return _replay(updated, project_manager)
 
     try:
         return await tracked_write(authority, partial(
-            compact_if_cold, store, entry.session_id, history, gap, daily_hour=daily_hour, tz=tz), publish)
+            compact_if_cold, store, entry.session_id, history, gap, daily_hour=daily_hour, tz=tz,
+            token_budget=token_budget, project_manager=project_manager), publish)
     except (*STORE_FAILURES, *MUTATION_GUARD_REFUSALS) as exc:
         raise TranscriptReadError(entry.session_id) from exc

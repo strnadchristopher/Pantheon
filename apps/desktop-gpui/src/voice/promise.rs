@@ -103,6 +103,30 @@ pub fn promises_work(reply: &str) -> bool {
     true
 }
 
+/// A reply that only acknowledges ("Mm.", "Mm-hmm.", "Uh-huh, okay."): the voice is listening,
+/// so the user is not done and the words it acknowledged start the request still being said.
+pub fn backchannel(reply: &str) -> bool {
+    let words: Vec<String> = reply
+        .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | '.' | '!' | '…' | ';'))
+        .filter(|word| !word.is_empty())
+        .map(|word| word.replace(['’', '‘'], "'").to_lowercase())
+        .collect();
+    // "On it." is made of the same words but promises work.
+    !words.is_empty()
+        && words.len() <= 4
+        && !promises_work(reply)
+        && words.iter().all(|word| {
+            word.trim_end_matches('-')
+                .split('-')
+                .all(|part| BACKCHANNEL.contains(&part))
+        })
+}
+
+const BACKCHANNEL: &[&str] = &[
+    "mm", "mmm", "mhm", "hmm", "hm", "uh", "huh", "um", "okay", "ok", "yeah", "yep", "right", "go",
+    "on", "i", "see", "got", "it",
+];
+
 /// Words that can be a request of their own: not a reaction ("Okay.", "Thanks!").
 pub fn request_words(text: &str) -> bool {
     text.split_whitespace().count() >= 3
@@ -196,6 +220,28 @@ mod tests {
         "Je vais vérifier ça.",
         "Okay, ich schaue nach.",
     ];
+
+    #[test]
+    fn an_acknowledgement_is_listening_and_an_answer_is_not() {
+        // The recorded GTA take: GPT-Live said "Mm." and "Mm-hmm." inside one spoken request.
+        for reply in [
+            "Mm.",
+            "Mm-hmm.",
+            "Mhm",
+            "Uh-huh, okay.",
+            "Yeah.",
+            "Go on.",
+            "I see.",
+            "Okay…",
+        ] {
+            assert!(backchannel(reply), "listening: {reply}");
+        }
+        for reply in ANSWERS.iter().chain(PROMISES) {
+            assert!(!backchannel(reply), "not listening: {reply}");
+        }
+        assert!(!backchannel(""));
+        assert!(!backchannel("Okay, okay, sure, right, yeah."));
+    }
 
     #[test]
     fn a_hand_off_line_is_a_promise_and_an_answer_is_not() {

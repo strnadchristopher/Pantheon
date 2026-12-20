@@ -4857,6 +4857,181 @@
         "title": "AccountOwner",
         "type": "object"
       },
+      "ActiveChatAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "added": {
+            "title": "Added",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions",
+          "added"
+        ],
+        "title": "ActiveChatAddResult",
+        "type": "object"
+      },
+      "ActiveChatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "ActiveChatParams",
+        "type": "object"
+      },
+      "ActiveChatRemoveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          },
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "turn": {
+            "enum": [
+              "continues",
+              "none"
+            ],
+            "title": "Turn",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions",
+          "removed",
+          "deleted",
+          "turn"
+        ],
+        "title": "ActiveChatRemoveResult",
+        "type": "object"
+      },
+      "ActiveChatsChangedPayload": {
+        "additionalProperties": false,
+        "description": "The whole Active list after a change, pushed to every client of the profile within the change.",
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions",
+          "profile_id"
+        ],
+        "title": "ActiveChatsChangedPayload",
+        "type": "object"
+      },
+      "ActiveChatsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ActiveChatsParams",
+        "type": "object"
+      },
+      "ActiveChatsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions"
+        ],
+        "title": "ActiveChatsResult",
+        "type": "object"
+      },
       "ActiveIdResult": {
         "additionalProperties": false,
         "properties": {
@@ -9048,7 +9223,10 @@
           "display_kind": {
             "anyOf": [
               {
-                "const": "hidden",
+                "enum": [
+                  "hidden",
+                  "oracle_handoff"
+                ],
                 "type": "string"
               },
               {
@@ -10753,6 +10931,18 @@
             ],
             "default": null
           },
+          "project_manager": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Manager"
+          },
           "unread": {
             "anyOf": [
               {
@@ -10764,6 +10954,47 @@
             ],
             "default": null,
             "title": "Unread"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest"
+          },
+          "latest_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "action",
+                  "assistant",
+                  "user"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Kind"
+          },
+          "active_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active Since"
           }
         },
         "required": [
@@ -13073,6 +13304,46 @@
           }
         },
         "title": "ClientHelloParams",
+        "type": "object"
+      },
+      "ClientPresenceParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "foreground": {
+            "title": "Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "foreground"
+        ],
+        "title": "ClientPresenceParams",
+        "type": "object"
+      },
+      "ClientPresenceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "foreground": {
+            "title": "Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "foreground"
+        ],
+        "title": "ClientPresenceResult",
         "type": "object"
       },
       "ClipboardPasteParams": {
@@ -19757,6 +20028,45 @@
             "title": "Retryable",
             "type": "boolean"
           },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "sentence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sentence"
+          },
+          "alternatives": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FailureAlternative"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Alternatives"
+          },
           "provider": {
             "anyOf": [
               {
@@ -19901,6 +20211,43 @@
           "status"
         ],
         "title": "FailedDelegation",
+        "type": "object"
+      },
+      "FailureAlternative": {
+        "additionalProperties": false,
+        "description": "A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``).",
+        "properties": {
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "remaining_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Pct"
+          }
+        },
+        "required": [
+          "route",
+          "label",
+          "model"
+        ],
+        "title": "FailureAlternative",
         "type": "object"
       },
       "FileAttachParams": {
@@ -20437,6 +20784,21 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "features": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Features"
           }
         },
         "required": [
@@ -22713,6 +23075,194 @@
         "title": "HelperSetParams",
         "type": "object"
       },
+      "HomeOverviewParams": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "HomeOverviewParams",
+        "type": "object"
+      },
+      "HomeOverviewResult": {
+        "additionalProperties": false,
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/HomeProjectOverview"
+            },
+            "maxItems": 50,
+            "title": "Projects",
+            "type": "array"
+          },
+          "threads": {
+            "items": {
+              "$ref": "#/components/schemas/HomeOverviewThread"
+            },
+            "maxItems": 50,
+            "title": "Threads",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects",
+          "threads"
+        ],
+        "title": "HomeOverviewResult",
+        "type": "object"
+      },
+      "HomeOverviewThread": {
+        "additionalProperties": false,
+        "properties": {
+          "session": {
+            "title": "Session",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 80,
+            "title": "Title",
+            "type": "string"
+          },
+          "phase": {
+            "enum": [
+              "started",
+              "blocked",
+              "stalled"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "activity": {
+            "default": "",
+            "maxLength": 120,
+            "title": "Activity",
+            "type": "string"
+          },
+          "detail": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session",
+          "title",
+          "phase"
+        ],
+        "title": "HomeOverviewThread",
+        "type": "object"
+      },
+      "HomeProjectCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "needs_you": {
+            "title": "Needs You",
+            "type": "integer"
+          },
+          "running": {
+            "title": "Running",
+            "type": "integer"
+          },
+          "pr_open": {
+            "title": "Pr Open",
+            "type": "integer"
+          },
+          "todo": {
+            "title": "Todo",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "needs_you",
+          "running",
+          "pr_open",
+          "todo"
+        ],
+        "title": "HomeProjectCounts",
+        "type": "object"
+      },
+      "HomeProjectNeed": {
+        "additionalProperties": false,
+        "properties": {
+          "card": {
+            "maxLength": 160,
+            "title": "Card",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session"
+          },
+          "title": {
+            "maxLength": 80,
+            "title": "Title",
+            "type": "string"
+          },
+          "detail": {
+            "maxLength": 160,
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "card",
+          "session",
+          "title",
+          "detail"
+        ],
+        "title": "HomeProjectNeed",
+        "type": "object"
+      },
+      "HomeProjectOverview": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "manager_session": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manager Session"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/HomeProjectCounts"
+          },
+          "needs": {
+            "items": {
+              "$ref": "#/components/schemas/HomeProjectNeed"
+            },
+            "maxItems": 3,
+            "title": "Needs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "manager_session",
+          "counts",
+          "needs"
+        ],
+        "title": "HomeProjectOverview",
+        "type": "object"
+      },
       "HomeThrall": {
         "additionalProperties": false,
         "description": "One task Home dispatched that has not finished (``gateway.session_home_dispatch.roster``).",
@@ -24816,6 +25366,54 @@
         "title": "MachineInfo",
         "type": "object"
       },
+      "ManagerResolveParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "project_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "ManagerResolveParams",
+        "type": "object"
+      },
+      "ManagerResolveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "created"
+        ],
+        "title": "ManagerResolveResult",
+        "type": "object"
+      },
       "McpCatalogEntry": {
         "additionalProperties": false,
         "properties": {
@@ -26049,6 +26647,88 @@
           "path"
         ],
         "title": "MediaAttachParams",
+        "type": "object"
+      },
+      "MediaInputModesParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "MediaInputModesParams",
+        "type": "object"
+      },
+      "MediaInputModesResult": {
+        "additionalProperties": false,
+        "properties": {
+          "audio": {
+            "enum": [
+              "native",
+              "text"
+            ],
+            "title": "Audio",
+            "type": "string"
+          },
+          "video": {
+            "enum": [
+              "native",
+              "text"
+            ],
+            "title": "Video",
+            "type": "string"
+          },
+          "video_read": {
+            "title": "Video Read",
+            "type": "boolean"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          }
+        },
+        "required": [
+          "audio",
+          "video",
+          "video_read"
+        ],
+        "title": "MediaInputModesResult",
         "type": "object"
       },
       "MessageCompletePayload": {
@@ -36558,7 +37238,7 @@
       },
       "PromptHistoryListResult": {
         "additionalProperties": false,
-        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "description": "Legacy response. The entries list is always empty.",
         "properties": {
           "entries": {
             "items": {
@@ -37920,6 +38600,121 @@
         ],
         "title": "ResumePhaseStatus",
         "type": "string"
+      },
+      "RetryWithParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "route",
+          "request_id"
+        ],
+        "title": "RetryWithParams",
+        "type": "object"
+      },
+      "RetryWithResult": {
+        "additionalProperties": true,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "replayed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replayed"
+          }
+        },
+        "required": [
+          "session_id",
+          "route"
+        ],
+        "title": "RetryWithResult",
+        "type": "object"
       },
       "ReviewSummaryPayload": {
         "additionalProperties": false,
@@ -39462,6 +40257,169 @@
           "idempotent"
         ],
         "title": "RoomTombstone",
+        "type": "object"
+      },
+      "RoutineNeedsYouPayload": {
+        "additionalProperties": false,
+        "description": "A routine newly needs the person (pushed once per need to every socket of the profile).",
+        "properties": {
+          "routine_id": {
+            "title": "Routine Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "failed",
+              "review",
+              "approval",
+              "question"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "At"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "needs_you_count": {
+            "title": "Needs You Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routine_id",
+          "name",
+          "kind",
+          "reason",
+          "needs_you_count"
+        ],
+        "title": "RoutineNeedsYouPayload",
+        "type": "object"
+      },
+      "RoutinesActionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "required": [
+          "action",
+          "id"
+        ],
+        "title": "RoutinesActionParams",
+        "type": "object"
+      },
+      "RoutinesSnapshotParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "RoutinesSnapshotParams",
+        "type": "object"
+      },
+      "RoutinesSnapshotResult": {
+        "additionalProperties": true,
+        "description": "``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and\n``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and\n``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,\n``last_result``, ``why``, ``history``, \u2026).",
+        "properties": {
+          "routines": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Routines",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "needs_you_count": {
+            "title": "Needs You Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routines",
+          "items",
+          "needs_you_count"
+        ],
+        "title": "RoutinesSnapshotResult",
         "type": "object"
       },
       "RuntimeDescribeParams": {
@@ -42726,6 +43684,41 @@
         "title": "SessionInterruptResult",
         "type": "object"
       },
+      "SessionLatestPayload": {
+        "additionalProperties": false,
+        "description": "A running chat's newest action, for its row's one line (at most once a second per chat).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "string"
+          },
+          "latest_kind": {
+            "enum": [
+              "action",
+              "assistant",
+              "user"
+            ],
+            "title": "Latest Kind",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "session_id",
+          "latest",
+          "latest_kind",
+          "at"
+        ],
+        "title": "SessionLatestPayload",
+        "type": "object"
+      },
       "SessionListParams": {
         "additionalProperties": false,
         "properties": {
@@ -44645,6 +45638,18 @@
             ],
             "default": null,
             "title": "Thralls Changed"
+          },
+          "overview_changed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Overview Changed"
           }
         },
         "title": "SessionUpdatedPayload",
@@ -52642,6 +53647,62 @@
         "title": "VoiceAside",
         "type": "object"
       },
+      "VoiceLiveDefaultParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "VoiceLiveDefaultParams",
+        "type": "object"
+      },
+      "VoiceLiveDefaultResult": {
+        "additionalProperties": false,
+        "properties": {
+          "engine": {
+            "title": "Engine",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "settings",
+              "last_used",
+              "default"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "fallbacks": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fallbacks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "engine",
+          "label",
+          "source",
+          "fallbacks"
+        ],
+        "title": "VoiceLiveDefaultResult",
+        "type": "object"
+      },
       "VoicePartialPayload": {
         "additionalProperties": false,
         "description": "``methods_voice`` voice.record ``on_partial`` \u2014 live STT text so far (``stt.streaming``).",
@@ -54098,6 +55159,24 @@
       }
     },
     {
+      "name": "client.presence",
+      "summary": "Whether this client is in the foreground; with none in front, routine needs reach the phone.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClientPresenceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClientPresenceResult"
+        }
+      }
+    },
+    {
       "name": "command.observe",
       "summary": "Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired).",
       "params": [
@@ -54422,6 +55501,24 @@
       }
     },
     {
+      "name": "home.overview",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/HomeOverviewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/HomeOverviewResult"
+        }
+      }
+    },
+    {
       "name": "image.attach_bytes",
       "summary": "",
       "params": [
@@ -54490,6 +55587,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/KanbanRunResult"
+        }
+      }
+    },
+    {
+      "name": "media.input_modes",
+      "summary": "Whether this chat's model takes attached audio/video natively (ask before sending).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/MediaInputModesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/MediaInputModesResult"
         }
       }
     },
@@ -54710,6 +55825,24 @@
       }
     },
     {
+      "name": "projects.manager.resolve",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ManagerResolveParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ManagerResolveResult"
+        }
+      }
+    },
+    {
       "name": "prompt.cancel",
       "summary": "Retire a queued admission; a started one is interrupted in the same call.",
       "params": [
@@ -54747,7 +55880,7 @@
     },
     {
       "name": "prompt.history.list",
-      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "summary": "Compatibility method for older composers. Returns an empty entries list.",
       "params": [
         {
           "name": "params",
@@ -54836,6 +55969,24 @@
       }
     },
     {
+      "name": "prompt.retry_with",
+      "summary": "Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RetryWithParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RetryWithResult"
+        }
+      }
+    },
+    {
       "name": "prompt.steer_queued",
       "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
@@ -54890,6 +56041,42 @@
       }
     },
     {
+      "name": "routines.action",
+      "summary": "Run a routine action (pause, resume, run, edit, keep, notify, dismiss, \u2026); answers the snapshot.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoutinesActionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoutinesSnapshotResult"
+        }
+      }
+    },
+    {
+      "name": "routines.snapshot",
+      "summary": "Everything a Routines list and detail need in one read, with live needs-you state.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoutinesSnapshotParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoutinesSnapshotResult"
+        }
+      }
+    },
+    {
       "name": "runtime.describe",
       "summary": "Owner identity and the canonical capabilities a client may rely on.",
       "params": [
@@ -54922,6 +56109,60 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionAccountUsage"
+        }
+      }
+    },
+    {
+      "name": "session.active_chats",
+      "summary": "The profile's shared Active list (every client sees the same one; survives a restart).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ActiveChatsResult"
+        }
+      }
+    },
+    {
+      "name": "session.active_chats.add",
+      "summary": "Open a chat in Active on every client (first in the list); pushes active_chats.changed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ActiveChatAddResult"
+        }
+      }
+    },
+    {
+      "name": "session.active_chats.remove",
+      "summary": "Close a chat on every client; an empty never-used chat is deleted. Pushes active_chats.changed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ActiveChatRemoveResult"
         }
       }
     },
@@ -55376,6 +56617,24 @@
       }
     },
     {
+      "name": "voice.live_default",
+      "summary": "The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/VoiceLiveDefaultParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/VoiceLiveDefaultResult"
+        }
+      }
+    },
+    {
       "name": "worker.adopt",
       "summary": "Adopt a registered execution after verifying the live producer claim.",
       "params": [
@@ -55813,6 +57072,18 @@
     }
   ],
   "x-notifications": [
+    {
+      "name": "active_chats.changed",
+      "summary": "The shared Active list changed (opened, closed, deleted); replace the local copy with sessions.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatsChangedPayload"
+          }
+        }
+      ]
+    },
     {
       "name": "agent.print",
       "summary": "A status line the agent printed during a local viewer's turn.",
@@ -56378,6 +57649,18 @@
       ]
     },
     {
+      "name": "routines.needs_you",
+      "summary": "A routine newly needs the person (failed, a review, an approval or a question); refetch routines.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/RoutineNeedsYouPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "session.control.update",
       "summary": "Persisted goal / loop / heartbeat state changed.",
       "params": [
@@ -56397,6 +57680,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/SessionLiveInfo"
+          }
+        }
+      ]
+    },
+    {
+      "name": "session.latest",
+      "summary": "A running chat's current action for its row's preview line; profile-wide, not only to subscribers.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/SessionLatestPayload"
           }
         }
       ]

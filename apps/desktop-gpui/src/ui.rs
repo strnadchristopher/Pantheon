@@ -217,6 +217,8 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+/// A chat row with its latest line under the title (`session_latest`).
+pub(crate) const SESSION_ROW_TWO_LINE_HEIGHT: f32 = 52.;
 /// Settings takes most of the window on each axis.
 fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
     (f32::from(window) * 0.84).clamp(min, max)
@@ -392,6 +394,14 @@ impl Workspace {
             - shell.inset
             - 2. * shell.border
             - self.pushed_sidebar_width();
+        // The panes docked on the right (the right sidebar, a native plugin pane). A layer that
+        // covers the sessions (the board, computer use) stops at their edge: its surface is
+        // clear in glass themes, so anything under it would read through it.
+        let docked_right = if self.classic {
+            0.
+        } else {
+            self.right_sidebar.width(right_available)
+        } + self.native_pane_width();
         // A window too narrow to share: the sidebar slides over the sessions.
         let overlaid = self
             .shell
@@ -458,11 +468,17 @@ impl Workspace {
                     .children(self.board_layer(
                         palette,
                         self.pushed_sidebar_width(),
-                        right_available,
+                        docked_right,
+                        right_available - docked_right,
                         cx,
                     ))
-                    // Computer use covers the sessions area (the board's place), never the sidebar.
-                    .children(self.screen_layer(palette, self.pushed_sidebar_width(), cx))
+                    // Computer use covers the sessions area (the board's place), never a sidebar.
+                    .children(self.screen_layer(
+                        palette,
+                        self.pushed_sidebar_width(),
+                        docked_right,
+                        cx,
+                    ))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -872,14 +888,24 @@ impl Workspace {
             .map_or(0., |elapsed| elapsed.as_secs_f64());
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
-        let open = self.open_chats();
+        // The Active group: the list every client shares (or, on an older gateway, the chats
+        // open here), including active chats the listed page does not reach.
+        let open = self.active_group();
+        let beyond = if history {
+            Vec::new()
+        } else {
+            self.active_rows_beyond(sessions)
+        };
         let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
+            .chain(beyond.iter())
             .filter(|session| {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
             })
+            // A Project Manager is opened from its project, never listed as a chat.
+            .filter(|session| self.listed_chat(session))
             // A chat parked in a board's To Do is the person's own list item.
             .filter(|session| {
                 history
@@ -918,6 +944,11 @@ impl Workspace {
                     }
                 });
             }
+            if self.active_chats.supported {
+                ordered.sort_by_key(|(session, _)| {
+                    self.active_chats.rank(session).unwrap_or(usize::MAX)
+                });
+            }
             rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
@@ -936,7 +967,9 @@ impl Workspace {
             if !history {
                 let sid = crate::workspace::shell_state::session_id(session);
                 let is_open = open.contains(&sid) || open.contains(&session.session_id);
-                let (key, label) = if by_project {
+                let (key, label) = if self.active_chats.supported && is_open {
+                    ("active".to_owned(), "Active".to_owned())
+                } else if by_project {
                     match (&view.project, view.pinned) {
                         (_, true) => ("pinned".to_owned(), "Pinned".to_owned()),
                         (Some(project), _) => {
@@ -1090,6 +1123,12 @@ impl Workspace {
             .child(match (self.opened_chat, self.boot) {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if use_tile_area => {
                     self.tile_area(palette, size, cx).into_any_element()
+                }
+                // Oracle with its overview pane (`home-overview-v1`).
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if self.oracle_view() => {
+                    let width = self.shell_geometry(size).stage_width;
+                    self.oracle_body(tile, palette, width, cx)
+                        .into_any_element()
                 }
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) => self
                     .chat_surface(tile, palette, None, false, cx)
@@ -1579,11 +1618,44 @@ impl Workspace {
                         self.thread_row_tight(line)
                     };
                 }
-                if self.is_home(tile)
+                let manager = self.is_manager_tile(tile.key);
+                if (manager || self.is_home(tile))
                     && let Some(task) = transcript::TaskNotice::from_message(item)
                 {
-                    let card = self.task_notice_card(msg_ix, task, palette, cx);
+                    let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
+                }
+                // Oracle's note about a project (`home-overview-v1`): opens the project.
+                if self.is_home(tile)
+                    && let Some(note) =
+                        hermes_desktop_gpui::oracle_overview::ProjectNote::from_message(item)
+                {
+                    let card = self.project_note_card(msg_ix, note, palette, cx);
+                    return self.thread_row(card);
+                }
+                // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
+                if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {
+                    let mut shown = item.clone();
+                    shown.text = Some(text.clone());
+                    shown.content = None;
+                    shown.original_text = None;
+                    let bubble = render_message(
+                        &shown,
+                        None,
+                        palette,
+                        probe,
+                        self.highlighting.as_ref().map(|model| (model, &**cx)),
+                        tile.running,
+                        None,
+                        Default::default(),
+                    );
+                    return self.thread_row(self.oracle_handoff_row(
+                        msg_ix,
+                        &text,
+                        bubble,
+                        tile.running,
+                        palette,
+                    ));
                 }
                 // Thinking reads as its own row (open per the Expand thinking
                 // setting); each tool call as one quiet explanation line
@@ -1648,7 +1720,7 @@ impl Workspace {
                         .children(probe.map(|p| p.region("transcript-background-result", None)))
                         .children(probe.map(|p| p.region("activity-result", None)))
                         .child(crate::activity_rows::render_background_result(
-                            item, &palette, cx,
+                            item, &palette, probe, cx,
                         ))
                         .into_any_element();
                 }
@@ -2095,8 +2167,12 @@ impl Workspace {
                     )
             }
             crate::workspace::ThreadItem::Working => {
-                // Once the turn has thinking or tool use, its rows say it.
-                if !tile.interrupting && hermes_desktop_gpui::praxis::has_current(&tile.messages) {
+                // Once the turn has thinking or tool use, its rows say it; in the project view the
+                // activity pill does.
+                if !tile.interrupting
+                    && (hermes_desktop_gpui::praxis::has_current(&tile.messages)
+                        || self.in_project_view(tile.key))
+                {
                     return div().into_any_element();
                 }
                 let label = muted(
@@ -2405,7 +2481,7 @@ impl Workspace {
             "composerRecording": tile.recorder.is_some() && !tile.transcribing,
             "composerTranscribing": tile.transcribing,
             "composerModel": tile.composer_route().0,
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "duration_s": image.duration_s, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
         });
         if let (Some(state), serde_json::Value::Object(fields)) = (state.as_object_mut(), composer)
@@ -2427,6 +2503,7 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["activeChats"] = self.active_chats_observation();
         state["slashSkills"] = tile.slash.names().into();
         state["slash"] = tile.slash.probe();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
@@ -2442,6 +2519,7 @@ impl Workspace {
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
         state["board"] = self.board_observation(window, cx);
+        state["oracle"] = self.oracle_observation();
         state["banner"] = self.banner.as_deref().into();
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
@@ -2589,7 +2667,9 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            .bg(if self.archie.is_some() || palette.glass {
+            .bg(if page == Page::Routines {
+                palette.canvas.opacity(1.)
+            } else if self.archie.is_some() || palette.glass {
                 palette.elevated
             } else {
                 palette.stage
@@ -3516,6 +3596,7 @@ pub(crate) fn render_message(
             if blocks.is_empty() {
                 return div();
             }
+            let reactions = reaction_chips(message, palette, probe);
             row()
                 .justify_end()
                 .py(px(if running || palette.classic {
@@ -3523,6 +3604,11 @@ pub(crate) fn render_message(
                 } else {
                     landing::PROMPT_CLEARANCE
                 }))
+                // A reaction hangs off the bubble's lower corner: room below so it never
+                // touches the next message.
+                .when(reactions.is_some(), |row| {
+                    row.pb(px(landing::PROMPT_CLEARANCE + 6.))
+                })
                 .child(
                     column()
                         .min_w_0()
@@ -3568,6 +3654,9 @@ pub(crate) fn render_message(
                                 false,
                                 text_binding(selection, ix, palette),
                             )
+                        }))
+                        .children(reactions.map(|chips| {
+                            div().absolute().left(px(-8.)).bottom(px(-16.)).child(chips)
                         })),
                 )
         }
@@ -3601,6 +3690,10 @@ pub(crate) fn render_message(
             column()
                 .w_full()
                 .child(body)
+                .children(
+                    reaction_chips(message, palette, probe)
+                        .map(|chips| row().pt(px(6.)).child(chips)),
+                )
                 .when_some(message.duration_s, |turn, duration| {
                     turn.child(
                         row()
@@ -3634,6 +3727,86 @@ pub(crate) fn render_message(
             ),
         _ => div(),
     }
+}
+
+/// How long after a live reaction arrives it still pops in (a later paint shows it settled).
+const REACTION_POP: std::time::Duration = std::time::Duration::from_millis(900);
+
+/// The reactions on a message, as small emoji chips. One that just arrived pops in: a quick
+/// overshoot and settle, still for reduced motion.
+fn reaction_chips(
+    message: &Message,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+) -> Option<Div> {
+    use hermes_desktop_gpui::message_reactions as reactions;
+    let chips = reactions::chips(&reactions::reactions(message));
+    if chips.is_empty() {
+        return None;
+    }
+    let row_key = message
+        .row_id
+        .map_or_else(|| format!("live-{}", message.role), |id| id.to_string());
+    let fresh = message
+        .reacted_at
+        .is_some_and(|at| at.elapsed() < REACTION_POP)
+        && !crate::shell_widgets::reduced_motion();
+    Some(
+        row()
+            .gap(px(4.))
+            .children(chips.into_iter().map(|(emoji, count)| {
+                let chip = row()
+                    .relative()
+                    .h(px(24.))
+                    .px(px(7.))
+                    .gap(px(3.))
+                    .rounded_full()
+                    .bg(palette.elevated)
+                    .border_1()
+                    .border_color(palette.line)
+                    .shadow(vec![BoxShadow {
+                        color: gpui::black().opacity(if palette.dark { 0.3 } else { 0.08 }),
+                        offset: point(px(0.), px(1.)),
+                        blur_radius: px(3.),
+                        spread_radius: px(0.),
+                    }])
+                    .text_size(crate::theme::scaled(13.))
+                    .line_height(crate::theme::scaled(16.))
+                    .children(
+                        probe
+                            .map(|p| p.region(format!("message-reaction/{row_key}/{emoji}"), None)),
+                    )
+                    .child(div().child(emoji.clone()))
+                    .when(count > 1, |chip| {
+                        chip.child(
+                            div()
+                                .text_size(crate::theme::scaled(11.))
+                                .text_color(palette.muted)
+                                .child(count.to_string()),
+                        )
+                    });
+                if !fresh {
+                    return chip.into_any_element();
+                }
+                chip.with_animation(
+                    SharedString::from(format!("reaction-pop-{row_key}-{emoji}")),
+                    Animation::new(std::time::Duration::from_millis(220)),
+                    |chip, t| {
+                        // Up to 112 % in the first 60 % of the time, then settle back to size.
+                        let scale = if t < 0.6 {
+                            0.55 + 0.57 * ease_out_quint()(t / 0.6)
+                        } else {
+                            1.12 - 0.12 * ((t - 0.6) / 0.4)
+                        };
+                        chip.opacity((t * 3.).min(1.))
+                            .h(px(24. * scale))
+                            .px(px(7. * scale))
+                            .text_size(crate::theme::scaled(13. * scale))
+                    },
+                )
+                .into_any_element()
+            })),
+    )
 }
 
 impl Workspace {
@@ -3787,10 +3960,14 @@ impl Workspace {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
             let compact = self.composer_compact(tile, cx);
-            if tile.draft.read(cx).placeholder != draft_hint
+            let hint = if self.is_manager_tile(tile.key) && self.boot != Boot::Reconnecting {
+                SharedString::from(crate::workspace::MANAGER_HINT)
+            } else {
+                draft_hint.clone()
+            };
+            if tile.draft.read(cx).placeholder != hint
                 || tile.draft.read(cx).compact_landing != compact
             {
-                let hint = draft_hint.clone();
                 tile.draft.update(cx, |editor, cx| {
                     editor.placeholder = hint;
                     editor.compact_landing = compact;
@@ -3899,7 +4076,7 @@ impl Workspace {
                     && a.pantheon.renaming.is_none()
                     && a.activity_open.is_none()
                     && a.tile().child_session.is_none()
-                    && a.board_escape(w, cx)
+                    && (a.board_escape(w, cx) || a.oracle_escape(w, cx))
                 {
                     return;
                 }
@@ -4065,13 +4242,13 @@ impl Workspace {
         }))
         .on_mouse_up(
             MouseButton::Left,
-            cx.listener(|app, _, _, cx| {
+            cx.listener(|app, _, window, cx| {
                 app.finish_right_sidebar_drag();
                 if app.sash.take().is_some() | app.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }
-                app.board_release(cx);
+                app.board_release(window, cx);
             }),
         )
     }
@@ -4085,9 +4262,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         if let Some(page) = self.visible_page() {
+            let shell = self.shell_geometry(size);
+            let sidebar = if page == Page::Routines {
+                self.pushed_sidebar_width()
+            } else {
+                0.
+            };
             root.child(
                 self.page_overlay(page, palette, cx)
-                    .left(px(self.shell_geometry(size).rail)),
+                    .left(px(shell.rail + sidebar)),
             )
         } else {
             root
@@ -4260,6 +4443,7 @@ impl Workspace {
                 }
             },
         )
+        .children(self.board_leaving(palette))
         .children(self.board_ghost(palette))
         .children(self.board_card_menu(palette, cx))
     }
@@ -4316,6 +4500,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
         self.begin_frame(window, cx);
+        self.sync_routine_window(window, cx);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
@@ -4342,6 +4527,8 @@ impl Render for Workspace {
         let observation = self.probe.clone().map(|probe| {
             let mut state = self.render_state(palette.dark, window, cx);
             state["motion"] = motion;
+            // Travelling board cards: their anchors are not where a click would land yet.
+            state["motion"]["boardCards"] = self.boards.card_motion.borrow().moving().into();
             (probe, state)
         });
         if self.current_overlay() == Some(Overlay::History) {

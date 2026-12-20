@@ -19,6 +19,8 @@ def sample():
         {**common, "id": "morning", "name": "Morning briefing", "schedule": "Every weekday morning",
          "why": "Flag calendar conflicts and changes to my day.", "mode": "gated",
          "lifetime": "briefing", "review": "Briefings haven’t been opened lately",
+         "schedule_text": "Weekdays at 9:00 AM",
+         "needs_you": {"kind": "review", "reason": "Choose whether the morning briefing should keep running."},
          "next_at": (now + timedelta(days=(7 - now.weekday()) or 7)).replace(hour=14, minute=0).isoformat(), "last_result": briefing,
          "care": {"enabled": False, "calls": 4, "tokens": 2781, "budget": 10000, "can_undo": False},
          "history": [{"at": at, "status": "change", "summary": briefing}]},
@@ -51,14 +53,9 @@ def journey(window, out, log):
     try:
         window.resize("wide")
         set_appearance(window)
-        window.click("noah-home")
-        if "rightbar-routines" not in window.read()["anchors"]:
-            window.click("rightbar-toggle")
-        window.wait(lambda f: "rightbar-routines" in f["anchors"], "Routines tab missing")
-        time.sleep(.35)  # Wait for the panel to slide on screen before targeting its tab.
-        window.click("rightbar-routines")
-        window.click("routine-refresh")
+        window.click("sidebar-routines")
         window.wait(lambda f: "routine-row" in f["anchors"], "No routine inventory")
+        require("rightbar-routines" not in window.read()["anchors"], "Routines also appears in the right sidebar")
         shot("home")
         window.click("routine-row")
         window.wait(lambda f: "routine-toggle" in f["anchors"], "Missing pause action")
@@ -85,34 +82,31 @@ def journey(window, out, log):
         window.wait(lambda f: snapshot()["routines"][0]["care"]["enabled"], "care not enabled")
         shot("controls")
         window.click("routine-back")
-        window.resize("narrow")
+        window.click("close")
+        window.ready()
         set_appearance(window, "Light")
+        window.resize("narrow")
+        window.click("sidebar-routines")
         shot("compact")
-        require("noah-feed" not in window.read()["anchors"] and "noah-thread" not in window.read()["anchors"],
-                "removed Home controls returned")
-        window.click("draft")
-        window.ids.type_ascii("Review the routine results with me.")
-        shot("reply-draft")
-        window.click("new-chat")
-        window.state(draft="")
-        window.click("noah-home")
-        window.state(home=True, draft="Review the routine results with me.")
-        shot("return")
+        window.wait(lambda f: "routine-row" in f["anchors"], "Compact routines list clipped its first row")
+        window.click("routine-row")
+        window.click("routine-run")
+        window.wait(lambda f: snapshot()["routines"][0]["state"] == "running", "Run now did not start the routine")
+        window.click("routine-edit")
+        window.click("routine-edit-field")
+        window.ids.key("a", "Control_L")
+        window.ids.type_ascii("bad schedule")
+        window.click("routine-edit-save")
+        window.wait(lambda f: "routine-input-error" in f["anchors"],
+                    "a refused schedule did not leave the editor open and explain the error")
+        require(snapshot()["routines"][0]["schedule"] != "bad schedule", "invalid schedule reached storage")
+        window.click("routine-edit-field")
+        window.ids.key("a", "Control_L")
+        window.ids.type_ascii("every 3h")
+        window.click("routine-edit-save")
+        window.wait(lambda f: snapshot()["routines"][0]["schedule"] == "every 3h", "Edit did not save")
+        window.click("routine-back")
         window.resize("wide")
-        window.click("sidebar-settings")
-        window.click("settings-tab-1")
-        window.click("noah-setting")
-        window.ids.key("Escape")
-        window.ready()
-        window.wait(lambda f: "noah-home" not in f["anchors"], "Home was not hidden")
-        window.click("sidebar-settings")
-        window.click("settings-tab-1")
-        window.click("noah-setting")
-        window.ids.key("Escape")
-        window.ready()
-        window.click("noah-home")
-        if "routine-new" not in window.read()["anchors"]:
-            window.click("rightbar-routines")
         window.click("routine-new")
         window.wait(lambda f: "management-routine-script" in f["anchors"], "creation form missing")
         require("management-instructions" not in window.read()["anchors"], "script-only must be the default")
@@ -129,6 +123,24 @@ def journey(window, out, log):
                 and request["routine_lifetime"] == "review" and request["routine_notify"] == "changes",
                 "wrong script-only defaults")
         shot("created")
+        window.click("close")
+        window.ready()
+        # The native notification bridge runs in the isolated runner's PATH.
+        notifier = store.parent.parent / "bin" / "notify-send"
+        if notifier.parent.is_dir():
+            notifier.write_text("#!/bin/sh\nprintf 'default\n'\n", encoding="utf-8")
+            notifier.chmod(0o700)
+            marker = store.with_name("routine-needs-event.json")
+            pending = marker.with_suffix(".writing")
+            pending.write_text(json.dumps({
+                "routine_id": "morning", "name": "Morning briefing",
+                "reason": "The morning briefing needs review.", "needs_you_count": 1,
+            }), encoding="utf-8")
+            pending.replace(marker)
+            window.wait(lambda f: "routine-detail" in f["anchors"],
+                        "opening the desktop notification did not select the routine")
+            notifier.unlink()
+            shot("notification-open")
     except Exception:
         shot("failure")
         raise

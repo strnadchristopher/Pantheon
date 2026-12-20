@@ -24,6 +24,34 @@ macro_rules! method {
     };
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TurnFailure {
+    pub kind: String,
+    pub sentence: String,
+    #[serde(default)]
+    pub alternatives: Vec<RetryRoute>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct RetryRoute {
+    pub route: String,
+    pub label: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RetryReceipt {
+    pub admission_id: String,
+}
+
+method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
+    pub session_id: String,
+    pub route: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub request_id: String
+});
+
 method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });
 method!(Describe, "runtime.describe", Runtime, {});
 method!(SetupStatus, "setup.status", Readiness, {});
@@ -42,6 +70,17 @@ pub struct PromptCap {
 }
 method!(ReadLiveAccess, "config.get", LiveAccess, { pub key: &'static str });
 method!(SetLiveAuth, "config.set", LiveAuth, { pub key: &'static str, pub value: &'static str });
+
+method!(ReadLiveDefault, "voice.live_default", LiveDefault, {});
+method!(SetLiveDefault, "config.set", LiveAuth, { pub key: &'static str, pub value: String });
+
+#[derive(Debug, Deserialize)]
+pub struct LiveDefault {
+    pub engine: String,
+    pub label: String,
+    pub source: String,
+    pub fallbacks: Vec<String>,
+}
 
 /// `config.get voice.live_access`: each subscription-capable live engine's sign-in choice.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -359,6 +398,26 @@ method!(SetMetrics, "shared_metrics.set", MetricsConsent, {
 });
 method!(Onboarding, "onboarding.state", Guide, { pub sessionless: bool });
 method!(FinishGuide, "onboarding.set_run", Guide, { pub sessionless: bool, pub run: bool });
+/// `active_chats`: the one Active list every client of the profile shares.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ActiveChats {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub sessions: Vec<SessionRow>,
+}
+
+method!(ReadActiveChats, "session.active_chats", ActiveChats, {});
+method!(AddActiveChat, "session.active_chats.add", ActiveChats, { pub session_id: String });
+method!(RemoveActiveChat, "session.active_chats.remove", ActiveChats, { pub session_id: String });
+
+/// A `session.latest` push: the row line of `session_id` changed.
+pub fn latest_line(event: &Event) -> Option<(String, String)> {
+    let session = event.text("session_id").or(event.session_id.as_deref())?;
+    let line = event.text("latest").map(str::trim).unwrap_or_default();
+    (!session.is_empty()).then(|| (session.to_owned(), line.to_owned()))
+}
+
 method!(List, "session.list", SessionPage, {
     pub scope: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -555,6 +614,14 @@ method!(StageMedia, "media.attach_bytes", StagedImage, {
     pub ext: String,
     pub filename: String,
 });
+method!(ReadMediaModes, "media.input_modes", MediaModes, { pub session_id: String });
+#[derive(Debug, Deserialize)]
+pub struct MediaModes {
+    pub audio: String,
+    pub video: String,
+    pub video_read: bool,
+    pub model: Option<String>,
+}
 #[derive(Debug, Deserialize)]
 pub struct StagedImage {
     pub path: String,
@@ -766,6 +833,22 @@ pub struct SessionRow {
     /// Round 5: activity no client has marked read. Absent on older backends.
     #[serde(default)]
     pub unread: Option<bool>,
+    /// `project-manager-v1`: the project this session manages. It is opened from its
+    /// project, never listed as an ordinary chat.
+    #[serde(default)]
+    pub project_manager: Option<String>,
+    /// `session_latest`: one plain line, the newest thing that happened (the running turn's
+    /// action, else the newest message). Absent on older gateways.
+    #[serde(default)]
+    pub latest: Option<String>,
+}
+
+impl SessionRow {
+    /// A Project Manager is opened from its project, never listed as a chat (G1). The gateway
+    /// leaves managers out of every listing; this guards an older gateway that only marks them.
+    pub fn is_chat(&self) -> bool {
+        self.project_manager.as_deref().is_none_or(str::is_empty)
+    }
 }
 
 /// A project as a session row or info carries it. `title` never contains
@@ -1233,6 +1316,9 @@ pub struct Message {
     /// `compact-wire-v2`: index into `display_messages` carrying this assistant row's text.
     #[serde(default)]
     pub display_ref: Option<usize>,
+    /// When a live `message.reaction` put a new reaction here (client only): it pops in once.
+    #[serde(skip)]
+    pub reacted_at: Option<std::time::Instant>,
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -1340,6 +1426,7 @@ impl Message {
             original_text: None,
             enhanced: None,
             display_ref: None,
+            reacted_at: None,
         }
     }
 
@@ -2001,6 +2088,22 @@ mod listed_page_tests {
 
     fn page(value: serde_json::Value) -> SessionPage {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_project_manager_row_is_never_a_chat_row() {
+        let listed = page(serde_json::json!({"sessions": [
+            {"session_id": "chat", "title": "Fix the build", "running": false},
+            {"session_id": "pm", "title": "Project Manager", "running": true, "project_manager": "p_1"},
+            {"session_id": "blank", "title": "", "running": false, "project_manager": ""}
+        ], "next_cursor": null}));
+        let chats: Vec<&str> = listed
+            .sessions
+            .iter()
+            .filter(|row| row.is_chat())
+            .map(|row| row.session_id.as_str())
+            .collect();
+        assert_eq!(chats, ["chat", "blank"]);
     }
 
     #[test]

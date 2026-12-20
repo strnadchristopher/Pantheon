@@ -1,12 +1,16 @@
 #[path = "transcript_live.rs"]
 mod transcript_live;
 
+#[path = "workspace_active_chats.rs"]
+pub(crate) mod active_chats;
 #[path = "workspace_attachments.rs"]
 mod attachments;
 #[path = "project_board_state.rs"]
 pub(crate) mod board;
 #[path = "project_board_files.rs"]
 mod board_files;
+#[path = "project_board_motion.rs"]
+mod board_motion;
 #[path = "project_board_ui.rs"]
 mod board_ui;
 #[path = "workspace_busy_input.rs"]
@@ -33,6 +37,10 @@ mod image_viewer;
 mod machines;
 #[path = "management_ui.rs"]
 mod management;
+#[path = "project_manager_state.rs"]
+pub(crate) mod manager;
+#[path = "project_manager_ui.rs"]
+mod manager_ui;
 #[path = "message_actions.rs"]
 mod message_actions;
 #[path = "model_picker.rs"]
@@ -41,6 +49,10 @@ mod model_picker;
 mod model_switch_confirm;
 #[path = "workspace_next_prompt.rs"]
 mod next_prompt;
+#[path = "oracle_overview_state.rs"]
+pub(crate) mod oracle;
+#[path = "oracle_overview_ui.rs"]
+mod oracle_ui;
 #[path = "workspace_outbox.rs"]
 mod outbox;
 #[path = "pantheon_state.rs"]
@@ -89,6 +101,8 @@ mod subscriptions;
 mod suggest;
 #[path = "system_ui.rs"]
 pub(crate) mod system;
+#[path = "workspace_turn_retry.rs"]
+mod turn_retry;
 #[path = "update_panel.rs"]
 mod update_panel;
 #[path = "updates_ui.rs"]
@@ -134,6 +148,7 @@ use workflow::WorkflowRead;
 
 /// The palette field's placeholder and its accessible name: one string, so they cannot drift.
 pub(crate) const PALETTE_SEARCH_LABEL: &str = "Search chats, views, and actions";
+pub(crate) use manager::MANAGER_HINT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -185,6 +200,7 @@ pub struct PastedImage {
     pub source: Option<std::path::PathBuf>,
     /// The draft thumbnail, from the same local bytes that will be uploaded.
     pub preview: Option<Arc<gpui::Image>>,
+    pub duration_s: Option<u64>,
 }
 
 impl PastedImage {
@@ -271,6 +287,7 @@ pub struct Tile {
     /// Images are uploading ahead of a submit; further sends wait.
     pub staging: bool,
     picking_attachments: bool,
+    media_input: attachments::MediaInput,
     pub title: String,
     pub draft: Entity<Editor>,
     pub(crate) child_session: Option<child_session::View>,
@@ -328,6 +345,7 @@ pub struct Tile {
     pub(crate) optimistic: Option<hermes_desktop_gpui::optimistic_send::OptimisticSend>,
     pub outbox: Vec<OutboxPrompt>,
     pub notice: Option<String>,
+    turn_retry: Option<turn_retry::Offer>,
     pub stored: Option<String>,
     pub generation: u64,
     pub sequence: u64,
@@ -466,6 +484,7 @@ impl Tile {
             next_image: 0,
             staging: false,
             picking_attachments: false,
+            media_input: Default::default(),
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             child_session: None,
@@ -517,6 +536,7 @@ impl Tile {
             optimistic: None,
             outbox: Vec::new(),
             notice: None,
+            turn_retry: None,
             stored: None,
             generation: 0,
             sequence: 0,
@@ -570,6 +590,15 @@ impl Tile {
                 .is_some_and(|base| base <= self.messages.len());
         let scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
+        let live_failure =
+            (same_session && !snapshot.running && self.generation == snapshot.execution_generation)
+                .then(|| self.messages.last())
+                .flatten()
+                .filter(|row| row.display_metadata["live_failure"].as_bool() == Some(true))
+                .cloned();
+        if !same_session || snapshot.running || self.generation != snapshot.execution_generation {
+            self.turn_retry = None;
+        }
         if !same_session || home {
             self.live_activity = Default::default();
         }
@@ -664,6 +693,17 @@ impl Tile {
             self.prefix_etag = snapshot.prefix_etag.clone();
             self.stored_message_count = snapshot.message_count.unwrap_or(0);
             self.stored_display_count = self.messages.len();
+        }
+        if !not_modified
+            && let Some(message) = live_failure
+            && self
+                .messages
+                .iter()
+                .rev()
+                .take_while(|row| row.role != "user")
+                .all(|row| row.display_kind.as_deref() != Some("failed_turn"))
+        {
+            self.push_message(message);
         }
         if let Some(send) = &mut self.optimistic {
             if send.reconcile(
@@ -1129,6 +1169,8 @@ enum Operation {
     List(bool),
     Activity(String),
     ActiveList,
+    /// `session.active_chats` and its add/remove: the Active list every client shares.
+    ActiveChats(active_chats::Call),
     PollActivity,
     History {
         append: bool,
@@ -1142,11 +1184,12 @@ enum Operation {
     VoiceSubmit(u64, u64),
     VoiceSteer(u64, u64),
     Transcribe(u64),
-    /// `prompt.history.list` for the machine and profile scope it was asked for.
-    PromptHistory(String),
+    /// `prompt.history.add`: a sent prompt appended to the profile's shared history.
     PromptHistoryAdd,
     /// Settings → Voice: the profile's speech-to-text rows, and a pick of one by name.
     ReadStt,
+    VoiceDefault(bool),
+    RetryTurn(u64, String),
     PickStt(String),
     BusyInput {
         tile: u64,
@@ -1157,6 +1200,7 @@ enum Operation {
     },
     StageImage(u64, u64, Option<(String, bool)>),
     StageFile(u64, u64, Option<(String, bool)>),
+    MediaModes(u64, String),
     MessageAction(message_actions::Pending),
     MessageRewound(u64, String, bool),
     DeliverOutbox(u64, String),
@@ -1190,7 +1234,6 @@ pub struct Workspace {
     /// The composer's predicted next prompt, per chat.
     next_prompts: hermes_desktop_gpui::next_prompt::NextPrompts,
     voice: voice::Voice,
-    prompt_history: hermes_desktop_gpui::prompt_history::PromptHistory,
     stt: hermes_desktop_gpui::stt_settings::SttSettings,
     /// The machine and profile `stt` was read for.
     stt_scope: Option<String>,
@@ -1208,6 +1251,7 @@ pub struct Workspace {
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
     voice_access: voice_settings::State,
+    pub(crate) gateway_features: BTreeSet<String>,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
@@ -1336,6 +1380,8 @@ pub struct Workspace {
     pub landing_focus: bool,
     pub tight_composer: bool,
     pub history_rows: Vec<SessionRow>,
+    /// The shared Active list and the pushed row lines (`workspace_active_chats`).
+    pub(crate) active_chats: active_chats::Shared,
     pub history_cursor: Option<String>,
     pub history_loading: bool,
     pub history_error: Option<String>,
@@ -1393,6 +1439,7 @@ impl Workspace {
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
             voice_access: Default::default(),
+            gateway_features: BTreeSet::new(),
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
@@ -1501,7 +1548,6 @@ impl Workspace {
             agent_name: None,
             profile_name: None,
             voice: Default::default(),
-            prompt_history: Default::default(),
             stt: Default::default(),
             stt_scope: None,
             stage_height: px(0.),
@@ -1520,6 +1566,7 @@ impl Workspace {
             landing_focus: false,
             tight_composer: false,
             history_rows: Vec::new(),
+            active_chats: Default::default(),
             history_cursor: None,
             history_loading: false,
             history_error: None,
@@ -1633,8 +1680,15 @@ The quick brown fox jumps over the lazy dog.
         self.home_disconnected();
         self.gateway = None;
         self.runtime = None;
+        self.gateway_features.clear();
+        self.active_chats = Default::default();
         self.disconnect_transcript_media(cx);
         self.requests.clear();
+        for tile in &mut self.tabs {
+            if let Some(offer) = &mut tile.turn_retry {
+                offer.pending = false;
+            }
+        }
         self.pantheon.disconnect_projects();
         self.native.host.disconnect();
         self.cleanup.reset();
@@ -1642,6 +1696,7 @@ The quick brown fox jumps over the lazy dog.
         self.stt = Default::default();
         self.stt_scope = None;
         self.voice_access = Default::default();
+        self.clear_live_default();
         self.updates.busy = false;
         self.updates.opening = false;
         self.held.clear();
@@ -1747,6 +1802,8 @@ The quick brown fox jumps over the lazy dog.
         self.connection += 1;
         self.gateway = None;
         self.runtime = None;
+        self.gateway_features.clear();
+        self.active_chats = Default::default();
         self.pending_setup = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();
@@ -1764,6 +1821,7 @@ The quick brown fox jumps over the lazy dog.
         self.stt = Default::default();
         self.stt_scope = None;
         self.voice_access = Default::default();
+        self.clear_live_default();
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
@@ -2051,13 +2109,15 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Submit(_)
                     | Operation::VoiceSubmit(..)
                     | Operation::VoiceSteer(..)
-                    | Operation::PromptHistory(_)
                     | Operation::PromptHistoryAdd
                     | Operation::ReadStt
+                    | Operation::VoiceDefault(_)
+                    | Operation::RetryTurn(..)
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
                     | Operation::StageImage(..)
                     | Operation::StageFile(..)
+                    | Operation::MediaModes(..)
                     | Operation::MessageAction(_)
                     | Operation::MessageRewound(..)
                     | Operation::DeliverOutbox(..)
@@ -2070,6 +2130,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Decisions(_)
                     | Operation::ContextUse(_)
                     | Operation::SuggestNext { .. }
+                    | Operation::ActiveChats(_)
                     | Operation::Screen(_) => 35,
                 };
                 self.requests.insert(id, operation);
@@ -2179,10 +2240,11 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::ReadUpstream
                         | Operation::Slash(..)
                         | Operation::SlashCatalog
-                        | Operation::PromptHistory(_)
                         | Operation::PromptHistoryAdd
                         // Settings → Voice shows its own reasons beside the list.
                         | Operation::ReadStt
+                        | Operation::VoiceDefault(_)
+                        | Operation::RetryTurn(..)
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.
@@ -2462,6 +2524,7 @@ The quick brown fox jumps over the lazy dog.
                     self.activity.remove(&session_id);
                 }
             }
+            Operation::ActiveChats(call) => self.active_chats_reply(call, reply, cx),
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
                     if page.etag.is_some() {
@@ -2581,10 +2644,11 @@ The quick brown fox jumps over the lazy dog.
                             self.rows.clear();
                         }
                         page.sessions.retain(|row| {
-                            !self
-                                .rows
-                                .iter()
-                                .any(|existing| existing.session_id == row.session_id)
+                            self.listed_chat(row)
+                                && !self
+                                    .rows
+                                    .iter()
+                                    .any(|existing| existing.session_id == row.session_id)
                         });
                         self.rows.extend(page.sessions);
                         self.pantheon_listed(cx);
@@ -2608,10 +2672,11 @@ The quick brown fox jumps over the lazy dog.
                             self.history_rows.clear();
                         }
                         page.sessions.retain(|row| {
-                            !self
-                                .history_rows
-                                .iter()
-                                .any(|existing| existing.session_id == row.session_id)
+                            self.listed_chat(row)
+                                && !self
+                                    .history_rows
+                                    .iter()
+                                    .any(|existing| existing.session_id == row.session_id)
                         });
                         self.history_rows.extend(page.sessions);
                         self.history_cursor = page.next_cursor;
@@ -2635,10 +2700,13 @@ The quick brown fox jumps over the lazy dog.
                 attachments,
             } => self.busy_input_written(tile, &session, text, queued, attachments, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
-            Operation::PromptHistory(scope) => self.prompt_history_read(scope, reply, cx),
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
             Operation::ReadStt => self.stt_read(reply),
+            Operation::RetryTurn(key, request_id) => {
+                self.retry_turn_reply(key, request_id, reply, cx)
+            }
+            Operation::VoiceDefault(writing) => self.live_default_reply(writing, reply, cx),
             Operation::PickStt(name) => self.stt_picked(name, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
             Operation::MessageRewound(key, text, typed) => {
@@ -2658,6 +2726,9 @@ The quick brown fox jumps over the lazy dog.
             Operation::VoiceSteer(key, call_id) => self.voice_steered(key, call_id, reply, cx),
             Operation::StageImage(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, false, reply, cx)
+            }
+            Operation::MediaModes(key, model_key) => {
+                self.media_modes_reply(key, model_key, reply, cx)
             }
             Operation::StageFile(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, true, reply, cx)
@@ -2942,25 +3013,6 @@ The quick brown fox jumps over the lazy dog.
             });
             tile.install(hydrated, home);
             tile.place_spoken(&spoken);
-            if let Some(text) = tile
-                .messages
-                .iter()
-                .rev()
-                .find(|message| {
-                    message.role == "user"
-                        && !message
-                            .display_kind
-                            .as_deref()
-                            .is_some_and(|kind| kind.starts_with("async_"))
-                })
-                .map(Message::text)
-            {
-                tile.draft.update(cx, |editor, _| {
-                    if editor.last_sent.is_empty() {
-                        editor.last_sent = text;
-                    }
-                });
-            }
             if first && tile.is_updates() {
                 tile.list.scroll_to(ListOffset {
                     item_ix: 0,
@@ -2980,6 +3032,14 @@ The quick brown fox jumps over the lazy dog.
         }
         self.home_snapshot(key, &stored_session_id);
         self.voice_attached(key, cx);
+        self.read_media_modes(key, cx);
+        if created
+            && self
+                .tile_ref(key)
+                .is_some_and(|tile| tile.creating.is_none())
+        {
+            self.stage_attachment(key, None, cx);
+        }
         self.refresh_status_stack(key, cx);
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
@@ -3101,6 +3161,20 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
+        if event.kind == "gateway.ready" {
+            self.gateway_features =
+                serde_json::from_value(event.payload["features"].clone()).unwrap_or_default();
+            if self.boot == Boot::Ready {
+                self.read_active_chats(cx);
+                self.reconnect_routines(cx);
+            }
+            cx.notify();
+            return;
+        }
+        if event.kind == "routines.needs_you" {
+            self.routine_attention(event, cx);
+            return;
+        }
         if event.kind == "display.lease" {
             if let Ok(event) = serde_json::from_value(event.payload) {
                 self.screen_lease_event(event, cx);
@@ -3109,6 +3183,9 @@ The quick brown fox jumps over the lazy dog.
         }
         if event.kind == "upstream.changed" {
             self.refresh_upstream(cx);
+            return;
+        }
+        if self.shared_row_event(&event, cx) {
             return;
         }
         let Some(sid) = event.session_id.as_deref() else {
@@ -3132,6 +3209,7 @@ The quick brown fox jumps over the lazy dog.
         let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
         let voice_active = self.voice.has_call(key);
         let home = self.home.saved.owns(key);
+        let manager = self.boards.open && self.is_manager_tile(key);
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -3162,6 +3240,31 @@ The quick brown fox jumps over the lazy dog.
             tile.sequence = seq;
         }
         if home && hermes_desktop_gpui::transcript::home_activity_noise(&event.kind) {
+            return;
+        }
+        // The open project's board changed (`project-manager-v1`): read it now.
+        if event.kind == "session.updated"
+            && event.payload["threads_changed"].as_bool() == Some(true)
+            && manager
+        {
+            self.manager_threads_changed(key, cx);
+            return;
+        }
+        // What Oracle's overview shows changed (`home-overview-v1`).
+        if event.kind == "session.updated"
+            && event.payload["overview_changed"].as_bool() == Some(true)
+            && home
+        {
+            self.overview_changed(cx);
+            // Announced together with a transcript change: read the conversation too.
+            if event.payload["transcript_changed"].as_bool() == Some(true) {
+                self.resume(key, cx);
+            }
+            return;
+        }
+        if event.kind == "message.reaction" {
+            self.apply_reaction(key, &event.payload);
+            cx.notify();
             return;
         }
         if event.kind == "session.updated"
@@ -3268,6 +3371,7 @@ The quick brown fox jumps over the lazy dog.
             self.observe_turn_edge(key, &event);
             self.next_prompt_turn_edge(key, &event, cx);
         }
+        let can_retry_turn = self.gateway_features.contains("retry_with");
         let tile = self.tile_mut(key).expect("located tile");
         // Only events fenced to an execution can contribute a live elapsed time.
         let observation = event_generation.zip(observed_at);
@@ -3289,6 +3393,7 @@ The quick brown fox jumps over the lazy dog.
         }
         match event.kind.as_str() {
             "message.start" => {
+                tile.turn_retry = None;
                 if let Submission::AwaitingReceipt(sent) = &mut tile.submission
                     && sent
                         .voice_input
@@ -3425,21 +3530,26 @@ The quick brown fox jumps over the lazy dog.
                     .take_while(|message| message.role != "user")
                     .filter_map(|message| message.thinking_duration_s)
                     .sum::<u64>();
-                let final_message = (!text.is_empty()).then(|| {
-                    let mut message = Message::plain("assistant", text.clone());
-                    message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
-                        .as_u64()
-                        .filter(|&id| id > 0);
-                    message.duration_s = duration;
-                    message.thinking_duration_s =
-                        (thinking_duration_s > 0).then_some(thinking_duration_s);
-                    message
-                });
+                let failure = tile.turn_failure(&event, can_retry_turn);
+                let final_message = (failure.is_none() && !text.is_empty())
+                    .then(|| {
+                        let mut message = Message::plain("assistant", text.clone());
+                        message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
+                            .as_u64()
+                            .filter(|&id| id > 0);
+                        message.duration_s = duration;
+                        message.thinking_duration_s =
+                            (thinking_duration_s > 0).then_some(thinking_duration_s);
+                        message
+                    })
+                    .or(failure);
                 let should_drain = !tile_hidden
                     && !tile.is_scrolled_up()
                     && !tile.stream.is_empty()
                     && !tile.reveal.done(&tile.stream)
-                    && final_message.is_some();
+                    && final_message
+                        .as_ref()
+                        .is_some_and(|message| message.display_kind.is_none());
                 if should_drain {
                     if tile.stream != text {
                         tile.stream_utf16 = text.encode_utf16().count();
@@ -3461,9 +3571,6 @@ The quick brown fox jumps over the lazy dog.
                         position.item_ix = index;
                         tile.list.scroll_to(position);
                     }
-                }
-                if event.text("status") == Some("error") {
-                    tile.notice = Some(event.text("error").unwrap_or("The turn failed").to_owned());
                 }
                 // The owner may emit the final text before the submission response.
                 // Process its already-committed display snapshot after that reply.
@@ -3526,6 +3633,9 @@ The quick brown fox jumps over the lazy dog.
         if event.kind == "subagent.start" {
             self.poll_child_session(key, cx);
         }
+        if event.kind == "session.info" {
+            self.read_media_modes(key, cx);
+        }
     }
 
     fn hold(&mut self, event: Event) {
@@ -3578,6 +3688,7 @@ The quick brown fox jumps over the lazy dog.
             self.transition_boot(Boot::Ready);
             self.opened_chat = true;
             self.reconnect_attempts = 0;
+            self.read_active_chats(cx);
             self.default_home(cx);
             let keys = self
                 .tabs
@@ -3600,6 +3711,7 @@ The quick brown fox jumps over the lazy dog.
         self.welcome_seen = true;
         self.welcome_place = None;
         self.focus_on_landing = self.current_overlay().is_none();
+        self.read_active_chats(cx);
         self.default_home(cx);
         self.resume_active(cx);
         self.schedule_save(cx);
@@ -3913,6 +4025,10 @@ The quick brown fox jumps over the lazy dog.
         if self.board_open() && !self.is_board_tile(key) && self.boards.shown != Some(key) {
             self.close_board(window, cx);
         }
+        // Going anywhere but Oracle puts the thread in Oracle's pane away.
+        if !self.board_open() && self.home.saved.key != Some(key) {
+            self.release_oracle_thread(cx);
+        }
         self.focus.focus(window);
         self.select_key(key, cx);
     }
@@ -4083,6 +4199,7 @@ The quick brown fox jumps over the lazy dog.
         if self.boards.mark_session_read(&id) {
             self.schedule_save(cx);
         }
+        self.active_chat_opened(&id, cx);
         let replacement = self.navigation_replacement(cx);
         let key = self.stored_tile(id, title, cx);
         self.select_navigation(key, replacement, window, cx);
@@ -4141,6 +4258,14 @@ The quick brown fox jumps over the lazy dog.
             self.close_board_panel(window, cx);
             return;
         }
+        if !self.board_open()
+            && self.home.overview.thread.is_some()
+            && self.boards.shown == Some(key)
+        {
+            // Oracle's pane shows this chat: closing it goes back to the overview.
+            self.close_oracle_thread(window, cx);
+            return;
+        }
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
             return;
         };
@@ -4162,6 +4287,15 @@ The quick brown fox jumps over the lazy dog.
         }
         let tile = self.tabs.remove(index);
         self.remember_closed(&tile, in_flight, cx);
+        // Closed here is closed on every client (the shared Active list).
+        if let Some(id) = tile
+            .session
+            .as_ref()
+            .map(|session| session.session_id.clone())
+            .or_else(|| tile.stored.clone())
+        {
+            self.active_chat_closed(&id, cx);
+        }
         // There is room again, so "8 chats open" is no longer true.
         self.layout_full_notice = None;
         if in_flight {
@@ -4391,7 +4525,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn can_send_tile(&self, tile: &Tile) -> bool {
-        if tile.model_confirm.is_some() || tile.model_rollback.is_some() {
+        if tile.model_confirm.is_some()
+            || tile.model_rollback.is_some()
+            || tile.turn_retry.as_ref().is_some_and(|offer| offer.pending)
+            || Self::media_check_pending(tile)
+        {
             return false;
         }
         if self.home_enabled()
@@ -4634,7 +4772,6 @@ The quick brown fox jumps over the lazy dog.
             tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
                 if editor.text == text && !editor.is_composing() {
-                    editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
             });
@@ -4817,7 +4954,14 @@ The quick brown fox jumps over the lazy dog.
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
-        if text.is_none() && tile.outbox.is_empty() && !self.voice.creating(key) {
+        if text.is_none()
+            && tile.outbox.is_empty()
+            && !self.voice.creating(key)
+            && !tile
+                .images
+                .iter()
+                .any(|image| attachments::is_media_extension(image.ext))
+        {
             return;
         }
         let request_id = tile.create_id.clone();

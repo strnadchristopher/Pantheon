@@ -138,15 +138,15 @@ def png(path):
     path.write_bytes(quadrant_png(*PNG_SIZE))
 
 
-def clipboard_png():
-    """X11 CLIPBOARD owner on the private display offering one image/png."""
+def clipboard_bytes(mime):
+    """X11 CLIPBOARD owner on the private display offering one media type."""
     from Xlib import X, display, protocol
     value = sys.stdin.buffer.read()
     connection = display.Display()
     owner = connection.screen().root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
     selection = connection.intern_atom("CLIPBOARD")
     targets = connection.intern_atom("TARGETS")
-    image = connection.intern_atom("image/png")
+    image = connection.intern_atom(mime)
     owner.set_selection_owner(selection, X.CurrentTime)
     connection.sync()
     print("ready", flush=True)
@@ -477,4 +477,4 @@ def journey(window, out, log):
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--clipboard-png"]:
-    clipboard_png()
+    clipboard_bytes("image/png")

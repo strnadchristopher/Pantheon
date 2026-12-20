@@ -13,7 +13,10 @@ use hermes_desktop_gpui::{
         Replies, Route, Speech, SpokenLine, Update,
     },
     voice_io::Devices,
-    wire::{Event, Message, PromptKind, Steer, Submit, SubmitReply, VoiceAside, VoiceTurn},
+    wire::{
+        Event, LiveDefault, Message, PromptKind, ReadLiveDefault, SetLiveDefault, Steer, Submit,
+        SubmitReply, VoiceAside, VoiceTurn,
+    },
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -38,6 +41,10 @@ pub(super) struct Voice {
     /// The user picked a provider in this consent panel; a late account read leaves it alone.
     choice_touched: bool,
     call: Option<Call>,
+    failure: Option<(u64, String)>,
+    live_default: Option<LiveDefault>,
+    live_default_busy: bool,
+    live_default_error: Option<String>,
     /// Display-only spoken lines per stored chat, laid into its transcript on every install.
     spoken: HashMap<String, Vec<SpokenLine>>,
 }
@@ -56,6 +63,7 @@ struct Call {
     /// heard since the last pump, after echo removal; 0 while muted.
     level: f32,
     engine: Option<EngineChoice>,
+    auto_engine: bool,
     billing: Option<Billing>,
     can_interrupt: bool,
     first_audio: bool,
@@ -74,6 +82,9 @@ struct Call {
     /// Words the voice answered without a delegation, waiting on its reply to be judged
     /// (voice::judge_undelegated): their input range and when judging began.
     undelegated: Option<((u64, u64), Instant)>,
+    /// Words the voice only acknowledged ("Mm-hmm."), and when: the start of a request the
+    /// user paused in, joined to the next utterance (voice::Undelegated::Listening).
+    held: Option<(String, Instant)>,
     replies: Replies,
     steering: Option<Steering>,
 }
@@ -180,6 +191,118 @@ impl Voice {
 }
 
 impl Workspace {
+    pub(super) fn clear_live_default(&mut self) {
+        self.voice.live_default = None;
+        self.voice.live_default_busy = false;
+        self.voice.live_default_error = None;
+    }
+
+    pub(crate) fn read_live_default(&mut self, cx: &mut Context<Self>) {
+        if self.gateway_features.contains("voice_auto_engine") && !self.voice.live_default_busy {
+            self.voice.live_default_busy =
+                self.call(Operation::VoiceDefault(false), ReadLiveDefault {}, cx);
+        }
+    }
+
+    fn set_live_default(&mut self, engine: String, cx: &mut Context<Self>) {
+        if !self.voice.live_default_busy {
+            self.voice.live_default_error = None;
+            self.voice.live_default_busy = self.call(
+                Operation::VoiceDefault(true),
+                SetLiveDefault {
+                    key: "voice.voice_chat_mode",
+                    value: engine,
+                },
+                cx,
+            );
+            if !self.voice.live_default_busy {
+                self.voice.live_default_error =
+                    Some("Connect to the gateway to change live voice.".into());
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn live_default_reply(
+        &mut self,
+        writing: bool,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        self.voice.live_default_busy = false;
+        if writing {
+            if let Err(error) = reply.decode::<SetLiveDefault>() {
+                self.voice.live_default_error =
+                    Some(format!("Could not save the live voice provider. {error}"));
+            }
+            self.read_live_default(cx);
+        } else {
+            match reply.decode::<ReadLiveDefault>() {
+                Ok(selection) => self.voice.live_default = Some(selection),
+                Err(_) => {
+                    self.voice.live_default_error =
+                        Some("Could not read the live voice provider.".into())
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn live_provider_rows(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        if !self.gateway_features.contains("voice_auto_engine") {
+            return Vec::new();
+        }
+        let mut rows =
+            vec![crate::shell_widgets::section("Live voice provider", palette).into_any_element()];
+        if let Some(state) = &self.voice.live_default {
+            let choices =
+                std::iter::once(("auto", "Automatic")).chain(state.fallbacks.iter().filter_map(
+                    |engine| Some((engine.as_str(), EngineChoice::from_wire(engine)?.label())),
+                ));
+            rows.push(
+                row()
+                    .px(px(10.))
+                    .gap(px(6.))
+                    .flex_wrap()
+                    .children(choices.map(|(engine, label)| {
+                        let selected = if state.source == "settings" {
+                            engine == state.engine
+                        } else {
+                            engine == "auto"
+                        };
+                        let choice = engine.to_owned();
+                        let anchor = format!("live-default/{engine}");
+                        button(SharedString::from(anchor.clone()), label, palette)
+                            .relative()
+                            .children(probe::region(&self.probe, anchor, None))
+                            .when(selected, |button| button.bg(palette.selected))
+                            .when(!selected && !self.voice.live_default_busy, |button| {
+                                button.on_click(cx.listener(move |app, _, _, cx| {
+                                    app.set_live_default(choice.clone(), cx)
+                                }))
+                            })
+                    }))
+                    .into_any_element(),
+            );
+            rows.push(crate::ui::muted(
+                format!("Tries {} first. Live voice shares the microphone and recent chat context with the connected provider.", state.label),
+                palette,
+            ).px(px(10.)).text_size(crate::theme::scaled(12.)).into_any_element());
+        }
+        if let Some(error) = &self.voice.live_default_error {
+            rows.push(
+                crate::ui::muted(error.clone(), palette)
+                    .px(px(10.))
+                    .into_any_element(),
+            );
+        }
+        rows
+    }
+
     /// File the call's finished spoken lines under its chat and lay them into the transcript.
     /// `flush` (hang-up) releases every line still waiting on a delegation or a claim.
     fn file_spoken(&mut self, now: Instant, flush: bool) {
@@ -292,10 +415,12 @@ impl Workspace {
         self.file_spoken(Instant::now(), true);
         if let Some((key, stream)) = self.voice.take_close() {
             self.send_voice(voice::close_frame(stream));
-            if let Some(notice) = notice
-                && let Some(tile) = self.tile_mut(key)
-            {
-                tile.notice = Some(notice.into());
+            if let Some(notice) = notice {
+                if self.gateway_features.contains("voice_auto_engine") {
+                    self.voice.failure = Some((key, notice.into()));
+                } else if let Some(tile) = self.tile_mut(key) {
+                    tile.notice = Some(notice.into());
+                }
             }
         }
     }
@@ -327,6 +452,8 @@ impl Workspace {
             .is_some_and(|call| call.tile == key)
         {
             self.end_voice(None);
+        } else if self.gateway_features.contains("voice_auto_engine") {
+            self.start_voice(key, cx);
         } else if key == self.active && self.boot == Boot::Ready {
             self.voice.consent_for = (self.voice.consent_for != Some(key)).then_some(key);
             self.voice.choice_touched = false;
@@ -378,11 +505,13 @@ impl Workspace {
     }
 
     fn start_voice(&mut self, key: u64, cx: &mut Context<Self>) {
+        let auto_engine = self.gateway_features.contains("voice_auto_engine");
         if self.active != key
             || self.boot != Boot::Ready
-            || self.voice.consent_for != Some(key)
             || !self.voice_supported()
-            || !self.engine_supported(self.voice.choice)
+            || !auto_engine
+                && (self.voice.consent_for != Some(key)
+                    || !self.engine_supported(self.voice.choice))
         {
             return;
         }
@@ -397,6 +526,7 @@ impl Workspace {
         if !has_session && tile.stored.is_some() {
             return;
         }
+        self.voice.failure = None;
         self.voice.next_stream += 1;
         let stream = self.voice.next_stream;
         let agent = self
@@ -415,8 +545,12 @@ impl Workspace {
             muted: false,
             speaking: false,
             level: 0.,
-            engine: (self.voice.choice != EngineChoice::Gpt).then_some(self.voice.choice),
-            billing: self.disclosed_billing(self.voice.choice),
+            engine: (!auto_engine && self.voice.choice != EngineChoice::Gpt)
+                .then_some(self.voice.choice),
+            auto_engine,
+            billing: (!auto_engine)
+                .then(|| self.disclosed_billing(self.voice.choice))
+                .flatten(),
             can_interrupt: false,
             first_audio: false,
             commentary_at: None,
@@ -431,6 +565,7 @@ impl Workspace {
             task: None,
             settled: None,
             undelegated: None,
+            held: None,
             replies: Replies::default(),
             steering: None,
         });
@@ -480,14 +615,18 @@ impl Workspace {
         }
         let history = Self::voice_history(tile);
         let stream = call.stream;
-        if !self.send_voice(voice::open_frame(
+        let mut open = voice::open_frame(
             stream,
             &identity.0,
             &identity.2,
             &history,
             call.engine,
             call.billing,
-        )) {
+        );
+        if call.auto_engine {
+            open["auto_engine"] = true.into();
+        }
+        if !self.send_voice(open) {
             self.end_voice(Some("Could not connect voice to the gateway."));
             return;
         }
@@ -534,6 +673,7 @@ impl Workspace {
         call.can_interrupt = false;
         call.conversation = Conversation::default();
         call.undelegated = None;
+        call.held = None;
         call.captions.restart();
         call.speech = Speech::default();
         // The wire does not identify which output a PCM chunk belongs to. Even after
@@ -604,8 +744,15 @@ impl Workspace {
         };
         match frame {
             Incoming::Closed { reason, key, .. } => {
-                let notice =
-                    voice::failure_notice(&reason, key.as_deref(), call.engine.unwrap_or_default());
+                let notice = if call.auto_engine && call.engine.is_none() {
+                    match reason.as_str() {
+                        "allowance" | "billing_choice" => "The available voice accounts could not start a call with their current allowances.",
+                        "no_key" | "missing_credential" | "api_key_rejected" => "Live voice needs a usable login from Settings → Voice.",
+                        _ => "Live voice could not connect to a provider.",
+                    }.into()
+                } else {
+                    voice::failure_notice(&reason, key.as_deref(), call.engine.unwrap_or_default())
+                };
                 self.end_voice(Some(&notice));
             }
             Incoming::Pcm { data, .. }
@@ -628,12 +775,18 @@ impl Workspace {
             }
             Incoming::Message { message, .. } => match message["type"].as_str() {
                 Some("session.started") if !call.started => {
-                    if voice::started_engine(call.engine, &message).is_none() {
-                        self.end_voice(Some(
-                            "The gateway did not confirm the selected voice provider.",
-                        ));
+                    let engine = if call.auto_engine && call.engine.is_none() {
+                        message["engine"].as_str().and_then(EngineChoice::from_wire)
+                    } else {
+                        voice::started_engine(call.engine, &message)
+                    };
+                    let Some(engine) = engine else {
+                        self.end_voice(Some("The gateway could not confirm the voice connection."));
                         cx.notify();
                         return;
+                    };
+                    if call.auto_engine {
+                        call.engine = Some(engine);
                     }
                     call.started = true;
                     call.can_interrupt = message["can_interrupt"].as_bool() == Some(true);
@@ -855,6 +1008,20 @@ impl Workspace {
             }
             return;
         };
+        // Words the voice only acknowledged ("Mm.") start this utterance: one request said in
+        // pieces. A cancel or a private aside stands alone.
+        let text = match call
+            .held
+            .as_ref()
+            .filter(|(_, at)| now.duration_since(*at) <= voice::HELD_FOR)
+        {
+            Some((held, _))
+                if !matches!(voice::intent(&text), Intent::Cancel | Intent::Private) =>
+            {
+                format!("{held} {text}")
+            }
+            _ => text,
+        };
         let intent = voice::intent(&text);
         let onset = call.speech.started_at.expect("finalized speech onset");
         let owned = call.task.as_ref().is_some_and(|task| {
@@ -896,6 +1063,13 @@ impl Workspace {
                 voice::Undelegated::Wait => return,
                 voice::Undelegated::Voice => {
                     call.undelegated = None;
+                    call.held = None;
+                    call.conversation.consume(&call.speech);
+                    return;
+                }
+                voice::Undelegated::Listening => {
+                    call.undelegated = None;
+                    call.held = Some((text, now));
                     call.conversation.consume(&call.speech);
                     return;
                 }
@@ -910,6 +1084,7 @@ impl Workspace {
             }
         }
         let recovering = recovered.is_some();
+        call.held = None;
         call.conversation.consume(&call.speech);
         let route = call
             .conversation
@@ -1601,6 +1776,32 @@ impl Workspace {
                         .on_click(cx.listener(move |app, _, _, cx| app.toggle_voice(key, cx)))))
                 .into_any_element());
         }
+        if let Some((_, sentence)) = self.voice.failure.as_ref().filter(|(tile, _)| *tile == key) {
+            return Some(
+                panel
+                    .children(probe::region(&self.probe, "voice-failure", None))
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_color(palette.muted)
+                                    .child(sentence.clone()),
+                            )
+                            .child(
+                                button("voice-retry", "Retry", palette)
+                                    .relative()
+                                    .children(probe::region(&self.probe, "voice-retry", None))
+                                    .on_click(
+                                        cx.listener(move |app, _, _, cx| app.toggle_voice(key, cx)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element(),
+            );
+        }
         let call = self.voice.call.as_ref().filter(|call| call.tile == key)?;
         let (status, anchor) = if call.devices.is_none() {
             ("Connecting", "voice-connecting")
@@ -1627,7 +1828,11 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(palette.muted)
-                                .child(format!("{} · {} · {status}", call.agent, call.engine.unwrap_or_default().label())),
+                                .child(match call.engine {
+                                    Some(engine) => format!("{} · {} · {status}", call.agent, engine.label()),
+                                    None if call.auto_engine => status.to_owned(),
+                                    None => format!("{} · {} · {status}", call.agent, EngineChoice::Gpt.label()),
+                                }),
                         )
                         .when(call.devices.is_some(), |line| {
                             line.child(

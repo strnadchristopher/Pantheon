@@ -458,7 +458,8 @@ impl Workspace {
                             archived.rows.clear();
                         }
                         page.sessions.retain(|row| {
-                            !is_blank(row)
+                            row.is_chat()
+                                && !is_blank(row)
                                 && !archived
                                     .rows
                                     .iter()

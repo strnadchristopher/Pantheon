@@ -84,6 +84,13 @@ impl Probe {
         self.path.with_extension("icon-sheet").is_file()
     }
 
+    /// Freeze each board card's motion this many ms after it starts, for a mid-slide capture.
+    pub(crate) fn hold_board_card_motion(&self) -> Option<std::time::Duration> {
+        let ms =
+            std::fs::read_to_string(self.path.with_extension("board-card-animation-hold")).ok()?;
+        ms.trim().parse().ok().map(std::time::Duration::from_millis)
+    }
+
     /// Freeze the sidebar halfway through its slide for a mid-motion capture.
     pub(crate) fn hold_sidebar_motion(&self) -> bool {
         self.path.with_extension("sidebar-animation-hold").is_file()

@@ -56,6 +56,7 @@ wire_enum!(Kind {
 wire_enum!(Action {
     Pause,
     Resume,
+    Run,
     Keep,
     Notify,
     Lifetime,
@@ -70,6 +71,8 @@ wire_enum!(Action {
 pub struct Snapshot {
     pub routines: Vec<Routine>,
     pub items: Vec<Item>,
+    #[serde(default)]
+    pub needs_you_count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,6 +81,8 @@ pub struct Routine {
     pub name: String,
     pub source: Source,
     pub schedule: String,
+    pub schedule_text: Option<String>,
+    pub needs_you: Option<Need>,
     pub state: State,
     pub why: Option<String>,
     pub origin_session_id: Option<String>,
@@ -95,8 +100,65 @@ pub struct Routine {
 
 impl Routine {
     pub fn attention(&self) -> bool {
-        self.state == State::Error || self.review.as_ref().is_some_and(|s| !s.trim().is_empty())
+        self.needs_you.is_some()
+            || self.state == State::Error
+            || self.review.as_ref().is_some_and(|s| !s.trim().is_empty())
     }
+
+    pub fn schedule_label(&self) -> &str {
+        self.schedule_text.as_deref().unwrap_or(&self.schedule)
+    }
+
+    pub fn state_label(&self) -> &'static str {
+        match self.state {
+            State::Active => "Scheduled",
+            State::Running => "Running",
+            State::Paused => "Paused",
+            State::Finished => "Finished",
+            State::Error => "Failed",
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Need {
+    pub reason: String,
+    pub session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct NeedEvent {
+    pub routine_id: String,
+    pub name: String,
+    pub reason: String,
+    pub needs_you_count: usize,
+}
+
+#[derive(Serialize)]
+pub struct ReadShared {}
+
+impl Method for ReadShared {
+    const NAME: &'static str = "routines.snapshot";
+    type Reply = Snapshot;
+}
+
+#[derive(Serialize)]
+#[serde(transparent)]
+pub struct WriteShared(pub Write);
+
+impl Method for WriteShared {
+    const NAME: &'static str = "routines.action";
+    type Reply = Snapshot;
+}
+
+#[derive(Serialize)]
+pub struct Presence {
+    pub foreground: bool,
+}
+
+impl Method for Presence {
+    const NAME: &'static str = "client.presence";
+    type Reply = serde_json::Value;
 }
 
 #[derive(Debug, Deserialize)]
@@ -151,7 +213,12 @@ impl Write {
         }
         match (self.action, self.value.as_deref()) {
             (
-                Action::Pause | Action::Resume | Action::Keep | Action::Dismiss | Action::Undo,
+                Action::Pause
+                | Action::Resume
+                | Action::Run
+                | Action::Keep
+                | Action::Dismiss
+                | Action::Undo,
                 None,
             ) => true,
             (Action::Notify, Some("changes" | "failures" | "off")) => true,
@@ -188,6 +255,7 @@ impl Write {
         match self.action {
             Action::Pause => matches!(job.state, State::Active | State::Running | State::Error),
             Action::Resume => job.state == State::Paused,
+            Action::Run => !matches!(job.state, State::Running | State::Finished),
             Action::Keep => job.review.is_some() || job.lifetime == Lifetime::Review,
             Action::Lifetime => job.lifetime != Lifetime::Once,
             Action::Edit => job.state != State::Finished,

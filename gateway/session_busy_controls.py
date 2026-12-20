@@ -1,5 +1,6 @@
 """Session-scoped busy preferences and controls of the existing execution only."""
 import asyncio
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
@@ -289,3 +290,22 @@ async def correct_running(authority, ref, generation, text, *, verb='steer', voi
                 'authority_epoch': authority.epoch}
 
     return await authority.with_running_generation_async(ref.session_id, generation, apply)
+
+
+async def interrupt_session(authority, actor, ref, params):
+    from gateway.session_managed_worker import interrupt_managed
+    from gateway.session_queue_hold import hold
+    if interrupt_managed(authority, actor, ref, params.get('execution_generation')):
+        handle = authority._handle(ref)
+    else:
+        handle = await authority.interrupt(actor, ref, params.get('execution_generation'))
+    # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
+    # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
+    if params.get('hold_queue') is True:
+        hold(authority, ref, params.get('execution_generation'))
+        # Durable before the stop settles: a process that dies first must not resume this turn.
+        from gateway.session_persistence import authority_persistence
+        from gateway.session_restart_resume import note_stop
+        await asyncio.to_thread(note_stop, authority_persistence(authority), ref.session_id,
+                                params.get('execution_generation'))
+    return asdict(handle)

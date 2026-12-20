@@ -16,14 +16,18 @@ pub mod drafts;
 pub mod error_log;
 pub mod tiling;
 
+pub mod card_ref;
 pub mod frame_stats;
 pub mod kpi;
 pub mod landing;
 pub mod markdown;
+pub mod message_reactions;
 pub mod model_catalog;
 pub mod model_routing;
 pub mod mvp;
+pub mod oracle_overview;
 pub mod project_board;
+pub mod project_manager;
 pub mod quota_view;
 pub mod reveal;
 pub mod rfb;
@@ -49,6 +53,7 @@ pub mod voice;
 pub mod voice_io;
 
 pub mod busy_attachments;
+pub mod card_motion;
 pub mod optimistic_send;
 pub mod pane_motion;
 pub mod praxis;

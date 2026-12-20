@@ -51,8 +51,9 @@ REMINDER = (
     "use ::preview widgets.]"
 )
 
-# With the menu guide (#42), the reminder also asks for the blocks' fields first.
-MENU_REMINDER = REMINDER[:-1] + " Get each block's fields with block_guide first, then call show_blocks once.]"
+# With the menu guide (#42), the reminder says how to draw in one call: block_guide only for an unfamiliar block.
+MENU_REMINDER = REMINDER[:-1] + (" Call show_blocks once with all blocks; use block_guide first only for a block you "
+                                 "haven't used in this conversation.]")
 
 
 def _text_of(message: object) -> str:

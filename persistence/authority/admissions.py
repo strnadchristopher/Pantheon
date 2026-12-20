@@ -223,12 +223,13 @@ class ApiTargetClaim:
 
 @dataclass(frozen=True, slots=True)
 class CarrierRewind:
-    """The ``/retry`` rewind of a composite compaction carrier: rewind ``target_row_id`` keeping the handoff, when the active ids are still ``expected_active_ids`` and the target content is still ``expected_target_content``."""
+    """Rewind the pinned user row during retry admission, optionally keeping its compaction handoff."""
 
     session_id: str
     target_row_id: int
     expected_active_ids: tuple[int, ...]
     expected_target_content: Any
+    preserve_compaction_handoff: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -375,8 +376,8 @@ class AdmissionRepository(Protocol):
         """Live rows matching every given filter, in ``seq`` order; ``include_retired`` appends the API tombstones carrying ``request_id`` that match the other filters."""
         ...
 
-    def list(self, *, session_id: str, pending_only: bool = True) -> builtins.list[AdmissionRecord]:
-        """The session's rows in ``seq`` order; pending is ``queued``, ``started`` or ``unknown``."""
+    def list(self, *, session_id: str, pending_only: bool = True, after_seq: int = 0) -> builtins.list[AdmissionRecord]:
+        """The session's rows after ``after_seq`` in order; pending is ``queued``, ``started`` or ``unknown``."""
         ...
 
     def get(self, *, admission_id: str) -> AdmissionRecord | None:
