@@ -10,7 +10,10 @@ from starlette.testclient import TestClient  # imported before the home guard
 from cron import scheduler, schedule_words
 from hermes_cli import web_server
 from gateway import routine_attention, session_runtime_workers
-from tests.hermes_cli.test_routines_dashboard import _action, _create_script, _run_script, dashboard
+from tests.hermes_cli.test_routines_dashboard import _action, _create_script, _run_script
+
+# The sibling's `dashboard` fixture (authenticated app on an isolated home), registered rather than imported.
+pytest_plugins = ['tests.hermes_cli.test_routines_dashboard']
 
 
 @pytest.mark.parametrize('display, words', [
