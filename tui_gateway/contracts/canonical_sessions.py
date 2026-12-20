@@ -685,3 +685,57 @@ class RetryWithResult(Result):
 
 canonical_method('prompt.retry_with', params=RetryWithParams, result=RetryWithResult,
                  doc="Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit.")
+
+
+class RoutinesSnapshotParams(ProfileParams):
+    pass
+
+
+class RoutinesSnapshotResult(Result):
+    """``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and
+    ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and
+    ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,
+    ``last_result``, ``why``, ``history``, …)."""
+
+    model_config = Result.model_config | {"extra": "allow"}
+    routines: list[dict[str, JsonValue]]
+    items: list[dict[str, JsonValue]]
+    needs_you_count: int
+
+
+class RoutinesActionParams(ProfileParams):
+    # pause, resume, run, edit (value: the new schedule), keep, notify, lifetime, dismiss, care, budget, undo.
+    action: str
+    id: str
+    value: str | None = None
+
+
+class ClientPresenceParams(ProfileParams):
+    # True while this client is in front of the person (app active / window focused).
+    foreground: bool
+
+
+class ClientPresenceResult(Result):
+    foreground: bool
+
+
+class RoutineNeedsYouPayload(Payload):
+    """A routine newly needs the person (pushed once per need to every socket of the profile)."""
+
+    routine_id: str
+    name: str
+    kind: Literal['failed', 'review', 'approval', 'question']
+    reason: str
+    at: str | float | None = None
+    session_id: str | None = None
+    needs_you_count: int
+
+
+canonical_method('routines.snapshot', params=RoutinesSnapshotParams, result=RoutinesSnapshotResult,
+                 doc="Everything a Routines list and detail need in one read, with live needs-you state.")
+canonical_method('routines.action', params=RoutinesActionParams, result=RoutinesSnapshotResult,
+                 doc="Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot.")
+canonical_method('client.presence', params=ClientPresenceParams, result=ClientPresenceResult,
+                 doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
+event("routines.needs_you", RoutineNeedsYouPayload,
+      doc="A routine newly needs the person (failed, a review, an approval or a question); refetch routines.")

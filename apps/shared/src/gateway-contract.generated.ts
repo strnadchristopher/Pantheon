@@ -6010,6 +6010,29 @@ export interface RetryWithResult {
   replayed?: boolean | null
   [key: string]: unknown
 }
+export interface RoutinesSnapshotParams {
+  profile?: string | null
+}
+/** ``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``, ``last_result``, ``why``, ``history``, …). */
+export interface RoutinesSnapshotResult {
+  routines: Record<string, unknown>[]
+  items: Record<string, unknown>[]
+  needs_you_count: number
+  [key: string]: unknown
+}
+export interface RoutinesActionParams {
+  profile?: string | null
+  action: string
+  id: string
+  value?: string | null
+}
+export interface ClientPresenceParams {
+  profile?: string | null
+  foreground: boolean
+}
+export interface ClientPresenceResult {
+  foreground: boolean
+}
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
   capabilities?: ClientCapabilitiesParams | null
@@ -7043,6 +7066,16 @@ export interface SessionLatestPayload {
   latest_kind: 'action' | 'assistant' | 'user'
   at: number
 }
+/** A routine newly needs the person (pushed once per need to every socket of the profile). */
+export interface RoutineNeedsYouPayload {
+  routine_id: string
+  name: string
+  kind: 'failed' | 'review' | 'approval' | 'question'
+  reason: string
+  at?: string | number | null
+  session_id?: string | null
+  needs_you_count: number
+}
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
 // ── Client→server methods ──
@@ -7852,6 +7885,8 @@ export interface CanonicalRpcMethods {
   'clarify.respond': { params: ClarifyRespondParams; result: PromptResponseResult }
   /** The client's FIRST frame after a ``resumed_handshake`` ready: apply its capabilities and answer the whole post-upgrade handshake in ONE response — ``capabilities_result`` (as ``client.capabilities`` answers), ``skin_etag``, one replay window per watermark and the deduped ``open_requests``. */
   'client.hello': { params: ClientHelloParams; result: SessionResumedResult }
+  /** Whether this client is in the foreground; with none in front, routine needs reach the phone. */
+  'client.presence': { params: ClientPresenceParams; result: ClientPresenceResult }
   /** Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired). */
   'command.observe': { params: CommandObserveParams; result: CommandObserveResult }
   'config.get': { params: ConfigGetParams; result: CanonicalConfigGetResult }
@@ -7931,6 +7966,10 @@ export interface CanonicalRpcMethods {
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
+  /** Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot. */
+  'routines.action': { params: RoutinesActionParams; result: RoutinesSnapshotResult }
+  /** Everything a Routines list and detail need in one read, with live needs-you state. */
+  'routines.snapshot': { params: RoutinesSnapshotParams; result: RoutinesSnapshotResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
   'runtime.describe': { params: RuntimeDescribeParams; result: RuntimeDescribeResult }
   /** The /usage account blocks for this session's route: provider plan limits, then the Nous balance. */
@@ -8001,6 +8040,7 @@ export const CANONICAL_RPC_METHODS = [
   'clarify.lock',
   'clarify.respond',
   'client.hello',
+  'client.presence',
   'command.observe',
   'config.get',
   'config.set',
@@ -8048,6 +8088,8 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.steer_queued',
   'prompt.submit',
   'rollback.session_diff',
+  'routines.action',
+  'routines.snapshot',
   'runtime.describe',
   'session.account_usage',
   'session.active_chats',
@@ -8255,6 +8297,8 @@ export interface BackendGatewayEventMap {
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
   'review.summary': ReviewSummaryPayload
+  /** A routine newly needs the person (failed, a review, an approval or a question); refetch routines. */
+  'routines.needs_you': RoutineNeedsYouPayload
   /** Persisted goal / loop / heartbeat state changed. */
   'session.control.update': SessionControlUpdatePayload
   /** Live session settings snapshot (``server._session_info``); also the ``info`` of create/resume/activate. */
@@ -8374,6 +8418,7 @@ export const GATEWAY_EVENT_TYPES = [
   'reasoning.delta',
   'request.cancel',
   'review.summary',
+  'routines.needs_you',
   'session.control.update',
   'session.info',
   'session.latest',

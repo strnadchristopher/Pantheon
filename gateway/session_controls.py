@@ -420,6 +420,8 @@ class AuthorityConnection:
         handlers.update(active_chat_handlers(self))
         from gateway.session_retry_with import handlers as retry_with_handlers
         handlers.update(retry_with_handlers(self))
+        from gateway.routine_attention import handlers as routine_handlers
+        handlers.update(routine_handlers(self))
         handlers['session.poll_activity'] = partial(_poll_activity, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)

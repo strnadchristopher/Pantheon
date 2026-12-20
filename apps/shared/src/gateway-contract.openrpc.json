@@ -13306,6 +13306,46 @@
         "title": "ClientHelloParams",
         "type": "object"
       },
+      "ClientPresenceParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "foreground": {
+            "title": "Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "foreground"
+        ],
+        "title": "ClientPresenceParams",
+        "type": "object"
+      },
+      "ClientPresenceResult": {
+        "additionalProperties": false,
+        "properties": {
+          "foreground": {
+            "title": "Foreground",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "foreground"
+        ],
+        "title": "ClientPresenceResult",
+        "type": "object"
+      },
       "ClipboardPasteParams": {
         "additionalProperties": false,
         "properties": {
@@ -40137,6 +40177,169 @@
         "title": "RoomTombstone",
         "type": "object"
       },
+      "RoutineNeedsYouPayload": {
+        "additionalProperties": false,
+        "description": "A routine newly needs the person (pushed once per need to every socket of the profile).",
+        "properties": {
+          "routine_id": {
+            "title": "Routine Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "failed",
+              "review",
+              "approval",
+              "question"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "At"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "needs_you_count": {
+            "title": "Needs You Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routine_id",
+          "name",
+          "kind",
+          "reason",
+          "needs_you_count"
+        ],
+        "title": "RoutineNeedsYouPayload",
+        "type": "object"
+      },
+      "RoutinesActionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          }
+        },
+        "required": [
+          "action",
+          "id"
+        ],
+        "title": "RoutinesActionParams",
+        "type": "object"
+      },
+      "RoutinesSnapshotParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "RoutinesSnapshotParams",
+        "type": "object"
+      },
+      "RoutinesSnapshotResult": {
+        "additionalProperties": true,
+        "description": "``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and\n``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and\n``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,\n``last_result``, ``why``, ``history``, \u2026).",
+        "properties": {
+          "routines": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Routines",
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "needs_you_count": {
+            "title": "Needs You Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "routines",
+          "items",
+          "needs_you_count"
+        ],
+        "title": "RoutinesSnapshotResult",
+        "type": "object"
+      },
       "RuntimeDescribeParams": {
         "additionalProperties": false,
         "properties": {},
@@ -54818,6 +55021,24 @@
       }
     },
     {
+      "name": "client.presence",
+      "summary": "Whether this client is in the foreground; with none in front, routine needs reach the phone.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ClientPresenceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ClientPresenceResult"
+        }
+      }
+    },
+    {
       "name": "command.observe",
       "summary": "Fire-only: a recognized command the classic CLI or the TUI runs itself; the gateway fires `pre_command` for it in the session's profile after replying (`queued` false: not fired).",
       "params": [
@@ -55660,6 +55881,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/RollbackSessionDiffResult"
+        }
+      }
+    },
+    {
+      "name": "routines.action",
+      "summary": "Run a routine action (pause, resume, run, edit, keep, notify, dismiss, \u2026); answers the snapshot.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoutinesActionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoutinesSnapshotResult"
+        }
+      }
+    },
+    {
+      "name": "routines.snapshot",
+      "summary": "Everything a Routines list and detail need in one read, with live needs-you state.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoutinesSnapshotParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoutinesSnapshotResult"
         }
       }
     },
@@ -57213,6 +57470,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ReviewSummaryPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "routines.needs_you",
+      "summary": "A routine newly needs the person (failed, a review, an approval or a question); refetch routines.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/RoutineNeedsYouPayload"
           }
         }
       ]

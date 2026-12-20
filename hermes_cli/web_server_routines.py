@@ -38,6 +38,7 @@ class RoutineAction(BaseModel):
         "budget",
         "undo",
         "edit",
+        "run",
     ]
     id: str = Field(min_length=1, max_length=512)
     value: str | None = Field(default=None, max_length=1024)
@@ -124,6 +125,11 @@ def _scheduler_action(home, jobs, body):
 
 
 def _update_schedule(jobs, job, body):
+    if body.action == "run":
+        # Run now: the scheduler fires it on its next tick, outside the schedule.
+        if job.get("state") == "completed":
+            raise ValueError("This routine has finished. Create a new routine to run it again.")
+        return jobs.trigger_job(body.id)
     if body.action == "pause":
         return jobs.pause_job(body.id, reason="Paused in Routines.")
     if body.action == "resume":
