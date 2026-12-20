@@ -359,6 +359,26 @@ method!(SetMetrics, "shared_metrics.set", MetricsConsent, {
 });
 method!(Onboarding, "onboarding.state", Guide, { pub sessionless: bool });
 method!(FinishGuide, "onboarding.set_run", Guide, { pub sessionless: bool, pub run: bool });
+/// `active_chats`: the one Active list every client of the profile shares.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ActiveChats {
+    #[serde(default)]
+    pub revision: u64,
+    #[serde(default)]
+    pub sessions: Vec<SessionRow>,
+}
+
+method!(ReadActiveChats, "session.active_chats", ActiveChats, {});
+method!(AddActiveChat, "session.active_chats.add", ActiveChats, { pub session_id: String });
+method!(RemoveActiveChat, "session.active_chats.remove", ActiveChats, { pub session_id: String });
+
+/// A `session.latest` push: the row line of `session_id` changed.
+pub fn latest_line(event: &Event) -> Option<(String, String)> {
+    let session = event.text("session_id").or(event.session_id.as_deref())?;
+    let line = event.text("latest").map(str::trim).unwrap_or_default();
+    (!session.is_empty()).then(|| (session.to_owned(), line.to_owned()))
+}
+
 method!(List, "session.list", SessionPage, {
     pub scope: &'static str,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -770,6 +790,10 @@ pub struct SessionRow {
     /// project, never listed as an ordinary chat.
     #[serde(default)]
     pub project_manager: Option<String>,
+    /// `session_latest`: one plain line, the newest thing that happened (the running turn's
+    /// action, else the newest message). Absent on older gateways.
+    #[serde(default)]
+    pub latest: Option<String>,
 }
 
 impl SessionRow {

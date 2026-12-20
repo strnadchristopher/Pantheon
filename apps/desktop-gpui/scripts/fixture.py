@@ -8,6 +8,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import select
 import struct
 import sys
 import time
@@ -30,6 +31,8 @@ if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
 if "ProjectManagerLane" not in globals():
     from project_manager_fixture import ProjectManagerLane
+if "ActiveChatsLane" not in globals():
+    from active_chats_fixture import ActiveChatsLane, active_chats_enabled
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "GoalLane" not in globals():
@@ -270,6 +273,7 @@ class Fixture:
                                      "model": "mock-model", "description": "", "soul": "You are Hermes Agent."}}
         self.board = ProjectBoardLane(self)
         self.pm = ProjectManagerLane(self)
+        self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
         self.oracle = OracleOverviewLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
         self.goal = GoalLane(self, Path(quota_log).with_name("goal-stage") if quota_log else None)
@@ -1236,6 +1240,10 @@ class Fixture:
 
     def request(self, method, p):
         self.composer_log(method, p)
+        if self.active_chats:
+            handled = self.active_chats.request(method, p)
+            if handled is not None:
+                return handled
         for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
                         self.r5_request,
                         self.home_request, self.board.request, self.pm.request, self.oracle.request,
@@ -1370,6 +1378,8 @@ class Fixture:
         start = int(p.get("cursor") or 0)
         limit = p.get("limit") if isinstance(p.get("limit"), int) and p.get("limit") > 0 else len(rows) or 1
         end = start + limit
+        if self.active_chats:
+            self.active_chats.decorate(rows)
         return {"sessions": rows[start:end], "scope": "stored",
                 "next_cursor": str(end) if end < len(rows) else None}
 
@@ -1991,8 +2001,27 @@ def main():
         socket_bridge(int(port))
         return
     connected(fixture.instance, fixture.revive.screen.origin if fixture.revive.screen else None)
-    for line in sys.stdin.buffer:
-        dispatch(fixture, json.loads(line))
+    features = []
+    if fixture.active_chats:
+        features.extend(("active_chats", "session_latest"))
+    if features:
+        write({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "gateway.ready", "payload": {"features": features}}})
+    if fixture.active_chats:
+        pending = b""
+        while True:
+            fixture.active_chats.tick()
+            if not select.select([sys.stdin], [], [], 0.05)[0]:
+                continue
+            chunk = os.read(sys.stdin.fileno(), 65536)
+            if not chunk:
+                break
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                dispatch(fixture, json.loads(line))
+    else:
+        for line in sys.stdin.buffer:
+            dispatch(fixture, json.loads(line))
 
 
 if __name__ == "__main__":

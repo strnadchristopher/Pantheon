@@ -217,6 +217,8 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+/// A chat row with its latest line under the title (`session_latest`).
+pub(crate) const SESSION_ROW_TWO_LINE_HEIGHT: f32 = 52.;
 /// Settings takes most of the window on each axis.
 fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
     (f32::from(window) * 0.84).clamp(min, max)
@@ -886,10 +888,18 @@ impl Workspace {
             .map_or(0., |elapsed| elapsed.as_secs_f64());
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
-        let open = self.open_chats();
+        // The Active group: the list every client shares (or, on an older gateway, the chats
+        // open here), including active chats the listed page does not reach.
+        let open = self.active_group();
+        let beyond = if history {
+            Vec::new()
+        } else {
+            self.active_rows_beyond(sessions)
+        };
         let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
+            .chain(beyond.iter())
             .filter(|session| {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
@@ -934,6 +944,11 @@ impl Workspace {
                     }
                 });
             }
+            if self.active_chats.supported {
+                ordered.sort_by_key(|(session, _)| {
+                    self.active_chats.rank(session).unwrap_or(usize::MAX)
+                });
+            }
             rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
@@ -952,7 +967,9 @@ impl Workspace {
             if !history {
                 let sid = crate::workspace::shell_state::session_id(session);
                 let is_open = open.contains(&sid) || open.contains(&session.session_id);
-                let (key, label) = if by_project {
+                let (key, label) = if self.active_chats.supported && is_open {
+                    ("active".to_owned(), "Active".to_owned())
+                } else if by_project {
                     match (&view.project, view.pinned) {
                         (_, true) => ("pinned".to_owned(), "Pinned".to_owned()),
                         (Some(project), _) => {
@@ -2486,6 +2503,7 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["activeChats"] = self.active_chats_observation();
         state["slashSkills"] = tile.slash.names().into();
         state["slash"] = tile.slash.probe();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();

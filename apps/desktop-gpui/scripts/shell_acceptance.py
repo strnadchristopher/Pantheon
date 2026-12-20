@@ -1278,6 +1278,7 @@ def ready_for_journey(window):
 
 # Focused lanes that each start from a fresh chat and run their module's journey(window, out, log), in this order.
 FRESH_CHAT_LANES = {
+    "PARITY_ACTIVE_CHATS_ONLY": "active_chats_acceptance",
     "PARITY_GENUI_ROUNDS_ONLY": "genui_rounds_acceptance",
     "PARITY_GENUI_APP_ONLY": "genui_app_acceptance",
     "PARITY_GOAL_ONLY": "goal_acceptance",
@@ -1828,7 +1829,7 @@ def main():
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
                  "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
-                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY"):
+                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):

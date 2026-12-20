@@ -1,6 +1,8 @@
 #[path = "transcript_live.rs"]
 mod transcript_live;
 
+#[path = "workspace_active_chats.rs"]
+pub(crate) mod active_chats;
 #[path = "workspace_attachments.rs"]
 mod attachments;
 #[path = "project_board_state.rs"]
@@ -1140,6 +1142,8 @@ enum Operation {
     List(bool),
     Activity(String),
     ActiveList,
+    /// `session.active_chats` and its add/remove: the Active list every client shares.
+    ActiveChats(active_chats::Call),
     PollActivity,
     History {
         append: bool,
@@ -1217,6 +1221,7 @@ pub struct Workspace {
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
     voice_access: voice_settings::State,
+    pub(crate) gateway_features: BTreeSet<String>,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
@@ -1345,6 +1350,8 @@ pub struct Workspace {
     pub landing_focus: bool,
     pub tight_composer: bool,
     pub history_rows: Vec<SessionRow>,
+    /// The shared Active list and the pushed row lines (`workspace_active_chats`).
+    pub(crate) active_chats: active_chats::Shared,
     pub history_cursor: Option<String>,
     pub history_loading: bool,
     pub history_error: Option<String>,
@@ -1402,6 +1409,7 @@ impl Workspace {
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
             voice_access: Default::default(),
+            gateway_features: BTreeSet::new(),
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),
@@ -1528,6 +1536,7 @@ impl Workspace {
             landing_focus: false,
             tight_composer: false,
             history_rows: Vec::new(),
+            active_chats: Default::default(),
             history_cursor: None,
             history_loading: false,
             history_error: None,
@@ -1641,6 +1650,8 @@ The quick brown fox jumps over the lazy dog.
         self.home_disconnected();
         self.gateway = None;
         self.runtime = None;
+        self.gateway_features.clear();
+        self.active_chats = Default::default();
         self.disconnect_transcript_media(cx);
         self.requests.clear();
         self.pantheon.disconnect_projects();
@@ -1755,6 +1766,8 @@ The quick brown fox jumps over the lazy dog.
         self.connection += 1;
         self.gateway = None;
         self.runtime = None;
+        self.gateway_features.clear();
+        self.active_chats = Default::default();
         self.pending_setup = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();
@@ -2077,6 +2090,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Decisions(_)
                     | Operation::ContextUse(_)
                     | Operation::SuggestNext { .. }
+                    | Operation::ActiveChats(_)
                     | Operation::Screen(_) => 35,
                 };
                 self.requests.insert(id, operation);
@@ -2468,6 +2482,7 @@ The quick brown fox jumps over the lazy dog.
                     self.activity.remove(&session_id);
                 }
             }
+            Operation::ActiveChats(call) => self.active_chats_reply(call, reply, cx),
             Operation::ActiveList => {
                 if let Ok(page) = reply.decode::<ReadActiveList>() {
                     if page.etag.is_some() {
@@ -3089,6 +3104,15 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn event(&mut self, event: Event, observed_at: Option<Instant>, cx: &mut Context<Self>) {
+        if event.kind == "gateway.ready" {
+            self.gateway_features =
+                serde_json::from_value(event.payload["features"].clone()).unwrap_or_default();
+            if self.boot == Boot::Ready {
+                self.read_active_chats(cx);
+            }
+            cx.notify();
+            return;
+        }
         if event.kind == "display.lease" {
             if let Ok(event) = serde_json::from_value(event.payload) {
                 self.screen_lease_event(event, cx);
@@ -3097,6 +3121,9 @@ The quick brown fox jumps over the lazy dog.
         }
         if event.kind == "upstream.changed" {
             self.refresh_upstream(cx);
+            return;
+        }
+        if self.shared_row_event(&event, cx) {
             return;
         }
         let Some(sid) = event.session_id.as_deref() else {
@@ -3592,6 +3619,7 @@ The quick brown fox jumps over the lazy dog.
             self.transition_boot(Boot::Ready);
             self.opened_chat = true;
             self.reconnect_attempts = 0;
+            self.read_active_chats(cx);
             self.default_home(cx);
             let keys = self
                 .tabs
@@ -3614,6 +3642,7 @@ The quick brown fox jumps over the lazy dog.
         self.welcome_seen = true;
         self.welcome_place = None;
         self.focus_on_landing = self.current_overlay().is_none();
+        self.read_active_chats(cx);
         self.default_home(cx);
         self.resume_active(cx);
         self.schedule_save(cx);
@@ -4101,6 +4130,7 @@ The quick brown fox jumps over the lazy dog.
         if self.boards.mark_session_read(&id) {
             self.schedule_save(cx);
         }
+        self.active_chat_opened(&id, cx);
         let replacement = self.navigation_replacement(cx);
         let key = self.stored_tile(id, title, cx);
         self.select_navigation(key, replacement, window, cx);
@@ -4188,6 +4218,15 @@ The quick brown fox jumps over the lazy dog.
         }
         let tile = self.tabs.remove(index);
         self.remember_closed(&tile, in_flight, cx);
+        // Closed here is closed on every client (the shared Active list).
+        if let Some(id) = tile
+            .session
+            .as_ref()
+            .map(|session| session.session_id.clone())
+            .or_else(|| tile.stored.clone())
+        {
+            self.active_chat_closed(&id, cx);
+        }
         // There is room again, so "8 chats open" is no longer true.
         self.layout_full_notice = None;
         if in_flight {

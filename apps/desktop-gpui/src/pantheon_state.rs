@@ -248,6 +248,8 @@ pub(crate) struct RowView {
     pub pinned: bool,
     /// The row has activity nobody has seen. True when the backend can't say.
     pub unread: bool,
+    /// The newest thing the chat did, one plain line (`session_latest`); none on older gateways.
+    pub line: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +475,7 @@ pub(crate) fn row_view(row: &SessionRow, edit: Option<&RowEdit>, read_locally: b
             .and_then(|edit| edit.pinned)
             .unwrap_or(row.pinned == Some(true)),
         unread: row.unread.unwrap_or(true) && !read_locally,
+        line: None,
     }
 }
 
@@ -595,6 +598,7 @@ impl Workspace {
         if !self.pantheon.supported {
             view.unread = true;
         }
+        view.line = self.active_chats.line(row);
         view
     }
 
