@@ -134,6 +134,35 @@ def _picker_cursor_binding(workspace, query, include_hidden, chats_only, picker,
     )
 
 
+def _manager_links(store, query, *, picker, chats_only):
+    """``(managers, link_query, links_manager)``: the profile's Project Managers, the exact-ID link a
+    non-picker, non-chats-only query may resolve, and whether that link names a manager."""
+    from gateway.session_project_manager import is_project_manager, manager_ids
+    managers = manager_ids(store)
+    link_query = query if not picker and not chats_only else None
+    links_manager = bool(managers and link_query is not None and is_project_manager(
+        store, link_query, bindings=dict.fromkeys(managers, True)))
+    return managers, link_query, links_manager
+
+
+def _lineage_tip(store, row):
+    """``(session id, row)`` of the lineage tip a listed row resumes into (``row`` itself unless compressed)."""
+    # Only a row ended by compression can have a continuation child (_CHAIN_STEP_SQL).
+    if row.end_reason != 'compression':
+        return row.session_id, row
+    sid = store.lineage.tip(row.session_id)
+    return sid, (store.sessions.get(sid) if sid != row.session_id else row)
+
+
+def _listed_or_linked(managers, link_query, entry, sid, tip):
+    """A Project Manager is not listed as a chat; the legacy non-picker exact-ID request still resolves
+    links, including to managers."""
+    from gateway.session_project_manager import listed_as_chat
+    row = entry.session
+    return (listed_as_chat(managers, row.session_id, entry.lineage_root_id, sid, tip.chat_id)
+            or (link_query is not None and link_query in (row.session_id, sid, tip.chat_id)))
+
+
 def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, workspace=None, picker=False,
                            query=None, cursor=None, chats_only=False, archived='exclude'):
     """Offer legacy local rows only to the same native transport that may resume them.
@@ -162,11 +191,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
     store = authority_persistence(authority)
     own_profile = _own_profile(store)
     rule = owner_rule()
-    from gateway.session_project_manager import is_project_manager, listed_as_chat, manager_ids
-    managers = manager_ids(store)
-    link_query = query if not picker and not chats_only else None
-    if managers and link_query is not None and is_project_manager(
-            store, link_query, bindings=dict.fromkeys(managers, True)):
+    managers, link_query, links_manager = _manager_links(store, query, picker=picker, chats_only=chats_only)
+    if links_manager:
         include_hidden = True  # a session link to a (hidden) Project Manager still resolves
     listing = SessionQuery(
         exclude_sources=(*_excluded_sources(), *(_AUTOMATED_SOURCES if chats_only else ())),
@@ -199,17 +225,8 @@ def stored_picker_sessions(authority, actor, *, limit, include_hidden=False, wor
             local = row.source in _LOCAL_SOURCES or client_history_row(legacy_row(row), rule)
             if not local and _messaging_platform(row.source) is None:
                 continue  # neither a local nor a messaging label (acp, unknown, ...): nothing this picker resumes
-            # Only a row ended by compression can have a continuation child (_CHAIN_STEP_SQL).
-            if row.end_reason == 'compression':
-                sid = store.lineage.tip(row.session_id)
-                tip = store.sessions.get(sid) if sid != row.session_id else row
-            else:
-                sid, tip = row.session_id, row
-            if tip is None:
-                continue
-            # The legacy non-picker exact-ID request resolves links, including to managers.
-            if not listed_as_chat(managers, row.session_id, entry.lineage_root_id, sid, tip.chat_id) and (
-                    link_query is None or link_query not in (row.session_id, sid, tip.chat_id)):
+            sid, tip = _lineage_tip(store, row)
+            if tip is None or not _listed_or_linked(managers, link_query, entry, sid, tip):
                 continue
             if not local:
                 # A messaging conversation, under its lineage root (the cold mount; the listing
