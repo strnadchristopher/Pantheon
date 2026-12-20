@@ -881,7 +881,7 @@ impl Workspace {
                     && !self.home_session(&session.session_id)
             })
             // A Project Manager is opened from its project, never listed as a chat.
-            .filter(|session| session.project_manager.is_none())
+            .filter(|session| self.listed_chat(session))
             // A chat parked in a board's To Do is the person's own list item.
             .filter(|session| {
                 history

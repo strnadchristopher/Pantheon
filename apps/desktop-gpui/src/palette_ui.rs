@@ -299,7 +299,9 @@ impl Workspace {
     ) -> Vec<(String, crate::workspace::pantheon_state::RowView)> {
         self.rows
             .iter()
-            .filter(|session| !crate::workspace::shell_state::is_blank(session))
+            .filter(|session| {
+                self.listed_chat(session) && !crate::workspace::shell_state::is_blank(session)
+            })
             .filter_map(|session| {
                 let view = self.row_view(session);
                 // "Gimme" finds every chat in the Gimme project.

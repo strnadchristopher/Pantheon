@@ -772,6 +772,14 @@ pub struct SessionRow {
     pub project_manager: Option<String>,
 }
 
+impl SessionRow {
+    /// A Project Manager is opened from its project, never listed as a chat (G1). The gateway
+    /// leaves managers out of every listing; this guards an older gateway that only marks them.
+    pub fn is_chat(&self) -> bool {
+        self.project_manager.as_deref().is_none_or(str::is_empty)
+    }
+}
+
 /// A project as a session row or info carries it. `title` never contains
 /// the name; the client renders `{name} / {title}`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -2009,6 +2017,22 @@ mod listed_page_tests {
 
     fn page(value: serde_json::Value) -> SessionPage {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_project_manager_row_is_never_a_chat_row() {
+        let listed = page(serde_json::json!({"sessions": [
+            {"session_id": "chat", "title": "Fix the build", "running": false},
+            {"session_id": "pm", "title": "Project Manager", "running": true, "project_manager": "p_1"},
+            {"session_id": "blank", "title": "", "running": false, "project_manager": ""}
+        ], "next_cursor": null}));
+        let chats: Vec<&str> = listed
+            .sessions
+            .iter()
+            .filter(|row| row.is_chat())
+            .map(|row| row.session_id.as_str())
+            .collect();
+        assert_eq!(chats, ["chat", "blank"]);
     }
 
     #[test]

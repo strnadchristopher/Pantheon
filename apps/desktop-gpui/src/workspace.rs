@@ -2587,10 +2587,11 @@ The quick brown fox jumps over the lazy dog.
                             self.rows.clear();
                         }
                         page.sessions.retain(|row| {
-                            !self
-                                .rows
-                                .iter()
-                                .any(|existing| existing.session_id == row.session_id)
+                            self.listed_chat(row)
+                                && !self
+                                    .rows
+                                    .iter()
+                                    .any(|existing| existing.session_id == row.session_id)
                         });
                         self.rows.extend(page.sessions);
                         self.pantheon_listed(cx);
@@ -2614,10 +2615,11 @@ The quick brown fox jumps over the lazy dog.
                             self.history_rows.clear();
                         }
                         page.sessions.retain(|row| {
-                            !self
-                                .history_rows
-                                .iter()
-                                .any(|existing| existing.session_id == row.session_id)
+                            self.listed_chat(row)
+                                && !self
+                                    .history_rows
+                                    .iter()
+                                    .any(|existing| existing.session_id == row.session_id)
                         });
                         self.history_rows.extend(page.sessions);
                         self.history_cursor = page.next_cursor;

@@ -206,6 +206,13 @@ pub(crate) struct Manager {
     pub threads_changed: u64,
 }
 
+impl Manager {
+    /// Whether `session_id` is a Project Manager this window resolved: never a chat row (G1).
+    pub(crate) fn is_manager_session(&self, session_id: &str) -> bool {
+        self.sessions.values().any(|known| known == session_id)
+    }
+}
+
 impl Default for Manager {
     fn default() -> Self {
         Self {
@@ -657,5 +664,18 @@ impl Workspace {
             state.extend(fields);
         }
         state
+    }
+}
+
+#[cfg(test)]
+mod manager_session_tests {
+    use super::Manager;
+
+    #[test]
+    fn a_resolved_manager_session_is_known_as_one() {
+        let mut manager = Manager::default();
+        manager.sessions.insert("p_1".into(), "local-pm".into());
+        assert!(manager.is_manager_session("local-pm"));
+        assert!(!manager.is_manager_session("local-chat"));
     }
 }

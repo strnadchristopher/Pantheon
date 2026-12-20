@@ -644,7 +644,18 @@ impl Workspace {
             .unwrap_or_else(|| tile.title.clone())
     }
 
-    /// Stored chats open in a tile right now (the sidebar's Active group).
+    /// A row that belongs in a chat list: never a Project Manager, by the gateway's mark or by the
+    /// manager sessions this window resolved for its projects (G1).
+    pub(crate) fn listed_chat(&self, row: &SessionRow) -> bool {
+        row.is_chat()
+            && !self.boards.pm.is_manager_session(&row.session_id)
+            && !row
+                .resolved_id
+                .as_deref()
+                .is_some_and(|resolved| self.boards.pm.is_manager_session(resolved))
+    }
+
+    /// Stored chats open in a tile right now.
     pub(crate) fn open_chats(&self) -> BTreeSet<String> {
         self.tabs
             .iter()
