@@ -91,21 +91,27 @@ def journey(window, out, _log):
     frame = window.state(draftSelectionBytes=[len(prefix)] * 2)
     left, top, _, bottom = apply_rect(frame["anchors"][f"stored:{row}"])
     drag(window, out, (left + 40, (top + bottom) / 2), centre(frame["anchors"]["draft"]), "row")
-    first = f"{prefix} @session:default/{row}"
-    frame = window.state(session=target, draft=first + suffix, draftFocused=True,
-                         draftSelectionBytes=[len(first)] * 2)
+    frame = window.wait(lambda f: len(f["state"]["composerAttachments"]) == 1,
+                        "dragging the sidebar row did not create a chip")
+    chips = frame["state"]["composerAttachments"]
+    require(chips[0]["name"] == f"Synthetic chat {row.split('-')[-1]}" and chips[0]["ready"],
+            f"the row chip did not show the session name: {chips}")
+    window.state(session=target, draft=prefix + suffix, draftFocused=True, draftSelectionBytes=[len(prefix)] * 2)
     shot(window, out, "dropped-row")
 
     start = centre(frame["anchors"][source_header])
     end = centre(frame["anchors"]["draft"])
     require(abs(start[0] - end[0]) > 100, "source and target must be in separate columns")
     drag(window, out, start, end, "header")
-    second = f"{first} @session:default/{source}"
-    window.state(session=target, draft=second + suffix, draftFocused=True,
-                 draftSelectionBytes=[len(second)] * 2)
+    frame = window.wait(lambda f: len(f["state"]["composerAttachments"]) == 2,
+                        "dragging the chat header did not create a chip")
+    source_title = "Release assets" if source == "synthetic-096" else f"Synthetic chat {source.split('-')[-1]}"
+    require(frame["state"]["composerAttachments"][-1]["name"] == source_title,
+            f"the header chip did not show {source_title}: {frame['state']['composerAttachments']}")
+    window.state(session=target, draft=prefix + suffix, draftFocused=True)
     shot(window, out, "dropped-header")
-    print("Session reference drag acceptance passed", flush=True)
     transcript_links(window, out)
+    print("Session reference drag acceptance passed", flush=True)
 
 
 LINKS = "fixture-session-links"
@@ -136,7 +142,9 @@ def transcript_links(window, out):
     for dead in ("missing-404", "synthetic-006", "synthetic-007"):
         require(f"session-link/{dead}" not in frame["anchors"], f"{dead} is not a link")
     shot(window, out, "transcript-links")
-    left, top, right, bottom = apply_rect(frame["anchors"]["session-link/synthetic-005"])
+    from shared_home_acceptance import reveal_in_transcript
+    reveal_in_transcript(window, "session-link/synthetic-005")
+    left, top, right, bottom = apply_rect(window.read()["anchors"]["session-link/synthetic-005"])
     window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
     time.sleep(.3)
     window.png(out / "session-ref-transcript-link-hover.png")

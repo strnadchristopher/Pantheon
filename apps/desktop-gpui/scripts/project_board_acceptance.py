@@ -11,6 +11,7 @@ that keeps unsent To Do text.
 """
 import base64
 import json
+import os
 import time
 
 from parity_driver import apply_rect, require
@@ -148,7 +149,8 @@ def check_drag_reference(window, out, log):
     require(todo, "no exposed To Do card beside the panel")
     acts = len(calls(log))
     drag_to_composer(window, todo["title"], out, "drag-to-composer")
-    window.wait(lambda f: f"@card:{todo['id']}" in f["state"]["draft"], "the To Do card's reference was not inserted")
+    window.wait(lambda f: any(chip["name"] == todo["title"] for chip in f["state"]["composerAttachments"]),
+                "the To Do card did not become a named chip")
     # Scroll the lanes until a card with a thread shows beside the panel.
     threaded = lane = None
     scrolled = 0
@@ -163,8 +165,8 @@ def check_drag_reference(window, out, log):
         time.sleep(0.25)
     require(threaded, "no exposed threaded card beside the panel")
     drag_to_composer(window, threaded["title"], out, "drag-thread-to-composer")
-    frame = window.wait(lambda f: f"{threaded['session']} " in f["state"]["draft"] + " "
-                        and "@session:" in f["state"]["draft"], "the thread's reference was not inserted")
+    frame = window.wait(lambda f: any(chip["name"] == threaded["title"] for chip in f["state"]["composerAttachments"]),
+                        "the thread did not become a named chip")
     require(card(frame, todo["title"])[0] == "todo" and card(frame, threaded["title"])[0] == lane,
             "dropping on the composer moved a card")
     require(not [c for c in calls(log)[acts:] if c["method"] == "projects.board.act"], "a composer drop acted on the board")
@@ -173,10 +175,9 @@ def check_drag_reference(window, out, log):
     for _ in range(scrolled):
         window.click("board-prev")
         time.sleep(0.25)
-    window.click("draft")
-    window.ids.key("a", "Control_L")
-    window.ids.key("BackSpace")
-    window.wait(lambda f: f["state"]["draft"] == "", "the references did not clear")
+    for chip in frame["state"]["composerAttachments"]:
+        window.click(f"composer-attachment-remove/{chip['tile']}-{chip['id']}")
+    window.wait(lambda f: not f["state"]["composerAttachments"], "the reference chips did not clear")
 
 
 def check_card_travel(window, out, log):
@@ -443,6 +444,8 @@ def check_unread(window, out, log):
     close_panel(window)
     # Opening the other card's chat from the sidebar reads it too (the board steps aside).
     login = card(window.read(), "Fix the login timeout")[1]["session"]
+    from shell_acceptance import reveal_row
+    reveal_row(window, f"stored:{login}")
     window.click(f"stored:{login}")
     frame = window.wait(lambda f: f["state"]["session"] == login and board(f)["unreadTotal"] == 0
                         and "projects-unread" not in f["anchors"]
@@ -617,7 +620,23 @@ def check_show_sidebar(window, out):
     shot(window, out, "sidebar-shown")
 
 
+def reference_journey(window, out, log):
+    """Start with an existing threaded card to prove the drop gesture on its own."""
+    window.click("projects-menu")
+    window.click(f"projects-menu-item:{BOARD_TITLE}")
+    window.wait(lambda f: board(f)["settled"] and board(f)["loaded"], "the project board did not load")
+    bring_into_view(window, "board-card:Fix the login timeout")
+    window.click("board-card:Fix the login timeout")
+    window.wait(lambda f: board(f)["panelProgress"] == 1 and f["state"]["session"] == "board-login",
+                "the board thread did not open")
+    check_drag_reference(window, out, log)
+    print("Board card reference acceptance passed", flush=True)
+
+
 def journey(window, out, log):
+    if os.environ.get("PARITY_CARD_REFS_ONLY") == "1":
+        reference_journey(window, out, log)
+        return
     baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
     check_show_sidebar(window, out)
     # Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there.

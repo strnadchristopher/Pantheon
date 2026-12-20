@@ -35,6 +35,7 @@ class ProjectBoardLane:
         # The project view journey shows the same seeded board beside its Project Manager, and
         # Oracle's overview counts it.
         if not self.load() and "1" in (os.environ.get("PARITY_PROJECT_BOARD_ONLY"),
+                                       os.environ.get("PARITY_CARD_REFS_ONLY"),
                                        os.environ.get("PARITY_PROJECT_MANAGER_ONLY"),
                                        os.environ.get("PARITY_ORACLE_OVERVIEW_ONLY")):
             self.seed()

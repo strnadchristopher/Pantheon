@@ -118,6 +118,45 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn attach_reference(
+        &mut self,
+        key: u64,
+        name: String,
+        reference: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        if tile
+            .images
+            .iter()
+            .any(|item| item.reference.as_deref() == Some(&reference))
+        {
+            return;
+        }
+        if tile.images.len() >= MAX_ATTACHMENTS {
+            tile.notice = Some("Attach up to 8 items at a time".into());
+            cx.notify();
+            return;
+        }
+        tile.next_image += 1;
+        tile.images.push(PastedImage {
+            id: tile.next_image,
+            name,
+            ext: "",
+            bytes: Vec::new(),
+            staged: None,
+            reference: Some(reference),
+            error: None,
+            uploading: false,
+            source: None,
+            preview: None,
+            duration_s: None,
+        });
+        cx.notify();
+    }
+
     pub(crate) fn paste_native_files(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(owner) = self.tile_ref(key).map(|tile| tile.draft.entity_id()) else {
             return;
@@ -487,6 +526,8 @@ impl Workspace {
                     "file"
                 } else if media {
                     "pulse"
+                } else if image.source.is_none() && image.reference.is_some() {
+                    "message"
                 } else {
                     "file"
                 };

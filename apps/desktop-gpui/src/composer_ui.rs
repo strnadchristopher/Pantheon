@@ -13,7 +13,7 @@ pub(crate) use strike::Strike;
 const COMPACT_TOOLBAR_WIDTH: f32 = 610.;
 
 /// A session picked up by its chat header or sidebar row. Dropped on a
-/// composer it inserts `reference`.
+/// composer it adds a named reference chip.
 #[derive(Clone)]
 pub(crate) struct SessionDrag {
     reference: String,
@@ -113,9 +113,8 @@ impl Workspace {
             return;
         };
         self.activate_tile(key, cx);
-        draft.update(cx, |editor, cx| {
-            editor.insert_reference(&drag.reference, window, cx);
-        });
+        self.attach_reference(key, drag.title.clone(), drag.reference.clone(), cx);
+        draft.update(cx, |draft, _| draft.focus_after_drop(window));
     }
 
     pub(crate) fn session_cwd_chip(&self, tile: &Tile, palette: Palette) -> Option<Div> {

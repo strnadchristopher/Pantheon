@@ -365,16 +365,8 @@ impl Editor {
         }
     }
 
-    /// Insert a dropped `@session:` reference at the caret as its own word.
-    pub fn insert_reference(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.selection();
-        let text = hermes_desktop_gpui::session_ref::padded(
-            &self.text[..range.start],
-            &self.text[range.end..],
-            token,
-        );
-        self.insert(&text, cx);
-        // A drop can focus a different pane. Keep the caret beside the inserted token.
+    /// Focus after a context drop, preserving the edit in progress.
+    pub fn focus_after_drop(&mut self, window: &mut Window) {
         if !self.focus.is_focused(window) {
             self.focus.focus(window);
             self.preserve_caret_on_focus = self.focus.is_focused(window);

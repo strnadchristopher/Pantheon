@@ -232,7 +232,7 @@ scripts/workspace_motion_fixture.py full
 
 src/card_motion.rs logic
 src/card_ref.rs logic
-src/project_board_motion.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
+src/project_board_motion.rs PARITY_CARD_REFS_ONLY=1,PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 src/workspace_active_chats.rs PARITY_ACTIVE_CHATS_ONLY=1
 scripts/active_chats_* PARITY_ACTIVE_CHATS_ONLY=1
 src/workspace_turn_retry.rs PARITY_TURN_RETRY_ONLY=1
