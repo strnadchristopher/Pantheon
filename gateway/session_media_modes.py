@@ -11,9 +11,12 @@ every other route gets uniformly sampled frames plus the soundtrack, the one vid
 from __future__ import annotations
 
 import asyncio
+import logging
 from functools import partial
 
 from persistence.core.errors import AuthorityRefusal
+
+logger = logging.getLogger(__name__)
 
 
 def _modes(authority, session_id):
@@ -34,8 +37,8 @@ def _modes(authority, session_id):
         # agent/transports/codex.py's own rule: the OpenAI API (never the ChatGPT Codex backend) and Astra.
         video_read = (video == 'native' and _is_openai_api_origin(runtime.get('base_url'))
                       and model_reads_video(turn_model))
-    except Exception:  # health: allow BLE001 -- the audio/video verdicts stand without the detail
-        pass
+    except Exception:  # the audio/video verdicts stand without the model/route detail
+        logger.debug('media.input_modes: no route detail for session %s', session_id, exc_info=True)
     return {'audio': audio, 'video': video, 'video_read': bool(video_read), 'model': model, 'provider': provider}
 
 

@@ -14,12 +14,15 @@ Never raises: describing a failure must not break the path that reports it.
 """
 from __future__ import annotations
 
+import logging
 import time
 from datetime import datetime
 from typing import Any, Mapping, Optional
 
 KINDS = ('subscription_exhausted', 'auth_expired', 'rate_limited', 'network', 'model_unavailable',
          'gateway_restarting', 'cancelled', 'internal')
+
+logger = logging.getLogger(__name__)
 
 _SUBSCRIPTION = {'billing', 'billing_unverified', 'usage_window', 'free_plan_limit', 'model_entitlement',
                  'long_context_tier'}
@@ -82,8 +85,8 @@ def _who(surface: Mapping[str, Any], label: Optional[str]) -> str:
         from hermes_cli.fork_subscriptions import LABELS, OPENAI_ROUTE
         if provider in LABELS or provider == OPENAI_ROUTE:
             return LABELS.get(provider) or 'OpenAI'
-    except Exception:  # health: allow BLE001 -- not a fork build
-        pass
+    except Exception:  # not a fork build: fall through to the upstream provider labels
+        logger.debug('fork subscription labels unavailable for %s', provider, exc_info=True)
     try:
         from agent.turn_failure_copy import provider_label_for
         return provider_label_for(provider) or provider
