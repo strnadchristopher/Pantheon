@@ -100,6 +100,26 @@ def test_a_waiting_child_is_not_listed_as_failed_until_it_gives_up(tmp_path):
     assert [(f["delegation_id"], f["goal"]) for f in failed] == [(f"{unit}:auto:{_sid}", "write the parser")], failed
 
 
+def test_pool_refusal_refunds_an_automatic_attempt(tmp_path):
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, _ = _silent_stop(tmp_path, parent)
+    registrations = []
+
+    @contextlib.contextmanager
+    def full(units, **_kwargs):
+        registrations.append(units)
+        yield lambda _delegation_id, _runner: {"status": "rejected", "error": "full"}
+
+    with patch("run_agent.AIAgent", side_effect=_ScriptedModel()), \
+            patch("agent.subagents.background.registered_dispatches", full):
+        assert tick(_scheduler(parent, []), capacity=1) == []
+    assert len(registrations) == 1
+    state, _, record = _db_rows(parent)[sid]
+    assert (state, record["auto_attempts"], record["auto_promised"]) == ("resumable", 0, True)
+
+
 def test_a_crash_during_the_last_attempt_reports_the_give_up_once_not_outcome_unknown(tmp_path):
     import sqlite3
     from agent.subagents.background import recover_abandoned_delegations
