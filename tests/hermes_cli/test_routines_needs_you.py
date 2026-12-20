@@ -117,3 +117,17 @@ def test_the_phone_notifier_is_the_existing_script_and_is_skipped_without_one(tm
     said = json.loads(routine_attention.notify_phone(authority, 'Nightly build', 'The last run failed.', 'job-1'))
     assert said == ['--title', 'Nightly build', '--why', 'The last run failed.', '--channels', 'iphone',
                     '--group', 'job-1', '--level', 'alert']
+
+
+def test_config_yaml_turns_the_phone_notifier_off(tmp_path):
+    from hermes_constants import get_hermes_home
+    authority = SimpleNamespace(profile_id=str(tmp_path))
+    script = tmp_path / 'scripts' / 'notify' / 'hermes_notify.py'
+    script.parent.mkdir(parents=True)
+    script.write_text('print("sent")\n', encoding='utf-8')
+    config = get_hermes_home() / 'config.yaml'
+    assert routine_attention.notify_phone(authority, 'Title', 'Why', 'g') == 'sent'  # on by default
+    config.write_text('cron:\n  routine_phone_notify: false\n', encoding='utf-8')
+    assert routine_attention.notify_phone(authority, 'Title', 'Why', 'g') is None
+    config.write_text('cron:\n  routine_phone_notify: true\n', encoding='utf-8')
+    assert routine_attention.notify_phone(authority, 'Title', 'Why', 'g') == 'sent'

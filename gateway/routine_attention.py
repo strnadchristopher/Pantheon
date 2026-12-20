@@ -9,7 +9,8 @@ answers the new snapshot.
 A watcher on the serving gateway looks every :data:`EVERY` seconds. A routine that newly needs the person is
 pushed to every socket of the profile as ``routines.needs_you``; when no client says it is in the foreground
 (``client.presence``), the existing phone notifier (``scripts/notify/hermes_notify.py --channels iphone`` in the
-Hermes home: the Lookout app over APNs, else Home Assistant) is run once for it. What was notified is kept in
+Hermes home: the Lookout app over APNs, else Home Assistant) is run once for it, unless config.yaml sets
+``cron.routine_phone_notify: false``. What was notified is kept in
 ``state_meta`` (``routine_attention.v1``), so a restart does not notify again; the first look after this
 feature ships only records what already needed the person.
 """
@@ -18,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import subprocess
 import sys
 import time
@@ -26,6 +26,7 @@ from functools import partial
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
+from utils.env import is_truthy_value
 
 from gateway.session_persistence import authority_persistence
 
@@ -180,9 +181,16 @@ def _notifier(authority):
     return None
 
 
+def _phone_enabled():
+    """``cron.routine_phone_notify`` in this profile's config.yaml (on unless set false)."""
+    from hermes_cli.config import load_config_readonly
+    cron = load_config_readonly().get('cron')
+    return not isinstance(cron, dict) or is_truthy_value(cron.get('routine_phone_notify'), default=True)
+
+
 def notify_phone(authority, title, why, group):
     """Run the profile's phone notifier once. Returns its verdict text, or None without a notifier."""
-    if os.environ.get('HERMES_ROUTINE_PHONE_NOTIFY', '1') == '0':
+    if not _phone_enabled():
         return None
     script = _notifier(authority)
     if script is None:
