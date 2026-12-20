@@ -832,12 +832,9 @@ mod tests {
         assert_eq!(HeaderFit::for_width(351.), HeaderFit::Icons);
         assert_eq!(HeaderFit::for_width(280.), HeaderFit::Icons);
         let tabs: Vec<_> = RightTab::ALL.iter().map(|(tab, ..)| *tab).collect();
-        assert_eq!(tabs.last(), Some(&RightTab::Quota));
-        assert_eq!(tabs.len(), 4);
-        assert!(
-            RightTab::ALL
-                .iter()
-                .all(|(_, label, ..)| *label != "Praxis")
+        assert_eq!(
+            tabs,
+            [RightTab::Artifacts, RightTab::Changes, RightTab::Quota]
         );
     }
 

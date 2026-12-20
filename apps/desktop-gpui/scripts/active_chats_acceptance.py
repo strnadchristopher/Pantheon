@@ -1,5 +1,6 @@
 """Real desktop inputs and remote Active/latest pushes on an otherwise idle socket."""
 import json
+import time
 
 from parity_driver import apply_rect, require
 
@@ -29,6 +30,30 @@ def journey(window, out, log):
                         "a session.latest push did not update the row")
     require(apply_rect(frame["anchors"][row]) == before, "the row moved when its preview changed")
     window.png(out / "active-preview.png")
+    window.ids.key("k", "Control_L")
+    window.state(overlay="palette")
+    window.click("paletteInput")
+    window.ids.type_ascii(sid.rsplit("-", 1)[-1])
+    def preview_in_view(frame):
+        anchors = frame["anchors"]
+        preview = anchors.get(f"goto-line:{sid}")
+        if preview is None:
+            return False
+        _, top, _, bottom = apply_rect(preview)
+        _, palette_top, _, palette_bottom = apply_rect(anchors["palette"])
+        return palette_top <= top < bottom <= palette_bottom
+    window.wait(preview_in_view, "Go To did not paint the chat preview in the palette")
+    time.sleep(0.25)
+    window.png(out / "goto-preview.png")
+    window.ids.key("Escape")
+    window.ready()
+    window.click("sidebar-search")
+    window.ids.type_ascii(sid.rsplit("-", 1)[-1])
+    window.wait(lambda f: "group-Results" in f["anchors"] and f"row-line:{sid}" in f["anchors"],
+                "Search did not paint the chat preview")
+    time.sleep(0.25)
+    window.png(out / "search-preview.png")
+    window.ids.key("Escape")
 
     send_marker(log, "active-remote-close", sid)
     window.wait(lambda f: sid not in active(f)["group"], "closing on another client left the chat Active")

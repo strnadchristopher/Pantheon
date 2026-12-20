@@ -76,12 +76,6 @@ def journey(window, out, log):
     time.sleep(0.3)
     window.state(draft="Summ")
     clear()
-    # Nor does Up bring an earlier message back into an empty draft (D2: no input history recall).
-    window.ids.key("Up")
-    time.sleep(0.4)
-    window.state(draft="")
-    require(ghost(window.read()) == (None, None), "Up recalled an earlier message as ghost text")
-
     # Dictate on: the words arrive as dim, untakeable text while the mic is live; off: they land.
     (private / "composer-mic.fixture").touch()
     window.click("composer-mic")
@@ -136,4 +130,17 @@ def journey(window, out, log):
     window.wait(lambda f: "voice-end" not in f["anchors"], "Live voice did not end")
     require(window.read()["state"]["draft"] == "Synthetic dictated text", "the call cleared the dictated draft")
     clear()
+    # Send before testing Up so this would catch the former last-sent recall.
+    window.ids.type_ascii("Summarize the fixture result")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["session"] and not f["state"]["running"]
+                and not f["state"]["refreshing"] and f["state"]["draft"] == "",
+                "the prompt used for the history check did not settle")
+    window.click("draft")
+    window.ids.key("Up")
+    time.sleep(0.4)
+    window.state(draft="")
+    require(ghost(window.read()) == (None, None), "Up recalled an earlier message as ghost text")
+
+
     print("GPUI voice UX: STT rows, no past prompts, dictation hand-off, one-click voice, and retry passed", flush=True)

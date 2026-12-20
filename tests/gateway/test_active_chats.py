@@ -196,3 +196,9 @@ async def test_a_sent_prompt_updates_every_clients_row_line_without_a_relist(tmp
                 sid, 'Rename the build step please', 'user')
         finally:
             await phone.close()
+
+
+def test_row_preview_removes_markdown_task_markers():
+    assert session_latest.one_line("Release checks\n- [x] Build passed\n- [ ] Review the changes") == (
+        "Release checks Build passed Review the changes"
+    )

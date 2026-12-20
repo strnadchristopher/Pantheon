@@ -1051,13 +1051,21 @@ mod tests {
         assert_eq!(method, reqwest::Method::POST);
         assert_eq!(path, "/api/routines/action?profile=owner");
         assert_eq!(body, Some(params));
+        let params = json!({"action":"run","id":"job"});
+        let (method, path, body) = workflow_route(
+            &json!({"http_post":"/api/routines/action","params":params}),
+            "owner",
+        )
+        .unwrap();
+        assert_eq!(method, reqwest::Method::POST);
+        assert_eq!(path, "/api/routines/action?profile=owner");
+        assert_eq!(body, Some(params));
         for frame in [
             json!({"http_post":"/api/routines","params":{}}),
             json!({"http_get":"/api/routines/action","params":{}}),
             json!({"http_get":"/api/routines?profile=foreign","params":{}}),
             json!({"http_get":"/api/routines","params":{"profile":"foreign"}}),
             json!({"http_post":"/api/routines/action","params":{"action":"edit","id":"job","value":"@daily","profile":"foreign"}}),
-            json!({"http_post":"/api/routines/action","params":{"action":"run","id":"job"}}),
             json!({"http_post":"/api/routines/action","params":{"action":"budget","id":"job","value":10}}),
         ] {
             assert!(workflow_route(&frame, "owner").is_err(), "{frame}");

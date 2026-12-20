@@ -489,7 +489,7 @@ def rightbar_journey(window, out):
 
 QUOTA_RINGS = ("rightbar-quota-ring-0-5h", "rightbar-quota-ring-0-week", "rightbar-quota-ring-1-week",
                "rightbar-quota-ring-2-5h", "rightbar-quota-ring-2-week")
-RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-routines", "rightbar-quota")
+RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-quota")
 
 
 def rightbar_width(frame):
@@ -525,7 +525,8 @@ def check_rightbar_header(frame, where):
     anchors = frame["anchors"]
     missing = [name for name in RIGHTBAR_TABS + ("rightbar-close",) if name not in anchors]
     require(not missing, f"{where}: header controls missing: {missing}")
-    require("rightbar-praxis" not in anchors, f"{where}: the removed Praxis tab is back")
+    require("rightbar-praxis" not in anchors and "rightbar-routines" not in anchors,
+            f"{where}: an obsolete tab returned")
     panel = apply_rect(anchors["rightbar-panel"])
     tabs = [apply_rect(anchors[name]) for name in RIGHTBAR_TABS]
     controls = [apply_rect(anchors[name]) for name in ("rightbar-refresh", "rightbar-quota-refresh", "rightbar-close")
@@ -539,7 +540,7 @@ def check_rightbar_header(frame, where):
 
 
 def quota_header_journey(window, out):
-    """The four-tab header at the widest, default and floor widths, for the Quota
+    """The three-tab header at the widest, default and floor widths, for the Quota
     tab (icon Refresh) and the Changes tab (text Refresh where it fits)."""
     original = rightbar_width(window.read())
     needs = {}
@@ -556,7 +557,7 @@ def quota_header_journey(window, out):
         time.sleep(0.2)
         needs[name]["changes"] = check_rightbar_header(window.read(), f"{name} Changes")
         if name == "narrow":
-            shell_hover(window, "rightbar-routines", settle=1.2)
+            shell_hover(window, "rightbar-quota", settle=1.2)
             window.png(out / "rightbar-header-narrow-tooltip.png")
             window.ids.move(0, 0)
         window.click("rightbar-quota")
@@ -772,11 +773,7 @@ def shell_sidebar(window, out):
     require(victim not in window.read()["anchors"], "archived chat is still in the list")
 
     # Archived list: open, restore one, go back.
-    for _ in range(40):
-        frame = window.read()
-        if "sidebar-archived" in frame["anchors"]:
-            break
-        scroll_rows(window, (170, 400), 6)
+    reveal_row(window, "sidebar-archived")
     window.click("sidebar-archived")
     shell_look(window, archivedOpen=True)
     window.wait(lambda f: "stored:archived-001" in f["anchors"], "archived rows did not paint")
@@ -796,7 +793,10 @@ def shell_tiles(window, out):
     frame = window.state(tabs=1)
     draft_close = [name for name in frame["anchors"] if name.startswith("tile-close-")]
     require(len(draft_close) == 1, f"expected one tile close button, saw {draft_close}")
-    first = shell_visible_rows(frame)[0]
+    found = rows(frame)
+    require(found, "no fixture chat rows to open in a tile")
+    first = min(found, key=lambda name: found[name][1])
+    reveal_row(window, first)
     window.click(first)
     window.wait(lambda f: f["state"]["session"] == first.split(":", 1)[1], "stored chat did not open")
     # Opening a chat from the sidebar replaces the lone empty draft: the chat stands alone.
@@ -1112,7 +1112,7 @@ def ux_journey(window, out):
     left, top, right, bottom = apply_rect(frame["anchors"]["dialog"])
     for _ in range(20):
         frame = window.read()
-        end = frame["anchors"].get("use-electron")
+        end = frame["anchors"].get("cleanup-settings")
         if end and apply_rect(end)[3] <= bottom - 8:
             break
         scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 8)
@@ -1530,18 +1530,8 @@ def journey(window, out, log):
         (out / f"shell-{view}.json").write_text(json.dumps(frame), encoding="utf-8")
 
     window.resize("wide")
-    frame = window.wait(lambda f: len(rows(f)) >= 20, "wide rows did not repaint")
-    left, top, right, bottom = min(rows(frame).values(), key=lambda rect: rect[1])
-    # Keep the pointer over the scroll viewport, not the row that moves out of it.
-    position = (round((left + right) / 2), round((top + bottom) / 2))
-    _, _, _, sidebar_bottom = apply_rect(frame["anchors"]["sidebar"])
-    for _ in range(40):
-        frame = window.read()
-        if "load-more" in frame["anchors"] and apply_rect(frame["anchors"]["load-more"])[3] <= sidebar_bottom:
-            break
-        scroll_rows(window, position, 6)
-    else:
-        raise RuntimeError("scrolling the session list never revealed Load more")
+    window.wait(lambda f: len(rows(f)) >= 20, "wide rows did not repaint")
+    reveal_row(window, "load-more")
     check_rows(window.read(), "scrolled")
     window.click("load-more")
     paged = window.wait(lambda f: len(rows(f)) == SESSION_ROWS and "load-more" not in f["anchors"],

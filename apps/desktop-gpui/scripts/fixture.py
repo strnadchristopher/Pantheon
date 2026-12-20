@@ -1391,7 +1391,8 @@ class Fixture:
                  "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {}),
-                 **({"project_manager": row["project_manager"]} if row.get("project_manager") else {})}
+                 **({"project_manager": row["project_manager"]}
+                    if row.get("project_manager") and os.environ.get("PARITY_PROJECT_MANAGER_ONLY") != "1" else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
                 if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
                 and not (p.get("chats_only") and row.get("source") == "subagent")

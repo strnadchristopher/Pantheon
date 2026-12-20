@@ -11,6 +11,8 @@ What another client does arrives through files beside the quota log, checked ind
 """
 import json
 import os
+import re
+import time
 from pathlib import Path
 
 
@@ -19,7 +21,8 @@ def active_chats_enabled():
 
 
 def clean(text, limit=120):
-    line = " ".join(str(text or "").replace("**", "").replace("`", "").split())
+    text = re.sub(r"(?m)^[ \t]*[-*+] +\[[ xX]\][ \t]*", "", str(text or ""))
+    line = " ".join(text.replace("**", "").replace("`", "").split())
     if len(line) <= limit:
         return line
     return line[:limit].rsplit(" ", 1)[0] + "…"
@@ -82,7 +85,7 @@ class ActiveChatsLane:
         self.lines[sid] = line
         self.write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "session.latest", "session_id": sid,
-            "payload": {"session_id": sid, "latest": line, "latest_kind": "action"}}})
+            "payload": {"session_id": sid, "latest": line, "latest_kind": "action", "at": time.time()}}})
 
     def request(self, method, p):
         if method == "session.active_chats":

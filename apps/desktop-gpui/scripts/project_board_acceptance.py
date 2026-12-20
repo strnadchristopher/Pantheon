@@ -585,23 +585,24 @@ def check_card_start(window, out, log):
     bring_into_view(window, f"board-card-start:{quick_id}")
     window.wait(lambda f: visible(f, f"board-card-start:{quick_id}"), "the To Do card offers no Start of its own")
     shot(window, out, "todo-card-start")
-    flag(log, "board-run-hold")
-    window.click(f"board-card-start:{quick_id}")
-    window.wait(lambda f: card(f, quick)[0] == "triage" and card(f, quick)[1]["pending"] is None,
-                "the card's Start did not put it in Triage")
-    require(board(window.read())["panel"] is None, "the card's Start opened the card")
-    require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
-                and c["params"]["id"] == quick_id for c in calls(log)), "the card's Start sent no triage")
-    require(f"board-card-start:{quick_id}" not in window.read()["anchors"], "a Triage card still offers Start")
-    # Put the board back as the later steps expect it: stopped, then deleted.
-    bring_into_view(window, "board-column:todo")
-    drag(window, f"board-card:{quick}", "board-column:todo", "todo")
-    window.wait(lambda f: card(f, quick)[0] == "todo" and card(f, quick)[1]["pending"] is None,
-                "the started card did not return to To Do")
+    flag(log, "board-triage-hold")
+    try:
+        window.click(f"board-card-start:{quick_id}")
+        window.wait(lambda f: card(f, quick)[0] == "triage" and card(f, quick)[1]["pending"] is None,
+                    "the card's Start did not put it in Triage")
+        require(board(window.read())["panel"] is None, "the card's Start opened the card")
+        require(any(c["method"] == "projects.board.act" and c["params"]["action"] == "triage"
+                    and c["params"]["id"] == quick_id for c in calls(log)), "the card's Start sent no triage")
+        require(f"board-card-start:{quick_id}" not in window.read()["anchors"], "a Triage card still offers Start")
+        bring_into_view(window, "board-column:todo")
+        drag(window, f"board-card:{quick}", "board-column:todo", "todo")
+        window.wait(lambda f: card(f, quick)[0] == "todo" and card(f, quick)[1]["pending"] is None,
+                    "the started card did not return to To Do")
+    finally:
+        flag(log, "board-triage-hold", False)
     window.right_click(f"board-card:{quick}")
     window.click("board-card-delete")
     window.wait(lambda f: card(f, quick)[1] is None, "the second task is still on the board")
-    flag(log, "board-run-hold", False)
 
 
 def check_show_sidebar(window, out):

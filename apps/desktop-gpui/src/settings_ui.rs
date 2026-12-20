@@ -529,13 +529,6 @@ impl Workspace {
                         )
                         .into_any_element(),
                 );
-                rows.push(
-                    nav_row("use-electron", "Use the Electron app instead", palette)
-                        .relative()
-                        .children(probe::region(&self.probe, "use-electron", None))
-                        .on_click(cx.listener(|app, _, _, cx| app.use_electron_instead(cx)))
-                        .into_any_element(),
-                );
             }
             crate::workspace::voice_settings::VOICE_TAB => {
                 rows.extend(self.stt_settings_rows(palette, cx));

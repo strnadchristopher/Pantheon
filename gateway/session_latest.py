@@ -23,6 +23,7 @@ _PUSH_EVERY = 1.0
 _LINK = re.compile(r'!?\[([^\]]*)\]\([^)]*\)')
 _FENCE = re.compile(r'```[^\n]*\n?')
 _NOISE = re.compile(r'(^|\s)(#{1,6}|>|[-*+]|\d+\.)\s+')
+_TASK = re.compile(r'(?m)^[ \t]*[-*+] +\[[ xX]\][ \t]*')
 _EMPHASIS = re.compile(r'(\*\*|__|~~|`)')
 _PATH = re.compile(r'(?<!\S)(?:[A-Za-z]:|~)?[\\/](?:[^\s\\/]+[\\/])+([^\s\\/]+)')
 
@@ -33,6 +34,7 @@ def one_line(text, limit=LIMIT):
         return ''
     text = _FENCE.sub(' ', text)
     text = _LINK.sub(r'\1', text)
+    text = _TASK.sub('', text)
     text = ' '.join(text.split())
     text = _NOISE.sub(r'\1', text)
     text = _EMPHASIS.sub('', text)

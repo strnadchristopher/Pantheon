@@ -190,6 +190,8 @@ class ProjectBoardLane:
             sid = card.get("session_id")
             row = self.fixture.sessions.get(sid) if sid else None
             if card["status"] == "triage":
+                if self.flag("board-triage-hold"):
+                    continue
                 if row is None:
                     sid = self.session("board-chat-" + cid[5:], card["title"], pid,
                                        [{"role": "user", "content": card["body"]}], running=True)

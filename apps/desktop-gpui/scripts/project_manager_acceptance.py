@@ -354,6 +354,15 @@ def check_right_sidebar(window, out):
 
 def journey(window, out, log):
     baseline = open_project(window, out)
+    # This fixture omits the stored-row marker to emulate a gateway predating the fix.
+    window.click("sidebar-search")
+    window.ids.type_ascii("Project Manager")
+    found = window.wait(lambda f: f["state"]["sidebarSearch"]["query"] == "Project Manager"
+                        and f["state"]["sidebarSearch"]["current"]
+                        and not f["state"]["sidebarSearch"]["loading"],
+                        "the legacy manager lookup did not return")
+    require(found["state"]["sidebarSearch"]["results"] == 0, "a resolved manager leaked into chat search")
+    window.ids.key("Escape")
     check_note(window, out)
     check_thread(window, out, log)
     check_pane(window, out)

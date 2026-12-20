@@ -34,7 +34,7 @@ pub(crate) struct Shared {
     pub revision: u64,
     pub rows: Vec<SessionRow>,
     /// Pushed row lines by session id; newer than anything a listed row carries.
-    pub latest: HashMap<String, String>,
+    latest: HashMap<String, (f64, String)>,
 }
 
 impl Shared {
@@ -67,13 +67,32 @@ impl Shared {
         })
     }
 
+    fn update_line(&mut self, session: String, line: String, at: f64) -> bool {
+        match self.latest.get_mut(&session) {
+            Some((last_at, _)) if at < *last_at => false,
+            Some((last_at, last_line)) => {
+                *last_at = at;
+                if *last_line == line {
+                    return false;
+                }
+                *last_line = line;
+                true
+            }
+            None => {
+                self.latest.insert(session, (at, line));
+                true
+            }
+        }
+    }
+
     /// The line a row shows: the newest push, else what the list carried.
     pub(crate) fn line(&self, row: &SessionRow) -> Option<String> {
         [Some(&row.session_id), row.resolved_id.as_ref()]
             .into_iter()
             .flatten()
-            .find_map(|id| self.latest.get(id))
-            .cloned()
+            .filter_map(|id| self.latest.get(id))
+            .max_by(|(a, _), (b, _)| a.total_cmp(b))
+            .map(|(_, line)| line.clone())
             .or_else(|| row.latest.clone())
             .map(|line| line.trim().to_owned())
             .filter(|line| !line.is_empty())
@@ -169,11 +188,14 @@ impl Workspace {
                 true
             }
             "session.latest" => {
-                if let Some((session, line)) = latest_line(event) {
-                    if self.active_chats.latest.get(&session) != Some(&line) {
-                        self.active_chats.latest.insert(session, line);
-                        cx.notify();
-                    }
+                if let Some((session, line)) = latest_line(event)
+                    && self.active_chats.update_line(
+                        session,
+                        line,
+                        event.payload["at"].as_f64().unwrap_or_default(),
+                    )
+                {
+                    cx.notify();
                 }
                 // A tile showing this chat still hears its own events.
                 false
@@ -266,7 +288,8 @@ mod tests {
         let mut shared = Shared::default();
         let listed = row("a", Some("Fixed the build"));
         assert_eq!(shared.line(&listed).as_deref(), Some("Fixed the build"));
-        shared.latest.insert("a".into(), "Running tests".into());
+        assert!(shared.update_line("a".into(), "Running tests".into(), 2.0));
+        assert!(!shared.update_line("a".into(), "Reading files".into(), 1.0));
         assert_eq!(shared.line(&listed).as_deref(), Some("Running tests"));
         assert_eq!(shared.line(&row("b", Some("  "))), None);
         assert_eq!(shared.line(&row("c", None)), None);
