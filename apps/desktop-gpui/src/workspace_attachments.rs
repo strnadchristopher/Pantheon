@@ -8,14 +8,139 @@ use crate::{
 use base64::Engine;
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{gateway::Reply, wire::*};
-use std::{io::Read, path::PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::Arc,
+};
 
 const MAX_ATTACHMENT: u64 = 5 * 1024 * 1024;
-/// The backend's decoded cap for `media.attach_bytes` (`_MEDIA_ATTACH_BYTES_MAX_BYTES`).
-const MAX_MEDIA_ATTACHMENT: u64 = 64 * 1024 * 1024;
+/// Leave room for base64 and JSON inside the desktop transport's 8 MiB frame.
+const MAX_MEDIA_ATTACHMENT: u64 = 6 * 1024 * 1024 - 8192;
 const MAX_ATTACHMENTS: usize = 8;
 
+#[derive(Default)]
+pub(super) struct MediaInput {
+    model_key: String,
+    pending: bool,
+    modes: Option<MediaModes>,
+}
+
+fn media_model_key(tile: &Tile) -> Option<String> {
+    let info = &tile.session.as_ref()?.info;
+    Some(format!("{:?}/{:?}", info.provider, info.model))
+}
+
 impl Workspace {
+    pub(super) fn read_media_modes(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.gateway_features.contains("media_input_modes") {
+            return;
+        }
+        let Some(tile) = self.tile_ref(key) else {
+            return;
+        };
+        let (Some(session), Some(model_key)) = (tile.session.as_ref(), media_model_key(tile))
+        else {
+            return;
+        };
+        if tile.media_input.model_key == model_key
+            || !tile.images.iter().any(|item| is_media_extension(item.ext))
+        {
+            return;
+        }
+        let request = ReadMediaModes {
+            session_id: session.session_id.clone(),
+        };
+        let pending = self.call(Operation::MediaModes(key, model_key.clone()), request, cx);
+        if let Some(tile) = self.tile_mut(key) {
+            tile.media_input = MediaInput {
+                model_key,
+                pending,
+                modes: None,
+            };
+        }
+        cx.notify();
+    }
+
+    pub(super) fn media_modes_reply(
+        &mut self,
+        key: u64,
+        model_key: String,
+        reply: Reply,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(tile) = self
+            .tile_mut(key)
+            .filter(|tile| tile.media_input.model_key == model_key)
+        {
+            tile.media_input.pending = false;
+            tile.media_input.modes = reply.decode::<ReadMediaModes>().ok();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn media_check_pending(tile: &Tile) -> bool {
+        tile.media_input.pending && tile.images.iter().any(|item| is_media_extension(item.ext))
+    }
+
+    pub(crate) fn media_guidance(&self, tile: &Tile) -> Option<String> {
+        let video = tile.images.iter().any(|item| is_video_extension(item.ext));
+        let audio = tile
+            .images
+            .iter()
+            .any(|item| is_media_extension(item.ext) && !is_video_extension(item.ext));
+        if !audio && !video {
+            return None;
+        }
+        if tile.media_input.pending || tile.refreshing {
+            return Some("Checking audio and video support…".into());
+        }
+        let Some(modes) = &tile.media_input.modes else {
+            return Some(
+                "The gateway hasn’t confirmed audio or video playback for this model.".into(),
+            );
+        };
+        let model = modes.model.as_deref().unwrap_or("This model");
+        match (
+            audio && modes.audio == "text",
+            video && modes.video == "text",
+        ) {
+            (true, true) => Some(format!(
+                "{model} receives audio and video as file references."
+            )),
+            (true, false) => Some(format!("{model} receives audio as a file reference.")),
+            (false, true) => Some(format!("{model} receives video as a file reference.")),
+            (false, false) if video && !modes.video_read => {
+                Some("This model receives video as sampled frames and audio.".into())
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn paste_native_files(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(owner) = self.tile_ref(key).map(|tile| tile.draft.entity_id()) else {
+            return;
+        };
+        let read = cx
+            .background_executor()
+            .spawn(async move { native_clipboard_paths() });
+        cx.spawn(async move |weak, cx| {
+            let paths = read.await;
+            if !paths.is_empty() {
+                let _ = weak.update(cx, |app, cx| {
+                    if app
+                        .tile_ref(key)
+                        .is_some_and(|tile| tile.draft.entity_id() == owner)
+                    {
+                        app.attach_paths(key, paths, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn pick_attachments(&mut self, key: u64, cx: &mut Context<Self>) {
         // Isolated rendered fixture supplies chooser results; production always opens the OS picker.
         if matches!(
@@ -102,6 +227,7 @@ impl Workspace {
                     uploading: true,
                     source: Some(path.clone()),
                     preview: None,
+                    duration_s: None,
                 });
                 (id, path)
             })
@@ -110,7 +236,7 @@ impl Workspace {
             jobs.into_iter()
                 .map(|(id, path)| {
                     let (limit, limit_label) = if is_media_extension(image_extension(&path)) {
-                        (MAX_MEDIA_ATTACHMENT, "64 MB")
+                        (MAX_MEDIA_ATTACHMENT, "6 MiB")
                     } else {
                         (MAX_ATTACHMENT, "5 MB")
                     };
@@ -121,7 +247,7 @@ impl Workspace {
                                 return Err(format!("Choose a file smaller than {limit_label}"));
                             }
                             let mut bytes = Vec::new();
-                            std::fs::File::open(path)
+                            std::fs::File::open(&path)
                                 .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
                                 .map_err(|_| "Could not read this file".to_owned())?;
                             if bytes.is_empty() || bytes.len() as u64 > limit {
@@ -129,7 +255,12 @@ impl Workspace {
                                     "Choose a nonempty file smaller than {limit_label}"
                                 ));
                             }
-                            Ok(bytes)
+                            let media = if is_media_extension(image_extension(&path)) {
+                                inspect_clip(&path)
+                            } else {
+                                (None, None)
+                            };
+                            Ok((bytes, media))
                         });
                     (id, bytes)
                 })
@@ -148,15 +279,28 @@ impl Workspace {
                     if let Some(image) = tile.images.iter_mut().find(|image| image.id == id) {
                         image.uploading = false;
                         match result {
-                            Ok(bytes) => {
-                                image.preview = PastedImage::preview_of(image.ext, &bytes);
+                            Ok((bytes, (duration_s, poster))) => {
+                                image.preview =
+                                    poster.or_else(|| PastedImage::preview_of(image.ext, &bytes));
+                                image.duration_s = duration_s;
                                 image.bytes = bytes;
                             }
                             Err(reason) => image.error = Some(reason),
                         }
                     }
                 }
-                app.stage_attachment(key, None, cx);
+                let media_without_session = tile.session.is_none()
+                    && tile.stored.is_none()
+                    && tile
+                        .images
+                        .iter()
+                        .any(|item| is_media_extension(item.ext) && item.error.is_none());
+                if media_without_session && app.gateway_features.contains("media_input_modes") {
+                    app.create_tile(key, None, cx);
+                } else {
+                    app.read_media_modes(key, cx);
+                    app.stage_attachment(key, None, cx);
+                }
                 cx.notify();
             });
         })
@@ -249,6 +393,25 @@ impl Workspace {
         };
         tile.staging = false;
         let Some(image) = tile.images.iter_mut().find(|image| image.id == id) else {
+            let sid = tile
+                .session
+                .as_ref()
+                .map(|session| session.session_id.clone());
+            if !file && let (Some(session_id), Ok(staged)) = (sid, reply.decode::<StageImage>()) {
+                self.call(
+                    Operation::Detach,
+                    DetachImage {
+                        session_id,
+                        path: staged.path,
+                    },
+                    cx,
+                );
+            }
+            if continuation.is_some() {
+                self.fail_optimistic_send(key, false, cx);
+            }
+            self.stage_attachment(key, None, cx);
+            cx.notify();
             return;
         };
         image.uploading = false;
@@ -300,7 +463,8 @@ impl Workspace {
             .flex_wrap()
             .gap(px(6.))
             .children(tile.images.iter().map(|image| {
-                if let Some(preview) = &image.preview {
+                let media = is_media_extension(image.ext);
+                if !media && let Some(preview) = &image.preview {
                     return self.attachment_thumbnail(key, image, preview.clone(), palette, cx);
                 }
                 let id = image.id;
@@ -314,6 +478,18 @@ impl Workspace {
                     " · Ready to send"
                 };
                 let error = image.error.clone();
+                let title = image.name.clone();
+                let duration = image
+                    .duration_s
+                    .map(|seconds| format!(" · {}:{:02}", seconds / 60, seconds % 60))
+                    .unwrap_or_default();
+                let icon = if is_video_extension(image.ext) {
+                    "file"
+                } else if media {
+                    "pulse"
+                } else {
+                    "file"
+                };
                 row()
                     .rounded(px(6.))
                     .bg(palette.ink.opacity(0.04))
@@ -321,33 +497,49 @@ impl Workspace {
                     .border_color(palette.line.opacity(0.5))
                     .gap(px(2.))
                     .child(
-                        button(
-                            ("attachment", id as usize),
-                            format!("{}{status}", image.name),
-                            palette,
-                        )
-                        .text_size(crate::theme::scaled(12.))
-                        .text_color(if error.is_some() {
-                            palette.error
-                        } else {
-                            palette.muted
-                        })
-                        .relative()
-                        .children(probe::region(
-                            &self.probe,
-                            format!("composer-attachment-{id}"),
-                            None,
-                        ))
-                        .tooltip(move |_, cx| {
-                            hint(
-                                error.clone().unwrap_or_else(|| "Attached file".into()),
-                                palette,
-                                cx,
+                        button(("attachment", id as usize), "", palette)
+                            .max_w(px(260.))
+                            .gap(px(6.))
+                            .child(if let Some(preview) = &image.preview {
+                                div()
+                                    .size(px(26.))
+                                    .flex_none()
+                                    .overflow_hidden()
+                                    .rounded(px(4.))
+                                    .child(
+                                        img(ImageSource::Image(preview.clone()))
+                                            .size_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                crate::icons::icon(icon, palette.muted, 13.).into_any_element()
+                            })
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .line_clamp(1)
+                                    .text_ellipsis()
+                                    .child(format!("{}{duration}{status}", image.name)),
                             )
-                        })
-                        .on_click(
-                            cx.listener(move |app, _, _, cx| app.retry_attachment(key, id, cx)),
-                        ),
+                            .text_size(crate::theme::scaled(12.))
+                            .text_color(if error.is_some() {
+                                palette.error
+                            } else {
+                                palette.muted
+                            })
+                            .relative()
+                            .children(probe::region(
+                                &self.probe,
+                                format!("composer-attachment-{id}"),
+                                None,
+                            ))
+                            .tooltip(move |_, cx| {
+                                hint(error.clone().unwrap_or_else(|| title.clone()), palette, cx)
+                            })
+                            .on_click(
+                                cx.listener(move |app, _, _, cx| app.retry_attachment(key, id, cx)),
+                            ),
                     )
                     .child(
                         button(("remove-attachment", id as usize), "", palette)
@@ -574,6 +766,127 @@ fn image_extension(path: &std::path::Path) -> &'static str {
     }
 }
 
-fn is_media_extension(ext: &str) -> bool {
+pub(super) fn is_media_extension(ext: &str) -> bool {
     !matches!(ext, "" | "png" | "jpg" | "webp" | "gif" | "bmp")
+}
+
+fn is_video_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "mp4" | "mov" | "m4v" | "mkv" | "avi" | "mpeg" | "mpg" | "3gp" | "wmv" | "flv" | "webm"
+    )
+}
+
+/// Preview metadata is fetched off the UI thread. The original file remains the upload.
+fn inspect_clip(path: &Path) -> (Option<u64>, Option<Arc<Image>>) {
+    let formats = "mov,mpeg,mpegvideo,matroska,webm,avi,asf,flv,wav,mp3,aac,ogg,flac,aiff,amr";
+    let inputs = [
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-format_whitelist",
+        formats,
+        "-i",
+    ];
+    let duration = Command::new("ffprobe")
+        .args(inputs)
+        .arg(path)
+        .args(["-show_entries", "format=duration", "-of", "csv=p=0"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| {
+            std::str::from_utf8(&output.stdout)
+                .ok()?
+                .trim()
+                .parse::<f64>()
+                .ok()
+        })
+        .filter(|value| value.is_finite() && (0.0..=86400.0).contains(value))
+        .map(|value| value.round() as u64);
+    let poster = if is_video_extension(image_extension(path)) {
+        Command::new("ffmpeg")
+            .arg("-nostdin")
+            .args(inputs)
+            .arg(path)
+            .args([
+                "-threads",
+                "1",
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=120:72:force_original_aspect_ratio=decrease",
+                "-c:v",
+                "mjpeg",
+                "-f",
+                "image2pipe",
+                "-",
+            ])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success() && output.stdout.len() <= 128 * 1024)
+            .and_then(|output| PastedImage::preview_of("jpg", &output.stdout))
+    } else {
+        None
+    };
+    (duration, poster)
+}
+
+fn native_clipboard_paths() -> Vec<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let tools = [
+        ("wl-paste", &["--no-newline", "--type", "text/uri-list"][..]),
+        (
+            "xclip",
+            &["-selection", "clipboard", "-t", "text/uri-list", "-o"][..],
+        ),
+    ];
+    #[cfg(target_os = "macos")]
+    let tools = [(
+        "osascript",
+        &["-e", "get POSIX path of (the clipboard as alias)"][..],
+    )];
+    #[cfg(target_os = "windows")]
+    let tools = [(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-Clipboard -Format FileDropList | ForEach-Object FullName",
+        ][..],
+    )];
+    for (tool, args) in tools {
+        let Ok(result) = Command::new(tool)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+        else {
+            continue;
+        };
+        if result.status.success()
+            && result.stdout.len() <= 64 * 1024
+            && let Ok(text) = String::from_utf8(result.stdout)
+        {
+            #[cfg(target_os = "linux")]
+            let paths = crate::editor::clipboard_paths(&text);
+            #[cfg(not(target_os = "linux"))]
+            let paths = text
+                .lines()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .take(9)
+                .collect::<Vec<_>>();
+            if !paths.is_empty() {
+                return paths;
+            }
+        }
+    }
+    Vec::new()
 }

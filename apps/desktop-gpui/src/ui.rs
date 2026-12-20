@@ -2481,7 +2481,7 @@ impl Workspace {
             "composerRecording": tile.recorder.is_some() && !tile.transcribing,
             "composerTranscribing": tile.transcribing,
             "composerModel": tile.composer_route().0,
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "duration_s": image.duration_s, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
         });
         if let (Some(state), serde_json::Value::Object(fields)) = (state.as_object_mut(), composer)

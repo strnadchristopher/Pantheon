@@ -404,6 +404,7 @@ pub(super) fn restore_images(
             uploading: false,
             source: None,
             preview: None,
+            duration_s: None,
         });
     }
 }

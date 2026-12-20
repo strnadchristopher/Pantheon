@@ -1487,6 +1487,13 @@ class Fixture:
             if self.model_switch:
                 row["generation"] += 1
             return {"session_id": sid, "revision": row["revision"], "execution_generation": row["generation"], "model": row["model"], "provider": provider}
+        if method == "media.input_modes" and row and os.environ.get("PARITY_MEDIA_ONLY") == "1":
+            return {"audio": "native", "video": "text", "video_read": False, "model": "Fixture model"}
+        if method == "media.attach_bytes" and row and os.environ.get("PARITY_MEDIA_ONLY") == "1":
+            ext = p["ext"]
+            mime = {"wav": "audio/wav", "mp4": "video/mp4"}[ext]
+            assert len(p["content_base64"]) > 10 and p["filename"].endswith("." + ext)
+            return {"path": "/synthetic/attachments/" + p["filename"], "mime": mime}
         if method in ("image.attach_bytes", "file.attach") and row:
             name = p.get("name", "image.png")
             if name == "notes.txt":
@@ -1790,6 +1797,8 @@ class Fixture:
             assert sid == self.voice.session
             self.voice.record("submit", text=text, context=p.get("voice_context"),
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
+        if os.environ.get("PARITY_MEDIA_ONLY") == "1":
+            self.quota_log_path.with_name("sent-media.json").write_text(json.dumps(p.get("attachments", [])))
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
         if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1" and text.startswith("Check the fixture"):
             surface = {"kind": "subscription_exhausted",
@@ -2049,6 +2058,8 @@ def main():
         features.append("routines_needs_you")
     if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
         features.append("retry_with")
+    if os.environ.get("PARITY_MEDIA_ONLY") == "1":
+        features.append("media_input_modes")
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})

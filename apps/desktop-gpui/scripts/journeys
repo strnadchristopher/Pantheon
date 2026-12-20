@@ -190,7 +190,7 @@ src/wire.rs logic
 src/workflow_pages.rs logic
 src/workflow_reads.rs logic
 src/workspace.rs full
-src/workspace_attachments.rs PARITY_PANE_PASTE=1,PARITY_SESSION_AGENT_TRACKER_ONLY=1
+src/workspace_attachments.rs PARITY_PANE_PASTE=1,PARITY_SESSION_AGENT_TRACKER_ONLY=1,PARITY_MEDIA_ONLY=1
 src/workspace_busy_input.rs logic
 src/workspace_dictation.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_VOICEUX_ONLY=1
 src/workspace_lifecycle.rs logic
@@ -237,3 +237,4 @@ src/workspace_active_chats.rs PARITY_ACTIVE_CHATS_ONLY=1
 scripts/active_chats_* PARITY_ACTIVE_CHATS_ONLY=1
 src/workspace_turn_retry.rs PARITY_TURN_RETRY_ONLY=1
 scripts/turn_retry_* PARITY_TURN_RETRY_ONLY=1
+scripts/media_acceptance.py PARITY_MEDIA_ONLY=1

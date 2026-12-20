@@ -153,6 +153,8 @@ pub struct Editor {
     caret_motion: Cell<caret::CaretMotion>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
+    pub pasted_paths: Vec<std::path::PathBuf>,
+    pub paste_file_list: bool,
     ghost: Option<Ghost>,
     /// The last paint showed the ghost on the caret's row; only then can it be taken.
     ghost_painted: Cell<bool>,
@@ -285,6 +287,8 @@ impl Editor {
             probe_frame: Cell::new(0),
             caret_motion: Cell::default(),
             pasted: Vec::new(),
+            pasted_paths: Vec::new(),
+            paste_file_list: false,
             ghost: None,
             ghost_painted: Cell::new(false),
         }
@@ -786,6 +790,20 @@ impl EntityInputHandler for Editor {
 }
 
 /// Raster images on the clipboard in formats the gateway accepts.
+pub(crate) fn clipboard_paths(text: &str) -> Vec<std::path::PathBuf> {
+    // File manager clipboards can expose text/uri-list. Treat a list as files
+    // only when every non-comment entry is a local file URI.
+    text.lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('#') && *line != "copy" && *line != "cut"
+        })
+        .take(9)
+        .map(|line| url::Url::parse(line).ok()?.to_file_path().ok())
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
 pub(crate) fn clipboard_images(item: &ClipboardItem) -> Vec<(&'static str, Vec<u8>)> {
     item.entries()
         .iter()

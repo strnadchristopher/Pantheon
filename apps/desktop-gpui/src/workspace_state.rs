@@ -418,8 +418,14 @@ impl Workspace {
 
 impl Workspace {
     fn adopt_pasted_images(&mut self, draft: &Entity<Editor>, cx: &mut Context<Self>) {
-        let pasted = draft.update(cx, |editor, _| std::mem::take(&mut editor.pasted));
-        if pasted.is_empty() {
+        let (pasted, paths, paste_file_list) = draft.update(cx, |editor, _| {
+            (
+                std::mem::take(&mut editor.pasted),
+                std::mem::take(&mut editor.pasted_paths),
+                std::mem::take(&mut editor.paste_file_list),
+            )
+        });
+        if pasted.is_empty() && paths.is_empty() && !paste_file_list {
             return;
         }
         let Some(tile) = self.tabs.iter_mut().find(|tile| tile.draft == *draft) else {
@@ -435,6 +441,7 @@ impl Workspace {
                 id: tile.next_image,
                 ext,
                 preview: crate::workspace::PastedImage::preview_of(ext, &bytes),
+                duration_s: None,
                 bytes,
                 staged: None,
                 name: format!("Pasted image.{}", ext),
@@ -443,6 +450,12 @@ impl Workspace {
                 uploading: false,
                 source: None,
             });
+        }
+        let key = tile.key;
+        if !paths.is_empty() {
+            self.attach_paths(key, paths, cx);
+        } else if paste_file_list {
+            self.paste_native_files(key, cx);
         }
         cx.notify();
     }

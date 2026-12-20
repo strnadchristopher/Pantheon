@@ -614,6 +614,14 @@ method!(StageMedia, "media.attach_bytes", StagedImage, {
     pub ext: String,
     pub filename: String,
 });
+method!(ReadMediaModes, "media.input_modes", MediaModes, { pub session_id: String });
+#[derive(Debug, Deserialize)]
+pub struct MediaModes {
+    pub audio: String,
+    pub video: String,
+    pub video_read: bool,
+    pub model: Option<String>,
+}
 #[derive(Debug, Deserialize)]
 pub struct StagedImage {
     pub path: String,

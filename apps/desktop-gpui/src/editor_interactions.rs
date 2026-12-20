@@ -360,10 +360,22 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
                 let Some(item) = cx.read_from_clipboard() else {
+                    if !this.single_line {
+                        this.paste_file_list = true;
+                        cx.notify();
+                    }
                     return;
                 };
                 if let Some(text) = item.text().filter(|text| !text.is_empty()) {
-                    if !this.single_line
+                    let paths = if this.single_line {
+                        Vec::new()
+                    } else {
+                        clipboard_paths(&text)
+                    };
+                    if !paths.is_empty() {
+                        this.pasted_paths.extend(paths);
+                        cx.notify();
+                    } else if !this.single_line
                         && !this.selection().is_empty()
                         && (text.starts_with("https://") || text.starts_with("http://"))
                         && !text.chars().any(char::is_whitespace)
@@ -375,9 +387,8 @@ impl Render for Editor {
                     }
                 } else if !this.single_line {
                     this.pasted.extend(clipboard_images(&item));
-                    if !this.pasted.is_empty() {
-                        cx.notify();
-                    }
+                    this.paste_file_list = this.pasted.is_empty();
+                    cx.notify();
                 }
             }))
             .child(EditorElement(cx.entity()))

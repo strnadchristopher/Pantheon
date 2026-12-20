@@ -200,6 +200,7 @@ pub struct PastedImage {
     pub source: Option<std::path::PathBuf>,
     /// The draft thumbnail, from the same local bytes that will be uploaded.
     pub preview: Option<Arc<gpui::Image>>,
+    pub duration_s: Option<u64>,
 }
 
 impl PastedImage {
@@ -286,6 +287,7 @@ pub struct Tile {
     /// Images are uploading ahead of a submit; further sends wait.
     pub staging: bool,
     picking_attachments: bool,
+    media_input: attachments::MediaInput,
     pub title: String,
     pub draft: Entity<Editor>,
     pub(crate) child_session: Option<child_session::View>,
@@ -482,6 +484,7 @@ impl Tile {
             next_image: 0,
             staging: false,
             picking_attachments: false,
+            media_input: Default::default(),
             title: "New chat".into(),
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             child_session: None,
@@ -1197,6 +1200,7 @@ enum Operation {
     },
     StageImage(u64, u64, Option<(String, bool)>),
     StageFile(u64, u64, Option<(String, bool)>),
+    MediaModes(u64, String),
     MessageAction(message_actions::Pending),
     MessageRewound(u64, String, bool),
     DeliverOutbox(u64, String),
@@ -2113,6 +2117,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::BusyInput { .. }
                     | Operation::StageImage(..)
                     | Operation::StageFile(..)
+                    | Operation::MediaModes(..)
                     | Operation::MessageAction(_)
                     | Operation::MessageRewound(..)
                     | Operation::DeliverOutbox(..)
@@ -2722,6 +2727,9 @@ The quick brown fox jumps over the lazy dog.
             Operation::StageImage(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, false, reply, cx)
             }
+            Operation::MediaModes(key, model_key) => {
+                self.media_modes_reply(key, model_key, reply, cx)
+            }
             Operation::StageFile(key, id, continuation) => {
                 self.attachment_staged(key, id, continuation, true, reply, cx)
             }
@@ -3024,6 +3032,14 @@ The quick brown fox jumps over the lazy dog.
         }
         self.home_snapshot(key, &stored_session_id);
         self.voice_attached(key, cx);
+        self.read_media_modes(key, cx);
+        if created
+            && self
+                .tile_ref(key)
+                .is_some_and(|tile| tile.creating.is_none())
+        {
+            self.stage_attachment(key, None, cx);
+        }
         self.refresh_status_stack(key, cx);
         self.schedule_save(cx);
         let held = std::mem::take(&mut self.held);
@@ -3531,7 +3547,9 @@ The quick brown fox jumps over the lazy dog.
                     && !tile.is_scrolled_up()
                     && !tile.stream.is_empty()
                     && !tile.reveal.done(&tile.stream)
-                    && final_message.is_some();
+                    && final_message
+                        .as_ref()
+                        .is_some_and(|message| message.display_kind.is_none());
                 if should_drain {
                     if tile.stream != text {
                         tile.stream_utf16 = text.encode_utf16().count();
@@ -3614,6 +3632,9 @@ The quick brown fox jumps over the lazy dog.
         }
         if event.kind == "subagent.start" {
             self.poll_child_session(key, cx);
+        }
+        if event.kind == "session.info" {
+            self.read_media_modes(key, cx);
         }
     }
 
@@ -4507,6 +4528,7 @@ The quick brown fox jumps over the lazy dog.
         if tile.model_confirm.is_some()
             || tile.model_rollback.is_some()
             || tile.turn_retry.as_ref().is_some_and(|offer| offer.pending)
+            || Self::media_check_pending(tile)
         {
             return false;
         }
@@ -4932,7 +4954,14 @@ The quick brown fox jumps over the lazy dog.
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
-        if text.is_none() && tile.outbox.is_empty() && !self.voice.creating(key) {
+        if text.is_none()
+            && tile.outbox.is_empty()
+            && !self.voice.creating(key)
+            && !tile
+                .images
+                .iter()
+                .any(|image| attachments::is_media_extension(image.ext))
+        {
             return;
         }
         let request_id = tile.create_id.clone();
