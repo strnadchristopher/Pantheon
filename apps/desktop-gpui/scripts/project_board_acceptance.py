@@ -621,6 +621,44 @@ def check_show_sidebar(window, out):
     shot(window, out, "sidebar-shown")
 
 
+def check_keyboard(window):
+    """Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there."""
+    for _ in range(16):
+        window.ids.key("Tab")
+        time.sleep(0.05)
+        focused = [item for column in board(window.read())["columns"].values() for item in column if item["focused"]]
+        if focused:
+            break
+    else:
+        raise RuntimeError("Tab never reached a card")
+    window.ids.key("Return")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("card") == focused[0]["id"], "Enter did not open the card")
+    window.ids.key("Escape")
+    window.wait(lambda f: board(f)["panel"] is None and card(f, focused[0]["title"])[1]["focused"],
+                "Escape did not close the panel back onto its card")
+
+
+def check_todo_editing(window, out, log):
+    """Editing To Do text: Shift+Enter writes a line (plain Enter starts the task); nothing is sent to any
+    chat."""
+    bring_into_view(window, "board-card:Plan the onboarding tour")
+    window.click("board-card:Plan the onboarding tour")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the To Do card did not open")
+    type_into_board_body(window, " with screenshots")
+    messages = len(window.read()["state"]["messages"])
+    starts = sum(c["method"] == "projects.board.act" for c in calls(log))
+    window.ids.key("Return", "Shift_L")
+    window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Shift+Enter did not add a line")
+    require(len(window.read()["state"]["messages"]) == messages, "Shift+Enter in To Do text sent a message")
+    require(sum(c["method"] == "projects.board.act" for c in calls(log)) == starts, "Shift+Enter started the task")
+    window.ids.key("BackSpace")
+    window.wait(lambda f: card(f, "Plan the onboarding tour with screenshots")[1] is not None
+                and not card(f, "Plan the onboarding tour with screenshots")[1]["saving"],
+                "the To Do text was not saved")
+    shot(window, out, "todo-panel")
+    close_panel(window)
+
+
 def reference_journey(window, out, log):
     """Start with an existing threaded card to prove the drop gesture on its own."""
     window.click("projects-menu")
@@ -640,40 +678,8 @@ def journey(window, out, log):
         return
     baseline, frame = open_board_and_check_merge_confirmation(window, out, log)
     check_show_sidebar(window, out)
-    # Keyboard: Tab reaches a card, Enter opens it, Escape closes the panel and keeps focus there.
-    for _ in range(16):
-        window.ids.key("Tab")
-        time.sleep(0.05)
-        focused = [item for column in board(window.read())["columns"].values() for item in column if item["focused"]]
-        if focused:
-            break
-    else:
-        raise RuntimeError("Tab never reached a card")
-    window.ids.key("Return")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("card") == focused[0]["id"], "Enter did not open the card")
-    window.ids.key("Escape")
-    window.wait(lambda f: board(f)["panel"] is None and card(f, focused[0]["title"])[1]["focused"],
-                "Escape did not close the panel back onto its card")
-
-    # Editing To Do text: Shift+Enter writes a line (plain Enter starts the
-    # task); nothing is sent to any chat.
-    bring_into_view(window, "board-card:Plan the onboarding tour")
-    window.click("board-card:Plan the onboarding tour")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body") == "Plan the onboarding tour", "the To Do card did not open")
-    type_into_board_body(window, " with screenshots")
-    messages = len(window.read()["state"]["messages"])
-    starts = sum(c["method"] == "projects.board.act" for c in calls(log))
-    window.ids.key("Return", "Shift_L")
-    window.wait(lambda f: (board(f)["panel"] or {}).get("body", "").endswith("\n"), "Shift+Enter did not add a line")
-    require(len(window.read()["state"]["messages"]) == messages, "Shift+Enter in To Do text sent a message")
-    require(sum(c["method"] == "projects.board.act" for c in calls(log)) == starts, "Shift+Enter started the task")
-    window.ids.key("BackSpace")
-    window.wait(lambda f: card(f, "Plan the onboarding tour with screenshots")[1] is not None
-                and not card(f, "Plan the onboarding tour with screenshots")[1]["saving"],
-                "the To Do text was not saved")
-    shot(window, out, "todo-panel")
-    close_panel(window)
-
+    check_keyboard(window)
+    check_todo_editing(window, out, log)
     check_card_start(window, out, log)
 
     # The composer: pick a model, type, Enter. The words become one new To Do
