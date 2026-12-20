@@ -76,6 +76,11 @@ def journey(window, out, log):
     time.sleep(0.3)
     window.state(draft="Summ")
     clear()
+    # Nor does Up bring an earlier message back into an empty draft (D2: no input history recall).
+    window.ids.key("Up")
+    time.sleep(0.4)
+    window.state(draft="")
+    require(ghost(window.read()) == (None, None), "Up recalled an earlier message as ghost text")
 
     # Dictate on: the words arrive as dim, untakeable text while the mic is live; off: they land.
     (private / "composer-mic.fixture").touch()

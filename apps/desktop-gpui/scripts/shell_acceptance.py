@@ -1675,8 +1675,9 @@ def composer_journey(window, out, quota_log):
     window.wait(lambda frame: bool(frame["state"]["session"]) and not frame["state"]["running"], "first send did not create and settle a session")
     window.click("draft")
     window.ids.key("Up")
-    window.state(draft="Composer acceptance chat")
-    clear()
+    time.sleep(0.3)
+    # Up in an empty composer never brings the last message back (D2: no input-history recall).
+    window.state(draft="")
     model_open_at = time.monotonic()
     window.click("model-pill")
     window.state(overlay="model-picker")

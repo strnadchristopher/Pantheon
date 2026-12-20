@@ -37238,7 +37238,7 @@
       },
       "PromptHistoryListResult": {
         "additionalProperties": false,
-        "description": "Newest first, unique, at most 1000: the owner's typed prompts from every surface.",
+        "description": "Legacy response. The entries list is always empty.",
         "properties": {
           "entries": {
             "items": {
@@ -55880,7 +55880,7 @@
     },
     {
       "name": "prompt.history.list",
-      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "summary": "Compatibility method for older composers. Returns an empty entries list.",
       "params": [
         {
           "name": "params",

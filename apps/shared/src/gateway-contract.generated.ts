@@ -5133,7 +5133,7 @@ export interface SessionPruneResult {
   skipped?: number | null
   skipped_ids?: string[] | null
 }
-/** Newest first, unique, at most 1000: the owner's typed prompts from every surface. */
+/** Legacy response. The entries list is always empty. */
 export interface PromptHistoryListResult {
   entries: string[]
 }
@@ -7971,7 +7971,7 @@ export interface CanonicalRpcMethods {
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
   /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry). */
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
-  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. */
+  /** Compatibility method for older composers. Returns an empty entries list. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }

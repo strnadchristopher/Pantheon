@@ -1014,7 +1014,6 @@ impl Workspace {
             }
             tile.draft.update(cx, |editor, cx| {
                 if editor.text == text && !editor.is_composing() {
-                    editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
             });
@@ -1051,7 +1050,6 @@ impl Workspace {
         let running = tile.running;
         let clear = |cx: &mut Context<Self>| {
             draft.update(cx, |editor, cx| {
-                editor.last_sent = editor.text.clone();
                 editor.set_text(String::new(), cx);
             });
         };
