@@ -263,6 +263,7 @@ impl Workspace {
                     tile.images.iter().map(|image| image.name.clone()).collect();
             }
             tile.draft.update(cx, |editor, cx| {
+                editor.last_sent = editor.text.clone();
                 editor.set_text(String::new(), cx);
             });
             tile.sync_list_tail();

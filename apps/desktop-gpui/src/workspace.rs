@@ -3013,6 +3013,25 @@ The quick brown fox jumps over the lazy dog.
             });
             tile.install(hydrated, home);
             tile.place_spoken(&spoken);
+            if let Some(text) = tile
+                .messages
+                .iter()
+                .rev()
+                .find(|message| {
+                    message.role == "user"
+                        && !message
+                            .display_kind
+                            .as_deref()
+                            .is_some_and(|kind| kind.starts_with("async_"))
+                })
+                .map(Message::text)
+            {
+                tile.draft.update(cx, |editor, _| {
+                    if editor.last_sent.is_empty() {
+                        editor.last_sent = text;
+                    }
+                });
+            }
             if first && tile.is_updates() {
                 tile.list.scroll_to(ListOffset {
                     item_ix: 0,
@@ -4772,6 +4791,7 @@ The quick brown fox jumps over the lazy dog.
             tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
                 if editor.text == text && !editor.is_composing() {
+                    editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
             });
