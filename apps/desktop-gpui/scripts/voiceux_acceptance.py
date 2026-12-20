@@ -130,17 +130,17 @@ def journey(window, out, log):
     window.wait(lambda f: "voice-end" not in f["anchors"], "Live voice did not end")
     require(window.read()["state"]["draft"] == "Synthetic dictated text", "the call cleared the dictated draft")
     clear()
-    # Send before testing Up so this would catch the former last-sent recall.
+    # Up in an empty composer brings the last sent message back as real text, never as a ghost.
     window.ids.type_ascii("Summarize the fixture result")
     window.ids.key("Return")
     window.wait(lambda f: f["state"]["session"] and not f["state"]["running"]
                 and not f["state"]["refreshing"] and f["state"]["draft"] == "",
-                "the prompt used for the history check did not settle")
+                "the prompt used for the recall check did not settle")
     window.click("draft")
     window.ids.key("Up")
-    time.sleep(0.4)
-    window.state(draft="")
-    require(ghost(window.read()) == (None, None), "Up recalled an earlier message as ghost text")
+    window.state(draft="Summarize the fixture result")
+    require(ghost(window.read()) == (None, None), "Up showed the earlier message as ghost text")
+    clear()
 
 
     print("GPUI voice UX: STT rows, no past prompts, dictation hand-off, one-click voice, and retry passed", flush=True)

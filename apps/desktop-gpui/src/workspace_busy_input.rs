@@ -129,6 +129,7 @@ impl Workspace {
             // In flight with the send; a refused send puts them back (busy_input_written).
             tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
+                editor.last_sent = text.clone();
                 editor.set_text(String::new(), cx);
             });
             let mut message = Message::plain("user", text);
