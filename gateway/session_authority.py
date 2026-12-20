@@ -941,7 +941,7 @@ class SessionAuthority:
     async def submit(self, actor: SessionActor, request: Submission, *, queue_while_restarting=False,
                      _kanban_card=None, replaces=None, supersedes=None, api_target=None, hosted=None,
                      resumes_hold=False, typed_style=False, home_dispatch=False, resume_interrupted=True,
-                     _oracle_project=None):
+                     _oracle_project=None, _retry_rewrite=None):
         """``queue_while_restarting``: the caller is an interactive client attached to a restart's
         after-turn wait, which commits the input queued for the next owner. Machine callers (a2a,
         kanban, hosted rooms) keep the plain ``runtime_draining`` refusal and retry against the next
@@ -960,7 +960,9 @@ class SessionAuthority:
 
         ``home_dispatch`` records the canonical viewer's permission when admitting a human Home
         input. ``_oracle_project`` binds an Oracle handoff to the receiving Project Manager.
-        Both are server-side arguments and are unavailable in prompt payloads."""
+        Both are server-side arguments and are unavailable in prompt payloads.
+        ``_retry_rewrite`` is similarly internal. It pins the failed prompt and commits
+        its rewind with the next admission, so a refused send retains the original."""
         self.authorize(actor, request.ref, 'session:submit')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
@@ -973,11 +975,12 @@ class SessionAuthority:
                                           _kanban_card=_kanban_card, replaces=replaces, supersedes=supersedes,
                                           api_target=api_target, hosted=hosted, resumes_hold=resumes_hold,
                                           typed_style=typed_style, home_dispatch=home_dispatch,
-                                          resume_interrupted=resume_interrupted, _oracle_project=_oracle_project)
+                                          resume_interrupted=resume_interrupted, _oracle_project=_oracle_project,
+                                          _retry_rewrite=_retry_rewrite)
 
     async def _submit(self, actor, request, *, queue_only=False, _kanban_card=None, replaces=None, supersedes=None,
                       api_target=None, hosted=None, resumes_hold=False, typed_style=False, home_dispatch=False,
-                      resume_interrupted=True, _oracle_project=None):
+                      resume_interrupted=True, _oracle_project=None, _retry_rewrite=None):
         self._require_admission_open(queue_only=queue_only)
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
@@ -1034,7 +1037,7 @@ class SessionAuthority:
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
                     request_id=request.request_id, payload=payload, intent=request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
-                    api_target=api_target, hosted=hosted,
+                    api_target=api_target, hosted=hosted, rewrite=_retry_rewrite,
                     resume_interrupted=LOST_TURN_NOTICE if closes_lost_turn else None)
             except Exception:
                 self._release_refused_capture(request, payload)
@@ -1050,6 +1053,11 @@ class SessionAuthority:
 
         def admitted(result):
             row, created = result
+            if created and _retry_rewrite is not None:
+                live = self.sessions.get(request.ref.session_id)
+                evict = getattr(self.runner, '_evict_cached_agent', None)
+                if live is not None and callable(evict):
+                    evict(live.route)
             if resumes_hold and created:
                 # In the commit's own loop step: an idempotent duplicate (a retry, or a submit racing
                 # under the same id) names the row the Stop held, and never resumes the queue.

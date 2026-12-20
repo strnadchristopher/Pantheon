@@ -120,6 +120,11 @@ impl Workspace {
                 tile.turn_retry = None;
                 self.resume(key, cx);
             }
+            Err(reason) if reason == "stale generation" => {
+                tile.turn_retry = None;
+                tile.notice = Some("The chat changed before the retry could start.".into());
+                self.resume(key, cx);
+            }
             Err(reason) if reason == "invalid params" => {
                 offer.pending = false;
                 offer.error = Some(
@@ -206,7 +211,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::completion_failure;
+    use hermes_desktop_gpui::wire::Event;
     use serde_json::json;
 
     fn completion(status: &str, surface: serde_json::Value) -> Event {

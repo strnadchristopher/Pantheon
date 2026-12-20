@@ -130,7 +130,7 @@ def _retry_rewrite(holder, conn, rewrite):
         if isinstance(rewrite, CarrierRewind):
             from ..conversation._store.mutation_transcript import rewind_in_transaction
             rewind_in_transaction(holder, conn, rewrite.session_id, rewrite.target_row_id,
-                                  preserve_compaction_handoff=True,
+                                  preserve_compaction_handoff=rewrite.preserve_compaction_handoff,
                                   expected_active_ids=list(rewrite.expected_active_ids),
                                   expected_target_content=rewrite.expected_target_content)
         elif isinstance(rewrite, ActiveReplace):

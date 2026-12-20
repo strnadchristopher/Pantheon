@@ -1164,13 +1164,14 @@ class AuthorityConnection:
                 replay['replay_epoch'], max((frame['seq'] for frame in replay['events']), default=sequence))
         return {**replay, 'open_requests': open_requests(stream, ref.session_id)}
 
-    async def submit(self, ref, params):
+    async def submit(self, ref, params, *, _retry_rewrite=None):
         original_text = params.get('text')
-        if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
+        if _retry_rewrite is None and (
+                self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params)):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
         await self._attach_for_send(ref)
-        if ref.session_id in self.subscriptions and 'session:submit' in self.actor.capabilities:
+        if _retry_rewrite is None and ref.session_id in self.subscriptions and 'session:submit' in self.actor.capabilities:
             # Desktop assists (Auto routing, project detection, enhancement) run before admission,
             # on an attached viewer's input only; a stranger is refused by ``submission`` below.
             from gateway.session_assist import prepare_submit
@@ -1181,12 +1182,12 @@ class AuthorityConnection:
             params = await prepare_submit(self, ref, dict(params))
         elif 'enhance' in params:
             params = {key: value for key, value in params.items() if key != 'enhance'}
-        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        submission = self.submission(ref, params, use_staged_images=_retry_rewrite is None)
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
         # A plain send's first success records its attachment choice (even none), so its retry
         # replays that choice instead of picking up images staged after it.
-        records_staged = (not explicit_attachments and not self.explicit_attachments_client()
+        records_staged = (_retry_rewrite is None and not explicit_attachments and not self.explicit_attachments_client()
                           and staged_key not in self._admitted_staged)
         consumed_staged = list(submission.payload.get('attachments') or ()) if records_staged else []
         self.authority.authorize(self.actor, ref, 'session:submit')
@@ -1200,7 +1201,7 @@ class AuthorityConnection:
         receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=queue,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
                                               resume_interrupted=not params.get('outbox_replay', False),
-                                              home_dispatch=True)
+                                              home_dispatch=True, _retry_rewrite=_retry_rewrite)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
         # A chat the person just wrote to is one they have open, on every device (G2), and its row
@@ -1210,7 +1211,7 @@ class AuthorityConnection:
         from gateway import session_latest
         if isinstance(original_text, str) and (line := session_latest.one_line(original_text)):
             session_latest.push(self.authority, ref.session_id, line, 'user')
-        if explicit_attachments:
+        if explicit_attachments and _retry_rewrite is None:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
             current = self.staged_images.get(ref.session_id)

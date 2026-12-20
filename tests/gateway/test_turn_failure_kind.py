@@ -123,3 +123,60 @@ async def test_retry_with_rewinds_the_failed_prompt_and_sends_it_again_once(tmp_
         assert again['replayed'] and again['admission_id'] == first['admission_id'] and len(switched) == 1
         admitted = [row for row in env.store.admissions.list(session_id=sid) if row.request_id == 'retry-1']
         assert len(admitted) == 1 and admitted[0].payload.get('text') == 'Summarise the build log'
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
+async def test_retry_that_cannot_be_admitted_keeps_the_failed_prompt(tmp_path, monkeypatch):
+    from persistence.core.errors import AuthorityRefusal
+
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = create_local_session(env.authority, env.owner, dict(source='gui', model='fixture',
+                                                                 request_id='keep-failed')).session_id
+        seed_messages(env.store, sid, {'role': 'user', 'content': 'Keep this failed prompt'})
+        await rpc(env.viewer, 'session.resume', session_id=sid)
+
+        async def mutate(ref, params):
+            if params['operation'] == 'model':
+                return {'ok': True}
+            return await type(env.viewer).mutate(env.viewer, ref, params)
+
+        async def refuse(*args, **kwargs):
+            raise AuthorityRefusal('queue_full')
+
+        monkeypatch.setattr(env.viewer, 'mutate', mutate)
+        monkeypatch.setattr(env.authority, 'submit', refuse)
+        result = await env.viewer.dispatch({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'prompt.retry_with',
+            'params': {'session_id': sid, 'route': 'claude-backup', 'model': 'fixture', 'request_id': 'retry'},
+        })
+        assert result['error']['data']['reason'] == 'queue_full'
+        assert [row['content'] for row in transcript_rows(env.store, sid) if row['role'] == 'user'] == [
+            'Keep this failed prompt'
+        ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
+async def test_retry_cannot_rewind_a_prompt_another_client_just_sent(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = create_local_session(env.authority, env.owner, dict(source='gui', model='fixture',
+                                                                 request_id='stale-turn')).session_id
+        seed_messages(env.store, sid, {'role': 'user', 'content': 'The failed prompt'})
+        await rpc(env.viewer, 'session.resume', session_id=sid)
+
+        async def mutate(ref, params):
+            if params['operation'] == 'model':
+                seed_messages(env.store, sid, {'role': 'user', 'content': 'A newer prompt from the phone'})
+                return {'ok': True}
+            return await type(env.viewer).mutate(env.viewer, ref, params)
+
+        monkeypatch.setattr(env.viewer, 'mutate', mutate)
+        result = await env.viewer.dispatch({
+            'jsonrpc': '2.0', 'id': 1, 'method': 'prompt.retry_with',
+            'params': {'session_id': sid, 'route': 'claude-backup', 'model': 'fixture', 'request_id': 'retry'},
+        })
+        assert result['error']['data']['reason'] == 'stale_generation'
+        assert [row['content'] for row in transcript_rows(env.store, sid) if row['role'] == 'user'] == [
+            'The failed prompt', 'A newer prompt from the phone'
+        ]

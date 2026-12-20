@@ -223,12 +223,13 @@ class ApiTargetClaim:
 
 @dataclass(frozen=True, slots=True)
 class CarrierRewind:
-    """The ``/retry`` rewind of a composite compaction carrier: rewind ``target_row_id`` keeping the handoff, when the active ids are still ``expected_active_ids`` and the target content is still ``expected_target_content``."""
+    """Rewind the pinned user row during retry admission, optionally keeping its compaction handoff."""
 
     session_id: str
     target_row_id: int
     expected_active_ids: tuple[int, ...]
     expected_target_content: Any
+    preserve_compaction_handoff: bool = True
 
 
 @dataclass(frozen=True, slots=True)

@@ -2,8 +2,8 @@
 
 A spent or signed-out login fails the turn with ``error_surface.kind`` and ``alternatives`` (the logins that
 could take it). The client offers "Try again with <label>?"; yes sends this. The gateway switches the
-chat's model to that login, takes the failed prompt back out of the transcript (the ``rewind`` the
-desktop's own Retry does) and admits the same text again under the caller's ``request_id``.
+chat's model to that login and admits the same text under the caller's ``request_id``.
+The rewind and admission share one transaction. A refused admission preserves the transcript.
 
 Idempotent: a repeated call with the same ``request_id`` (a reconnect mid-call) answers the admission it
 already made instead of rewinding a second prompt.
@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import asyncio
 
+from persistence.authority.admissions import CarrierRewind, RetryRewriteRefused
 from persistence.core.errors import AuthorityRefusal
+from session_rules.turns import sanitize_context
 
 from gateway.session_persistence import authority_persistence
 
@@ -37,11 +39,16 @@ def _last_prompt(store, session_id):
     return None
 
 
-def _admitted(store, session_id, request_id):
-    for row in store.admissions.list(session_id=session_id):
-        if row.request_id == request_id:
-            return row
-    return None
+def _retry_plan(store, session_id):
+    active_ids = tuple(store.messages.active_message_ids(session_id))
+    prompt = _last_prompt(store, session_id)
+    if prompt is None:
+        raise AuthorityRefusal('not_found', field='session_id', detail='there is no prompt to send again')
+    row_id, text = prompt
+    if row_id not in active_ids:
+        raise AuthorityRefusal('stale_generation')
+    return text, CarrierRewind(session_id, row_id, active_ids, sanitize_context(text).strip(),
+                               preserve_compaction_handoff=False)
 
 
 async def retry_with(connection, ref, params):
@@ -57,7 +64,8 @@ async def retry_with(connection, ref, params):
     authority = connection.authority
     authority.authorize(connection.actor, ref, 'session:submit')
     store = authority_persistence(authority)
-    if (done := await asyncio.to_thread(_admitted, store, sid, request_id)) is not None:
+    if (done := await asyncio.to_thread(store.admissions.find, principal_id=connection.actor.subject,
+                                        session_id=sid, request_id=request_id)) is not None:
         return {'admission_id': done.admission_id, 'status': done.status, 'session_id': sid, 'route': route,
                 'replayed': True}
     if model is None:
@@ -73,23 +81,20 @@ async def retry_with(connection, ref, params):
         if model is None:
             raise AuthorityRefusal('model_resolution_failed', field='route',
                                    detail='that subscription has no model it can use right now')
-    prompt = await asyncio.to_thread(_last_prompt, store, sid)
-    if prompt is None:
-        raise AuthorityRefusal('not_found', field='session_id', detail='there is no prompt to send again')
-    row_id, text = prompt
-
-    async def mutate(operation, payload, suffix):
-        row = await asyncio.to_thread(store.sessions.get, sid)
-        if row is None:
-            raise AuthorityRefusal('not_found', field='session_id')
-        return await connection.mutate(ref, {
-            'session_id': sid, 'request_id': f'{request_id}:{suffix}', 'operation': operation,
-            'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
-            'payload': payload})
-
-    await mutate('model', {'provider': route, 'model': model}, 'model')
-    await mutate('rewind', {'target_message_id': row_id}, 'rewind')
-    receipt = await connection.submit(ref, {'session_id': sid, 'input_id': request_id, 'text': text})
+    text, rewind = await asyncio.to_thread(_retry_plan, store, sid)
+    request = {'session_id': sid, 'input_id': request_id, 'text': text}
+    connection.submission(ref, request, use_staged_images=False)
+    row = await asyncio.to_thread(store.sessions.get, sid)
+    if row is None:
+        raise AuthorityRefusal('not_found', field='session_id')
+    await connection.mutate(ref, {
+        'session_id': sid, 'request_id': f'{request_id}:model', 'operation': 'model',
+        'expected_revision': row.runtime_revision, 'expected_generation': row.runtime_generation,
+        'payload': {'provider': route, 'model': model}})
+    try:
+        receipt = await connection.submit(ref, request, _retry_rewrite=rewind)
+    except RetryRewriteRefused as exc:
+        raise AuthorityRefusal('stale_generation', detail='The chat changed before the retry could start') from exc
     return {**receipt, 'session_id': sid, 'route': route, 'model': model}
 
 
