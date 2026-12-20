@@ -483,22 +483,24 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
 
     # ── delegation ledger ───────────────────────────────────────────────────
 
-    # A dispatch replaces any earlier row of its id: running, its delivery pending, no attempts spent.
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str,
                                    origin_ui_session_id: str, parent_session_id: Optional[SessionId],
                                    dispatched_at: float, owner: OwnerStamp, task: JsonValue,
                                    origin_session_id: str = '') -> None:
         now = time.time()
         def _do(conn):
-            conn.execute("""INSERT OR REPLACE INTO async_delegations
+            inserted = conn.execute("""INSERT INTO async_delegations
                    (delegation_id, origin_session, origin_ui_session_id,
                     parent_session_id, state, dispatched_at, updated_at,
                     delivery_state, delivery_attempts, owner_pid,
                     owner_started_at, task_json, origin_session_id)
-                   VALUES (?, ?, ?, ?, 'running', ?, ?, 'pending', 0, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, 'running', ?, ?, 'pending', 0, ?, ?, ?, ?)
+                   ON CONFLICT(delegation_id) DO NOTHING""",
                 (delegation_id, origin_session, origin_ui_session_id,
                  parent_session_id, dispatched_at, now, owner.pid, owner.started_at,
                  json.dumps(task), origin_session_id))
+            if inserted.rowcount != 1:
+                raise AuthorityRefusal("admission_conflict", field="delegation_id")
         with translated():
             self._ledger_write(_do)
 
@@ -722,9 +724,11 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             return self._ledger_write(_do)
 
     # The cleanup of a dispatch whose submit was never scheduled.
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: str) -> None:
         def _do(conn):
-            conn.execute("DELETE FROM async_delegations WHERE delegation_id=?", (delegation_id,))
+            conn.execute("""DELETE FROM async_delegations WHERE delegation_id=? AND state='running'
+                            AND owner_execution_id IS NULL AND result_json IS NULL
+                            AND json_extract(task_json, '$.registration_id')=?""", (delegation_id, registration_id))
         with translated():
             self._ledger_write(_do)
 

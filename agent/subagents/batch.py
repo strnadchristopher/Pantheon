@@ -15,7 +15,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
-from agent.subagents.background import _new_delegation_id, record_unit_child
+from agent.subagents.background import ADMISSION_FAILED, _new_delegation_id, record_unit_child
 from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
@@ -52,8 +52,9 @@ class _Batch:
     group: Optional[str] = None
     unit_id: Optional[str] = None  # the async registry id this unit runs under (``<call_id>-k`` for split calls)
     live_home: Any = None  # explicit profile home for transcripts/manifest (#91996); None = ambient resolve
-    # Result entries of tasks their backend refused (no child): joined into a sync result, listed in a background
-    # call's dispatch payload. Units carved for async dispatch never carry them.
+    # Result entries of tasks refused before they ran (by their backend, or at admission with the child released):
+    # joined into a sync result, listed in a background call's dispatch payload. Units carved for async dispatch
+    # never carry them.
     refused: list = field(default_factory=list)
     # The delegation.auto_resume scheduler's continue: refused instead of run inline when it cannot detach (its
     # caller is not a turn, so a joined result would never reach the parent).
@@ -136,6 +137,14 @@ def _release_unstarted_child(batch: _Batch, child: Any) -> None:
     release_unstarted(child)
     _detach_child(batch.parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
+
+
+def _release_refused_child(batch: _Batch, child: Any) -> None:
+    """Release a child whose dispatch was refused. The scheduler refunds an automatic continue's refusal against
+    its still-claimed row, so a hand-back must not clear that claim first; a recorded stop still ends it."""
+    if batch.detached_only and getattr(child, "_delegate_stop_requested", False) is not True:
+        child._delegate_claim = None
+    _release_unstarted_child(batch, child)
 
 def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
                child: Any) -> dict[str, Any]:
@@ -251,7 +260,8 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
-    update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
+    if any(writer is not None for writer in batch.live_writers):  # else the directory is another call's
+        update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
     finish_delegation_unit(batch.task_list, results, background=not honor_parent_interrupt)
 
     combined: dict[str, Any] = {"results": results, "total_duration_seconds": total_duration}
@@ -402,20 +412,21 @@ _BACKGROUND_NOTES = {
 }
 
 def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
-    """Model-facing handle for an accepted background call: one entry per async unit."""
     goals = [t["goal"] for t in batch.task_list]
-    n = len(batch.children)  # running children; refused tasks are listed under "refused"
+    dispatched_indexes = {i for unit, _ in units for (i, _, _) in unit.children}
+    running = [entry for entry in batch.children if entry[0] in dispatched_indexes]
+    n = len(running)
     payload = {
         "status": "dispatched", "mode": "background", "count": n,
         "delegation_id": batch.live_deleg_id or units[0][1], "goals": goals,
         "note": _BACKGROUND_NOTES["one"] if n == 1 else _BACKGROUND_NOTES["many"].format(n=n, k=len(units)),
     }
-    if len(units) > 1:
+    if len(units) > 1 or n < len(batch.children):
         payload["units"] = [
             {"delegation_id": uid, "group": unit.group, "task_indexes": [i for (i, _, _) in unit.children]}
             for unit, uid in units
         ]
-    sids = [getattr(c, "_subagent_id", None) for (_, _, c) in batch.children]
+    sids = [getattr(c, "_subagent_id", None) for (_, _, c) in running]
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
@@ -516,6 +527,14 @@ def _dispatch_background(batch: _Batch) -> str:
             dispatched.append((unit, dispatch["delegation_id"]))
             continue
         _restore_parent_cancellation(unit)
+        if dispatch.get("reason") == ADMISSION_FAILED:
+            error = dispatch["error"]
+            _refuse_unlaunched(batch, units[k:], error, completed=not dispatched)
+            if not dispatched:
+                from tools.registry import tool_error
+                return tool_error(error, status="rejected", reason=ADMISSION_FAILED,
+                                  **({} if batch.detached_only else {"refused": batch.refused}))
+            break
         if not dispatched and batch.detached_only:
             return _refuse_detached_only(batch, f"the background pool is at capacity ({dispatch.get('error', 'rejected')})")
         if not dispatched:
@@ -533,11 +552,36 @@ def _dispatch_background(batch: _Batch) -> str:
         payload["inline_results"] = inline_results
     return json.dumps(payload, ensure_ascii=False)
 
+def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
+                                live_home: Any, *, completed: bool = False) -> None:
+    from agent.subagents.live_log import update_manifest_statuses
+    for entry in refused:
+        index = entry["task_index"]
+        if index < len(live_writers) and live_writers[index] is not None:
+            with _quiet("Live transcript finalize failed", exc_info=True):
+                live_writers[index].finalize(entry)
+    if any(writer is not None for writer in live_writers):  # else the directory is another call's
+        update_manifest_statuses(live_deleg_id, refused, home=live_home, completed=completed)
+
+
+def _refuse_unlaunched(batch: _Batch, units: list[_Batch], error: str, *, completed: bool) -> None:
+    entries: list[dict[str, Any]] = []
+    for unit in units:
+        for i, _, child in unit.children:
+            entry = _fabricated_entry(i, "error", error, child)
+            entry.pop("_child_role", None)
+            entry["reason"] = ADMISSION_FAILED
+            entries.append(entry)
+            _release_refused_child(batch, child)
+    _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=completed)
+    finish_delegation_unit(batch.task_list, entries, background=True)
+    batch.refused = sorted([*batch.refused, *entries], key=lambda r: r["task_index"])
+
 def _refuse_detached_only(batch: _Batch, why: str) -> str:
     """A detached-only batch that cannot detach: nothing ran, its children are released."""
     from tools.registry import tool_error
     for _, _, child in batch.children:
-        _release_unstarted_child(batch, child)
+        _release_refused_child(batch, child)
     return tool_error(f"Not continued: {why}.")
 
 

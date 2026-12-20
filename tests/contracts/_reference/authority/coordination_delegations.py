@@ -109,7 +109,10 @@ class DelegationLedger:
         row = _dispatch_row(str(delegation_id), origin_session, origin_session_id, dispatched_at)
         row.update(origin_ui_session_id=origin_ui_session_id, parent_session_id=parent_session_id,
                    owner_pid=owner.pid, owner_birth=owner.started_at, task=stored_task, updated_at=time.time())
-        self._ledger()[str(delegation_id)] = row
+        ledger = self._ledger()
+        if delegation_id in ledger:
+            raise AuthorityRefusal("admission_conflict", field="delegation_id")
+        ledger[str(delegation_id)] = row
 
     def _protected_resume_routes(self) -> set[str]:
         return {str(row["document"]["unit_id"]) for row in self._table("resumable_subagents").values()
@@ -305,8 +308,14 @@ class DelegationLedger:
             return None
         return _pending(row)
 
-    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
-        self._ledger().pop(str(delegation_id), None)
+    def delete_unscheduled_delegation(self, *, delegation_id: DelegationId, registration_id: str) -> None:
+        ledger = self._ledger()
+        row = ledger.get(str(delegation_id))
+        if (not row or row["state"] != "running" or row["owner_execution_id"] is not None
+                or row["result"] is not None or not isinstance(row["task"], dict)
+                or row["task"].get("registration_id") != registration_id):
+            return
+        ledger.pop(str(delegation_id), None)
 
     # ── reads ────────────────────────────────────────────────────────────
 
