@@ -1280,6 +1280,13 @@ class Fixture:
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
+        if os.environ.get("PARITY_ROUTINES_ONLY") == "1":
+            if method == "routines.snapshot":
+                return self.routine_snapshot()
+            if method == "routines.action":
+                return self.routine_snapshot(p)
+            if method == "client.presence":
+                return {"foreground": p["foreground"]}
         if method == "prompt.retry_with" and os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
             row = self.sessions[p["session_id"]]
             assert p["route"] == "claude-backup" and p["request_id"]
@@ -1660,6 +1667,7 @@ class Fixture:
                 "notify": row.get("routine_notify", "changes"), "lifetime": row.get("routine_lifetime", "review"),
                 "history": [],
             })
+        snapshot["needs_you_count"] = sum(bool(row.get("needs_you")) for row in snapshot["routines"])
         if action is None:
             return snapshot
         if not file or file.with_suffix(".offline").exists():
@@ -1671,6 +1679,12 @@ class Fixture:
             row = next(r for r in snapshot["routines"] if r["id"] == key)
             if verb in ("pause", "resume"):
                 row["state"] = "paused" if verb == "pause" else "active"
+            elif verb == "run":
+                row["state"] = "running"
+            elif verb == "edit":
+                if not action["value"].startswith("every "):
+                    raise ValueError("invalid_params")
+                row.update(schedule=action["value"], schedule_text=action["value"])
             elif verb in ("notify", "lifetime"):
                 row[verb] = action["value"]
             elif verb == "care":
@@ -2031,15 +2045,25 @@ def main():
         features.extend(("active_chats", "session_latest"))
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
+    if os.environ.get("PARITY_ROUTINES_ONLY") == "1":
+        features.append("routines_needs_you")
     if os.environ.get("PARITY_TURN_RETRY_ONLY") == "1":
         features.append("retry_with")
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})
-    if fixture.active_chats:
+    if fixture.active_chats or os.environ.get("PARITY_ROUTINES_ONLY") == "1":
         pending = b""
         while True:
-            fixture.active_chats.tick()
+            if fixture.active_chats:
+                fixture.active_chats.tick()
+            elif fixture.quota_log_path:
+                need = fixture.quota_log_path.with_name("routine-needs-event.json")
+                if need.exists():
+                    payload = json.loads(need.read_text(encoding="utf-8"))
+                    need.unlink()
+                    write({"jsonrpc": "2.0", "method": "event", "params": {
+                        "type": "routines.needs_you", "payload": payload}})
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)

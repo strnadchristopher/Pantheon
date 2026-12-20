@@ -3150,8 +3150,13 @@ The quick brown fox jumps over the lazy dog.
                 serde_json::from_value(event.payload["features"].clone()).unwrap_or_default();
             if self.boot == Boot::Ready {
                 self.read_active_chats(cx);
+                self.reconnect_routines(cx);
             }
             cx.notify();
+            return;
+        }
+        if event.kind == "routines.needs_you" {
+            self.routine_attention(event, cx);
             return;
         }
         if event.kind == "display.lease" {

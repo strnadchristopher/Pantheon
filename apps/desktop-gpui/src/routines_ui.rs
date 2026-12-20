@@ -8,6 +8,40 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::routines::{Routine, State};
 
 impl Workspace {
+    pub(crate) fn routines_navigation(
+        &self,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let count = self.routines.needs_you_count;
+        let page = crate::pages::Page::Routines;
+        button("sidebar-routines", "", palette)
+            .relative()
+            .h(px(32.))
+            .gap(px(12.))
+            .px(px(12.))
+            .children(probe::region(&self.probe, "sidebar-routines", None))
+            .child(icons::icon("clock", palette.muted, 16.))
+            .child(div().flex_1().child("Routines"))
+            .when(count > 0, |row| {
+                row.child(
+                    div()
+                        .px(px(6.))
+                        .rounded_full()
+                        .bg(palette.error.opacity(0.12))
+                        .text_color(palette.error)
+                        .child(count.to_string()),
+                )
+            })
+            .when(self.visible_page() == Some(page), |row| {
+                row.bg(palette.selected)
+            })
+            .on_click(cx.listener(move |app, _, window, cx| {
+                app.routines.select(None);
+                app.show(super::Overlay::Page(page), window, cx);
+            }))
+    }
+
     pub(super) fn hub_button(
         &self,
         id: impl Into<String>,
@@ -180,6 +214,14 @@ impl Workspace {
                     .px(px(16.))
                     .gap(px(4.))
                     .flex_none()
+                    .when(detail.is_none(), |header| {
+                        header.child(
+                            div()
+                                .text_size(crate::theme::scaled(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Routines"),
+                        )
+                    })
                     .when(!page || detail.is_none(), |body| {
                         body.child(
                             row()
@@ -285,7 +327,9 @@ impl Workspace {
             }
         }
         body.when(jobs.is_empty(), |body| {
-            body.child(muted("No routines yet", palette).text_size(crate::theme::scaled(12.)))
+            body.child(column().gap(px(6.)).py(px(22.))
+                .child(div().font_weight(FontWeight::MEDIUM).child("No routines yet"))
+                .child(muted("Create a routine for a recurring task, such as checking a build every morning.", palette)))
         })
     }
 
@@ -297,20 +341,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = job.id.clone();
-        let subtitle = if job.attention() {
-            job.review
-                .as_ref()
-                .or(job.why.as_ref())
-                .or(job.last_result.as_ref())
-                .unwrap_or(&job.schedule)
-        } else {
-            &job.schedule
-        };
+        let schedule = format!("{} · {}", job.state_label(), job.schedule_label());
+        let outcome = job
+            .needs_you
+            .as_ref()
+            .map(|need| &need.reason)
+            .or(job.review.as_ref())
+            .or(job.last_result.as_ref())
+            .or_else(|| job.history.first().and_then(|run| run.summary.as_ref()));
         button(("routine-row", index), "", palette)
             .relative()
             .w_full()
-            .h(px(44.))
-            .px(px(4.))
+            .min_h(px(66.))
+            .py(px(8.))
+            .px(px(8.))
             .gap(px(8.))
             .children(
                 (index == 0)
@@ -339,10 +383,22 @@ impl Workspace {
                             .child(job.name.clone()),
                     )
                     .child(
-                        muted(subtitle.clone(), palette)
+                        muted(schedule, palette)
                             .text_size(crate::theme::scaled(12.))
                             .line_clamp(1),
-                    ),
+                    )
+                    .when_some(outcome, |content, summary| {
+                        content.child(
+                            muted(summary.clone(), palette)
+                                .text_color(if job.attention() {
+                                    palette.error
+                                } else {
+                                    palette.muted
+                                })
+                                .text_size(crate::theme::scaled(12.))
+                                .line_clamp(2),
+                        )
+                    }),
             )
             .when(job.attention(), |row| {
                 row.child(

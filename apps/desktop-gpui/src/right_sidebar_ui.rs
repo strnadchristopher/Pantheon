@@ -272,9 +272,6 @@ impl Workspace {
         if open && tab == RightTab::Changes {
             self.refresh_right_sidebar(cx);
         }
-        if open && tab == RightTab::Routines && (changed || tab_changed) {
-            self.open_routines(cx);
-        }
         if open && tab == RightTab::Quota {
             self.refresh_right_quota(changed || tab_changed, cx);
         }
@@ -1036,10 +1033,7 @@ impl Workspace {
                     .and_then(|p| p.commit.as_ref())
                     .is_some_and(|e| e.read(cx).focus.is_focused(window));
                 let editing_decision = app.right_sidebar.evidence.editing(window, cx);
-                if !editing_commit
-                    && !editing_decision
-                    && app.right_sidebar.prefs.tab != RightTab::Routines
-                {
+                if !editing_commit && !editing_decision {
                     app.focus.focus(window);
                 }
             }));
@@ -1129,28 +1123,19 @@ impl Workspace {
                     })),
                 ),
         );
-        let data = if tab == RightTab::Routines {
-            None
-        } else {
-            state.panels.get(&self.active)
-        };
-        panel = panel.when(tab != RightTab::Routines, |panel| {
-            panel.child(
-                muted(self.tile().title.clone(), palette)
-                    .text_size(crate::theme::scaled(12.))
-                    .px(px(20.))
-                    .pb(px(14.))
-                    .line_clamp(1)
-                    .flex_none(),
-            )
-        });
+        let data = state.panels.get(&self.active);
+        panel = panel.child(
+            muted(self.tile().title.clone(), palette)
+                .text_size(crate::theme::scaled(12.))
+                .px(px(20.))
+                .pb(px(14.))
+                .line_clamp(1)
+                .flex_none(),
+        );
         panel = panel.child(div().h(px(1.)).flex_none().bg(palette.line));
         panel = match tab {
             RightTab::Artifacts => panel.child(self.right_artifacts(palette, data, cx)),
             RightTab::Changes => panel.child(self.right_changes(palette, data, cx)),
-            RightTab::Routines => panel.when(self.visible_page().is_none(), |panel| {
-                panel.child(self.routines_panel(false, palette, cx))
-            }),
             RightTab::Quota => panel.child(self.right_quota(palette)),
         };
         // Previews belong to the chat tabs; Quota has none.

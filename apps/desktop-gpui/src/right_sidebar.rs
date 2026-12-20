@@ -14,17 +14,15 @@ pub enum RightTab {
     #[default]
     Artifacts,
     Changes,
-    Routines,
     /// Subscription quota from `fork.subscriptions`; not tied to the active chat.
     Quota,
 }
 
 impl RightTab {
     /// Strip order, with each tab's label, icon and probe id.
-    pub const ALL: [(Self, &'static str, &'static str, &'static str); 4] = [
+    pub const ALL: [(Self, &'static str, &'static str, &'static str); 3] = [
         (Self::Artifacts, "Artifacts", "file", "rightbar-artifacts"),
         (Self::Changes, "Changes", "branch", "rightbar-changes"),
-        (Self::Routines, "Routines", "clock", "rightbar-routines"),
         (Self::Quota, "Quota", "chart", "rightbar-quota"),
     ];
 }

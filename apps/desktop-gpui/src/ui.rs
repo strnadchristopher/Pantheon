@@ -2667,7 +2667,9 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            .bg(if self.archie.is_some() || palette.glass {
+            .bg(if page == Page::Routines {
+                palette.canvas.opacity(1.)
+            } else if self.archie.is_some() || palette.glass {
                 palette.elevated
             } else {
                 palette.stage
@@ -4260,9 +4262,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         if let Some(page) = self.visible_page() {
+            let shell = self.shell_geometry(size);
+            let sidebar = if page == Page::Routines {
+                self.pushed_sidebar_width()
+            } else {
+                0.
+            };
             root.child(
                 self.page_overlay(page, palette, cx)
-                    .left(px(self.shell_geometry(size).rail)),
+                    .left(px(shell.rail + sidebar)),
             )
         } else {
             root
@@ -4492,6 +4500,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
         self.begin_frame(window, cx);
+        self.sync_routine_window(window, cx);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
