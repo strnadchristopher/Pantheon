@@ -1427,6 +1427,9 @@ class SessionAuthority:
                 payload = stamp_reply_frame(segments[1], event_type, payload)
             live.event_stream.note_progress(generation, event_type, payload)
             delivered = live.event_stream.publish(session_id, payload, event_type=event_type)
+            if event_type == 'tool.start':
+                from gateway.session_latest import note_tool_start
+                note_tool_start(self, session_id, payload)
             from gateway.session_api_turn import publish_api_event
             observed = publish_api_event(self, session_id, event_type, payload)
             return bool(delivered or observed)

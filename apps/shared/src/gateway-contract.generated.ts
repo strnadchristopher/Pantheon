@@ -5754,6 +5754,9 @@ export interface CanonicalSessionListRow {
   project?: SessionProjectBadge | null
   project_manager?: string | null
   unread?: boolean | null
+  latest?: string | null
+  latest_kind?: 'action' | 'assistant' | 'user' | null
+  active_since?: number | null
 }
 export interface CanonicalInterruptParams {
   profile?: string | null
@@ -5967,6 +5970,45 @@ export interface CanonicalPollActivityResult {
   sessions?: Record<string, Record<string, unknown>> | null
   git?: Record<string, unknown> | null
   active_sessions?: Record<string, unknown>[] | null
+}
+export interface ActiveChatsParams {
+  profile?: string | null
+}
+export interface ActiveChatsResult {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+}
+export interface ActiveChatParams {
+  profile?: string | null
+  session_id: string
+}
+export interface ActiveChatAddResult {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+  added: boolean
+}
+export interface ActiveChatRemoveResult {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+  removed: boolean
+  deleted: boolean
+  turn: 'continues' | 'none'
+}
+export interface RetryWithParams {
+  profile?: string | null
+  session_id: string
+  route: string
+  model?: string | null
+  request_id: string
+}
+export interface RetryWithResult {
+  session_id: string
+  route: string
+  model?: string | null
+  admission_id?: string | null
+  status?: string | null
+  replayed?: boolean | null
+  [key: string]: unknown
 }
 /** What the reconnecting client holds, sent as its FIRST frame once ``gateway.ready`` (or ``gateway.capabilities``) advertised ``resumed_handshake``. */
 export interface ClientHelloParams {
@@ -6481,6 +6523,7 @@ export interface GatewayReadyPayload {
   session_authority?: boolean | null
   skin_etag?: string
   resumed_handshake?: boolean | null
+  features?: string[] | null
 }
 /** ``agent/onboarding_record.py::_transition``: the run ``run_id`` stopped being in progress. ``stored_session_id`` is its chat at the compression tip. ``done``: the first-task card was answered; ``skipped``: Skip setup; ``replaced``: a rerun opened a new run; ``deleted``: its chat was deleted. */
 export interface OnboardingEndedPayload {
@@ -6507,6 +6550,9 @@ export interface ErrorSurface {
   layer: string
   code: string
   retryable: boolean
+  kind?: string | null
+  sentence?: string | null
+  alternatives?: FailureAlternative[] | null
   provider?: string | null
   model?: string | null
   resets_at?: number | null
@@ -6514,6 +6560,13 @@ export interface ErrorSurface {
   org_id?: string | null
   usage_limit?: UsageLimit | null
   [key: string]: unknown
+}
+/** A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``). */
+export interface FailureAlternative {
+  route: string
+  label: string
+  model: string
+  remaining_pct?: number | null
 }
 /** ``agent/plan_limits.py::LimitHit`` — a usage-window plan's limit: what ran out, when it resets, and the one-click ways on (switch to a recommended model, use / add credits). */
 export interface UsageLimit {
@@ -6975,6 +7028,20 @@ export interface GroupsChangedPayload {
   room_ids?: string[] | null
   broadcast_id?: string | null
   [key: string]: unknown
+}
+/** The whole Active list after a change, pushed to every client of the profile within the change. */
+export interface ActiveChatsChangedPayload {
+  revision: number
+  sessions: CanonicalSessionListRow[]
+  profile_id: string
+  profile?: string | null
+}
+/** A running chat's newest action, for its row's one line (at most once a second per chat). */
+export interface SessionLatestPayload {
+  session_id: string
+  latest: string
+  latest_kind: 'action' | 'assistant' | 'user'
+  at: number
 }
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
@@ -7857,6 +7924,8 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
+  /** Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit. */
+  'prompt.retry_with': { params: RetryWithParams; result: RetryWithResult }
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
@@ -7866,6 +7935,12 @@ export interface CanonicalRpcMethods {
   'runtime.describe': { params: RuntimeDescribeParams; result: RuntimeDescribeResult }
   /** The /usage account blocks for this session's route: provider plan limits, then the Nous balance. */
   'session.account_usage': { params: SessionAccountUsageParams; result: SessionAccountUsage }
+  /** The profile's shared Active list (every client sees the same one; survives a restart). */
+  'session.active_chats': { params: ActiveChatsParams; result: ActiveChatsResult }
+  /** Open a chat in Active on every client (first in the list); pushes active_chats.changed. */
+  'session.active_chats.add': { params: ActiveChatParams; result: ActiveChatAddResult }
+  /** Close a chat on every client; an empty never-used chat is deleted. Pushes active_chats.changed. */
+  'session.active_chats.remove': { params: ActiveChatParams; result: ActiveChatRemoveResult }
   /** Archive (or restore) the session and its lineage: the sidebar mutation, at the current revision. */
   'session.archive': { params: CanonicalArchiveParams; result: CanonicalArchiveResult }
   /** The classic CLI's /goal, /subgoal, /loop, /heartbeat manager calls (state writes, the goal judge, quality gates), run by the owner on the session's row. */
@@ -7969,11 +8044,15 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.replace_queued',
   'prompt.resolve_unknown',
   'prompt.resume_queue',
+  'prompt.retry_with',
   'prompt.steer_queued',
   'prompt.submit',
   'rollback.session_diff',
   'runtime.describe',
   'session.account_usage',
+  'session.active_chats',
+  'session.active_chats.add',
+  'session.active_chats.remove',
   'session.archive',
   'session.automation',
   'session.create',
@@ -8080,6 +8159,8 @@ export const SERVER_REQUEST_METHODS = [
 
 // ── Notifications (`event` frames) ──
 export interface BackendGatewayEventMap {
+  /** The shared Active list changed (opened, closed, deleted); replace the local copy with sessions. */
+  'active_chats.changed': ActiveChatsChangedPayload
   /** A status line the agent printed during a local viewer's turn. */
   'agent.print': AgentPrintPayload
   /** Output chunk from an agent-owned background process. */
@@ -8178,6 +8259,8 @@ export interface BackendGatewayEventMap {
   'session.control.update': SessionControlUpdatePayload
   /** Live session settings snapshot (``server._session_info``); also the ``info`` of create/resume/activate. */
   'session.info': SessionLiveInfo
+  /** A running chat's current action for its row's preview line; profile-wide, not only to subscribers. */
+  'session.latest': SessionLatestPayload
   /** The backend reclaimed a live session out from under its clients. */
   'session.reclaimed': SessionReclaimedPayload
   /** Deferred resume hydration progress. */
@@ -8243,6 +8326,7 @@ export interface BackendGatewayEventMap {
 }
 export type BackendGatewayEventName = keyof BackendGatewayEventMap
 export const GATEWAY_EVENT_TYPES = [
+  'active_chats.changed',
   'agent.print',
   'agent.terminal.output',
   'approval.cancelled',
@@ -8292,6 +8376,7 @@ export const GATEWAY_EVENT_TYPES = [
   'review.summary',
   'session.control.update',
   'session.info',
+  'session.latest',
   'session.reclaimed',
   'session.resume_progress',
   'session.title',

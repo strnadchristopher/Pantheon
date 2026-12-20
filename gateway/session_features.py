@@ -1,0 +1,17 @@
+"""Named gateway features a client can check in ``gateway.ready`` ``features`` before using them.
+
+A feature is listed only by a socket bound to a session authority (the canonical wire). Older gateways
+send no ``features``; a client treats that as an empty list and keeps its previous behaviour.
+"""
+
+FEATURES = (
+    # G1: no chat listing returns a Project Manager (an exact-ID stored query still resolves one).
+    'project_managers_unlisted',
+    # G2: session.active_chats / .add / .remove and the active_chats.changed push.
+    'active_chats',
+    # G3: list rows carry latest / latest_kind; session.latest pushes a running chat's action.
+    'session_latest',
+    # G4: every failed turn's error_surface has kind + sentence (+ alternatives); prompt.retry_with.
+    'turn_failure_kind',
+    'retry_with',
+)

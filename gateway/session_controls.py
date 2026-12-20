@@ -180,6 +180,8 @@ def _compact_list_row(row: dict) -> dict:
         out['unread'] = bool(row['unread'])
     if row.get('archived') is True:
         out['archived'] = True
+    if row.get('latest'):
+        out['latest'], out['latest_kind'] = row['latest'], row.get('latest_kind')
     return out
 
 
@@ -414,6 +416,10 @@ class AuthorityConnection:
         handlers['session.activity'] = partial(activity, self)
         from gateway.session_active_list import active_list
         handlers['session.active_list'] = partial(active_list, self)
+        from gateway.session_active_chats import handlers as active_chat_handlers
+        handlers.update(active_chat_handlers(self))
+        from gateway.session_retry_with import handlers as retry_with_handlers
+        handlers.update(retry_with_handlers(self))
         handlers['session.poll_activity'] = partial(_poll_activity, self)
         from gateway.session_viewer_automation import automation
         handlers['session.automation'] = partial(automation, self)
@@ -804,6 +810,9 @@ class AuthorityConnection:
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
                 query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
             page['sessions'] = await asyncio.to_thread(decorate_rows, self.authority, page['sessions'])
+            if picker or params.get('query') is not None:
+                from gateway.session_latest import attach_latest
+                await asyncio.to_thread(attach_latest, self.authority, page['sessions'])
             if params.get('cursor') is None and params.get('query') is None:
                 self._read_ahead(page['sessions'])
             return _finalize_stored_list_page(
@@ -880,7 +889,11 @@ class AuthorityConnection:
         sessions.sort(key=lambda row: row['started_at'] or 0, reverse=True)
         from gateway.session_picker_fields import live_picker_page
         rows = await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker)
-        return {'sessions': await asyncio.to_thread(decorate_rows, self.authority, rows), 'scope': 'live'}
+        rows = await asyncio.to_thread(decorate_rows, self.authority, rows)
+        if picker:
+            from gateway.session_latest import attach_latest
+            await asyncio.to_thread(attach_latest, self.authority, rows)
+        return {'sessions': rows, 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool, include_inventory: bool = True):
         if live.source is None:
@@ -1180,6 +1193,9 @@ class AuthorityConnection:
                                               home_dispatch=True)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
+        # A chat the person just wrote to is one they have open, on every device (G2).
+        from gateway.session_active_chats import add_quietly
+        await add_quietly(self.authority, ref.session_id)
         if explicit_attachments:
             self.staged_images.pop(ref.session_id, None)
         elif records_staged:
@@ -1303,6 +1319,9 @@ class AuthorityConnection:
         if params.get('operation') == 'model':
             from gateway.session_assist import mark_manual
             await asyncio.to_thread(mark_manual, self.authority, ref.session_id)
+        if params.get('operation') in ('delete', 'archive'):
+            from gateway.session_active_chats import drop_quietly
+            await drop_quietly(self.authority, ref.session_id)
         # The branching viewer navigates straight into its new child; attach it
         # here (create parity) so the first submit is not refused as a stranger.
         child = result.get('branched_session_id') if isinstance(result, dict) else None

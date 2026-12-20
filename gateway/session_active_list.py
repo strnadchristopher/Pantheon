@@ -57,6 +57,10 @@ async def active_list(connection, ref, params):
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
                      'source': row.get('source'), 'status': _status(entry.live, entry.handle, entry.pending)})
     sessions = await asyncio.to_thread(activity_summaries, rows, authority_persistence(connection.authority))
+    from gateway.session_latest import attach_latest
+    sessions = await asyncio.to_thread(attach_latest, connection.authority, sessions)
+    for row in sessions:  # ``preview`` was always empty here: the same one line as ``latest`` (G3)
+        row['preview'] = row.get('latest') or ""
     if has_inm:
         from gateway.session_controls import _wire_etag
         etag = _wire_etag(sessions)

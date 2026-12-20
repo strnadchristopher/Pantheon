@@ -4857,6 +4857,181 @@
         "title": "AccountOwner",
         "type": "object"
       },
+      "ActiveChatAddResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "added": {
+            "title": "Added",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions",
+          "added"
+        ],
+        "title": "ActiveChatAddResult",
+        "type": "object"
+      },
+      "ActiveChatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "ActiveChatParams",
+        "type": "object"
+      },
+      "ActiveChatRemoveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "removed": {
+            "title": "Removed",
+            "type": "boolean"
+          },
+          "deleted": {
+            "title": "Deleted",
+            "type": "boolean"
+          },
+          "turn": {
+            "enum": [
+              "continues",
+              "none"
+            ],
+            "title": "Turn",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions",
+          "removed",
+          "deleted",
+          "turn"
+        ],
+        "title": "ActiveChatRemoveResult",
+        "type": "object"
+      },
+      "ActiveChatsChangedPayload": {
+        "additionalProperties": false,
+        "description": "The whole Active list after a change, pushed to every client of the profile within the change.",
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions",
+          "profile_id"
+        ],
+        "title": "ActiveChatsChangedPayload",
+        "type": "object"
+      },
+      "ActiveChatsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ActiveChatsParams",
+        "type": "object"
+      },
+      "ActiveChatsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/CanonicalSessionListRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "sessions"
+        ],
+        "title": "ActiveChatsResult",
+        "type": "object"
+      },
       "ActiveIdResult": {
         "additionalProperties": false,
         "properties": {
@@ -10779,6 +10954,47 @@
             ],
             "default": null,
             "title": "Unread"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest"
+          },
+          "latest_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "action",
+                  "assistant",
+                  "user"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Kind"
+          },
+          "active_since": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active Since"
           }
         },
         "required": [
@@ -19772,6 +19988,45 @@
             "title": "Retryable",
             "type": "boolean"
           },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "sentence": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sentence"
+          },
+          "alternatives": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FailureAlternative"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Alternatives"
+          },
           "provider": {
             "anyOf": [
               {
@@ -19916,6 +20171,43 @@
           "status"
         ],
         "title": "FailedDelegation",
+        "type": "object"
+      },
+      "FailureAlternative": {
+        "additionalProperties": false,
+        "description": "A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``).",
+        "properties": {
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "remaining_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Pct"
+          }
+        },
+        "required": [
+          "route",
+          "label",
+          "model"
+        ],
+        "title": "FailureAlternative",
         "type": "object"
       },
       "FileAttachParams": {
@@ -20452,6 +20744,21 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "features": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Features"
           }
         },
         "required": [
@@ -38172,6 +38479,121 @@
         "title": "ResumePhaseStatus",
         "type": "string"
       },
+      "RetryWithParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "route",
+          "request_id"
+        ],
+        "title": "RetryWithParams",
+        "type": "object"
+      },
+      "RetryWithResult": {
+        "additionalProperties": true,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Status"
+          },
+          "replayed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Replayed"
+          }
+        },
+        "required": [
+          "session_id",
+          "route"
+        ],
+        "title": "RetryWithResult",
+        "type": "object"
+      },
       "ReviewSummaryPayload": {
         "additionalProperties": false,
         "description": "``server`` background_review_callback.",
@@ -42975,6 +43397,41 @@
           "status"
         ],
         "title": "SessionInterruptResult",
+        "type": "object"
+      },
+      "SessionLatestPayload": {
+        "additionalProperties": false,
+        "description": "A running chat's newest action, for its row's one line (at most once a second per chat).",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "latest": {
+            "title": "Latest",
+            "type": "string"
+          },
+          "latest_kind": {
+            "enum": [
+              "action",
+              "assistant",
+              "user"
+            ],
+            "title": "Latest Kind",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "session_id",
+          "latest",
+          "latest_kind",
+          "at"
+        ],
+        "title": "SessionLatestPayload",
         "type": "object"
       },
       "SessionListParams": {
@@ -55135,6 +55592,24 @@
       }
     },
     {
+      "name": "prompt.retry_with",
+      "summary": "Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RetryWithParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RetryWithResult"
+        }
+      }
+    },
+    {
       "name": "prompt.steer_queued",
       "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
@@ -55221,6 +55696,60 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/SessionAccountUsage"
+        }
+      }
+    },
+    {
+      "name": "session.active_chats",
+      "summary": "The profile's shared Active list (every client sees the same one; survives a restart).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ActiveChatsResult"
+        }
+      }
+    },
+    {
+      "name": "session.active_chats.add",
+      "summary": "Open a chat in Active on every client (first in the list); pushes active_chats.changed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ActiveChatAddResult"
+        }
+      }
+    },
+    {
+      "name": "session.active_chats.remove",
+      "summary": "Close a chat on every client; an empty never-used chat is deleted. Pushes active_chats.changed.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ActiveChatRemoveResult"
         }
       }
     },
@@ -56113,6 +56642,18 @@
   ],
   "x-notifications": [
     {
+      "name": "active_chats.changed",
+      "summary": "The shared Active list changed (opened, closed, deleted); replace the local copy with sessions.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ActiveChatsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
       "name": "agent.print",
       "summary": "A status line the agent printed during a local viewer's turn.",
       "params": [
@@ -56696,6 +57237,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/SessionLiveInfo"
+          }
+        }
+      ]
+    },
+    {
+      "name": "session.latest",
+      "summary": "A running chat's current action for its row's preview line; profile-wide, not only to subscribers.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/SessionLatestPayload"
           }
         }
       ]

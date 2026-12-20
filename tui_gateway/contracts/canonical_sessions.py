@@ -6,13 +6,13 @@ from typing import Literal
 
 from pydantic import Field, RootModel
 
-from .base import JsonValue, Params, Result
+from .base import JsonValue, Params, Payload, Result
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
                         SessionInventoryFields)
-from .registry import canonical_method
+from .registry import canonical_method, event
 
 
 class CanonicalSessionParams(ProfileParams):
@@ -280,6 +280,13 @@ class CanonicalSessionListRow(Result):
     project: SessionProjectBadge | None = None
     project_manager: str | None = None
     unread: bool | None = None
+    # The one line a row shows under its title (G3, ``gateway/session_latest.py``): while a turn runs,
+    # its newest action ("Editing workspace.rs"); otherwise the newest user or assistant message. Plain
+    # text, one line, at most 120 characters. With ``picker`` or ``query``; null when there is nothing yet.
+    latest: str | None = None
+    latest_kind: Literal['action', 'assistant', 'user'] | None = None
+    # Only on ``session.active_chats`` rows: when the chat joined the shared Active list.
+    active_since: float | None = None
 
 
 class CanonicalListResult(Result):
@@ -594,3 +601,87 @@ class CanonicalPollActivityResult(Result):
 canonical_method("session.poll_activity", params=CanonicalPollActivityParams, result=CanonicalPollActivityResult,
                  doc="Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, "
                      "processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match.")
+
+
+class ActiveChatsParams(ProfileParams):
+    pass
+
+
+class ActiveChatParams(ProfileParams):
+    session_id: str
+
+
+class ActiveChatsResult(Result):
+    # Increments with every change of the stored list (``state_meta`` ``active_chats.v1``).
+    revision: int
+    # Newest first; picker rows, each with ``active_since``.
+    sessions: list[CanonicalSessionListRow]
+
+
+class ActiveChatAddResult(ActiveChatsResult):
+    added: bool
+
+
+class ActiveChatRemoveResult(ActiveChatsResult):
+    removed: bool
+    # An empty chat nobody used is deleted instead of closed.
+    deleted: bool
+    # ``continues``: a running turn finishes in the background; the chat stays in history.
+    turn: Literal['continues', 'none']
+
+
+canonical_method('session.active_chats', params=ActiveChatsParams, result=ActiveChatsResult,
+                 doc="The profile's shared Active list (every client sees the same one; survives a restart).")
+canonical_method('session.active_chats.add', params=ActiveChatParams, result=ActiveChatAddResult,
+                 doc="Open a chat in Active on every client (first in the list); pushes active_chats.changed.")
+canonical_method('session.active_chats.remove', params=ActiveChatParams, result=ActiveChatRemoveResult,
+                 doc="Close a chat on every client; an empty never-used chat is deleted. Pushes active_chats.changed.")
+
+
+class ActiveChatsChangedPayload(Payload):
+    """The whole Active list after a change, pushed to every client of the profile within the change."""
+
+    revision: int
+    sessions: list[CanonicalSessionListRow]
+    # The profile the list belongs to: a host-scoped socket also hears its sibling profiles.
+    profile_id: str
+    profile: str | None = None
+
+
+class SessionLatestPayload(Payload):
+    """A running chat's newest action, for its row's one line (at most once a second per chat)."""
+
+    session_id: str
+    latest: str
+    latest_kind: Literal['action', 'assistant', 'user']
+    at: float
+
+
+event("active_chats.changed", ActiveChatsChangedPayload,
+      doc="The shared Active list changed (opened, closed, deleted); replace the local copy with sessions.")
+event("session.latest", SessionLatestPayload,
+      doc="A running chat's current action for its row's preview line; profile-wide, not only to subscribers.")
+
+
+class RetryWithParams(ProfileParams):
+    session_id: str
+    # A fork subscription route from error_surface.alternatives (claude-max, claude-1, fork-openai, …).
+    route: str
+    # Omitted: the route's preferred verified model.
+    model: str | None = None
+    # Idempotency key: a repeat answers the admission already made (``replayed: true``).
+    request_id: str
+
+
+class RetryWithResult(Result):
+    model_config = Result.model_config | {"extra": "allow"}
+    session_id: str
+    route: str
+    model: str | None = None
+    admission_id: str | None = None
+    status: str | None = None
+    replayed: bool | None = None
+
+
+canonical_method('prompt.retry_with', params=RetryWithParams, result=RetryWithResult,
+                 doc="Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit.")

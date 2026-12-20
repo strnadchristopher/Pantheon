@@ -1091,7 +1091,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             "params": {"type": "gateway.ready", "payload": {
                 "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
                 "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
-                **({"session_authority": True} if authority_connection is not None else {}),
+                **({"session_authority": True, "features": list(_gateway_features())}
+                   if authority_connection is not None else {}),
             }},
         })
         if ready_ok:
@@ -1193,3 +1194,8 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             disconnected_at - connected_at if connected_at is not None else 0.0, in_flight, messages, parse_errors, lanes.dispatch_crashes, lanes.send_failures,
             reaped_sessions, detached_sessions,
         )
+
+
+def _gateway_features():
+    from gateway.session_features import FEATURES
+    return FEATURES
