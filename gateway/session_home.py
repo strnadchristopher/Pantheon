@@ -5,8 +5,10 @@ an adoption candidate before the first resolution. Losing candidates stay intact
 """
 import asyncio
 from functools import partial
+import json
 
 from gateway.owner_identity import host_owner_subject, same_owner
+from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor
 from gateway.session_persistence import authority_persistence
 from persistence.authority.vocabulary import HOME_SESSION_KEY, LEGACY_LOCAL_SOURCES
@@ -14,6 +16,7 @@ from persistence.core.errors import AuthorityRefusal
 
 HOME_REQUEST = 'shared-home-v1'
 COMPLETION_PRODUCER = 'home-completion'
+PROJECT_NOTE_PRODUCER = 'home-project-note'
 
 
 async def resolve_resume(authority, actor, ref, params):
@@ -30,12 +33,15 @@ async def resolve_resume(authority, actor, ref, params):
 
 async def resolve(authority, actor, candidate=''):
     from gateway.session_runtime_workers import track_mutation
+    from gateway.session_project_manager_supervisor import start_supervisor
     if actor.profile_id != authority.profile_id:
         raise AuthorityRefusal('profile_mismatch')
     if 'session:read' not in actor.capabilities or not same_owner(host_owner_subject(), actor.subject):
         raise AuthorityRefusal('permission_denied')
     # A transport disconnect must not release the resolution lock halfway through publication.
-    return await asyncio.shield(track_mutation(authority, _resolve(authority, actor, candidate)))
+    ref = await asyncio.shield(track_mutation(authority, _resolve(authority, actor, candidate)))
+    start_supervisor(authority)
+    return ref
 
 
 def _configured_local_home():
@@ -127,11 +133,26 @@ async def admit_attention(authority, job, text, *, task=None):
 
 async def admit_completion(authority, batch_id, text):
     """Queue one Home-authored response turn for this batch."""
-    return await _admit_home(authority, batch_id, text, {'home_result': True}, COMPLETION_PRODUCER)
+    lock = authority.__dict__.setdefault('_home_completion_lock', asyncio.Lock())
+    async with async_owner_scope(authority), lock:
+        store = authority_persistence(authority)
+        sid = await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY)
+        if sid:
+            pending = await asyncio.to_thread(store.admissions.list, session_id=sid)
+            for row in pending:
+                descriptor = row.payload.get('local_automation_v1') or {}
+                identity = descriptor.get('identity', '')
+                if identity.startswith(f'["{COMPLETION_PRODUCER}",'):
+                    return json.loads(identity)[2] == batch_id
+        return await _admit_home(authority, batch_id, text, {'home_result': True}, COMPLETION_PRODUCER)
+
+
+async def admit_project_note(authority, identity, note):
+    return await _admit_home(authority, identity, f"{note['name']}: {note['line']}",
+                             {'home_result': True, 'home_project': note}, PROJECT_NOTE_PRODUCER)
 
 
 async def _admit_home(authority, request_id, text, metadata, producer):
-    from gateway.session_authorities import async_owner_scope
     from gateway.session_automation import route_wake_identity
     from gateway.session_cron import _admit_local_delivery
     actor = SessionActor(host_owner_subject(), authority.profile_id,
@@ -153,6 +174,9 @@ async def _admit_home(authority, request_id, text, metadata, producer):
             task = metadata.get('home_task')
             for row in matches:
                 saved = row.payload.get('local_automation_v1') or {}
+                # A project's display name or viewer presence may change after the commit.
+                if producer in {PROJECT_NOTE_PRODUCER, COMPLETION_PRODUCER} and saved.get('identity') == identity:
+                    return True
                 if saved.get('home_result') is True and (
                         row.payload.get('text') == text if task is None else saved.get('home_task') == task):
                     return True

@@ -1,7 +1,7 @@
 use crate::{
     pages::Page,
     theme::Palette,
-    ui::{list_row, muted},
+    ui::{column, list_row, muted},
     workspace::{Overlay, Workspace},
 };
 use gpui::{prelude::*, *};
@@ -299,7 +299,9 @@ impl Workspace {
     ) -> Vec<(String, crate::workspace::pantheon_state::RowView)> {
         self.rows
             .iter()
-            .filter(|session| !crate::workspace::shell_state::is_blank(session))
+            .filter(|session| {
+                self.listed_chat(session) && !crate::workspace::shell_state::is_blank(session)
+            })
             .filter_map(|session| {
                 let view = self.row_view(session);
                 // "Gimme" finds every chat in the Gimme project.
@@ -465,12 +467,37 @@ impl Workspace {
                     .w_full()
                     .pl(row_pad)
                     .pr(px(10.))
-                    .child(super::pantheon_ui::chat_name(
-                        view.project.as_ref(),
-                        view.title.clone(),
-                        palette.ink,
-                        palette,
-                    ))
+                    .when(self.gateway_features.contains("session_latest"), |row| {
+                        row.h(px(46.))
+                    })
+                    .child(
+                        column()
+                            .flex_1()
+                            .min_w_0()
+                            .child(super::pantheon_ui::chat_name(
+                                view.project.as_ref(),
+                                view.title.clone(),
+                                palette.ink,
+                                palette,
+                            ))
+                            .when(self.gateway_features.contains("session_latest"), |entry| {
+                                entry.child(
+                                    div()
+                                        .relative()
+                                        .h(px(16.))
+                                        .line_clamp(1)
+                                        .text_ellipsis()
+                                        .text_size(px(12.))
+                                        .text_color(palette.muted)
+                                        .children(crate::probe::region(
+                                            &self.probe,
+                                            format!("goto-line:{sid}"),
+                                            None,
+                                        ))
+                                        .child(view.line.unwrap_or_default()),
+                                )
+                            }),
+                    )
                     .when(highlighted, |row| {
                         row.children(crate::probe::region(&self.probe, "palette-selected", None))
                     })

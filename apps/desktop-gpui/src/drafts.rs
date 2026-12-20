@@ -133,6 +133,12 @@ pub struct Home {
     pub previous: Option<String>,
     pub threads: Vec<HomeThread>,
     pub seen: Vec<String>,
+    /// Oracle's overview pane (`home-overview-v1`): its share once the divider was dragged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pane_permille: Option<u16>,
+    /// The person hid Oracle's overview pane.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pane_hidden: bool,
 }
 
 impl Home {
@@ -152,6 +158,8 @@ impl Default for Home {
             previous: None,
             threads: Vec::new(),
             seen: Vec::new(),
+            pane_permille: None,
+            pane_hidden: false,
         }
     }
 }

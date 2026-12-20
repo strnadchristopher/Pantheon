@@ -39,6 +39,10 @@ impl EngineChoice {
         Self::Gemini,
     ];
 
+    pub fn from_wire(engine: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|choice| choice.wire() == engine)
+    }
+
     pub fn wire(self) -> &'static str {
         match self {
             Self::Gpt => "gpt-live",

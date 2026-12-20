@@ -121,7 +121,6 @@ pub fn bind(cx: &mut App, primary: &str) {
 pub struct Editor {
     pub focus: FocusHandle,
     pub text: String,
-    pub last_sent: String,
     pub(crate) has_content: bool,
     height: Cell<HeightTween>,
     typed_only: bool,
@@ -154,6 +153,8 @@ pub struct Editor {
     caret_motion: Cell<caret::CaretMotion>,
     /// Clipboard images (extension, bytes) waiting for the workspace to adopt them.
     pub pasted: Vec<(&'static str, Vec<u8>)>,
+    pub pasted_paths: Vec<std::path::PathBuf>,
+    pub paste_file_list: bool,
     ghost: Option<Ghost>,
     /// The last paint showed the ghost on the caret's row; only then can it be taken.
     ghost_painted: Cell<bool>,
@@ -256,7 +257,6 @@ impl Editor {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
-            last_sent: String::new(),
             has_content: false,
             height: Cell::new(HeightTween::new(COMPACT_LINE)),
             typed_only: true,
@@ -287,6 +287,8 @@ impl Editor {
             probe_frame: Cell::new(0),
             caret_motion: Cell::default(),
             pasted: Vec::new(),
+            pasted_paths: Vec::new(),
+            paste_file_list: false,
             ghost: None,
             ghost_painted: Cell::new(false),
         }
@@ -363,16 +365,8 @@ impl Editor {
         }
     }
 
-    /// Insert a dropped `@session:` reference at the caret as its own word.
-    pub fn insert_reference(&mut self, token: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let range = self.selection();
-        let text = hermes_desktop_gpui::session_ref::padded(
-            &self.text[..range.start],
-            &self.text[range.end..],
-            token,
-        );
-        self.insert(&text, cx);
-        // A drop can focus a different pane. Keep the caret beside the inserted token.
+    /// Focus after a context drop, preserving the edit in progress.
+    pub fn focus_after_drop(&mut self, window: &mut Window) {
         if !self.focus.is_focused(window) {
             self.focus.focus(window);
             self.preserve_caret_on_focus = self.focus.is_focused(window);
@@ -788,6 +782,20 @@ impl EntityInputHandler for Editor {
 }
 
 /// Raster images on the clipboard in formats the gateway accepts.
+pub(crate) fn clipboard_paths(text: &str) -> Vec<std::path::PathBuf> {
+    // File manager clipboards can expose text/uri-list. Treat a list as files
+    // only when every non-comment entry is a local file URI.
+    text.lines()
+        .map(str::trim)
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with('#') && *line != "copy" && *line != "cut"
+        })
+        .take(9)
+        .map(|line| url::Url::parse(line).ok()?.to_file_path().ok())
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
 pub(crate) fn clipboard_images(item: &ClipboardItem) -> Vec<(&'static str, Vec<u8>)> {
     item.entries()
         .iter()

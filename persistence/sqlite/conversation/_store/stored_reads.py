@@ -89,6 +89,15 @@ _LAST_REPLIES_SQL = (
     " AND COALESCE(display_kind, '') NOT IN ('hidden', 'failed_turn'){visible} ORDER BY id DESC LIMIT 8")
 
 
+# The newest shown messages of one segment, user and assistant: the row a session's one-line preview reads.
+_LATEST_MESSAGES_SQL = (
+    "SELECT role, content, _compressed_summary, tool_calls FROM messages INDEXED BY idx_messages_session_id"
+    " WHERE session_id = ? AND role IN ('user', 'assistant')"
+    " AND (active = 1 OR compacted = 1) AND content IS NOT NULL AND content <> ''"
+    " AND COALESCE(display_kind, '') NOT IN ('hidden', 'failed_turn'){visible} ORDER BY id DESC LIMIT 8")
+LATEST_MESSAGE_MAX_CHARS = 600
+
+
 def _ids(values: Iterable[str]) -> str:
     return json.dumps(sorted(set(values)))
 
@@ -366,3 +375,26 @@ def subagent_session_ids(holder: StoreHolder, subagent_id: str, marker_key: str)
         f"{_sql_json_extract('model_config', '$.' + marker_key)} = ? ORDER BY started_at DESC, id DESC",
         (subagent_id,))
     return [row["id"] for row in rows]
+
+
+def _shown_line(role: str, content: Any, summary: bool, tool_calls: Any) -> str:
+    """A message's text as a display read projects it, on one line, at most ``LATEST_MESSAGE_MAX_CHARS``."""
+    shown = project_compaction_message_for_display(
+        {"role": role, "content": content, "_compressed_summary": summary, "tool_calls": tool_calls})
+    if shown is None:
+        return ""
+    return " ".join(str(flatten_message_text(shown["content"]) or "").split())[:LATEST_MESSAGE_MAX_CHARS]
+
+
+def latest_messages(holder: StoreHolder, session_ids: Iterable[str]) -> dict[str, tuple[str, str]]:
+    """``{segment: (role, text)}``: each segment's newest shown user or assistant message with text."""
+    sql = _LATEST_MESSAGES_SQL.format(visible=DISPLAY_VISIBLE_SQL)
+    found: dict[str, tuple[str, str]] = {}
+    with holder._read_ctx() as conn:
+        for segment in dict.fromkeys(session_ids):
+            for role, content, summary, tool_calls in conn.execute(sql, (segment,)):
+                text = _shown_line(role, _decode_content(content), bool(summary), tool_calls)
+                if text:
+                    found[segment] = (role, text)
+                    break
+    return found

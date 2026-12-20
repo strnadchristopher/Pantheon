@@ -7,6 +7,8 @@ pub(super) struct Home {
     pub(super) saved: SavedHome,
     pub(super) restored: bool,
     pub(super) resolved: bool,
+    /// Oracle's overview pane (`home-overview-v1`).
+    pub(super) overview: super::oracle::Overview,
 }
 
 impl Workspace {
@@ -43,9 +45,10 @@ impl Workspace {
 
     pub(super) fn default_home(&mut self, cx: &mut Context<Self>) {
         // Other fixture journeys start on an ordinary unsent draft and exercise
-        // session.create. The Home journey starts on the server conversation.
+        // session.create. The Home and Oracle overview journeys start on the server conversation.
         let starts_on_home = !matches!(self.launch.mode, super::Mode::Fixture { .. })
-            || std::env::var("PARITY_HOME_ONLY").as_deref() == Ok("1");
+            || std::env::var("PARITY_HOME_ONLY").as_deref() == Ok("1")
+            || std::env::var("PARITY_ORACLE_OVERVIEW_ONLY").as_deref() == Ok("1");
         if starts_on_home
             && self.home_enabled()
             && !self.home.restored

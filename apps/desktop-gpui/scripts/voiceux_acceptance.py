@@ -76,7 +76,6 @@ def journey(window, out, log):
     time.sleep(0.3)
     window.state(draft="Summ")
     clear()
-
     # Dictate on: the words arrive as dim, untakeable text while the mic is live; off: they land.
     (private / "composer-mic.fixture").touch()
     window.click("composer-mic")
@@ -106,20 +105,22 @@ def journey(window, out, log):
     finally:
         refuse.unlink(missing_ok=True)
 
-    # Talk while dictating: dictation ends, its words land, then the call's consent opens.
+    # Talk while dictating lands its words and immediately starts a call.
     window.click("composer-mic")
     window.state(composerRecording=True)
     window.wait(lambda f: ghost(f)[0] is not None, "live words did not start before Talk")
-    window.click("voice-toggle")
-    frame = window.wait(lambda f: "voice-confirm" in f["anchors"], "Talk did not open the call after dictation")
-    require(frame["state"]["draft"] == "Synthetic dictated text" and not frame["state"]["composerRecording"],
-            "Talk did not land the dictated words before the call")
-    shot("dictation-talk-handoff.png")
-
-    # Live voice: the panel's meter follows the fixture microphone's real level.
     mic = private / "voice-mic.fixture"
     mic.write_text("speak", encoding="utf-8")
-    window.click("voice-confirm")
+    (log.with_name("live-voice-refuse")).touch()
+    window.click("voice-toggle")
+    frame = window.wait(lambda f: "voice-retry" in f["anchors"], "one-click Talk did not report the refused call")
+    require(frame["state"]["draft"] == "Synthetic dictated text" and not frame["state"]["composerRecording"],
+            "Talk did not land the dictated words before the call")
+    require("voice-confirm" not in frame["anchors"], "Talk offered another provider choice")
+    shot("voice-connection-failure.png")
+
+    # One retry starts the engine picked by the gateway and the meter follows the microphone.
+    window.click("voice-retry")
     window.wait(lambda f: "voice-mic-level" in f["anchors"] and "voice-end" in f["anchors"],
                 "the Live voice panel has no microphone meter")
     time.sleep(0.5)
@@ -129,5 +130,17 @@ def journey(window, out, log):
     window.wait(lambda f: "voice-end" not in f["anchors"], "Live voice did not end")
     require(window.read()["state"]["draft"] == "Synthetic dictated text", "the call cleared the dictated draft")
     clear()
-    print("GPUI voice UX: STT rows, past-prompt suggestion, live words, refusal reason, Talk hand-off and "
-          "call meter verified", flush=True)
+    # Send before testing Up so this would catch the former last-sent recall.
+    window.ids.type_ascii("Summarize the fixture result")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["session"] and not f["state"]["running"]
+                and not f["state"]["refreshing"] and f["state"]["draft"] == "",
+                "the prompt used for the history check did not settle")
+    window.click("draft")
+    window.ids.key("Up")
+    time.sleep(0.4)
+    window.state(draft="")
+    require(ghost(window.read()) == (None, None), "Up recalled an earlier message as ghost text")
+
+
+    print("GPUI voice UX: STT rows, no past prompts, dictation hand-off, one-click voice, and retry passed", flush=True)

@@ -1,4 +1,6 @@
-use super::{Layout, SESSION_ROW_HEIGHT, button, column, muted, probe, row};
+use super::{
+    Layout, SESSION_ROW_HEIGHT, SESSION_ROW_TWO_LINE_HEIGHT, button, column, muted, probe, row,
+};
 use crate::{
     portal_background::sidebar_surface,
     shell_widgets::{tooltip, tooltip_with},
@@ -241,6 +243,7 @@ impl Workspace {
                     )
                 })
                 .children(self.home_sidebar(palette, cx))
+                .child(self.routines_navigation(palette, cx))
                 .children(self.projects_menu(palette, cx)),
         )
         .child(
@@ -542,6 +545,11 @@ impl Workspace {
             .as_ref()
             .map(|project| crate::ui::pantheon_ui::project_fill(Some(project), palette.muted));
         let name = self.row_label(&sid, &view, selected, palette, cx);
+        // The chat's newest action or message under its title (`session_latest`). Every row
+        // keeps the second line's room once the gateway sends lines, so a line that arrives
+        // or changes never moves a row.
+        let two_lines = self.gateway_features.contains("session_latest");
+        let line = view.line.clone().filter(|_| two_lines && !renaming);
         let bounds_store = self.pantheon.row_bounds.clone();
         let bounds_sid = sid.clone();
         let menu_sid = sid.clone();
@@ -570,7 +578,11 @@ impl Workspace {
             })
             // A scroll column has a definite height, so shrinkable rows with
             // overflow (min-height 0) collapsed once history outgrew it.
-            .h(px(SESSION_ROW_HEIGHT))
+            .h(px(if two_lines {
+                SESSION_ROW_TWO_LINE_HEIGHT
+            } else {
+                SESSION_ROW_HEIGHT
+            }))
             .w_full()
             .flex_none()
             .gap(px(8.))
@@ -622,7 +634,41 @@ impl Workspace {
                     }
                 }
             }))
-            .child(div().flex_1().min_w_0().flex().items_center().child(name))
+            .child(if two_lines {
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(1.))
+                    .child(div().flex().items_center().min_w_0().child(name))
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(16.))
+                            .pl(px(14.))
+                            .pr(px(6.))
+                            .min_w_0()
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .line_height(px(16.))
+                            .text_size(crate::theme::scaled(12.))
+                            .text_color(palette.muted)
+                            .when_some(line, |preview, line| {
+                                preview
+                                    .children(probe::region(
+                                        &self.probe,
+                                        format!("row-line:{sid}"),
+                                        None,
+                                    ))
+                                    .child(line)
+                            }),
+                    )
+            } else {
+                div().flex_1().min_w_0().flex().items_center().child(name)
+            })
             .when_some(note, |item, note| {
                 // A refused change: quiet, on the row it concerns, then gone.
                 item.child(

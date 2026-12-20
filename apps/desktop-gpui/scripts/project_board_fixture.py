@@ -32,9 +32,12 @@ class ProjectBoardLane:
         self.open_prs = True
         self.settings = {}
         self.next_pr = 43
-        # The project view journey shows the same seeded board beside its Project Manager.
+        # The project view journey shows the same seeded board beside its Project Manager, and
+        # Oracle's overview counts it.
         if not self.load() and "1" in (os.environ.get("PARITY_PROJECT_BOARD_ONLY"),
-                                       os.environ.get("PARITY_PROJECT_MANAGER_ONLY")):
+                                       os.environ.get("PARITY_CARD_REFS_ONLY"),
+                                       os.environ.get("PARITY_PROJECT_MANAGER_ONLY"),
+                                       os.environ.get("PARITY_ORACLE_OVERVIEW_ONLY")):
             self.seed()
 
     # --- state -------------------------------------------------------------------
@@ -187,6 +190,8 @@ class ProjectBoardLane:
             sid = card.get("session_id")
             row = self.fixture.sessions.get(sid) if sid else None
             if card["status"] == "triage":
+                if self.flag("board-triage-hold"):
+                    continue
                 if row is None:
                     sid = self.session("board-chat-" + cid[5:], card["title"], pid,
                                        [{"role": "user", "content": card["body"]}], running=True)

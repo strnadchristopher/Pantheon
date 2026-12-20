@@ -38,13 +38,17 @@ async def active_list(connection, ref, params):
         raise AuthorityRefusal('permission_denied')
     from gateway.session_live_listing import live_entries
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
+    from gateway.session_project_manager import listed_as_chat, manager_ids
     current = str(params.get('current_session_id') or '')
+    managers = await asyncio.to_thread(manager_ids, authority_persistence(connection.authority))
     rows = []
     for entry in await live_entries(connection.authority, connection.actor):
         row = entry.row
         # The same population as the live ``session.list`` feed, hidden chats included: a hidden
-        # chat open in a pane still needs its turn's liveness.
-        if row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed:
+        # chat open in a pane still needs its turn's liveness. A Project Manager is not a chat (G1):
+        # its pane reads its own turn, and a client listing these rows would show it as one.
+        if (row.get('source') in INTERNAL_LISTING_SOURCES or entry.closed
+                or not listed_as_chat(managers, entry.session_id, row.get('chat_id'))):
             continue
         sid, started = entry.session_id, float(row.get('started_at') or 0)
         rows.append({'current': sid == current, 'id': sid, 'session_key': sid,
@@ -53,6 +57,10 @@ async def active_list(connection, ref, params):
                      'model': str(row.get('model') or ''), 'preview': '', 'title': row.get('title') or '',
                      'source': row.get('source'), 'status': _status(entry.live, entry.handle, entry.pending)})
     sessions = await asyncio.to_thread(activity_summaries, rows, authority_persistence(connection.authority))
+    from gateway.session_latest import attach_latest
+    sessions = await asyncio.to_thread(attach_latest, connection.authority, sessions)
+    for row in sessions:  # ``preview`` was always empty here: the same one line as ``latest`` (G3)
+        row['preview'] = row.get('latest') or ""
     if has_inm:
         from gateway.session_controls import _wire_etag
         etag = _wire_etag(sessions)

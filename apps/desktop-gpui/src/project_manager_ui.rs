@@ -7,6 +7,7 @@ use super::board_ui::{
     BOARD_PAD, COLUMN_GAP, HEADER, axis_locked, card_fill, column_fill, disabled, icon_button,
     secondary, status_tone, unread_dot,
 };
+use super::manager::Pane;
 use crate::{
     probe::{self, Control},
     shell_widgets::{reduced_motion, tooltip, tooltip_with},
@@ -31,21 +32,56 @@ const THREAD_TRAVEL: f32 = 28.;
 /// In the pane the conversation starts work; the board's own composer files a To Do item.
 const PANE_COMPOSER_HINT: &str = "Add a task to To Do";
 
+/// How a view shares itself between its conversation and its pane this frame.
+pub(super) struct SplitLayout {
+    /// Side by side; otherwise the pane slides over the conversation.
+    pub beside: bool,
+    /// The pane's full width.
+    pub full: f32,
+    /// How much of it is in view.
+    pub shown: f32,
+    /// Narrow and fully covered: the conversation is not drawn.
+    pub covered: bool,
+    /// The conversation's opacity under a narrow pane on its way.
+    pub fade: f32,
+}
+
 impl Workspace {
     // --- the header ------------------------------------------------------------------------
 
-    pub(super) fn manager_header(
+    /// The pane's toggle. While the pane is away, something waiting on the person marks the
+    /// way back to it with a dot.
+    pub(crate) fn pane_toggle(
         &self,
+        pane: Pane,
+        needs_you: bool,
         palette: Palette,
-        width: f32,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let open = self.boards.pm.wanted();
-        // While the pane is away, a card waiting on the person marks the way back to it.
-        let dot = !open && self.board_needs_you();
-        let toggle = icon_button("pm-pane-toggle", "layout-columns", palette)
+        let open = self.split(pane).wanted();
+        let dot = !open && needs_you;
+        let (prefix, tip) = match pane {
+            Pane::Project => (
+                "pm",
+                match (open, dot) {
+                    (true, _) => "Hide the board",
+                    (false, true) => "Show the board · a thread needs you",
+                    (false, false) => "Show the board",
+                },
+            ),
+            Pane::Oracle => (
+                "oracle",
+                match (open, dot) {
+                    (true, _) => "Hide the overview",
+                    (false, true) => "Show the overview · something needs you",
+                    (false, false) => "Show the overview",
+                },
+            ),
+        };
+        let name = format!("{prefix}-pane-toggle");
+        icon_button(SharedString::from(name.clone()), "layout-columns", palette)
             .when(open, |toggle| toggle.bg(palette.selected))
-            .children(probe::region(&self.probe, "pm-pane-toggle", None))
+            .children(probe::region(&self.probe, name, None))
             .when(dot, |toggle| {
                 toggle.child(
                     div()
@@ -57,18 +93,24 @@ impl Workspace {
                         .border_2()
                         .border_color(palette.stage)
                         .bg(status_tone(Status::NeedsYou, palette))
-                        .children(probe::region(&self.probe, "pm-pane-dot", None)),
+                        .children(probe::region(
+                            &self.probe,
+                            format!("{prefix}-pane-dot"),
+                            None,
+                        )),
                 )
             })
-            .tooltip(tooltip(
-                match (open, dot) {
-                    (true, _) => "Hide the board",
-                    (false, true) => "Show the board · a thread needs you",
-                    (false, false) => "Show the board",
-                },
-                palette,
-            ))
-            .on_click(cx.listener(|app, _, _, cx| app.toggle_board_pane(cx)));
+            .tooltip(tooltip(tip, palette))
+            .on_click(cx.listener(move |app, _, _, cx| app.toggle_pane(pane, cx)))
+    }
+
+    pub(super) fn manager_header(
+        &self,
+        palette: Palette,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let toggle = self.pane_toggle(Pane::Project, self.board_needs_you(), palette, cx);
         row()
             .id("pm-header")
             .relative()
@@ -112,71 +154,91 @@ impl Workspace {
     // --- the split -------------------------------------------------------------------------
 
     pub(super) fn manager_body(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
-        let state = &self.boards.pm;
-        state.width.set(width);
+        let layout = self.split_layout(Pane::Project, width);
+        let stage = (!layout.covered).then(|| self.manager_stage(palette, cx));
+        let content = (layout.shown > 0.).then(|| self.manager_pane(palette, layout.full, cx));
+        self.split_view(Pane::Project, &layout, stage, content, palette, cx)
+    }
+
+    /// How a view `width` wide shares itself between its conversation and its pane this frame.
+    pub(super) fn split_layout(&self, pane: Pane, width: f32) -> SplitLayout {
+        let split = self.split(pane);
+        split.width.set(width);
         let beside = pm::side_by_side(width);
         let full = if beside {
-            state.pane_width(width)
+            split.pane_width(width)
         } else {
             width
         };
-        let shown = (full * state.progress).round();
-        let mut body = div().flex().flex_1().min_h_0().relative();
+        SplitLayout {
+            beside,
+            full,
+            shown: (full * split.progress).round(),
+            // Narrow: the conversation fades under the pane sliding over it, and is not drawn
+            // once covered (the surfaces are translucent over the window's backdrop).
+            covered: !beside && split.progress >= 1. && !split.moving,
+            fade: if beside { 1. } else { 1. - split.progress },
+        }
+    }
+
+    /// The conversation (`stage`, absent while covered), the divider, and the pane (`content`,
+    /// absent while away). Wide, they sit side by side and the pane travels in from the right
+    /// edge at its full width; narrow, the pane slides over the conversation.
+    pub(super) fn split_view(
+        &self,
+        pane: Pane,
+        layout: &SplitLayout,
+        stage: Option<Stateful<Div>>,
+        content: Option<Div>,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let mut body = div().flex().flex_1().min_h_0().min_w_0().relative();
         body.style().align_items = Some(AlignItems::Stretch);
-        // Narrow: the conversation fades under the board sliding over it, and is not drawn
-        // once covered (the surfaces are translucent over the window's backdrop).
-        let covered = !beside && state.progress >= 1. && !state.moving;
-        body.map(|body| {
-            if covered {
-                body.child(div().flex_1().min_w_0())
-            } else if !beside && state.progress > 0. {
-                body.child(self.manager_stage(palette, cx).opacity(1. - state.progress))
+        let full = layout.full;
+        let holder = |content: Div| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(px(full))
+                .child(content)
+        };
+        body.map(|body| match stage {
+            Some(stage) if layout.fade < 1. => body.child(stage.opacity(layout.fade)),
+            Some(stage) => body.child(stage),
+            None => body.child(div().flex_1().min_w_0()),
+        })
+        .when_some(content.filter(|_| layout.shown > 0.), |body, content| {
+            if layout.beside {
+                body.child(self.split_divider(pane, palette, cx)).child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .h_full()
+                        .w(px(layout.shown))
+                        .overflow_hidden()
+                        .child(holder(content)),
+                )
             } else {
-                body.child(self.manager_stage(palette, cx))
+                // Narrow: the pane slides over the conversation, which stays put underneath.
+                body.child(
+                    div()
+                        .id(match pane {
+                            Pane::Project => "pm-pane-over",
+                            Pane::Oracle => "oracle-pane-over",
+                        })
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .right_0()
+                        .w(px(layout.shown))
+                        .overflow_hidden()
+                        .occlude()
+                        .child(holder(content)),
+                )
             }
-        })
-        .when(beside && shown > 0., |body| {
-            body.child(self.manager_divider(palette, cx)).child(
-                // The pane keeps its full width and travels in from the right edge.
-                div()
-                    .relative()
-                    .flex_none()
-                    .h_full()
-                    .w(px(shown))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(px(full))
-                            .child(self.manager_pane(palette, full, cx)),
-                    ),
-            )
-        })
-        .when(!beside && shown > 0., |body| {
-            // Narrow: the board slides over the conversation, which stays put underneath.
-            body.child(
-                div()
-                    .id("pm-pane-over")
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .right_0()
-                    .w(px(shown))
-                    .overflow_hidden()
-                    .occlude()
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left_0()
-                            .w(px(full))
-                            .child(self.manager_pane(palette, full, cx)),
-                    ),
-            )
         })
     }
 
@@ -309,8 +371,12 @@ impl Workspace {
     }
 
     /// A hairline with a wider grip: drag to share the view differently, double-click to reset.
-    fn manager_divider(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let dragging = self.boards.pm.divider.is_some();
+    fn split_divider(&self, pane: Pane, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let dragging = self.split(pane).divider.is_some();
+        let name = match pane {
+            Pane::Project => "pm-divider",
+            Pane::Oracle => "oracle-divider",
+        };
         div()
             .relative()
             .flex_none()
@@ -319,15 +385,15 @@ impl Workspace {
             .bg(palette.hairline)
             .child(
                 div()
-                    .id("pm-divider")
-                    .group("pm-divider")
+                    .id(name)
+                    .group(name)
                     .absolute()
                     .top_0()
                     .bottom_0()
                     .left(px(-4.))
                     .w(px(9.))
                     .cursor(CursorStyle::ResizeLeftRight)
-                    .children(probe::region(&self.probe, "pm-divider", None))
+                    .children(probe::region(&self.probe, name, None))
                     .child(
                         div()
                             .absolute()
@@ -337,19 +403,17 @@ impl Workspace {
                             .w(px(2.))
                             .rounded_full()
                             .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))
-                            .group_hover("pm-divider", |grip| {
-                                grip.bg(palette.brand_ink.opacity(0.4))
-                            }),
+                            .group_hover(name, |grip| grip.bg(palette.brand_ink.opacity(0.4))),
                     )
                     .tooltip(tooltip("Drag to resize · double-click to reset", palette))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|app, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |app, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             if event.click_count >= 2 {
-                                app.reset_divider(cx);
+                                app.reset_divider(pane, cx);
                             } else {
-                                app.begin_divider(f32::from(event.position.x));
+                                app.begin_divider(pane, f32::from(event.position.x));
                                 cx.notify();
                             }
                         }),
@@ -377,9 +441,10 @@ impl Workspace {
             .relative()
             .size_full()
             .bg(palette.stage)
-            .when(!pm::side_by_side(self.boards.pm.width.get()), |pane| {
-                pane.border_l_1().border_color(palette.hairline)
-            })
+            .when(
+                !pm::side_by_side(self.boards.pm.split.width.get()),
+                |pane| pane.border_l_1().border_color(palette.hairline),
+            )
             .children(probe::region(&self.probe, "pm-pane", None))
             .when(!covered, |pane| {
                 pane.children(self.board_error(palette, cx))
@@ -1001,19 +1066,8 @@ impl Workspace {
                 .get(&panel.project)
                 .and_then(|board| board.view(&panel.project, &panel.card))
         });
-        let progress = self.boards.panel_progress;
         let live = self.boards.panel.is_some();
-        column()
-            .id("pm-thread")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(px(((1. - progress) * THREAD_TRAVEL).round()))
-            .w(px(width))
-            .bg(palette.stage)
-            .occlude()
-            .opacity(progress)
-            .children(probe::region(&self.probe, "pm-thread", None))
+        self.thread_layer("pm-thread", self.boards.panel_progress, width, palette)
             .when_some(view, |layer, view| {
                 layer
                     .child(self.pane_thread_header(&view, palette, cx))
@@ -1021,6 +1075,106 @@ impl Workspace {
                         layer.child(self.board_panel_body(&view, palette, cx))
                     })
             })
+    }
+
+    /// A thread's layer over the pane: it slides in a little way from the right as it fades in,
+    /// and covers what is under it.
+    pub(super) fn thread_layer(
+        &self,
+        name: &'static str,
+        progress: f32,
+        width: f32,
+        palette: Palette,
+    ) -> Stateful<Div> {
+        column()
+            .id(name)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(((1. - progress) * THREAD_TRAVEL).round()))
+            .w(px(width))
+            .bg(palette.canvas.opacity(1.))
+            .occlude()
+            .opacity(progress)
+            .children(probe::region(&self.probe, name, None))
+    }
+
+    /// The thread's top bar: back, its title (and, quietly, where it comes from), and its status.
+    /// `prefix` names the probe anchors (`pm-thread-back`, `oracle-thread-title`, ...).
+    pub(super) fn thread_bar(
+        &self,
+        prefix: &str,
+        back: Stateful<Div>,
+        title: &str,
+        context: Option<String>,
+        (chip, tone): (SharedString, Hsla),
+        palette: Palette,
+    ) -> Div {
+        row()
+            .h(px(46.))
+            .pl(px(6.))
+            .pr(px(10.))
+            .gap(px(6.))
+            .child(back.children(probe::region(
+                &self.probe,
+                format!("{prefix}-thread-back"),
+                None,
+            )))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(crate::theme::scaled(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink)
+                    .children(probe::region(
+                        &self.probe,
+                        format!("{prefix}-thread-title"),
+                        None,
+                    ))
+                    .child(if title.trim().is_empty() {
+                        "New task".to_owned()
+                    } else {
+                        title.to_owned()
+                    }),
+            )
+            .children(context.map(|context| {
+                div()
+                    .relative()
+                    .flex_none()
+                    .max_w(px(140.))
+                    .truncate()
+                    .text_size(crate::theme::scaled(12.))
+                    .text_color(palette.muted)
+                    .children(probe::region(
+                        &self.probe,
+                        format!("{prefix}-thread-context"),
+                        None,
+                    ))
+                    .child(context)
+            }))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .h(px(20.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.))
+                    .bg(tone.opacity(0.14))
+                    .text_size(crate::theme::scaled(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(tone)
+                    .children(probe::region(
+                        &self.probe,
+                        format!("{prefix}-thread-status"),
+                        None,
+                    ))
+                    .child(chip),
+            )
     }
 
     /// Back to the board, the thread's title and status, and Stop while it works. What else
@@ -1080,72 +1234,39 @@ impl Workspace {
             .border_b_1()
             .border_color(palette.hairline)
             .child(
-                row()
-                    .h(px(46.))
-                    .pl(px(6.))
-                    .pr(px(10.))
-                    .gap(px(6.))
-                    .child(
-                        icon_button("pm-thread-back", "chevron-left", palette)
-                            .children(probe::region(&self.probe, "pm-thread-back", None))
-                            .tooltip(tooltip_with("Back to the board", Some("Esc"), palette))
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.close_board_panel(window, cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(crate::theme::scaled(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.ink)
-                            .children(probe::region(&self.probe, "pm-thread-title", None))
-                            .child(if view.title.trim().is_empty() {
-                                "New task".to_owned()
-                            } else {
-                                view.title.clone()
-                            }),
-                    )
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .h(px(20.))
-                            .px(px(7.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.))
-                            .bg(tone.opacity(0.14))
-                            .text_size(crate::theme::scaled(11.5))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone)
-                            .children(probe::region(&self.probe, "pm-thread-status", None))
-                            .child(chip_label),
-                    )
-                    .when(stop, |header| {
-                        let control = secondary("board-action:stop", "Stop", palette)
-                            .h(px(26.))
-                            .px(px(10.))
-                            .text_size(crate::theme::scaled(12.))
-                            .children(probe::region(&self.probe, "board-action:stop", None))
-                            .tooltip(tooltip(
-                                "Stop the thread and move it back to To Do. Its chat is kept.",
-                                palette,
-                            ));
-                        header.child(if view.pending.is_some() {
-                            disabled(control).into_any_element()
-                        } else {
-                            let id = id.clone();
-                            control
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.board_act(id.clone(), Action::Shelve, cx)
-                                }))
-                                .into_any_element()
-                        })
-                    }),
+                self.thread_bar(
+                    "pm",
+                    icon_button("pm-thread-back", "chevron-left", palette)
+                        .tooltip(tooltip_with("Back to the board", Some("Esc"), palette))
+                        .on_click(
+                            cx.listener(|app, _, window, cx| app.close_board_panel(window, cx)),
+                        ),
+                    &view.title,
+                    None,
+                    (chip_label.into(), tone),
+                    palette,
+                )
+                .when(stop, |header| {
+                    let control = secondary("board-action:stop", "Stop", palette)
+                        .h(px(26.))
+                        .px(px(10.))
+                        .text_size(crate::theme::scaled(12.))
+                        .children(probe::region(&self.probe, "board-action:stop", None))
+                        .tooltip(tooltip(
+                            "Stop the thread and move it back to To Do. Its chat is kept.",
+                            palette,
+                        ));
+                    header.child(if view.pending.is_some() {
+                        disabled(control).into_any_element()
+                    } else {
+                        let id = id.clone();
+                        control
+                            .on_click(cx.listener(move |app, _, _, cx| {
+                                app.board_act(id.clone(), Action::Shelve, cx)
+                            }))
+                            .into_any_element()
+                    })
+                }),
             )
             .when(extras, |header| {
                 header.child(
@@ -1183,7 +1304,7 @@ impl Workspace {
 }
 
 /// In Progress: a small accent mark that breathes while the thread works (still for reduced motion).
-fn working_mark(id: &str, palette: Palette) -> AnyElement {
+pub(super) fn working_mark(id: &str, palette: Palette) -> AnyElement {
     let mark = div()
         .flex_none()
         .mt(px(5.5))

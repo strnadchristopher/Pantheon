@@ -182,7 +182,20 @@ def _with_limit_details(surface: dict, result: dict) -> dict:
     return surface
 
 
+def _described(surface: Optional[dict]) -> Optional[dict]:
+    """*surface* with the stable ``kind`` and the human ``sentence`` clients show (agent/turn_failure_kind.py)."""
+    if surface is None:
+        return None
+    from agent.turn_failure_kind import describe
+    return describe(surface)
+
+
 def build_error_surface_from_result(result: Any, provider: str = "", model: str = "") -> Optional[dict]:
+    """Descriptor for a returned-error turn result (``failed=True`` dicts), with ``kind`` and ``sentence``."""
+    return _described(_surface_from_result(result, provider, model))
+
+
+def _surface_from_result(result: Any, provider: str = "", model: str = "") -> Optional[dict]:
     """Descriptor for a returned-error turn result (``failed=True`` dicts).
 
     Uses the stamped ``failure_reason`` plus error text. None when the result
@@ -296,6 +309,13 @@ def _auth_error_surface(auth_err: Any, message: str, provider: str, model: str) 
 def build_error_surface_from_exception(
     exc: BaseException, provider: str = "", model: str = "",
 ) -> Optional[dict]:
+    """Descriptor for an exception that escaped the turn dispatcher, with ``kind`` and ``sentence``."""
+    return _described(_surface_from_exception(exc, provider, model))
+
+
+def _surface_from_exception(
+    exc: BaseException, provider: str = "", model: str = "",
+) -> Optional[dict]:
     """Descriptor for an exception that escaped the turn dispatcher.
 
     API/transport exceptions go through ``classify_api_error`` (same taxonomy
@@ -320,7 +340,7 @@ def build_error_surface_from_exception(
 
         if (resets_at := _parse_absolute_timestamp(extract_api_error_context(exc).get("reset_at"))) is not None:
             synthetic["failure_resets_at"] = resets_at
-        surface = build_error_surface_from_result(synthetic, provider=provider, model=model)
+        surface = _surface_from_result(synthetic, provider=provider, model=model)
         if surface is not None:
             surface["retryable"] = bool(classified.retryable)
         return surface

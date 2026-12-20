@@ -248,6 +248,8 @@ pub(crate) struct RowView {
     pub pinned: bool,
     /// The row has activity nobody has seen. True when the backend can't say.
     pub unread: bool,
+    /// The newest thing the chat did, one plain line (`session_latest`); none on older gateways.
+    pub line: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,6 +475,7 @@ pub(crate) fn row_view(row: &SessionRow, edit: Option<&RowEdit>, read_locally: b
             .and_then(|edit| edit.pinned)
             .unwrap_or(row.pinned == Some(true)),
         unread: row.unread.unwrap_or(true) && !read_locally,
+        line: None,
     }
 }
 
@@ -498,6 +501,7 @@ impl Workspace {
 
     pub(crate) fn pantheon_connected(&mut self, cx: &mut Context<Self>) {
         self.mark_pantheon_supported();
+        self.oracle_connected(cx);
         if self.pantheon.supported {
             self.load_projects(cx);
             if self.pantheon.palette.is_empty() {
@@ -594,6 +598,7 @@ impl Workspace {
         if !self.pantheon.supported {
             view.unread = true;
         }
+        view.line = self.active_chats.line(row);
         view
     }
 
@@ -643,7 +648,18 @@ impl Workspace {
             .unwrap_or_else(|| tile.title.clone())
     }
 
-    /// Stored chats open in a tile right now (the sidebar's Active group).
+    /// A row that belongs in a chat list: never a Project Manager, by the gateway's mark or by the
+    /// manager sessions this window resolved for its projects (G1).
+    pub(crate) fn listed_chat(&self, row: &SessionRow) -> bool {
+        row.is_chat()
+            && !self.boards.pm.is_manager_session(&row.session_id)
+            && !row
+                .resolved_id
+                .as_deref()
+                .is_some_and(|resolved| self.boards.pm.is_manager_session(resolved))
+    }
+
+    /// Stored chats open in a tile right now.
     pub(crate) fn open_chats(&self) -> BTreeSet<String> {
         self.tabs
             .iter()

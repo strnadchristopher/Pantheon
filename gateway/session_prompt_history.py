@@ -1,19 +1,12 @@
-"""``prompt.history.list`` / ``prompt.history.add``: the profile's typed-prompt history for Desktop.
+"""Bridge Desktop sends into the profile's CLI and TUI prompt history.
 
-The classic CLI and the TUI keep every prompt the owner typed in ``<profile home>/.hermes_history``
-(prompt_toolkit's ``FileHistory`` format) and ghost-complete new input from it. Desktop reads and
-appends the same file through the owner, so a prompt typed on any surface completes on every other.
-Only the machine owner reads it: it spans every chat, so a peer or bot principal never does.
+The legacy list method returns an empty page so older clients receive no past
+prompts to offer as composer suggestions.
 """
 import asyncio
 from pathlib import Path
 
 from persistence.core.errors import AuthorityRefusal
-
-# Newest unique entries returned; a ghost suggestion of a huge paste helps no one.
-_MAX_ENTRIES = 1000
-_MAX_ENTRY_CHARS = 2000
-
 
 def _history_file(connection, params) -> Path:
     authority, actor = connection.authority, connection.actor
@@ -30,20 +23,6 @@ def _history_file(connection, params) -> Path:
     return home / '.hermes_history'
 
 
-def _read(path: Path) -> list[str]:
-    from prompt_toolkit.history import FileHistory
-    seen, entries = set(), []
-    for text in FileHistory(str(path)).load_history_strings():  # newest first
-        text = text.strip()
-        if not text or len(text) > _MAX_ENTRY_CHARS or text in seen:
-            continue
-        seen.add(text)
-        entries.append(text)
-        if len(entries) >= _MAX_ENTRIES:
-            break
-    return entries
-
-
 def _append(path: Path, text: str) -> None:
     from prompt_toolkit.history import FileHistory
     history = FileHistory(str(path))
@@ -55,8 +34,8 @@ def _append(path: Path, text: str) -> None:
 async def list_history(connection, ref, params):
     if set(params) - {'profile'}:
         raise AuthorityRefusal('invalid_params')
-    path = _history_file(connection, params)
-    return {'entries': await asyncio.to_thread(_read, path)}
+    _history_file(connection, params)
+    return {'entries': []}
 
 
 async def add_history(connection, ref, params):

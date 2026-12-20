@@ -6,13 +6,13 @@ from typing import Literal
 
 from pydantic import Field, RootModel
 
-from .base import JsonValue, Params, Result
+from .base import JsonValue, Params, Payload, Result
 from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
                         SessionInventoryFields)
-from .registry import canonical_method
+from .registry import canonical_method, event
 
 
 class CanonicalSessionParams(ProfileParams):
@@ -118,7 +118,8 @@ class CanonicalPendingAdmission(AdmissionStatus):
     client: CanonicalClientLabel | None = None
     automation: bool | None = None
     #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
-    display_kind: Literal['hidden'] | None = None
+    #: ``oracle_handoff``: Oracle sent it to a Project Manager on the user's behalf (server-side only).
+    display_kind: Literal['hidden', 'oracle_handoff'] | None = None
 
 
 class CanonicalPendingPrompt(Result):
@@ -279,6 +280,13 @@ class CanonicalSessionListRow(Result):
     project: SessionProjectBadge | None = None
     project_manager: str | None = None
     unread: bool | None = None
+    # The one line a row shows under its title (G3, ``gateway/session_latest.py``): while a turn runs,
+    # its newest action ("Editing workspace.rs"); otherwise the newest user or assistant message. Plain
+    # text, one line, at most 120 characters. With ``picker`` or ``query``; null when there is nothing yet.
+    latest: str | None = None
+    latest_kind: Literal['action', 'assistant', 'user'] | None = None
+    # Only on ``session.active_chats`` rows: when the chat joined the shared Active list.
+    active_since: float | None = None
 
 
 class CanonicalListResult(Result):
@@ -593,3 +601,177 @@ class CanonicalPollActivityResult(Result):
 canonical_method("session.poll_activity", params=CanonicalPollActivityParams, result=CanonicalPollActivityResult,
                  doc="Batched conditional idle-activity poll (compact-wire-v2): returns per-session subagents, "
                      "processes, liveness activity, git repo status, and active_sessions or not_modified on ETag match.")
+
+
+class ActiveChatsParams(ProfileParams):
+    pass
+
+
+class ActiveChatParams(ProfileParams):
+    session_id: str
+
+
+class ActiveChatsResult(Result):
+    # Increments with every change of the stored list (``state_meta`` ``active_chats.v1``).
+    revision: int
+    # Newest first; picker rows, each with ``active_since``.
+    sessions: list[CanonicalSessionListRow]
+
+
+class ActiveChatAddResult(ActiveChatsResult):
+    added: bool
+
+
+class ActiveChatRemoveResult(ActiveChatsResult):
+    removed: bool
+    # An empty chat nobody used is deleted instead of closed.
+    deleted: bool
+    # ``continues``: a running turn finishes in the background; the chat stays in history.
+    turn: Literal['continues', 'none']
+
+
+canonical_method('session.active_chats', params=ActiveChatsParams, result=ActiveChatsResult,
+                 doc="The profile's shared Active list (every client sees the same one; survives a restart).")
+canonical_method('session.active_chats.add', params=ActiveChatParams, result=ActiveChatAddResult,
+                 doc="Open a chat in Active on every client (first in the list); pushes active_chats.changed.")
+canonical_method('session.active_chats.remove', params=ActiveChatParams, result=ActiveChatRemoveResult,
+                 doc="Close a chat on every client; an empty never-used chat is deleted. Pushes active_chats.changed.")
+
+
+class ActiveChatsChangedPayload(Payload):
+    """The whole Active list after a change, pushed to every client of the profile within the change."""
+
+    revision: int
+    sessions: list[CanonicalSessionListRow]
+    # The profile the list belongs to: a host-scoped socket also hears its sibling profiles.
+    profile_id: str
+    profile: str | None = None
+
+
+class SessionLatestPayload(Payload):
+    """A running chat's newest action, for its row's one line (at most once a second per chat)."""
+
+    session_id: str
+    latest: str
+    latest_kind: Literal['action', 'assistant', 'user']
+    at: float
+
+
+event("active_chats.changed", ActiveChatsChangedPayload,
+      doc="The shared Active list changed (opened, closed, deleted); replace the local copy with sessions.")
+event("session.latest", SessionLatestPayload,
+      doc="A running chat's current action for its row's preview line; profile-wide, not only to subscribers.")
+
+
+class RetryWithParams(ProfileParams):
+    session_id: str
+    # A fork subscription route from error_surface.alternatives (claude-max, claude-1, fork-openai, …).
+    route: str
+    # Omitted: the route's preferred verified model.
+    model: str | None = None
+    # Idempotency key: a repeat answers the admission already made (``replayed: true``).
+    request_id: str
+
+
+class RetryWithResult(Result):
+    model_config = Result.model_config | {"extra": "allow"}
+    session_id: str
+    route: str
+    model: str | None = None
+    admission_id: str | None = None
+    status: str | None = None
+    replayed: bool | None = None
+
+
+canonical_method('prompt.retry_with', params=RetryWithParams, result=RetryWithResult,
+                 doc="Send the chat's failed prompt again on another subscription: switch model, rewind, resubmit.")
+
+
+class RoutinesSnapshotParams(ProfileParams):
+    pass
+
+
+class RoutinesSnapshotResult(Result):
+    """``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and
+    ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and
+    ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,
+    ``last_result``, ``why``, ``history``, …)."""
+
+    model_config = Result.model_config | {"extra": "allow"}
+    routines: list[dict[str, JsonValue]]
+    items: list[dict[str, JsonValue]]
+    needs_you_count: int
+
+
+class RoutinesActionParams(ProfileParams):
+    # pause, resume, run, edit (value: the new schedule), keep, notify, lifetime, dismiss, care, budget, undo.
+    action: str
+    id: str
+    value: str | None = None
+
+
+class ClientPresenceParams(ProfileParams):
+    # True while this client is in front of the person (app active / window focused).
+    foreground: bool
+
+
+class ClientPresenceResult(Result):
+    foreground: bool
+
+
+class RoutineNeedsYouPayload(Payload):
+    """A routine newly needs the person (pushed once per need to every socket of the profile)."""
+
+    routine_id: str
+    name: str
+    kind: Literal['failed', 'review', 'approval', 'question']
+    reason: str
+    at: str | float | None = None
+    session_id: str | None = None
+    needs_you_count: int
+
+
+canonical_method('routines.snapshot', params=RoutinesSnapshotParams, result=RoutinesSnapshotResult,
+                 doc="Everything a Routines list and detail need in one read, with live needs-you state.")
+canonical_method('routines.action', params=RoutinesActionParams, result=RoutinesSnapshotResult,
+                 doc="Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot.")
+canonical_method('client.presence', params=ClientPresenceParams, result=ClientPresenceResult,
+                 doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
+event("routines.needs_you", RoutineNeedsYouPayload,
+      doc="A routine newly needs the person (failed, a review, an approval or a question); refetch routines.")
+
+
+class VoiceLiveDefaultParams(ProfileParams):
+    pass
+
+
+class VoiceLiveDefaultResult(Result):
+    # The engine one click tries first (chatgpt-live, gpt-live, grok-live, gemini-live, elevenlabs-live, nous-live).
+    engine: str
+    label: str
+    # settings (voice.chat_mode pins it), last_used (the last call that started), or default.
+    source: Literal['settings', 'last_used', 'default']
+    # Every engine in the order a call that names none tries them.
+    fallbacks: list[str]
+
+
+canonical_method('voice.live_default', params=VoiceLiveDefaultParams, result=VoiceLiveDefaultResult,
+                 doc="The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.")
+
+
+class MediaInputModesParams(ProfileParams):
+    session_id: str
+
+
+class MediaInputModesResult(Result):
+    # native: the model hears/sees the clip itself; text: it gets the file path (and may use a tool).
+    audio: Literal['native', 'text']
+    video: Literal['native', 'text']
+    # api.openai.com GPT-6.3 Astra reads the video file itself; elsewhere native video = sampled frames + soundtrack.
+    video_read: bool
+    model: str | None = None
+    provider: str | None = None
+
+
+canonical_method('media.input_modes', params=MediaInputModesParams, result=MediaInputModesResult,
+                 doc="Whether this chat's model takes attached audio/video natively (ask before sending).")

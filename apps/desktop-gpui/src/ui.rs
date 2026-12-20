@@ -217,6 +217,8 @@ pub(crate) fn button(
 
 /// DESIGN.md: an agent's chats are 40px rows.
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
+/// A chat row with its latest line under the title (`session_latest`).
+pub(crate) const SESSION_ROW_TWO_LINE_HEIGHT: f32 = 52.;
 /// Settings takes most of the window on each axis.
 fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
     (f32::from(window) * 0.84).clamp(min, max)
@@ -392,6 +394,14 @@ impl Workspace {
             - shell.inset
             - 2. * shell.border
             - self.pushed_sidebar_width();
+        // The panes docked on the right (the right sidebar, a native plugin pane). A layer that
+        // covers the sessions (the board, computer use) stops at their edge: its surface is
+        // clear in glass themes, so anything under it would read through it.
+        let docked_right = if self.classic {
+            0.
+        } else {
+            self.right_sidebar.width(right_available)
+        } + self.native_pane_width();
         // A window too narrow to share: the sidebar slides over the sessions.
         let overlaid = self
             .shell
@@ -458,11 +468,17 @@ impl Workspace {
                     .children(self.board_layer(
                         palette,
                         self.pushed_sidebar_width(),
-                        right_available,
+                        docked_right,
+                        right_available - docked_right,
                         cx,
                     ))
-                    // Computer use covers the sessions area (the board's place), never the sidebar.
-                    .children(self.screen_layer(palette, self.pushed_sidebar_width(), cx))
+                    // Computer use covers the sessions area (the board's place), never a sidebar.
+                    .children(self.screen_layer(
+                        palette,
+                        self.pushed_sidebar_width(),
+                        docked_right,
+                        cx,
+                    ))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -872,16 +888,24 @@ impl Workspace {
             .map_or(0., |elapsed| elapsed.as_secs_f64());
         // Pinned chats first, then those open in a tile, then the rest; each
         // group keeps the list's activity order (the sort is stable).
-        let open = self.open_chats();
+        // The Active group: the list every client shares (or, on an older gateway, the chats
+        // open here), including active chats the listed page does not reach.
+        let open = self.active_group();
+        let beyond = if history {
+            Vec::new()
+        } else {
+            self.active_rows_beyond(sessions)
+        };
         let board_supported = self.board_supported();
         let mut ordered: Vec<_> = sessions
             .iter()
+            .chain(beyond.iter())
             .filter(|session| {
                 !self.home_session(&crate::workspace::shell_state::session_id(session))
                     && !self.home_session(&session.session_id)
             })
             // A Project Manager is opened from its project, never listed as a chat.
-            .filter(|session| session.project_manager.is_none())
+            .filter(|session| self.listed_chat(session))
             // A chat parked in a board's To Do is the person's own list item.
             .filter(|session| {
                 history
@@ -920,6 +944,11 @@ impl Workspace {
                     }
                 });
             }
+            if self.active_chats.supported {
+                ordered.sort_by_key(|(session, _)| {
+                    self.active_chats.rank(session).unwrap_or(usize::MAX)
+                });
+            }
             rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
@@ -938,7 +967,9 @@ impl Workspace {
             if !history {
                 let sid = crate::workspace::shell_state::session_id(session);
                 let is_open = open.contains(&sid) || open.contains(&session.session_id);
-                let (key, label) = if by_project {
+                let (key, label) = if self.active_chats.supported && is_open {
+                    ("active".to_owned(), "Active".to_owned())
+                } else if by_project {
                     match (&view.project, view.pinned) {
                         (_, true) => ("pinned".to_owned(), "Pinned".to_owned()),
                         (Some(project), _) => {
@@ -1092,6 +1123,12 @@ impl Workspace {
             .child(match (self.opened_chat, self.boot) {
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if use_tile_area => {
                     self.tile_area(palette, size, cx).into_any_element()
+                }
+                // Oracle with its overview pane (`home-overview-v1`).
+                (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) if self.oracle_view() => {
+                    let width = self.shell_geometry(size).stage_width;
+                    self.oracle_body(tile, palette, width, cx)
+                        .into_any_element()
                 }
                 (true, Boot::Ready | Boot::Reconnecting | Boot::Offline) => self
                     .chat_surface(tile, palette, None, false, cx)
@@ -1588,6 +1625,38 @@ impl Workspace {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
+                // Oracle's note about a project (`home-overview-v1`): opens the project.
+                if self.is_home(tile)
+                    && let Some(note) =
+                        hermes_desktop_gpui::oracle_overview::ProjectNote::from_message(item)
+                {
+                    let card = self.project_note_card(msg_ix, note, palette, cx);
+                    return self.thread_row(card);
+                }
+                // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
+                if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {
+                    let mut shown = item.clone();
+                    shown.text = Some(text.clone());
+                    shown.content = None;
+                    shown.original_text = None;
+                    let bubble = render_message(
+                        &shown,
+                        None,
+                        palette,
+                        probe,
+                        self.highlighting.as_ref().map(|model| (model, &**cx)),
+                        tile.running,
+                        None,
+                        Default::default(),
+                    );
+                    return self.thread_row(self.oracle_handoff_row(
+                        msg_ix,
+                        &text,
+                        bubble,
+                        tile.running,
+                        palette,
+                    ));
+                }
                 // Thinking reads as its own row (open per the Expand thinking
                 // setting); each tool call as one quiet explanation line
                 // ("Read the Home directory") that unfolds its details.
@@ -1651,7 +1720,7 @@ impl Workspace {
                         .children(probe.map(|p| p.region("transcript-background-result", None)))
                         .children(probe.map(|p| p.region("activity-result", None)))
                         .child(crate::activity_rows::render_background_result(
-                            item, &palette, cx,
+                            item, &palette, probe, cx,
                         ))
                         .into_any_element();
                 }
@@ -2412,7 +2481,7 @@ impl Workspace {
             "composerRecording": tile.recorder.is_some() && !tile.transcribing,
             "composerTranscribing": tile.transcribing,
             "composerModel": tile.composer_route().0,
-            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
+            "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "duration_s": image.duration_s, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
             "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
         });
         if let (Some(state), serde_json::Value::Object(fields)) = (state.as_object_mut(), composer)
@@ -2434,6 +2503,7 @@ impl Workspace {
             .max()
             .unwrap_or(0)
             .into();
+        state["activeChats"] = self.active_chats_observation();
         state["slashSkills"] = tile.slash.names().into();
         state["slash"] = tile.slash.probe();
         state["optimisticSend"] = tile.optimistic.as_ref().map(|send| serde_json::json!({"id": send.id, "phase": send.phase, "visible": send.visible()})).unwrap_or_default();
@@ -2449,6 +2519,7 @@ impl Workspace {
         state["home"] = self.is_home(tile).into();
         state["pantheon"] = self.pantheon_observation();
         state["board"] = self.board_observation(window, cx);
+        state["oracle"] = self.oracle_observation();
         state["banner"] = self.banner.as_deref().into();
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
@@ -2596,7 +2667,9 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            .bg(if self.archie.is_some() || palette.glass {
+            .bg(if page == Page::Routines {
+                palette.canvas.opacity(1.)
+            } else if self.archie.is_some() || palette.glass {
                 palette.elevated
             } else {
                 palette.stage
@@ -4003,7 +4076,7 @@ impl Workspace {
                     && a.pantheon.renaming.is_none()
                     && a.activity_open.is_none()
                     && a.tile().child_session.is_none()
-                    && a.board_escape(w, cx)
+                    && (a.board_escape(w, cx) || a.oracle_escape(w, cx))
                 {
                     return;
                 }
@@ -4189,9 +4262,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         if let Some(page) = self.visible_page() {
+            let shell = self.shell_geometry(size);
+            let sidebar = if page == Page::Routines {
+                self.pushed_sidebar_width()
+            } else {
+                0.
+            };
             root.child(
                 self.page_overlay(page, palette, cx)
-                    .left(px(self.shell_geometry(size).rail)),
+                    .left(px(shell.rail + sidebar)),
             )
         } else {
             root
@@ -4421,6 +4500,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _frame = crate::frame_stats::Frame::begin();
         self.begin_frame(window, cx);
+        self.sync_routine_window(window, cx);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();

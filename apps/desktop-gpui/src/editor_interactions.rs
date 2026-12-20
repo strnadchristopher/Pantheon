@@ -145,16 +145,9 @@ impl Render for Editor {
                     if !this.is_composing() {
                         cx.propagate();
                     }
-                } else if this.text.is_empty() && !this.single_line && !this.last_sent.is_empty() {
-                    // Recall the last message as one undoable edit: Undo
-                    // returns to the empty draft instead of losing history.
-                    let recalled = this.last_sent.clone();
-                    this.history.break_burst();
-                    if this.replace(0..0, &recalled, cx).is_ok() {
-                        this.typed_only = false;
-                    }
-                    this.history.break_burst();
                 } else {
+                    // Never a recall of an earlier message: nothing the person sent comes back
+                    // into the composer by itself (D2).
                     this.vertical(false, false, false, cx);
                 }
             }))
@@ -367,10 +360,22 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|this, _: &Paste, _, cx| {
                 let Some(item) = cx.read_from_clipboard() else {
+                    if !this.single_line {
+                        this.paste_file_list = true;
+                        cx.notify();
+                    }
                     return;
                 };
                 if let Some(text) = item.text().filter(|text| !text.is_empty()) {
-                    if !this.single_line
+                    let paths = if this.single_line {
+                        Vec::new()
+                    } else {
+                        clipboard_paths(&text)
+                    };
+                    if !paths.is_empty() {
+                        this.pasted_paths.extend(paths);
+                        cx.notify();
+                    } else if !this.single_line
                         && !this.selection().is_empty()
                         && (text.starts_with("https://") || text.starts_with("http://"))
                         && !text.chars().any(char::is_whitespace)
@@ -382,9 +387,8 @@ impl Render for Editor {
                     }
                 } else if !this.single_line {
                     this.pasted.extend(clipboard_images(&item));
-                    if !this.pasted.is_empty() {
-                        cx.notify();
-                    }
+                    this.paste_file_list = this.pasted.is_empty();
+                    cx.notify();
                 }
             }))
             .child(EditorElement(cx.entity()))

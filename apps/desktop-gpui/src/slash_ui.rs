@@ -3,9 +3,9 @@
 //! The list comes from the gateway's `complete.slash` (the RPC Electron's
 //! popover uses) and follows Electron's trigger rules: a leading `/name` offers
 //! commands and skills, a `/name` typed mid-message offers skills only, the
-//! token under the caret is what gets replaced. An already typed name is hidden
-//! and leaves Enter/Space alone unless the highlight was moved with the arrow
-//! keys. Tab takes the highlight. Sending `/skill args` resolves through `command.dispatch`,
+//! token under the caret is what gets replaced. An already typed name stays in
+//! the list as its first row, but leaves Enter/Space alone (Enter runs it) unless
+//! the highlight was moved with the arrow keys. Tab takes the highlight. Sending `/skill args` resolves through `command.dispatch`,
 //! exactly as Electron does, and submits the expanded skill body while the
 //! bubble keeps the typed invocation. A built-in command never becomes a
 //! message: `/new` (and its alias `/reset`) starts the chat over in the same
@@ -340,6 +340,22 @@ fn implicit_accept(query: &str, names: &[&str], selected: usize, explicit: bool)
     }
 }
 
+/// Orders the offered rows: the exact name first, its group (commands or skills)
+/// ahead of the other, each group otherwise in the gateway's ranked order, without
+/// duplicate names. Also reports whether the typed token names a row exactly.
+fn rank(mut items: Vec<SlashItem>, query: &str) -> (Vec<SlashItem>, bool) {
+    let exact = |item: &SlashItem| item.name().eq_ignore_ascii_case(query);
+    let exact_group = items
+        .iter()
+        .find(|item| exact(item))
+        .map(SlashItem::is_skill);
+    let lead = exact_group.unwrap_or(false);
+    items.sort_by_key(|item| (item.is_skill() != lead, !exact(item)));
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.name().to_lowercase()));
+    (items, exact_group.is_some())
+}
+
 /// Per-tile completion state.
 pub(crate) struct Slash {
     /// The token under the caret.
@@ -354,7 +370,7 @@ pub(crate) struct Slash {
     queued_enter: Option<String>,
     /// `page` filtered for the trigger and the desktop gate, commands before skills.
     items: Vec<SlashItem>,
-    /// The typed token already names an eligible item that was removed from the list.
+    /// The typed token already names an eligible item (ranked first in `items`).
     exact_match: bool,
     selected: usize,
     /// The highlight was moved by the arrow keys, not inherited as the first row.
@@ -391,7 +407,6 @@ impl Slash {
         self.trigger.is_some()
             && self.dismissed != self.trigger
             && (self.answered.is_some() || self.pending.is_some())
-            && (!self.exact_match || !self.items.is_empty())
     }
 
     fn loading(&self) -> bool {
@@ -428,7 +443,7 @@ impl Slash {
             return;
         };
         let query = trigger.query.as_str();
-        let mut items: Vec<SlashItem> = self
+        let items: Vec<SlashItem> = self
             .page
             .iter()
             .filter(|item| !item.name().is_empty())
@@ -436,12 +451,7 @@ impl Slash {
             .filter(|item| gate.offers(item, query))
             .cloned()
             .collect();
-        // Commands before skills, each group in the gateway's ranked order.
-        items.sort_by_key(SlashItem::is_skill);
-        self.exact_match = items.iter().any(|item| item.name() == query);
-        let mut seen = HashSet::new();
-        items.retain(|item| item.name() != query && seen.insert(item.name().to_lowercase()));
-        self.items = items;
+        (self.items, self.exact_match) = rank(items, query);
         self.selected = self.selected.min(self.items.len().saturating_sub(1));
     }
 
@@ -453,9 +463,12 @@ impl Slash {
 
     /// The list's child index of row `index`: group headers sit between rows.
     fn child_index(&self, index: usize) -> usize {
-        let skills_after_commands = self.items.get(index).is_some_and(SlashItem::is_skill)
-            && self.items.first().is_some_and(|first| !first.is_skill());
-        index + 1 + usize::from(skills_after_commands)
+        let second_group = self
+            .items
+            .get(index)
+            .zip(self.items.first())
+            .is_some_and(|(item, first)| item.is_skill() != first.is_skill());
+        index + 1 + usize::from(second_group)
     }
 
     fn implicit(&self) -> Option<usize> {
@@ -1001,7 +1014,6 @@ impl Workspace {
             }
             tile.draft.update(cx, |editor, cx| {
                 if editor.text == text && !editor.is_composing() {
-                    editor.last_sent = editor.text.clone();
                     editor.set_text(String::new(), cx);
                 }
             });
@@ -1038,7 +1050,6 @@ impl Workspace {
         let running = tile.running;
         let clear = |cx: &mut Context<Self>| {
             draft.update(cx, |editor, cx| {
-                editor.last_sent = editor.text.clone();
                 editor.set_text(String::new(), cx);
             });
         };
@@ -1202,7 +1213,7 @@ impl Workspace {
 mod tests {
     use super::{
         Directive, Gate, SlashItem, Trigger, command_invocation, detect_trigger, directive,
-        implicit_accept, skill_invocation, typed_space_after,
+        implicit_accept, rank, skill_invocation, typed_space_after,
     };
     use std::collections::BTreeSet;
 
@@ -1289,6 +1300,72 @@ mod tests {
         assert_eq!(implicit_accept("", &names, 0, false), None);
         // A row the person arrowed to always wins.
         assert_eq!(implicit_accept("", &names, 1, true), Some(1));
+    }
+
+    #[test]
+    fn a_fully_typed_name_stays_and_ranks_first() {
+        let item = |name: &str, kind: &str| SlashItem {
+            text: format!("/{name}"),
+            meta: String::new(),
+            kind: kind.into(),
+        };
+        let names = |query: &str, page: &[SlashItem]| {
+            let (items, exact) = rank(page.to_vec(), query);
+            let names: Vec<String> = items.iter().map(|i| i.name().to_owned()).collect();
+            (names, exact)
+        };
+        let page = [
+            item("news", "skill"),
+            item("next", "command"),
+            item("new", "command"),
+            item("new-project", "skill"),
+        ];
+        // A partial name: commands before skills, gateway order kept.
+        assert_eq!(
+            names("ne", &page),
+            (
+                vec![
+                    "next".into(),
+                    "new".into(),
+                    "news".into(),
+                    "new-project".into()
+                ],
+                false
+            )
+        );
+        // The full name stays, first.
+        assert_eq!(
+            names("new", &page),
+            (
+                vec![
+                    "new".into(),
+                    "next".into(),
+                    "news".into(),
+                    "new-project".into()
+                ],
+                true
+            )
+        );
+        assert_eq!(
+            names("NEW", &page).0.first().map(String::as_str),
+            Some("new")
+        );
+        // A fully typed skill leads, and its group moves ahead of the commands.
+        assert_eq!(
+            names("new-project", &page),
+            (
+                vec![
+                    "new-project".into(),
+                    "news".into(),
+                    "next".into(),
+                    "new".into()
+                ],
+                true
+            )
+        );
+        // Duplicates collapse to the first (exact) row.
+        let dup = [item("new", "skill"), item("new", "command")];
+        assert_eq!(names("new", &dup).0, vec!["new".to_owned()]);
     }
 
     #[test]

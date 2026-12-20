@@ -24,6 +24,7 @@ spend that limit: successful results and process exits, whatever their exit code
 import json
 from functools import partial
 
+from gateway.session_home import PROJECT_NOTE_PRODUCER
 from gateway.session_project_manager import NOTE_PRODUCER
 
 # ``_completion_delivery_identity`` kinds: an async delegation's result, a background process's exit
@@ -32,7 +33,8 @@ _NOTED_PRODUCERS = frozenset({'async_delegation', 'completion', 'watch_match', '
 # A cron result for a local chat (``session_cron.deliver_to_local_chat``) is finished text: a note
 # with or without a viewer, since a turn over it would only spend a model call (#143547 CRON-11).
 # A plugin card (``gateway/plugin_cards.py``) is never a turn either, on a local or a messaging route.
-_ALWAYS_NOTED = frozenset({'cron', 'plugin-card', NOTE_PRODUCER})
+_HOME_NOTES = frozenset({'cron', NOTE_PRODUCER, PROJECT_NOTE_PRODUCER})
+_ALWAYS_NOTED = _HOME_NOTES | {'plugin-card'}
 _NATIVE_NOTED = frozenset({'plugin-card'})
 # Failed-delegation wakes one session may run in a row with nobody watching. A woken parent that
 # re-dispatches into the same failure (billing, a usage limit) would otherwise wake itself forever; past
@@ -135,9 +137,9 @@ async def note_if_unviewed(authority, ref, row):
                      if key in descriptor})
     target = _physical_target(authority, ref.session_id)
     # The admission key makes an append retry exact, including Home's replay after owner loss.
-    home_result = descriptor.get('home_result') is True and _producer(descriptor['identity']) in {'cron', NOTE_PRODUCER}
+    home_result = descriptor.get('home_result') is True and _producer(descriptor['identity']) in _HOME_NOTES
     if home_result:
-        metadata.update({key: descriptor[key] for key in ('home_routine', 'home_task') if key in descriptor})
+        metadata.update({key: descriptor[key] for key in ('home_routine', 'home_task', 'home_project') if key in descriptor})
     kind = 'text' if home_result else descriptor.get('display_kind', 'internal_notification')
     await tracked_write(authority, partial(
         authority_persistence(authority).messages.append_completion_note, target, row['admission_id'], row['payload']['text'],

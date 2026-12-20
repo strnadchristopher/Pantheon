@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime, timedelta
 
-from cron import routine_care, routine_outcomes as outcomes, routine_store as store
+from cron import routine_care, routine_outcomes as outcomes, routine_store as store, schedule_words
 
 logger = logging.getLogger(__name__)
 _REVIEW_PERIOD = timedelta(days=30)
@@ -122,7 +122,20 @@ def _routine(conn, job, event, now):
         )
     if not event:
         _apply_review(conn, row, job, prefs.get("renewed_at"), now)
+    row["schedule_text"] = ("When its webhook is called" if event
+                            else schedule_words.describe(job.get("schedule_display")))
+    row["needs_you"] = needs_you(row)
     return row
+
+
+def needs_you(row: dict) -> dict | None:
+    """Why this routine needs the person now, or None: a failed run (``failed``) or a decision it
+    raised (``review``). The gateway adds ``question`` and ``approval`` while a run waits on them."""
+    if row["state"] == "error":
+        return {"kind": "failed", "reason": row.get("why") or "The last run failed.", "at": row.get("last_at")}
+    if row.get("review"):
+        return {"kind": "review", "reason": row["review"], "at": row.get("review_at")}
+    return None
 
 
 def _add_care(row, job):
@@ -218,5 +231,7 @@ def snapshot(home, jobs, webhooks) -> dict:
     for row, job in zip(rows, jobs):
         _add_care(row, job)
     rows.sort(key=lambda row: (recency[row["id"]], row["id"]), reverse=True)
+    # Needs-you rows first (stable: each group keeps its recency order).
+    rows.sort(key=lambda row: row.get("needs_you") is None)
     items.sort(key=lambda item: (item["at"], item["id"]), reverse=True)
     return {"routines": rows, "items": items}

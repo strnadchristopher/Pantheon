@@ -146,10 +146,9 @@ async def test_manager_identity_is_owned_recoverable_and_excluded_from_the_board
         assert await rpc(env.viewer, 'projects.board.list', project_id=env.pid) == {'cards': []}
         marked, = (await rpc(env.viewer, 'session.list', scope='stored', query=sid, compact=True))['sessions']
         assert marked['project_manager'] == env.pid
-        # The sidebar's live feed is where the client drops it from ordinary chats.
+        # No chat list carries it (G1): the live feed leaves it out instead of asking clients to.
         live = (await rpc(env.viewer, 'session.list'))['sessions']
-        assert {row['session_id']: row.get('project_manager') for row in live}[sid] == env.pid
-        assert not any(row.get('project_manager') for row in live if row['session_id'] != sid)
+        assert sid not in {row['session_id'] for row in live}
         assert (await _resume(env.viewer, sid))['session_id'] != sid
         with pytest.raises(AuthorityRefusal, match='permission_denied'):
             await manager.resolve(env.authority, replace(env.owner, subject='another-person'), env.pid)
@@ -586,14 +585,62 @@ async def test_replayed_notes_are_one_line_and_home_keeps_its_rollover_rules(tmp
         model_messages, _ = _build_gateway_agent_history(replay)
         assert 'Full thread reply' not in json.dumps(model_messages)
 
-        # Home's history keeps today's idle and daily rules: the size budget is not switched on for it.
+        # Oracle (Home) is a long-lived coordinator too: the size budget applies to it. With the budget
+        # off, its idle and daily rules alone decide, and a busy conversation keeps its context.
         home = (await _resume(env.viewer))['session_id']
         seed_messages(env.store, home, *[row for i in range(200) for row in (
             {'role': 'user', 'content': f'Question {i}. ' + 'detail ' * 60},
             {'role': 'assistant', 'content': f'Answer {i}. ' + 'detail ' * 60})])
         history = conversation(env.store, home)
-        tight = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
-                              'coordinator_history_tokens': 10}}
         home_entry = SimpleNamespace(session_id=home, session_key=env.authority.sessions[home].route)
-        assert await prepare_home_history(env.runner, home_entry, history, tight) == history
+        off = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
+                            'coordinator_history_tokens': 0}}
+        assert await prepare_home_history(env.runner, home_entry, history, off) == history
         assert HOME_HISTORY_DIGEST not in {row.get('display_kind') for row in conversation(env.store, home)}
+        tight = {'sessions': {'home_thread_idle_seconds': 0, 'home_thread_daily_hour': -1,
+                              'coordinator_history_tokens': 4000}}
+        rolled = await prepare_home_history(env.runner, home_entry, history, tight)
+        assert [row['display_kind'] for row in rolled] == [HOME_HISTORY_DIGEST]
+        assert 'Question 199.' in rolled[0]['api_content']
+
+
+@pytest.mark.asyncio
+async def test_manager_is_never_a_chat_in_any_listing(tmp_path, monkeypatch):
+    """G1: a Project Manager is opened from its project. Every chat list leaves it out, whatever the
+    client asks for (hidden rows, a title search, the live feed, the active list); only an exact-ID
+    lookup (a session link) still resolves it, marked as the project's manager."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = (await resolve(env))['session_id']
+        seed_messages(env.store, sid, {'role': 'user', 'content': 'How is the project going?'},
+                      {'role': 'assistant', 'content': 'Two cards are running.'})
+        chat = create_local_session(env.authority, env.owner, dict(source='gui', model='fixture', request_id='c'))
+        seed_messages(env.store, chat.session_id, {'role': 'user', 'content': 'An ordinary chat'})
+
+        def ids(result):
+            return {row.get('session_id') or row.get('id') for row in result['sessions']}
+
+        for params in ({'scope': 'stored', 'picker': True, 'chats_only': True, 'compact': True},
+                       {'scope': 'stored', 'picker': True, 'chats_only': True, 'include_hidden': True},
+                       {'scope': 'stored', 'query': 'Project Manager'},
+                       {'scope': 'stored', 'query': 'How is the project'},
+                       {'scope': 'stored', 'query': sid, 'picker': True, 'compact': True},
+                       {'scope': 'stored', 'query': sid, 'chats_only': True, 'include_hidden': True},
+                       {}, {'include_hidden': True}):
+            listed = ids(await rpc(env.viewer, 'session.list', **params))
+            assert sid not in listed, params
+        assert chat.session_id in ids(await rpc(env.viewer, 'session.list', scope='stored', picker=True,
+                                                chats_only=True))
+        assert sid not in ids(await rpc(env.viewer, 'session.active_list'))
+        marked, = (await rpc(env.viewer, 'session.list', scope='stored', query=sid))['sessions']
+        assert marked['project_manager'] == env.pid
+        assert env.store.sessions.get(sid).hidden
+
+
+@pytest.mark.asyncio
+async def test_a_manager_made_visible_before_the_fix_is_hidden_again_on_resolve(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = (await resolve(env))['session_id']
+        env.store.sessions.set_hidden(sid, False)
+        env.store.sessions.set_pinned(sid, True)
+        assert (await resolve(env))['session_id'] == sid
+        assert env.store.sessions.get(sid).hidden

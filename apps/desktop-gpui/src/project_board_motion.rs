@@ -358,7 +358,7 @@ impl Workspace {
         }
     }
 
-    /// The held card let go on composer `key`: its reference goes in at the caret.
+    /// A card dropped on a composer becomes a named reference chip.
     pub(super) fn drop_card_reference(
         &mut self,
         key: u64,
@@ -372,9 +372,15 @@ impl Workspace {
         let Some(draft) = self.tile_ref(key).map(|tile| tile.draft.clone()) else {
             return;
         };
-        draft.update(cx, |editor, cx| {
-            editor.insert_reference(&reference, window, cx);
-        });
+        let Some(name) = self.boards.current().and_then(|(project, board)| {
+            board
+                .view(project, card)
+                .map(|view| view.card.title.clone())
+        }) else {
+            return;
+        };
+        self.attach_reference(key, name, reference, cx);
+        draft.update(cx, |draft, _| draft.focus_after_drop(window));
     }
 
     /// The held card over a composer: the chip it will become.

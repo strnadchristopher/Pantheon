@@ -13,6 +13,7 @@ from gateway import project_board_rpc as rpc, project_board_sessions as sessions
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
+from gateway.session_display import ORACLE_HANDOFF
 from gateway.session_coordinator_tools import (RECAP_INSTRUCTION, assignment_digest, check_claim, scoped_tools,
                                                tool_turn)
 from gateway.session_persistence import authority_persistence
@@ -27,6 +28,7 @@ from tui_gateway.contracts.project_board import BoardActParams
 
 _TOOLSET = 'project_manager'
 _INPUT = 'project_manager_v1'
+ORACLE_PROJECT_INPUT = 'oracle_project_v1'
 _CAPABILITIES = frozenset({'session:create', 'session:read', 'session:submit', 'session:control'})
 THREAD_REQUEST_PREFIX = 'project-thread:'
 SEND_REQUEST_PREFIX = 'project-send:'
@@ -43,6 +45,7 @@ thread and ask the user to answer there.
 When a message only needs acknowledgement, call react_to_message and write nothing else.
 Never narrate a reaction. Save standing preferences the user states with project_notes, preserving
 other current preferences unless the user changes them.
+For a handoff from Oracle, send back a short textual answer with the result, thread link or decision needed.
 For board workflow, use the project-board skill."""
 
 
@@ -83,6 +86,12 @@ def stamp_input(store, actor, ref, payload, admitted):
     elif (not (payload.get('display_v1') or {}).get('kind') and not payload.get('cli_turn_v1')
           and _CAPABILITIES <= actor.capabilities and same_owner(host_owner_subject(), actor.subject)):
         payload[_INPUT] = True
+
+
+def stamp_oracle_input(store, actor, ref, payload, project):
+    if project != is_project_manager(store, ref.session_id) or not same_owner(host_owner_subject(), actor.subject):
+        raise AuthorityRefusal('permission_denied')
+    payload.update({_INPUT: True, ORACLE_PROJECT_INPUT: project, 'display_v1': {'kind': ORACLE_HANDOFF}})
 
 
 @contextmanager
