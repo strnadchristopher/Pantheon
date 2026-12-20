@@ -211,6 +211,12 @@ _PAYLOAD_TOO_LARGE_PATTERNS = (
     "request exceeds the maximum size",
 )
 
+# Mask response caps, except tool/function history and shared request/response limits.
+_RESPONSE_SIZE = re.compile(
+    r"(?<!tool )(?<!function )(?<!function_response\.)(?<!request/)(?<!request and )(?<!request or )"
+    r"\bresponse(?:\s+|:\s*)(?:decoded\s+)?(?:size|body|payload|content[- ]length)\b"
+    r"(?:(?:\s+size)?(?:\s+is)?(?:\s+\d+)?\s+(?:too (?:large|big)|exceeds?(?: the limit)?)\b)?")
+
 # Request-BODY byte caps that byte-limited gateways report as a 400 (not 413) in wordings the exact list
 # above misses: "RequestSize(bytes): 34021227, Limit(bytes): 33554432", "request body too large, must be
 # less than 20MB" (Novita), "Request size exceeds the limit of {0}" (Z.AI). Without a match they fell to
@@ -1080,17 +1086,18 @@ def _by_error_code(c: _Ctx) -> Optional[Verdict]:
 def _by_message(c: _Ctx) -> Optional[Verdict]:
     """Message patterns when no status code settled it; status-less usage
     limits get the same disambiguation as 402."""
-    head = _first_match(c.msg, _MESSAGE_HEAD_RULES)
+    size_text = _RESPONSE_SIZE.sub(" ", c.msg)
+    head = _first_match(size_text, _MESSAGE_HEAD_RULES)
     if head is not None:
         return head
-    if _is_byte_size_limit_message(c.msg):
+    if _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
     if any(p in c.msg for p in _LONG_QUOTA_WINDOW_PATTERNS):
         return _V_RATE_LIMIT if _has_usage_limit_transient_signal(c.msg, c.body, c.headers) else _V_BILLING
     if _account_gates_model(c.msg):
         return _V_MODEL_ENTITLEMENT
     usage_limit = any(p in c.msg for p in _USAGE_LIMIT_PATTERNS)
-    return _classify_402(c.msg, dict) if usage_limit else _first_match(c.msg, _MESSAGE_TAIL_RULES)
+    return _classify_402(c.msg, dict) if usage_limit else _first_match(size_text, _MESSAGE_TAIL_RULES)
 
 
 def _by_transport(c: _Ctx) -> Optional[Verdict]:
@@ -1392,7 +1399,7 @@ def _status_5xx(c: _Ctx) -> Verdict:
     validation = any(p in c.msg for p in _REQUEST_VALIDATION_PATTERNS) or c.code in _5XX_VALIDATION_CODES
     if validation and not _is_server_injected_param_rejection(c.msg, c.provider_slug):
         return _V_FORMAT_ERROR
-    return _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_SERVER_ERROR
+    return _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_SERVER_ERROR
 
 
 def _is_nous_route(c: _Ctx) -> bool:
@@ -1520,7 +1527,8 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_ROLE_ALTERNATION
     # Body byte cap before the invalid-body and token-overflow rules: Novita tags it
     # INVALID_REQUEST_BODY and Z.AI's "request size exceeds the limit" trips "exceeds the limit".
-    if _is_byte_size_limit_message(msg):
+    size_text = _RESPONSE_SIZE.sub(" ", msg)
+    if _is_byte_size_limit_message(size_text):
         return _V_PAYLOAD_TOO_LARGE
     # Invalid API key reported as 400 (xAI ``invalid-argument``, Google ``INVALID_ARGUMENT`` +
     # ``API_KEY_INVALID``): the credential is bad, so rotate/fall back as a 401 would. Must precede
@@ -1549,14 +1557,15 @@ def _classify_400(c: _Ctx) -> Verdict:
         return _V_OVERLOADED
     if _account_gates_model(msg):
         return _V_MODEL_ENTITLEMENT
-    verdict = _first_match(msg, _400_TAIL_RULES)
+    verdict = _first_match(size_text, _400_TAIL_RULES)
     if verdict is not None:
         return verdict
     # Generic 400 + large session → probable overflow (Anthropic can return a
     # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
     body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
     is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    if is_generic and c.large_session(0.4, 80000, 80):
+    response_limit = size_text != msg and (_BYTE_SIZE_OVERFLOW.search(msg) or "larger than" in msg)
+    if is_generic and not response_limit and c.large_session(0.4, 80000, 80):
         return _V_CONTEXT_OVERFLOW
     return _V_FORMAT_ERROR
 
@@ -1630,8 +1639,8 @@ _STATUS_HANDLERS: dict[int, Callable[[_Ctx], Verdict]] = {
     403: _status_403, 404: _status_404, 408: lambda c: _V_TIMEOUT, 413: lambda c: _V_PAYLOAD_TOO_LARGE,
     422: lambda c: _classify_image_tool_422(c),
     429: _status_429, 500: _status_5xx, 502: _status_5xx,
-    503: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
-    529: lambda c: _first_match(c.msg, _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
+    503: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
+    529: lambda c: _first_match(_RESPONSE_SIZE.sub(" ", c.msg), _OVERFLOW_AS_5XX_RULES) or _V_OVERLOADED,
 }
 
 
