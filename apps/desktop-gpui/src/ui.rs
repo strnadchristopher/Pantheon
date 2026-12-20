@@ -392,6 +392,14 @@ impl Workspace {
             - shell.inset
             - 2. * shell.border
             - self.pushed_sidebar_width();
+        // The panes docked on the right (the right sidebar, a native plugin pane). A layer that
+        // covers the sessions (the board, computer use) stops at their edge: its surface is
+        // clear in glass themes, so anything under it would read through it.
+        let docked_right = if self.classic {
+            0.
+        } else {
+            self.right_sidebar.width(right_available)
+        } + self.native_pane_width();
         // A window too narrow to share: the sidebar slides over the sessions.
         let overlaid = self
             .shell
@@ -458,11 +466,17 @@ impl Workspace {
                     .children(self.board_layer(
                         palette,
                         self.pushed_sidebar_width(),
-                        right_available,
+                        docked_right,
+                        right_available - docked_right,
                         cx,
                     ))
-                    // Computer use covers the sessions area (the board's place), never the sidebar.
-                    .children(self.screen_layer(palette, self.pushed_sidebar_width(), cx))
+                    // Computer use covers the sessions area (the board's place), never a sidebar.
+                    .children(self.screen_layer(
+                        palette,
+                        self.pushed_sidebar_width(),
+                        docked_right,
+                        cx,
+                    ))
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })

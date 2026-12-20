@@ -1093,7 +1093,7 @@ impl Workspace {
             .bottom_0()
             .left(px(((1. - progress) * THREAD_TRAVEL).round()))
             .w(px(width))
-            .bg(palette.stage)
+            .bg(palette.canvas.opacity(1.))
             .occlude()
             .opacity(progress)
             .children(probe::region(&self.probe, name, None))

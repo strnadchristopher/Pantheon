@@ -1021,7 +1021,13 @@ impl Workspace {
             .overflow_hidden()
             .border_l_1()
             .border_color(palette.hairline)
-            .bg(palette.sidebar)
+            .bg(
+                if self.boards.open || self.boards.moving || self.screen.open {
+                    palette.elevated
+                } else {
+                    palette.sidebar
+                },
+            )
             .on_click(cx.listener(|app, _, window, cx| {
                 let editing_commit = app
                     .right_sidebar

@@ -344,6 +344,7 @@ impl Workspace {
         &self,
         palette: Palette,
         left: f32,
+        right: f32,
         width: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -367,7 +368,7 @@ impl Workspace {
                 .top_0()
                 .bottom_0()
                 .left(px(left))
-                .right_0()
+                .right(px(right))
                 .overflow_hidden()
                 // Nothing under the board takes the pointer, so the board
                 // carries its own drag listeners (the window's are behind it).
