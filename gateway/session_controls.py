@@ -1163,6 +1163,7 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
+        await self._attach_for_send(ref)
         if ref.session_id in self.subscriptions and 'session:submit' in self.actor.capabilities:
             # Desktop assists (Auto routing, project detection, enhancement) run before admission,
             # on an attached viewer's input only; a stranger is refused by ``submission`` below.
@@ -1187,7 +1188,10 @@ class AuthorityConnection:
         await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
         # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
         # person's new input resumes the queue their Stop held (``session_queue_hold``).
-        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
+        # An attached person's send during a restart's after-turn wait is queued for the next owner (an
+        # operator socket's always was): a phone or remote desktop sending then lost the message.
+        queue = self._operator is True or ref.session_id in self.subscriptions
+        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=queue,
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
                                               resume_interrupted=not params.get('outbox_replay', False),
                                               home_dispatch=True)
@@ -1208,6 +1212,18 @@ class AuthorityConnection:
             while len(self._admitted_staged) > 64:
                 self._admitted_staged.pop(next(iter(self._admitted_staged)))
         return asdict(receipt)
+
+    async def _attach_for_send(self, ref):
+        """A socket that reconnected and sends before it resumed the chat (the phone after a background
+        wake, a desktop after a network blip) was refused ``resume required`` and showed a failed send.
+        The person's own socket attaches here instead, as a resume would; anyone else is still refused."""
+        if (ref.session_id in self.subscriptions or not ref.session_id
+                or not {'session:submit', 'session:read'} <= self.actor.capabilities):
+            return
+        try:
+            await self.resume(ref, {})
+        except AuthorityRefusal:
+            return  # ``submission`` below gives the refusal it always gave
 
     def _voice_stop_key(self, ref, params):
         request_id = params.get('submission_id') or params.get('input_id')
