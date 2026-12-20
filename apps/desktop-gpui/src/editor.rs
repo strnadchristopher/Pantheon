@@ -121,6 +121,7 @@ pub fn bind(cx: &mut App, primary: &str) {
 pub struct Editor {
     pub focus: FocusHandle,
     pub text: String,
+    pub last_sent: String,
     pub(crate) has_content: bool,
     height: Cell<HeightTween>,
     typed_only: bool,
@@ -257,6 +258,7 @@ impl Editor {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             text: String::new(),
+            last_sent: String::new(),
             has_content: false,
             height: Cell::new(HeightTween::new(COMPACT_LINE)),
             typed_only: true,

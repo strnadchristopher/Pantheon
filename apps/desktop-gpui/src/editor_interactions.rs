@@ -145,9 +145,16 @@ impl Render for Editor {
                     if !this.is_composing() {
                         cx.propagate();
                     }
+                } else if this.text.is_empty() && !this.single_line && !this.last_sent.is_empty() {
+                    // Recall the last message as one undoable edit: Undo
+                    // returns to the empty draft instead of losing history.
+                    let recalled = this.last_sent.clone();
+                    this.history.break_burst();
+                    if this.replace(0..0, &recalled, cx).is_ok() {
+                        this.typed_only = false;
+                    }
+                    this.history.break_burst();
                 } else {
-                    // Never a recall of an earlier message: nothing the person sent comes back
-                    // into the composer by itself (D2).
                     this.vertical(false, false, false, cx);
                 }
             }))
