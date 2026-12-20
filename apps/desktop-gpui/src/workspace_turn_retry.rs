@@ -18,14 +18,19 @@ pub(super) struct Offer {
     error: Option<&'static str>,
 }
 
+fn completion_failure(event: &Event) -> Option<(bool, Option<TurnFailure>)> {
+    let surface =
+        serde_json::from_value::<TurnFailure>(event.payload["error_surface"].clone()).ok();
+    match event.text("status") {
+        Some("error") => Some((false, surface)),
+        Some("interrupted") if surface.is_some() => Some((true, surface)),
+        _ => None,
+    }
+}
+
 impl Tile {
     pub(super) fn turn_failure(&mut self, event: &Event, can_retry: bool) -> Option<Message> {
-        let status = event.text("status")?;
-        if !matches!(status, "error" | "interrupted") {
-            return None;
-        }
-        let failure =
-            serde_json::from_value::<TurnFailure>(event.payload["error_surface"].clone()).ok();
+        let (interrupted, failure) = completion_failure(event)?;
         let short_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let sentence = failure
             .as_ref()
@@ -33,7 +38,7 @@ impl Tile {
             .filter(|text| !text.is_empty())
             .or_else(|| event.text("error").map(short_line))
             .unwrap_or_else(|| {
-                if status == "interrupted" {
+                if interrupted {
                     "The gateway restarted before this turn finished.".into()
                 } else {
                     "The gateway ended this turn without a reply.".into()
@@ -196,5 +201,39 @@ impl Workspace {
                         .map(|text| muted(text, palette).text_size(crate::theme::scaled(12.))),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn completion(status: &str, surface: serde_json::Value) -> Event {
+        serde_json::from_value(json!({
+            "type":"message.complete", "session_id":"fixture",
+            "payload": {"status":status,"error_surface":surface}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn manually_stopping_a_turn_preserves_its_normal_transcript() {
+        assert!(completion_failure(&completion("interrupted", json!(null))).is_none());
+        assert!(completion_failure(&completion("complete", json!(null))).is_none());
+        let restarted = completion(
+            "interrupted",
+            json!({
+                "kind":"gateway_restarting", "sentence":"The gateway restarted during this turn."
+            }),
+        );
+        assert!(matches!(
+            completion_failure(&restarted),
+            Some((true, Some(_)))
+        ));
+        assert!(matches!(
+            completion_failure(&completion("error", json!(null))),
+            Some((false, None))
+        ));
     }
 }
