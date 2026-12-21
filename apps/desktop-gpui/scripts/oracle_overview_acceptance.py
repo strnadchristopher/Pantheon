@@ -186,29 +186,10 @@ def check_pane(window, out):
     frame = window.wait(lambda f: oracle(f)["paneOpen"] and oracle(f)["paneProgress"] == 1
                         and "oracle-pane" in f["anchors"] and "oracle-pane-dot" not in f["anchors"],
                         "the overview did not come back")
-    # The divider resizes the split; a double-click puts it back.
-    width = oracle(frame)["paneWidth"]
-    left, top, right, bottom = rect(frame, "oracle-divider")
-    x, y = round((left + right) / 2), round((top + bottom) / 2)
-    ids = window.ids
-    ids.move_in_client(window.window, x, y)
-    ids.button(True)
-    try:
-        for step in range(1, 9):
-            ids.move_in_client(window.window, x - 6 * step, y)
-            time.sleep(0.02)
-    finally:
-        ids.button(False)
-    frame = window.wait(lambda f: oracle(f)["permille"] is not None and oracle(f)["paneWidth"] >= width + 30,
-                        "dragging the divider did not widen the pane")
-    left, top, right, bottom = rect(frame, "oracle-divider")
-    ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    for _ in range(2):
-        ids.button(True)
-        ids.button(False)
-    window.wait(lambda f: oracle(f)["permille"] is None and abs(oracle(f)["paneWidth"] - width) <= 1,
-                "double-clicking the divider did not reset the split")
-
+    # The divider resizes the split both ways, keeps both minimums; a double-click resets it.
+    from project_manager_acceptance import check_divider
+    check_divider(window, "oracle-divider", "oracle-stage", "oracle-pane", oracle,
+                  log=out / "oracle-divider.json")
 
 def check_projects(window, out):
     """A project row opens the project view; Oracle's message there is labelled as Oracle's;

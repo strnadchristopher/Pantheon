@@ -187,28 +187,96 @@ def check_pane(window, out):
     frame = window.wait(lambda f: manager(f)["paneOpen"] and manager(f)["paneProgress"] == 1
                         and "pm-pane" in f["anchors"] and "pm-pane-dot" not in f["anchors"],
                         "the board pane did not come back")
-    # The divider resizes the split; a double-click puts it back.
+    # With a thread open in the pane, the divider still drags toward the pane (O1: the thread's
+    # layer took the pointer, so the conversation could only be made narrower).
+    window.click("board-card:Fix the login timeout")
+    window.wait(lambda f: thread_open(f, "Fix the login timeout"), "the card did not open its thread in the pane")
+    frame = window.read()
     width = manager(frame)["paneWidth"]
-    left, top, right, bottom = rect(frame, "pm-divider")
+    drag_divider(window, "pm-divider", 160)
+    frame = window.wait(lambda f: manager(f)["paneWidth"] <= width - 100 and not manager(f).get("divider"),
+                        f"the divider did not follow the pointer over the open thread: {manager(window.read())}")
+    shot(window, out, "pm-divider-over-thread")
+    narrowed = manager(frame)["paneWidth"]
+    drag_divider(window, "pm-divider", -160)
+    window.wait(lambda f: abs(manager(f)["paneWidth"] - min(narrowed + 160, f_max(f))) <= 2
+                and not manager(f).get("divider"),
+                f"the divider did not come back over the conversation: {manager(window.read())}")
+    reset_divider(window, "pm-divider", manager, width)
+    window.click("pm-thread-back")
+    window.wait(board_back, "Back did not return to the board")
+
+    # The divider resizes the split both ways; a double-click puts it back.
+    check_divider(window, "pm-divider", "pm-stage", "pm-pane", manager, log=out / "pm-divider.json")
+
+
+def f_max(frame):
+    """The widest the project view's pane may be: the view less the conversation's minimum."""
+    return manager(frame)["width"] - manager(frame)["stageMin"]
+
+
+def drag_divider(window, name, dx, steps=10):
+    """Hold the divider and carry it `dx` pixels in `steps` real pointer moves."""
+    left, top, right, bottom = rect(window.read(), name)
     x, y = round((left + right) / 2), round((top + bottom) / 2)
     ids = window.ids
     ids.move_in_client(window.window, x, y)
     ids.button(True)
     try:
-        for step in range(1, 11):
-            ids.move_in_client(window.window, x - 12 * step, y)
+        for step in range(1, steps + 1):
+            ids.move_in_client(window.window, x + round(dx * step / steps), y)
             time.sleep(0.02)
     finally:
         ids.button(False)
-    frame = window.wait(lambda f: manager(f)["permille"] is not None and manager(f)["paneWidth"] >= width + 100,
-                        "dragging the divider did not widen the pane")
-    left, top, right, bottom = rect(frame, "pm-divider")
-    ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+
+
+def reset_divider(window, name, split, width):
+    left, top, right, bottom = rect(window.read(), name)
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
     for _ in range(2):
-        ids.button(True)
-        ids.button(False)
-    window.wait(lambda f: manager(f)["permille"] is None and abs(manager(f)["paneWidth"] - width) <= 1,
+        window.ids.button(True)
+        window.ids.button(False)
+    window.wait(lambda f: split(f)["permille"] is None and abs(split(f)["paneWidth"] - width) <= 1,
                 "double-clicking the divider did not reset the split")
+
+
+def check_divider(window, name, stage, pane, split, log=None):
+    """The divider drags the pane wider and narrower, stops at each side's minimum, and a
+    double-click puts the default back (O1: the conversation could only be made narrower)."""
+    frame = window.read()
+    width, total = split(frame)["paneWidth"], split(frame)["width"]
+    trail = []
+    # Toward the conversation: the pane widens.
+    drag_divider(window, name, -120)
+    frame = window.wait(lambda f: split(f)["permille"] is not None and split(f)["paneWidth"] >= width + 100,
+                        "dragging the divider left did not widen the pane")
+    trail.append(split(frame)["paneWidth"])
+    # Back past where it began, toward the pane: the conversation widens.
+    drag_divider(window, name, 240)
+    frame = window.wait(lambda f: split(f)["paneWidth"] <= width - 100,
+                        f"dragging the divider right did not widen the conversation: {split(window.read())}")
+    trail.append(split(frame)["paneWidth"])
+    conversation = rect(frame, stage)
+    require(conversation[2] - conversation[0] >= total - width + 90,
+            f"the conversation did not take the room the pane gave up: {conversation}")
+    # As far as it goes (the pointer stays in the window): the pane keeps its minimum, the
+    # conversation its own.
+    bounds, grip = (rect(frame, stage)[0], rect(frame, pane)[2]), rect(frame, name)
+    drag_divider(window, name, round(bounds[1] - 6 - (grip[0] + grip[2]) / 2), steps=20)
+    narrow = window.wait(lambda f: split(f)["divider"] is False, "the divider stayed held")
+    trail.append(split(narrow)["paneWidth"])
+    require(split(narrow)["paneWidth"] >= split(narrow)["paneMin"] - 1,
+            f"the pane went under its minimum: {split(narrow)}")
+    grip = rect(narrow, name)
+    drag_divider(window, name, round(bounds[0] + 6 - (grip[0] + grip[2]) / 2), steps=20)
+    wide = window.wait(lambda f: split(f)["divider"] is False, "the divider stayed held")
+    trail.append(split(wide)["paneWidth"])
+    room = rect(wide, stage)
+    require(room[2] - room[0] >= split(wide)["stageMin"] - 2,
+            f"the conversation went under its minimum: {room} {split(wide)}")
+    if log is not None:
+        log.write_text(json.dumps({"start": width, "total": total, "trail": trail}), encoding="utf-8")
+    reset_divider(window, name, split, width)
 
 
 def inside(frame, name, area):
