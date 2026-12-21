@@ -36,7 +36,7 @@ class TurnRetryLane:
         self.reacted = None
 
     def steered(self, sid, text):
-        """The fixture accepted a steer for the running turn (its ordinary receipt)."""
+        """A steer arrived for the running turn; the fixture gives it its ordinary receipt."""
         if turn_retry_enabled() and text.startswith("oh and"):
             self.steer = (sid, text, time.monotonic())
 
@@ -56,6 +56,8 @@ class TurnRetryLane:
             self.fixture.complete(sid, "Refactored the parser and renamed the module.")
 
     def request(self, method, p):
+        if method == "session.steer":  # seen before composer_request answers it; never claimed here
+            self.steered(p["session_id"], p["text"])
         if method != "prompt.retry_with" or not turn_retry_enabled():
             return None
         row = self.fixture.sessions[p["session_id"]]
@@ -70,6 +72,7 @@ class TurnRetryLane:
 
     def submit(self, sid, text):
         """Fail the turn (True) when it is this journey's prompt."""
+        studio_seat_move(self.fixture, sid, self.fixture.sessions[sid])
         if not turn_retry_enabled() or not text.startswith(("Check the fixture", "Pick up the old chat",
                                                              "Start the long refactor")):
             return False

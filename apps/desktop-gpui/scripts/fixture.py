@@ -38,7 +38,7 @@ if "OracleOverviewLane" not in globals():
 if "RoutinesLane" not in globals():
     from routines_fixture import RoutinesLane, routines_enabled
 if "TurnRetryLane" not in globals():
-    from turn_retry_fixture import TurnRetryLane, studio_seat_move, turn_retry_enabled
+    from turn_retry_fixture import TurnRetryLane, turn_retry_enabled
 if "AgentSettingsLane" not in globals():
     from agent_settings_fixture import AgentSettingsLane
 if "ChatFilesLane" not in globals():
@@ -1259,10 +1259,10 @@ class Fixture:
             handled = self.active_chats.request(method, p)
             if handled is not None:
                 return handled
-        for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
+        for handler in (self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
                         self.r5_request,
                         self.home_request, self.board.request, self.pm.request, self.oracle.request,
-                        self.goal.request, self.media.request, self.routine_lane.request, self.turn_retry.request,
+                        self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
                         *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
             handled = handler(method, p)
@@ -1475,7 +1475,6 @@ class Fixture:
                 self.append_message(sid, "user", p["text"])
                 self.sessions[sid]["messages"][-1].update(display_kind="steer",
                                                           display_metadata={"voice_aside": True})
-            self.turn_retry.steered(sid, p["text"])
             return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
         if method == "prompt.submit" and row and row["running"] and p.get("queued"):
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
@@ -1720,7 +1719,6 @@ class Fixture:
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.media.record_sent(p)
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        studio_seat_move(self, sid, row)
         if self.turn_retry.submit(sid, text) or (self.rounds and self.rounds.submit(sid, text)) \
                 or (self.genui_app and self.genui_app.submit(sid, text)) \
                 or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
