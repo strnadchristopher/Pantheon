@@ -293,7 +293,8 @@ class Fixture:
         self.rounds = (GenUiRoundsLane(self, Path(quota_log))
                        if quota_log and os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1" else None)
         self.genui_app = (GenUiAppLane(self, Path(quota_log))
-                          if quota_log and os.environ.get("PARITY_GENUI_APP_ONLY") == "1" else None)
+                          if quota_log and "1" in (os.environ.get("PARITY_GENUI_APP_ONLY"),
+                                                   os.environ.get("PARITY_GENUI_GALLERY_ONLY")) else None)
         self.voiceux = VoiceUxLane()
         # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
         self.five = FiveLane(self, Path(quota_log) if quota_log else None)

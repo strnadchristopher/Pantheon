@@ -8,6 +8,10 @@ written to `genui-app-state.json` beside the private quota log, so the journey c
 a reload reads it back.
 """
 import json
+import os
+
+if "gallery_board" not in globals():  # the app concatenates the fixtures into one script
+    from genui_gallery_fixture import GALLERY_TODAY, gallery_board
 
 APP_BOARD = "a99b111e"
 CHART_BOARD = "c4a27e11"
@@ -78,9 +82,13 @@ class GenUiAppLane:
         self.boards = {}
         self.state = {}
         self.log = quota_log.with_name("genui-app-state.json") if quota_log else None
+        # PARITY_GENUI_GALLERY_ONLY=1 shares this lane: its boards are drawn the same way.
+        self.gallery = os.environ.get("PARITY_GENUI_GALLERY_ONLY") == "1"
 
     def read(self, path, route):
         """The answer to a GenUI REST path, or None when it is not this lane's board."""
+        if self.gallery and path.startswith("/dashboard"):
+            return {"ok": True} if path.endswith("/state") else {"blocks": GALLERY_TODAY}
         address = path.removeprefix("/blocks/").removesuffix("/state")
         if address not in self.boards:
             return None
@@ -95,6 +103,11 @@ class GenUiAppLane:
 
     def submit(self, sid, text):
         """True when this lane owns the turn's reply."""
+        if self.gallery and (drawn := gallery_board(text)):
+            address, reply, board = drawn
+            self.boards[address] = board
+            self.fixture.complete(sid, reply)
+            return True
         if text == "fixture genui app":
             self.boards[APP_BOARD] = {"version": 2, "blocks": [BILL]}
             self.fixture.complete(sid, f'Here is a bill splitter.\n\n::blocks{{id="{APP_BOARD}"}}')
