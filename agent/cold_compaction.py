@@ -6,7 +6,7 @@ more. The ratio threshold never notices on a large window (half of 1M is never r
 150k prompt cap still lets 149k go out cold), and the cache-edge compactor only runs for a chat that
 still has a live, keep-alive warmed agent. So the send itself decides: when the cache is certainly
 cold (or the route or seat changed, which is the same thing for the cache) and the request would
-carry more than ``compression.cold_compact_tokens`` (absolute, default 50k), the chat is compacted
+carry more than ``compression.cold_compact_tokens`` (absolute, default 100k), the chat is compacted
 first, on the compression route. A warm chat is sent as it is: compaction is the intentional cache
 break, never a needless one.
 
@@ -26,7 +26,7 @@ from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TOKENS = 50_000
+DEFAULT_TOKENS = 100_000
 #: A send with no cache reading at all counts as cold once the shortest tier (5 minutes) has passed.
 _SHORTEST_TTL_S = 300
 #: How long a "Send anyway" / "Try compacting again" choice waits for its resent message.
