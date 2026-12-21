@@ -13,8 +13,9 @@ from persistence.sqlite.conversation._store.identity import _fill_missing_tool_c
 from persistence.sqlite.conversation._store.messages import _loaded_view_content, _reasoning_json_text
 from persistence.sqlite.conversation._store.messages_sql import _MESSAGE_WRITE_COLUMNS
 from persistence.sqlite.conversation._store.rules import (
-    CANONICAL_ROW, DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, TOOL_WRITE_RETRY, _is_checkpoint_item,
+    CANONICAL_ROW, DB_ROW_SNAPSHOT, RESTORED_FROM_STORE, TOOL_WRITE_RETRY,
 )
+from session_rules.checkpoints import is_compaction_item as _is_checkpoint_item
 
 
 _NON_PAYLOAD_COLUMNS = frozenset(

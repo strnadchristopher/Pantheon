@@ -30,8 +30,8 @@ Every write goes through the agent's own flush, so the session's turn-lease and 
 a stale owner's write exactly as on the in-order path. A failed write stops the batch
 (``_incremental_persistence_failed``): nothing more lands and no parked worker starts. The held rows,
 the unwritten one included, then join ``messages`` after the slots already there, so turn finalization
-retries the unwritten row and the live transcript holds every row the store holds. A worker that
-finishes after ``finish`` committed its slot, or after a failed write, is never written. Console lines
+retries the unwritten row and the live transcript holds every row the store holds. After a refusal, completed siblings join the live transcript at ``finish`` for the
+final save, without a second incremental write or a completion event. Console lines
 print after the batch in call order; ``tool.completed`` (with its call id) and the completion callbacks
 fire as each row becomes durable, so they arrive in completion order.
 """
@@ -84,6 +84,14 @@ class ConcurrentBatchLanding:
         self.failed = False
         self.running_label = getattr(agent, "_current_tool", None)  # the batch's "a, b" status label
 
+    def run(self) -> None:
+        self.batch.on_progress = self.on_progress
+        try:
+            self.batch.run()
+        except BaseException:
+            self._fail()
+            raise
+
     def on_progress(self) -> None:
         """Commit every finished, uncommitted slot: in call order when it is next, ahead otherwise."""
         if self.failed:
@@ -95,7 +103,7 @@ class ConcurrentBatchLanding:
             if index < self.next_slot or index in self.ahead or outcome is None:
                 continue
             if not self._commit(index, outcome):
-                self._fail()
+                self._refused()
                 return
         if self.running_label and self.next_slot < len(self.batch.results):
             self.agent._current_tool = self.running_label  # a commit cleared it while others still run
@@ -107,12 +115,16 @@ class ConcurrentBatchLanding:
             self._end_admission()
         for index in range(self.next_slot, len(self.batch.results)):
             if self.failed:
-                break
+                if index not in self.ahead:
+                    self._commit(index, self.batch.results[index])
+                continue
             if index < self.next_slot:
                 continue  # landed by the drain after an earlier commit
             # A worker may finish between the deadline snapshot and this loop; prefer its real result.
             if not self._commit(index, self.batch.results[index]):
-                self._fail()
+                self._refused()
+        if self.failed:
+            self._release_held()
         self._print_console()
         return not self.failed
 
@@ -133,6 +145,7 @@ class ConcurrentBatchLanding:
             ref, is_error, blocked = pc.ref(self.effective_task_id), True, False
             function_result, tool_duration, effect_disposition = te._unfinished_tool_result(
                 agent, ref, timed_out=index in self.batch.timed_out_indices, timeout_s=self.batch.timeout_s,
+                started=index in self.batch.started_indices, refused=self.failed,
             )
         else:
             ref, function_result, tool_duration = outcome.ref, outcome.result, outcome.duration
@@ -140,7 +153,7 @@ class ConcurrentBatchLanding:
             effect_disposition = "none" if blocked else None
             if pc.parse_error is not None:
                 ref.emit_invalid_arguments(agent, outcome.result)
-        held = _HeldSlot(ref) if self.admitting or index != self.next_slot else None
+        held = _HeldSlot(ref) if self.failed or self.admitting or index != self.next_slot else None
         committed = te._commit_tool_result(
             agent, self.messages, ref, function_result,
             budget=self.budget, tool_duration=tool_duration, is_error=is_error, blocked=blocked,
@@ -166,12 +179,15 @@ class ConcurrentBatchLanding:
                 self.ahead[index] = held
             else:
                 self.messages.append(tool_message)
+            if self.failed:
+                return False
             landed = te._flush_session_db_after_tool_progress(
                 self.agent, self.messages, stage=f"tool result {tool_message.get('name')}{' (ahead)' if held else ''}",
                 ahead=self._held_rows())
-            if landed and held is None:
+            if held is None:
                 self.next_slot += 1
-                self._drain()
+                if landed:
+                    self._drain()
             return landed
         return land
 
@@ -230,8 +246,14 @@ class ConcurrentBatchLanding:
     def _fail(self) -> None:
         """A write failed: land nothing more, start nothing more (parked workers never dispatch), and hand
         the held rows to the live transcript in call order, as on the in-order path a failed row stays."""
+        self._refused()
+        self._release_held()
+
+    def _refused(self) -> None:
         self.failed = True
         self.batch.gate.abandon()
+
+    def _release_held(self) -> None:
         self.messages.extend(tag_turn_row(row, self.turn_token) for row in self._held_rows())
         self.ahead.clear()
 

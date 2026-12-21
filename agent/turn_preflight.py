@@ -104,7 +104,7 @@ def run_preflight_compression(
         and (provider_overflow_preflight or prompt_cap_reached(agent, request_pressure_tokens)
              or not defer_preflight(request_pressure_tokens))
         and not _compression_cooldown
-        and should_compact(agent, compressor, request_pressure_tokens)
+        and should_compact(agent, compressor, request_pressure_tokens, ignore_cooldown=provider_overflow_preflight)
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
@@ -152,6 +152,7 @@ def run_preflight_compression(
         v.messages, v.active_system_prompt = agent._compress_context(
             v.messages, system_message, approx_tokens=request_pressure_tokens,
             task_id=effective_task_id, trigger="pre_api",
+            **({"bypass_cooldown": True} if provider_overflow_preflight else {}),
         )
         _timed_out = context_compression_timed_out(agent)
         # A provider-proven overflow is not refuted by the local estimate fitting the window.

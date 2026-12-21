@@ -32,7 +32,8 @@ from agent.display import (
     redact_tool_args_for_display as _redact_tool_args_for_display,
     _detect_tool_failure,
 )
-from agent.interrupt_control import _REASON_USER_INTERRUPT, interrupt_skip_wording
+from agent.compression_marker import _COMPRESSION_MARKER_PREFIX
+from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
 from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
 from agent import plugin_live_notes, session_worktrees
@@ -325,7 +326,7 @@ class _ToolCallRef:
         result = json.dumps({"error": message, "status": "cancelled"}, ensure_ascii=False)
         self.emit_post(
             agent, result, duration_ms=int((time.time() - start_time) * 1000),
-            status="cancelled", error_type="keyboard_interrupt", error_message=message,
+            status="cancelled", **cancellation_metadata(agent, started=True),
         )
         return result
 
@@ -344,7 +345,7 @@ def _append_skipped_tool_results(
     effective_task_id: str,
     *,
     content: str,
-    hook_error_type: Optional[str] = None,
+    emit_cancelled_hook: bool = False,
     hook_id: Optional[Callable[[Any], str]] = None,
     flush_stage: Optional[str] = None,
     stop_on_flush_failure: bool = True,
@@ -352,18 +353,17 @@ def _append_skipped_tool_results(
     """Append one ``tool`` result per unstarted call so the assistant tool-call turn never
     lacks matching results (role alternation). ``{name}`` in ``content`` is substituted with
     ``str.replace``, never ``str.format`` (a recorded reason may contain braces);
-    ``hook_error_type`` also emits the terminal ``post_tool_call`` (status=cancelled) per
-    call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
+    ``emit_cancelled_hook`` also emits the terminal ``post_tool_call`` (status=cancelled, phase
+    ``not_started``) per call with ``hook_id`` overriding the hook's id; ``flush_stage`` flushes after each
     append and returns False on the first failed flush when ``stop_on_flush_failure``."""
     from agent.terminal_approval_batch import claim_skipped_post
     for tc in tool_calls:
         name = _tc_name(tc)
         result = content.replace("{name}", name)
         messages.append(tag_turn_row(make_tool_result_message(name, result, _pairing_tool_call_id(tc), effect_disposition="none")))
-        if hook_error_type is not None and claim_skipped_post(tc):
+        if emit_cancelled_hook and claim_skipped_post(tc):
             _ToolCallRef(name, {}, effective_task_id, (hook_id or _pairing_tool_call_id)(tc), []).emit_post(
-                agent, result,
-                status="cancelled", error_type=hook_error_type, error_message=f"Tool execution skipped. {interrupt_skip_wording(agent)}",
+                agent, result, status="cancelled", **cancellation_metadata(agent, started=False),
             )
         if flush_stage is not None:
             flushed = _flush_session_db_after_tool_progress(agent, messages, stage=f"{flush_stage} {name}")
@@ -984,6 +984,7 @@ def _run_sequential_tool_execution_middleware(
             )
         abandoned = True
         post_claim.abandoned.set()
+        cause = cancellation_cause(agent, started=True, issuer="timeout" if state == "timeout" else None)
         if prepared is not None:
             # A timed-out shell may still be unwinding. Never release a later
             # prepared command into overlapping execution.
@@ -997,7 +998,7 @@ def _run_sequential_tool_execution_middleware(
         future.cancel()
         if state == "timeout":
             _interrupt_worker_tids(agent, worker_tid)
-        return _abandoned_sequential_result(agent, ref, message, result_cls, post_claim, **outcome)
+        return _abandoned_sequential_result(agent, ref, message, result_cls, post_claim, cancellation=cause, **outcome)
     finally:
         # Never join a wedged worker (daemon pool also keeps it out of the atexit join).
         if prepared is None:
@@ -1292,11 +1293,12 @@ class _StartOrderGate:
         self.abandoned = threading.Event()
 
     def abandon(self) -> None:
-        self.abandoned.set()
+        # Under the lock ``begin_in_order`` records a start under: no unrecorded slot starts after this.
         with self._condition:
+            self.abandoned.set()
             self._condition.notify_all()
 
-    def begin_in_order(self, order: int, callback=None, *, tool_name: str = "") -> bool:
+    def begin_in_order(self, order: int, callback=None, *, tool_name: str = "", on_start=None) -> bool:
         """Wait for ``order``, run ``callback``, advance. Returns False if abandoned."""
         with self._condition:
             # Bounded wait so one wedged dispatch can't starve later-ordered workers; on
@@ -1314,6 +1316,8 @@ class _StartOrderGate:
                 )
             try:
                 if callback is not None:
+                    if on_start is not None:
+                        on_start()  # a real dispatch begins (may act): recorded under the gate lock
                     callback()
             finally:
                 self._next_order = max(self._next_order, order + 1)
@@ -1323,16 +1327,17 @@ class _StartOrderGate:
 
 class _WorkerStartOnce:
     """One worker's handle on the start-order gate: advances at most once, raising
-    ``_BatchAbandoned`` (instead of dispatching late) when the batch was abandoned."""
+    ``_BatchAbandoned`` when the batch was abandoned; ``on_start`` records a real dispatch (a callback)."""
 
-    def __init__(self, gate: _StartOrderGate, order: int, tool_name: str) -> None:
+    def __init__(self, gate: _StartOrderGate, order: int, tool_name: str, on_start: Optional[Callable[[], None]] = None) -> None:
         self._gate, self._order, self.tool_name, self._advanced = gate, order, tool_name, False
+        self._on_start = on_start
 
     def advance(self, callback=None) -> None:
         if self._advanced:
             return
         self._advanced = True
-        if not self._gate.begin_in_order(self._order, callback, tool_name=self.tool_name):
+        if not self._gate.begin_in_order(self._order, callback, tool_name=self.tool_name, on_start=self._on_start):
             raise _BatchAbandoned(self.tool_name)
 
 
@@ -1355,6 +1360,7 @@ class _ConcurrentBatch:
         self.gate = _StartOrderGate(_start_order_gate_timeout(timeout_s))
         self.authorization_gate = _ConcurrentToolAuthorizationGate()
         self.timed_out_indices: set[int] = set()
+        self.started_indices: set[int] = set()  # slots whose dispatch began (may have acted)
         self.deadline: float | None = None  # monotonic; human approval waits extend it
         self.on_progress: Optional[Callable[[], None]] = None  # the calling thread, after every wait
 
@@ -1439,7 +1445,8 @@ class _ConcurrentBatch:
             if agent._interrupt_requested:
                 _interrupt_worker_tids(agent, [_worker_tid], reason=getattr(agent, "_tool_interrupt_reason", None))
             _set_worker_activity_callback(agent)
-            start_gate = _WorkerStartOnce(self.gate, start_order, pc.name)
+            start_gate = _WorkerStartOnce(self.gate, start_order, pc.name,
+                                          on_start=lambda: self.started_indices.add(index))
             try:
                 outcome = self._dispatch_worker(index, pc.ref(self.effective_task_id), pc.scope_block, start_gate)
                 if outcome is not None:
@@ -1562,24 +1569,32 @@ class _ConcurrentBatch:
             executor.shutdown(wait=not abandon_executor, cancel_futures=abandon_executor)
 
 
-def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None) -> tuple[str, float, Optional[str]]:
-    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
-    that never returned), emit its terminal post_tool_call, and return
-    ``(function_result, tool_duration, effect_disposition)``."""
+def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None,
+                            started: bool, refused: bool = False) -> tuple[str, float, Optional[str]]:
+    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread that never returned),
+    emit its terminal post_tool_call; ``(function_result, tool_duration, effect_disposition)``. ``started`` = may have acted."""
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
-        outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result)
-        tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown"
+        outcome = dict(duration_ms=int((timeout_s or 0.0) * 1000), status="timeout", error_type="tool_timeout", error_message=function_result,
+                       cancellation=cancellation_cause(agent, started=started, issuer="timeout"))
+        tool_duration, effect_disposition = float(timeout_s or 0.0), "unknown" if started else "none"
     elif agent._interrupt_requested:
         why = interrupt_skip_wording(agent)
-        function_result = f"[Tool execution cancelled — {ref.name} was skipped. {why}]"
-        outcome = dict(status="cancelled", error_type="keyboard_interrupt", error_message=f"Tool execution cancelled. {why}")
-        tool_duration, effect_disposition = 0.0, None
+        function_result = (f"[Tool execution interrupted — {ref.name} was already running, so its effects are unknown. "
+                           f"Check what it changed before repeating it. {why}]") if started else (
+            f"[Tool execution cancelled — {ref.name} was skipped. {why}]")
+        outcome = dict(status="cancelled", **cancellation_metadata(agent, started=started))
+        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
+    elif refused and not started:
+        function_result = f"[Tool execution cancelled — {ref.name} was skipped because a tool result could not be saved.]"
+        outcome = dict(status="cancelled", error_type="tool_interrupted", error_message=function_result,
+                       cancellation=cancellation_cause(agent, started=False, issuer="session_persistence_failed"))
+        tool_duration, effect_disposition = 0.0, "none"
     else:
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
-        tool_duration, effect_disposition = 0.0, None
+        tool_duration, effect_disposition = 0.0, "unknown" if started else "none"
     ref.emit_post(agent, function_result, **outcome)
     return function_result, tool_duration, effect_disposition
 
@@ -1598,7 +1613,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
         _append_skipped_tool_results(
             agent, messages, tool_calls, effective_task_id,
             content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
-            hook_error_type="user_interrupt",
+            emit_cancelled_hook=True,
             flush_stage="cancelled tool result",
             stop_on_flush_failure=False,
         )
@@ -1618,11 +1633,10 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
     agent._current_tool = tool_names_str
     agent._touch_activity(f"executing {num_tools} tools concurrently: {tool_names_str}")
     landing = ConcurrentBatchLanding(agent, messages, effective_task_id, batch, _tool_budget)
-    batch.on_progress = landing.on_progress
 
     spinner = _start_quiet_tool_spinner(agent, "", {}, label=f"⚡ running {num_tools} tools concurrently")
     try:
-        batch.run()
+        landing.run()
     finally:
         if spinner:
             finished = [r for r in batch.results if r is not None]
@@ -1846,7 +1860,7 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
     committed = _commit_tool_result(
         agent, messages, ref, function_result,
         budget=budget, tool_duration=tool_duration, is_error=_is_error_result, blocked=managed.blocked,
-        effect_disposition="unknown" if _execution_timed_out else None, observed=True, data_use=managed.data_use,
+        effect_disposition=("unknown" if managed.dispatched else "none") if _execution_timed_out else None, observed=True, data_use=managed.data_use,
         error_preview=lambda res: res[:200] if isinstance(res, str) and not agent.verbose_logging else res,
         success_log_chars=_result_len,
         verbose_text=_multimodal_text_summary,
@@ -1895,7 +1909,7 @@ def _execute_tool_calls_sequential(agent, assistant_message, messages: list, eff
                 agent, messages, tool_calls[i - 1:], effective_task_id,
                 notice="tool call(s)",
                 content=f"[Tool execution cancelled — {{name}} was skipped. {interrupt_skip_wording(agent)}]",
-                hook_error_type="user_interrupt",
+                emit_cancelled_hook=True,
                 hook_id=lambda tc: getattr(tc, "id", "") or "",
                 flush_stage="cancelled tool result",
             ):
