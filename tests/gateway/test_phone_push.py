@@ -83,17 +83,18 @@ def test_registering_is_checked_and_undone_on_sign_out(phone):
 
 
 def test_the_watcher_starts_with_the_gateway_not_with_the_first_client(tmp_path, monkeypatch):
-    looked = []
+    looked, seen = [], asyncio.Event()
 
     async def look(authority):
         looked.append(authority)
+        seen.set()
     monkeypatch.setattr(routine_attention, 'look', look)
 
     async def boot():
         runner = SimpleNamespace(_running=True)
         runner.session_authority = authority = SimpleNamespace(runner=runner, profile_id=str(tmp_path))
         routine_attention.start_watchers(runner)
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(seen.wait(), timeout=5)
         authority._routine_attention_task.cancel()
         return authority
     assert looked == [asyncio.run(boot())]

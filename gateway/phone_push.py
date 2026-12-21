@@ -118,7 +118,7 @@ def send_routine(home, title, body, routine_id):
         return 0
     import jwt
     bearer = jwt.encode({'iss': apns['team_id'], 'iat': int(time.time())},
-                        Path(apns['key_path']).expanduser().read_text(encoding='utf-8'),
+                        Path(apns['key_path']).expanduser().read_text(encoding='utf-8-sig'),
                         algorithm='ES256', headers={'kid': apns['key_id']})
     payload = json.dumps({
         'aps': {'alert': {'title': title[:200], 'body': body[:1000]}, 'sound': 'default',

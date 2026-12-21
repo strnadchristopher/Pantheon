@@ -1679,17 +1679,6 @@ class GatewayStartupMixin:
         from gateway.routine_attention import start_watchers
         start_watchers(self)
 
-    def _start_status_report_watcher(self) -> None:
-        """Only when the launch environment carries the stamp; ``reporter`` is imported only then."""
-        from gateway.status_report.target import STATUS_REPORT_URL_ENV
-        if not os.environ.get(STATUS_REPORT_URL_ENV, "").strip():
-            return
-        from gateway.status_report.reporter import INTERVAL_S, status_reporter_from_launch_env
-        reporter = self._status_reporter = status_reporter_from_launch_env()
-        if reporter is not None:
-            logger.info("status report: on, reporting gateway status about every %.0fs", INTERVAL_S)
-            self._spawn_supervised(lambda: reporter.run(lambda: self._running), "status_report_watcher")
-
     async def _suspend_after_status_goodbye(self, lever, *args) -> bool:
         reporter = self._status_reporter
         if reporter is not None:
