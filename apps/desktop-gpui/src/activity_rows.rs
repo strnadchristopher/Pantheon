@@ -21,6 +21,8 @@ use std::{
 pub(crate) struct Presentation {
     pub probe: Option<crate::probe::Probe>,
     pub highlighting: Option<Entity<crate::highlighting::Highlighting>>,
+    /// The chat tile the rows belong to: a file path in them opens that chat's file.
+    pub tile: Option<u64>,
 }
 
 #[derive(Default)]

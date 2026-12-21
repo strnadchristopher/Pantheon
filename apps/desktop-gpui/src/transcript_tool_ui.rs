@@ -235,6 +235,50 @@ fn node(
             None,
         )
         .into_any_element()
+    } else if let Some(tile) = presentation
+        .tile
+        .filter(|_| matches!(key, "path" | "file_path") && value.is_string() && !clipped)
+    {
+        // A file the tool wrote or read: a click reads it in the sidebar, a right click
+        // lists the rest (`file_actions_ui`).
+        let path = text.clone();
+        let menu_path = text.clone();
+        div()
+            .id(SharedString::from(format!("{id}/open")))
+            .relative()
+            .w_full()
+            .min_w_0()
+            .cursor_pointer()
+            .children(
+                presentation
+                    .probe
+                    .as_ref()
+                    .map(|p| p.region(format!("tool-file/{key}"), None)),
+            )
+            .tooltip(crate::shell_widgets::tooltip("Open in sidebar", palette))
+            .child(
+                ink(text, 12., palette.brand_ink)
+                    .font_family("JetBrains Mono")
+                    .hover(|s| s.underline()),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                app.file_verb(
+                    tile,
+                    path.clone(),
+                    crate::transcript_selection::FileVerb::Read,
+                    cx,
+                );
+                cx.stop_propagation();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    let verb = crate::transcript_selection::FileVerb::Menu(event.position);
+                    app.file_verb(tile, menu_path.clone(), verb, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .into_any_element()
     } else {
         ink(text, 12., color)
             .w_full()

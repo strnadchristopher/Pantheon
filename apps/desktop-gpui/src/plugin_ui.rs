@@ -114,19 +114,12 @@ impl Workspace {
                     let Some(interval) = plugin.poll_interval(&surface.view) else {
                         continue;
                     };
-                    let interval = interval.clamp(1, 3600);
-                    if surface.error.as_ref().is_some_and(|e| {
-                        e.starts_with("This gateway does not have")
-                            || e.starts_with("This board is unavailable")
-                            || e.starts_with("This plugin is disabled")
-                            || e.starts_with("This plugin route is unavailable")
-                    }) || !surface.loading.is_empty()
-                        || app
-                            .native
-                            .polled
-                            .get(&key)
-                            .is_some_and(|at| now.duration_since(*at).as_secs() < interval)
-                    {
+                    if !app.native.host.poll_due(
+                        &key,
+                        app.native.polled.get(&key).copied(),
+                        now,
+                        interval,
+                    ) {
                         continue;
                     }
                     app.native.polled.insert(key.clone(), now);
@@ -134,7 +127,7 @@ impl Workspace {
                         if let Ok(effects) = plugin.poll(&surface.view, &rpc) {
                             for effect in effects {
                                 if let Effect::Request { slot, request } = effect {
-                                    app.native_request(&key, slot, request, cx);
+                                    app.native_request(&key, slot, request, true, cx);
                                 }
                             }
                         }
@@ -532,7 +525,27 @@ impl Workspace {
             self.native
                 .polled
                 .insert(key.clone(), std::time::Instant::now());
-            self.native_effects(key, effects, None, cx);
+            self.native_background_effects(key, effects, cx);
+        }
+    }
+    /// A load nobody asked for on screen (a re-pasted address, the reload after a tick):
+    /// its requests are background checks, so the board does not flash "Refreshing…".
+    fn native_background_effects(
+        &mut self,
+        key: &ViewKey,
+        effects: Vec<Effect>,
+        cx: &mut Context<Self>,
+    ) {
+        let (requests, rest): (Vec<_>, Vec<_>) = effects
+            .into_iter()
+            .partition(|effect| matches!(effect, Effect::Request { .. }));
+        for effect in requests {
+            if let Effect::Request { slot, request } = effect {
+                self.native_request(key, slot, request, true, cx);
+            }
+        }
+        if !rest.is_empty() {
+            self.native_effects(key, rest, None, cx);
         }
     }
     fn open_native_key(&mut self, key: ViewKey, cx: &mut Context<Self>) {
@@ -596,9 +609,15 @@ impl Workspace {
         key: &ViewKey,
         slot: String,
         request: Request,
+        background: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(revision) = self.native.host.start(key, &slot, &request) else {
+        let started = if background {
+            self.native.host.start_background(key, &slot, &request)
+        } else {
+            self.native.host.start(key, &slot, &request)
+        };
+        let Some(revision) = started else {
             return;
         };
         let pending = Pending {
@@ -652,15 +671,23 @@ impl Workspace {
             )
         });
         if pending.key.plugin == "hermes-genui" && pending.slot == "data" && before != after {
-            self.native.editors.retain(|(k, _), _| k != &pending.key);
-            self.native
-                .editor_models
-                .retain(|(k, _), _| k != &pending.key);
-            self.native
-                .editor_sync
-                .retain(|(k, _), _| k != &pending.key);
-            self.native.controls.retain(|(k, _), _| k != &pending.key);
-            if before.is_some_and(|(blocks, _)| !blocks.is_null())
+            // Swapped in place: inputs and controls of blocks still drawn keep their editor,
+            // caret and focus; only those of blocks that went away are dropped.
+            let drawn: std::collections::BTreeSet<String> = self
+                .native
+                .host
+                .render(&pending.key)
+                .walk()
+                .map(|n| n.key.clone())
+                .collect();
+            let gone = |(k, node): &(ViewKey, String)| k == &pending.key && !drawn.contains(node);
+            let lost_editor = self.native.editors.keys().any(gone);
+            self.native.editors.retain(|k, _| !gone(k));
+            self.native.editor_models.retain(|k, _| !gone(k));
+            self.native.editor_sync.retain(|k, _| !gone(k));
+            self.native.controls.retain(|k, _| !gone(k));
+            if lost_editor
+                && before.is_some_and(|(blocks, _)| !blocks.is_null())
                 && ((self.current_overlay() == Some(Overlay::NativePlugin)
                     && self.native.selected.as_ref() == Some(&pending.key))
                     || (self.current_overlay().is_none()
@@ -680,7 +707,7 @@ impl Workspace {
                 if let Some(s) = self.native.host.views.get(&pending.key) {
                     if let Ok(rpc) = self.native.host.handle(p.id()) {
                         if let Ok(e) = p.load(&s.view, &rpc) {
-                            self.native_effects(&pending.key, e, None, cx);
+                            self.native_background_effects(&pending.key, e, cx);
                         }
                     }
                 }
@@ -832,7 +859,11 @@ impl Workspace {
         }
         for effect in effects {
             match effect {
-                Effect::Request { slot, request } => self.native_request(key, slot, request, cx),
+                Effect::Request { slot, request } => {
+                    // A side effect's own round trip (a tick, an item marked done) is not a reload.
+                    let background = slot == "refresh";
+                    self.native_request(key, slot, request, background, cx)
+                }
                 Effect::Local { key: k, value } => self.native.host.local(key, k, value),
                 Effect::Save { key: k, value } => {
                     if self
@@ -971,7 +1002,7 @@ impl Workspace {
         {
             Ok(r) => {
                 self.native.saving.insert(key.clone());
-                self.native_request(key, "save".into(), r.erase(), cx);
+                self.native_request(key, "save".into(), r.erase(), true, cx);
             }
             Err(e) => {
                 if let Some(s) = self.native.host.views.get_mut(key) {

@@ -21,8 +21,27 @@ pub struct Binding {
     pub hovered_link: Option<Range<usize>>,
 }
 
-pub struct OpenArtifacts;
+/// Open the chat's Artifacts panel on the item with this id (a file's path), or just the panel.
+pub struct OpenArtifacts(pub Option<String>);
 impl EventEmitter<OpenArtifacts> for Selection {}
+
+/// What a delivered file's card asks of the workspace (see `file_actions_ui`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FileVerb {
+    /// The plain click: read it in the sidebar, or open it with its app when the sidebar cannot.
+    Read,
+    /// Read it in the sidebar, even a kind it may only describe.
+    Preview,
+    OpenWithApp,
+    SaveAs,
+    Reveal,
+    CopyPath,
+    /// The right-click menu, at this window position.
+    Menu(Point<Pixels>),
+}
+/// A file card's request: (the file's path as the chat wrote it, what to do).
+pub struct FileRequest(pub String, pub FileVerb);
+impl EventEmitter<FileRequest> for Selection {}
 
 pub struct CopySelection;
 impl EventEmitter<CopySelection> for Selection {}

@@ -843,6 +843,7 @@ async fn workflow(
                 Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
                 Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
                 Failure::ImageAccessDenied => "http_403",
+                Failure::Http(code) if file_refusal(&frame, code).is_some() => file_refusal(&frame, code).unwrap_or_default(),
                 Failure::Http(_) => "gateway_http_failed", Failure::SignInRequired | Failure::Network | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "gateway_read_failed",
             }}})
         }
@@ -850,9 +851,44 @@ async fn workflow(
     Ok((id, reply))
 }
 
+/// A file the chat named that is gone, or too large to read: each is said in its own words
+/// (as the local bridge's `http_404`/`http_413`), not as a generic gateway failure.
+fn file_refusal(frame: &Value, code: u16) -> Option<&'static str> {
+    if !frame["http_get"]
+        .as_str()
+        .is_some_and(|route| route.starts_with("/api/fs/"))
+    {
+        return None;
+    }
+    match code {
+        404 => Some("http_404"),
+        413 => Some("http_413"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_or_too_large_remote_file_keeps_its_reason() {
+        let read = json!({"http_get": "/api/fs/read-text"});
+        assert_eq!(file_refusal(&read, 404), Some("http_404"));
+        assert_eq!(
+            file_refusal(&json!({"http_get": "/api/fs/read-data-url"}), 413),
+            Some("http_413")
+        );
+        assert_eq!(file_refusal(&read, 500), None);
+        assert_eq!(
+            file_refusal(&json!({"http_get": "/api/git/status"}), 404),
+            None
+        );
+        assert_eq!(
+            file_refusal(&json!({"http_post": "/api/fs/rename"}), 404),
+            None
+        );
+    }
     #[test]
     fn websocket_uses_canonical_protocol_ticket_and_tls_and_prefix() {
         let request = ws_request("https://host/hermes", "one-use-ticket").unwrap();
