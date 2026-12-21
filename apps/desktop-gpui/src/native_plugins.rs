@@ -650,13 +650,6 @@ pub fn directive(text: &str) -> Option<(&str, String)> {
     Some((name, id.into()))
 }
 
-/// Directive views to open and to refetch after a transcript scan.
-///
-/// `now` counts each directive key's occurrences across open transcripts;
-/// `seen` is the previous scan's count. Tags naming one board address share
-/// one live view, so a later reply that pastes an already-open address (an
-/// update in place) must refetch it rather than reuse the loaded version.
-/// An unchanged count needs nothing: polling keeps a visible board current.
 /// Whether the GenUI block a local-state key (`"<path>/<control>"`, path `1` or `1.tabs.0.blocks.2`)
 /// belongs to is still the same block (same kind, same id when it has one) in `new`.
 fn same_block(old: &Value, new: &Value, key: &str) -> bool {
@@ -678,6 +671,13 @@ fn same_block(old: &Value, new: &Value, key: &str) -> bool {
     find(old).is_some_and(|kind| find(new) == Some(kind))
 }
 
+/// Directive views to open and to refetch after a transcript scan.
+///
+/// `now` counts each directive key's occurrences across open transcripts;
+/// `seen` is the previous scan's count. Tags naming one board address share
+/// one live view, so a later reply that pastes an already-open address (an
+/// update in place) must refetch it rather than reuse the loaded version.
+/// An unchanged count needs nothing: polling keeps a visible board current.
 pub fn directive_scan(
     seen: &BTreeMap<ViewKey, usize>,
     now: &BTreeMap<ViewKey, usize>,
