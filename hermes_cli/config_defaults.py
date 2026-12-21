@@ -577,7 +577,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # above 0.75 to override the floor.
         "threshold": 0.50,
         "threshold_tokens": None,  # optional legacy ceiling on the ratio threshold
-        "max_prompt_tokens": 150_000,  # cap the trigger even on 1M models; 0 disables this ceiling
+        "max_prompt_tokens": 150_000, "cold_compact_tokens": 50_000,  # trigger cap even on 1M models (0 = no cap); cold: a send past the prompt-cache TTL above this many tokens compacts first (0 = off)
         "target_ratio": 0.20,         # fraction of threshold to preserve as recent tail
         # tail_mode: "lean" = clamped 2.5%-of-window tail (10K floor / 25K cap) plus chunked
         # digests, anchor index, verbatim user messages and session_search pointers in the summary

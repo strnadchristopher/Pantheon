@@ -88,7 +88,7 @@ def test_alternatives_leave_out_the_spent_login_and_rank_by_headroom(monkeypatch
                                                                   ('fork-openai', 'gpt-6.2-sol')]
     assert found[0]['label'] == 'Claude 2' and found[0]['remaining_pct'] == 70
     surface = describe({'layer': 'billing', 'code': 'usage_window', 'retryable': True, 'provider': 'claude-max'})
-    monkeypatch.setattr(session_subscriptions, 'usable_routes', lambda config, exclude=(): ['x'] if exclude else [])
+    monkeypatch.setattr(session_subscriptions, 'usable_routes', lambda config, exclude=(), model=None: ['x'] if exclude else [])
     monkeypatch.setattr('hermes_cli.config.load_config', dict)
     authority = SimpleNamespace(profile_id='/tmp/profile-that-does-not-matter')
     assert session_subscriptions.failure_alternatives(authority, surface) == ['x']

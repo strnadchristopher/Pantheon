@@ -18,7 +18,7 @@ from session_rules.turns import sanitize_context
 
 from gateway.session_persistence import authority_persistence
 
-_FIELDS = {'session_id', 'route', 'model', 'request_id', 'profile'}
+_FIELDS = {'session_id', 'route', 'model', 'request_id', 'profile', 'cold_compaction'}
 
 
 def _last_prompt(store, session_id):
@@ -61,6 +61,9 @@ async def retry_with(connection, ref, params):
             raise AuthorityRefusal('invalid_params', field=name)
     if model is not None and not (isinstance(model, str) and model):
         raise AuthorityRefusal('invalid_params', field='model')
+    cold = params.get('cold_compaction')
+    if cold is not None and cold not in ('send', 'compact'):
+        raise AuthorityRefusal('invalid_params', field='cold_compaction')
     authority = connection.authority
     authority.authorize(connection.actor, ref, 'session:submit')
     store = authority_persistence(authority)
@@ -68,6 +71,8 @@ async def retry_with(connection, ref, params):
                                         session_id=sid, request_id=request_id)) is not None:
         return {'admission_id': done.admission_id, 'status': done.status, 'session_id': sid, 'route': route,
                 'replayed': True}
+    if cold is not None:
+        return await _resend_held(connection, ref, store, sid, route, request_id, cold)
     if model is None:
         from gateway.run import _profile_runtime_scope
         from gateway.session_subscriptions import usable_routes
@@ -96,6 +101,28 @@ async def retry_with(connection, ref, params):
     except RetryRewriteRefused as exc:
         raise AuthorityRefusal('stale_generation', detail='The chat changed before the retry could start') from exc
     return {**receipt, 'session_id': sid, 'route': route, 'model': model}
+
+
+async def _resend_held(connection, ref, store, sid, route, request_id, cold):
+    """Send a held cold message again on the chat's own route, with the user's choice for it
+    (``agent/cold_compaction.py``): uncompacted, or compacting once more."""
+    from pathlib import Path
+
+    from agent.cold_compaction import record_choice
+    from gateway.run import _profile_runtime_scope
+    text, rewind = await asyncio.to_thread(_retry_plan, store, sid)
+
+    def remember():
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            record_choice(sid, cold)
+    await asyncio.to_thread(remember)
+    request = {'session_id': sid, 'input_id': request_id, 'text': text}
+    connection.submission(ref, request, use_staged_images=False)
+    try:
+        receipt = await connection.submit(ref, request, _retry_rewrite=rewind)
+    except RetryRewriteRefused as exc:
+        raise AuthorityRefusal('stale_generation', detail='The chat changed before the message could be sent') from exc
+    return {**receipt, 'session_id': sid, 'route': route}
 
 
 def handlers(connection):

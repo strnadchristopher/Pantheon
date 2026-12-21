@@ -20,4 +20,9 @@ FEATURES = (
     'voice_auto_engine',
     # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.
     'media_input_modes',
+    # G8: a seat that cannot run the chat's model is moved (receipt / session.updated route_notice).
+    'seat_authority',
+    # G9: a cold long chat that could not be compacted fails as compaction_held; prompt.retry_with
+    # takes cold_compaction: send | compact.
+    'cold_compaction_hold',
 )

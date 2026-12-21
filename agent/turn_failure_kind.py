@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any, Mapping, Optional
 
 KINDS = ('subscription_exhausted', 'auth_expired', 'rate_limited', 'network', 'model_unavailable',
-         'gateway_restarting', 'cancelled', 'internal')
+         'gateway_restarting', 'cancelled', 'internal', 'compaction_held')
 
 logger = logging.getLogger(__name__)
 
@@ -121,6 +121,11 @@ def sentence_for(kind: str, surface: Optional[Mapping[str, Any]] = None, *, labe
         if code in ('empty_response', 'invalid_response', 'truncated', 'incomplete_response'):
             return f'{who} sent back an unusable reply. Try again or pick another model.'
         return f"{who} isn't available for this chat right now. Pick another model."
+    if kind == 'compaction_held':
+        tokens = surface.get('tokens')
+        size = f' (about {round(tokens / 1000):,}k tokens)' if isinstance(tokens, int) and tokens > 0 else ''
+        return (f"This chat is long and its cache has gone cold, and shrinking it didn't work{size}. "
+                "Your message is waiting: send it as is, or try shrinking again.")
     if kind == 'gateway_restarting':
         return 'Pantheon restarted while this was running. Send it again.'
     if kind == 'cancelled':

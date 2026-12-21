@@ -671,6 +671,9 @@ class RetryWithParams(ProfileParams):
     model: str | None = None
     # Idempotency key: a repeat answers the admission already made (``replayed: true``).
     request_id: str
+    # A held cold send (error_surface.kind compaction_held): ``send`` sends it uncompacted, ``compact``
+    # tries compacting again. The chat keeps its route; ``route`` names it.
+    cold_compaction: Literal["send", "compact"] | None = None
 
 
 class RetryWithResult(Result):

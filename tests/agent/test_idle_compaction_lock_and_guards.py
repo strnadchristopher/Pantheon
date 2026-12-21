@@ -46,6 +46,7 @@ def _prep_idle_agent(db, session_id: str, *, idle_after: int = 60,
     agent.persistence = db  # the handle is the agent's store and its storage interface
     agent.compression_enabled = True
     agent.compression_idle_compact_after_seconds = idle_after
+    agent.compression_cold_compact_tokens = 0  # the idle trigger in isolation (cold sends: test_cold_compaction.py)
     agent._last_activity_ts = time.time() - idle_gap
     # The idle block reads these from the compressor; give the MagicMock real
     # numbers so the floor computation and the preflight gate behave.
