@@ -99,6 +99,24 @@ def surfaces(window, out, look):
     window.ready()
 
 
+def plan(window, out, look):
+    """The reference board inside a project's Project Manager conversation, beside its board."""
+    from project_manager_acceptance import PROJECT, board as project
+    window.click("projects-menu")
+    window.wait(lambda f: f"projects-menu-item:{PROJECT}" in f["anchors"], "the Projects menu did not expand")
+    window.click(f"projects-menu-item:{PROJECT}")
+    window.wait(lambda f: project(f)["open"] and project(f)["settled"] and "pm-stage" in f["anchors"],
+                "the project did not open")
+    address, _, blocks = GALLERY["reference"]
+    send(window, "fixture genui gallery reference")
+    window.wait(lambda f: loaded(f, address) and not f["state"]["running"], "the plan board did not draw")
+    time.sleep(.4)
+    pages(window, out, f"genui-gallery-plan-{look}", len(blocks))
+    window.ids.key("Escape")
+    window.wait(lambda f: not project(f)["open"], "Escape did not close the project view")
+    window.ready()
+
+
 LOOKS = {"dark-narrow": ("Dark", False, "narrow"), "light-narrow": ("Light", False, "narrow"),
          "dark-largest": ("Dark", False, "largest"), "light-largest": ("Light", False, "largest"),
          "glass-largest": ("Dark", True, "largest"), "glass-light-largest": ("Light", True, "largest")}
@@ -106,7 +124,7 @@ LOOKS = {"dark-narrow": ("Dark", False, "narrow"), "light-narrow": ("Light", Fal
 
 def journey(window, out, log):
     """PARITY_GENUI_GALLERY_BOARDS and PARITY_GENUI_GALLERY_LOOKS ("+" lists: lane splits commas) pick a slice: the whole
-    gallery in every look does not fit one 150 s accept run. `surfaces` as a board adds Today and the pane."""
+    gallery in every look does not fit one 150 s accept run. `surfaces` as a board adds Today and the pane; `plan` a project's Project Manager chat."""
     from shell_acceptance import set_appearance
     wanted = os.environ.get("PARITY_GENUI_GALLERY_BOARDS", "reference").replace(",", "+").split("+")
     names = [n for n in wanted if n in GALLERY]
@@ -120,3 +138,5 @@ def journey(window, out, log):
             board(window, out, name, look)
         if "surfaces" in wanted:
             surfaces(window, out, look)
+        if "plan" in wanted:
+            plan(window, out, look)
