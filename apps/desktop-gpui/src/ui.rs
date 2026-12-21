@@ -2667,8 +2667,10 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
+            // Routines sits beside the pushed sidebar on the workspace's own canvas; in glass
+            // that canvas is clear, so it takes the raised surface like every other page.
             .bg(if page == Page::Routines {
-                palette.canvas.opacity(1.)
+                palette.cover(palette.canvas)
             } else if self.archie.is_some() || palette.glass {
                 palette.elevated
             } else {
