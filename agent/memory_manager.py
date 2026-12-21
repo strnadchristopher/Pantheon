@@ -144,6 +144,7 @@ def _redact_for_provider(*values: Any, urls: bool = True) -> Any:
 def _without_provider_invisible_display_data(messages: Any) -> Any:
     """Copies of transcript rows without display-only text that must stay on the host."""
     from agent.message_metadata import without_withheld_prompts
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
     rows = without_withheld_prompts(messages)
     if not isinstance(rows, list):
@@ -154,7 +155,7 @@ def _without_provider_invisible_display_data(messages: Any) -> Any:
             "display_metadata": {
                 key: value
                 for key, value in row["display_metadata"].items()
-                if key not in {"display_text", "plugin_card"}
+                if key not in {"display_text", "plugin_card", VOICE_TRANSCRIPT_METADATA_KEY}
             },
         }
         if (
