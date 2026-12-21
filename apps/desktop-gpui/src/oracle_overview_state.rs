@@ -72,6 +72,9 @@ impl Overview {
 impl Workspace {
     /// Oracle's hidden pane carries a dot while anything waits on the person.
     pub(crate) fn oracle_needs_you(&self) -> bool {
+        if self.attention_supported() {
+            return self.home.attention.needs_you() > 0;
+        }
         self.home.overview.attention() > 0
     }
 }
@@ -119,7 +122,8 @@ impl Workspace {
     // --- reading -----------------------------------------------------------------------------
 
     pub(crate) fn read_overview(&mut self, cx: &mut Context<Self>) {
-        if !self.overview_supported() || self.boot != Boot::Ready {
+        // The attention panel takes the overview's place where the gateway has it.
+        if !self.overview_supported() || self.attention_supported() || self.boot != Boot::Ready {
             return;
         }
         self.home.overview.stale = false;
@@ -175,11 +179,13 @@ impl Workspace {
         if self.oracle_view() {
             self.read_overview(cx);
         }
+        self.attention_connected(cx);
     }
 
     pub(super) fn oracle_disconnected(&mut self) {
         self.home.overview.refresh.reset();
         self.home.overview.stale = true;
+        self.attention_disconnected();
     }
 
     // --- a thread in the pane ------------------------------------------------------------------
@@ -243,6 +249,9 @@ impl Workspace {
         let Some(thread) = self.home.overview.thread.take() else {
             return;
         };
+        if std::mem::take(&mut self.home.attention.slid_for_review) {
+            self.home.overview.split.narrow = false;
+        }
         self.oracle_unshow(cx);
         self.home.overview.motion.set(
             false,
@@ -318,7 +327,10 @@ impl Workspace {
                 overview.closing = None;
             }
         }
-        if self.home.overview.stale && self.oracle_view() && self.boot == Boot::Ready {
+        if self.attention_supported() {
+            // The attention panel takes the overview's place: only its feed is read.
+            self.advance_attention(cx);
+        } else if self.home.overview.stale && self.oracle_view() && self.boot == Boot::Ready {
             self.read_overview(cx);
         }
     }
@@ -382,7 +394,7 @@ impl Workspace {
             "reads": overview.reads,
             "error": overview.error,
             "attention": overview.attention(),
-            "dot": !split.wanted() && split.progress == 0. && overview.attention() > 0,
+            "dot": !split.wanted() && split.progress == 0. && self.oracle_needs_you(),
             "needs": needs,
             "working": working,
             "projects": projects,
@@ -391,6 +403,7 @@ impl Workspace {
                 "tile": self.boards.shown,
             })),
             "threadProgress": overview.thread_progress,
+            "attention": self.attention_observation(),
             "stageKey": self.stage_key(),
             "homeKey": self.home.saved.key,
         });

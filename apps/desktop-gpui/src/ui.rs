@@ -2520,6 +2520,7 @@ impl Workspace {
         state["pantheon"] = self.pantheon_observation();
         state["board"] = self.board_observation(window, cx);
         state["oracle"] = self.oracle_observation();
+        state["oracle"]["attention"]["focused"] = self.attention_focused(window).into();
         state["banner"] = self.banner.as_deref().into();
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
@@ -4070,6 +4071,8 @@ impl Workspace {
                 if a.close_image_viewer(w, cx)
                     || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
+                    // Escape in Oracle's attention panel: the keys go back to Oracle's composer.
+                    || (a.current_overlay().is_none() && a.attention_cancel(w, cx))
                 {
                     return;
                 }

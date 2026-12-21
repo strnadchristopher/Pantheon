@@ -5,6 +5,10 @@ mod transcript_live;
 pub(crate) mod active_chats;
 #[path = "workspace_attachments.rs"]
 mod attachments;
+#[path = "oracle_attention_state.rs"]
+pub(crate) mod attention;
+#[path = "oracle_attention_ui.rs"]
+mod attention_ui;
 #[path = "project_board_state.rs"]
 pub(crate) mod board;
 #[path = "project_board_files.rs"]
@@ -1213,6 +1217,8 @@ enum Operation {
     Shell(shell_state::ShellOp),
     Pantheon(pantheon_state::PantheonOp),
     Board(board::BoardOp),
+    /// Oracle's attention panel (`home_attention`).
+    Attention(attention::Op),
     /// `projects.decisions.*` for the right sidebar's ledger.
     Decisions(right_sidebar::DecisionOp),
     /// `session.context_breakdown` for this tile's session id.
@@ -2127,6 +2133,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Shell(_)
                     | Operation::Pantheon(_)
                     | Operation::Board(_)
+                    | Operation::Attention(_)
                     | Operation::Decisions(_)
                     | Operation::ContextUse(_)
                     | Operation::SuggestNext { .. }
@@ -2249,6 +2256,8 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.
                         | Operation::Board(..)
+                        // The attention panel shows its own refusals on the row.
+                        | Operation::Attention(..)
                         // The ledger and the context view show theirs in place.
                         | Operation::Decisions(..)
                         | Operation::ContextUse(..)
@@ -2386,6 +2395,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::Shell(op) => self.finish_shell(op, reply, cx),
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
             Operation::Board(op) => self.finish_board(op, reply, cx),
+            Operation::Attention(op) => self.finish_attention(op, reply, cx),
             Operation::Decisions(op) => self.finish_decisions(op, reply, cx),
             Operation::ContextUse(session) => self.finish_context_use(session, reply, cx),
             Operation::SuggestNext { session, after } => {
@@ -3186,6 +3196,7 @@ The quick brown fox jumps over the lazy dog.
             if self.boot == Boot::Ready {
                 self.read_active_chats(cx);
                 self.reconnect_routines(cx);
+                self.attention_connected(cx);
             }
             cx.notify();
             return;
@@ -3204,7 +3215,7 @@ The quick brown fox jumps over the lazy dog.
             self.refresh_upstream(cx);
             return;
         }
-        if self.shared_row_event(&event, cx) {
+        if self.attention_event(&event, cx) || self.shared_row_event(&event, cx) {
             return;
         }
         let Some(sid) = event.session_id.as_deref() else {

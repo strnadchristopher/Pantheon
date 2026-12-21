@@ -72,6 +72,14 @@ impl Workspace {
                     (false, false) => "Show the board",
                 },
             ),
+            Pane::Oracle if self.attention_supported() => (
+                "oracle",
+                match (open, dot) {
+                    (true, _) => "Hide your sessions",
+                    (false, true) => "Show your sessions · something needs you",
+                    (false, false) => "Show your sessions",
+                },
+            ),
             Pane::Oracle => (
                 "oracle",
                 match (open, dot) {

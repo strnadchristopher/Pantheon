@@ -94,7 +94,11 @@ impl Workspace {
             })
             .children(probe::region(&self.probe, "oracle-pane", None))
             .when(!covered, |pane| {
-                pane.child(self.overview_body(palette, width, cx))
+                pane.child(if self.attention_supported() {
+                    self.attention_body(palette, cx)
+                } else {
+                    self.overview_body(palette, width, cx)
+                })
             })
             .when(thread, |pane| {
                 pane.child(self.oracle_thread_layer(palette, width, cx))
@@ -837,7 +841,11 @@ impl Workspace {
                                     "oracle",
                                     icon_button("oracle-thread-back", "chevron-left", palette)
                                         .tooltip(tooltip_with(
-                                            "Back to the overview",
+                                            if self.attention_supported() {
+                                                "Back to your sessions"
+                                            } else {
+                                                "Back to the overview"
+                                            },
                                             Some("Esc"),
                                             palette,
                                         ))
@@ -870,6 +878,9 @@ impl Workspace {
 
     /// The open thread's status chip, as the overview last read it.
     fn oracle_thread_status(&self, session: &str, palette: Palette) -> (SharedString, Hsla) {
+        if self.attention_supported() {
+            return self.attention_status(session, palette);
+        }
         let read = self.home.overview.read.as_ref();
         let loose =
             read.and_then(|read| read.threads.iter().find(|thread| thread.session == session));

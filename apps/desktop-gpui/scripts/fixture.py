@@ -35,6 +35,8 @@ if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
+if "OracleAttentionLane" not in globals():
+    from oracle_attention_fixture import OracleAttentionLane, attention_enabled
 if "RoutinesLane" not in globals():
     from routines_fixture import RoutinesLane, routines_enabled
 if "TurnRetryLane" not in globals():
@@ -283,6 +285,7 @@ class Fixture:
         self.pm = ProjectManagerLane(self)
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
         self.oracle = OracleOverviewLane(self)
+        self.attention = OracleAttentionLane(self, write)
         self.routine_lane, self.turn_retry, self.media = RoutinesLane(self), TurnRetryLane(self), MediaLane(self)
         self.agent_settings = AgentSettingsLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
@@ -1255,7 +1258,7 @@ class Fixture:
             if handled is not None:
                 return handled
         for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
-                        self.r5_request,
+                        self.r5_request, self.attention.request,
                         self.home_request, self.board.request, self.pm.request, self.oracle.request,
                         self.goal.request, self.media.request, self.routine_lane.request, self.turn_retry.request,
                         self.agent_settings.request, self.prompt_history_request,
@@ -1965,16 +1968,18 @@ def main():
         features.append("retry_with")
     if media_enabled():
         features.append("media_input_modes")
+    features.extend(fixture.attention.features())
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})
-    if fixture.active_chats or routines_enabled():
+    if fixture.active_chats or routines_enabled() or attention_enabled():
         pending = b""
         while True:
             if fixture.active_chats:
                 fixture.active_chats.tick()
-            else:
+            elif routines_enabled():
                 fixture.routine_lane.push_needs(write)
+            fixture.attention.tick()
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)
