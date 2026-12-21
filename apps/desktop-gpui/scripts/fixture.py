@@ -1261,8 +1261,7 @@ class Fixture:
             if handled is not None:
                 return handled
         for handler in (self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
-                        self.r5_request,
-                        self.home_request, self.board.request, self.pm.request, self.oracle.request,
+                        self.r5_request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
                         self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
                         *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
