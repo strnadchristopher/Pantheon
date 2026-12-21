@@ -81,6 +81,12 @@ pub(super) fn accent(palette: Palette) -> Hsla {
     palette.brand_ink
 }
 
+/// Data marks: the first chart series, progress and meter fills. Ink, softened, so
+/// a board of numbers stays calm; categorical colour starts at the second series.
+pub(super) fn data(palette: Palette) -> Hsla {
+    palette.ink.opacity(if palette.dark { 0.78 } else { 0.72 })
+}
+
 /// Marks drawn on an ink fill (a tick, the primary action's words).
 pub(super) fn on_ink(palette: Palette) -> Hsla {
     if palette.dark {

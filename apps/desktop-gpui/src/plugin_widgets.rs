@@ -29,10 +29,11 @@ pub(super) fn bad(palette: Palette) -> Hsla {
 fn ember(palette: Palette) -> Hsla {
     hue(palette, 0xe8590c, 0xff8a3d)
 }
-/// Categorical series colours in fixed order (blue, orange, aqua, yellow).
+/// Categorical series colours in fixed order (ink, orange, aqua, yellow).
 pub(super) fn series_color(index: usize, palette: Palette) -> Hsla {
     match index {
-        0 => accent(palette),
+        // The first series is ink: one measure reads without colour.
+        0 => design::data(palette),
         1 => hue(palette, 0xeb6834, 0xf0733f),
         2 => hue(palette, 0x1baf7a, 0x22b583),
         3 => hue(palette, 0xeda100, 0xd9980f),
@@ -536,7 +537,7 @@ fn meter(
     palette: Palette,
 ) -> Div {
     let share = value.filter(|_| max > 0.).map(|v| (v / max).clamp(0., 1.));
-    let color = accent(palette);
+    let color = design::data(palette);
     let segment_color = |i: usize, tone: &str| {
         tone_color(tone, palette).unwrap_or_else(|| series_color(i, palette))
     };

@@ -775,7 +775,7 @@ fn bar(c: &Ctx, m: Mark, top: f32, bottom: f32, up: bool) -> Div {
         .min_h(px(2.))
         .when(up, |b| b.rounded_t(px(5.)))
         .when(!up, |b| b.rounded_b(px(5.)))
-        .bg(fade(180., color.opacity(a), color.opacity(0.62 * a)))
+        .bg(color.opacity(a))
         .when(g > 0., |b| b.shadow(glow(color.opacity(0.45 * g), 14.)))
 }
 /// One piece of a stack, itself a hit target.
@@ -952,7 +952,7 @@ fn hbar(c: &Ctx, chart: &Chart) -> AnyElement {
                                             .min_w(px(6.))
                                             .w(relative((v.max(0.) / max) as f32))
                                             .rounded_full()
-                                            .bg(fade(90., color.opacity(0.7 * a), color.opacity(a)))
+                                            .bg(color.opacity(a))
                                             .when(g > 0., |b| {
                                                 b.shadow(glow(color.opacity(0.45 * g), 12.))
                                             }),

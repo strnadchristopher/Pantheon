@@ -373,6 +373,8 @@ impl Workspace {
                             .into_any_element()
                     } else if fill {
                         div()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_w(px(min))
                             .max_w_full()
@@ -615,7 +617,9 @@ impl Workspace {
             Kind::Tile { marker, active } => target
                 .flex_col()
                 .items_start()
+                .justify_start()
                 .w_full()
+                .flex_1()
                 .gap(px(S))
                 .p(px(M))
                 .rounded(px(design::INNER))
@@ -782,7 +786,7 @@ impl Workspace {
             root.w_full().child(
                 row()
                     .gap(px(10.))
-                    .child(widgets::track(share, 6., accent(palette), palette).flex_1())
+                    .child(widgets::track(share, 6., design::data(palette), palette).flex_1())
                     .child(
                         div()
                             .w(px(30.))
@@ -817,9 +821,9 @@ impl Workspace {
                     share,
                     6.,
                     if share.is_some_and(|s| s >= 1.) {
-                        palette.online
+                        widgets::good(palette)
                     } else {
-                        accent(palette)
+                        design::data(palette)
                     },
                     palette,
                 ))
@@ -882,6 +886,17 @@ fn native_base(node: &Node, palette: Palette, ctx: &Ctx) -> Div {
             .rounded(px(design::INNER))
             .bg(design::tile_fill(palette))
             .max_w_full(),
+        // Tiles and number cards side by side share one height, whatever each holds.
+        Kind::Row
+            if node.children.iter().any(|n| {
+                matches!(
+                    n.kind,
+                    Kind::Tile { .. } | Kind::Stat { .. } | Kind::Meter { .. }
+                )
+            }) =>
+        {
+            div().flex().flex_row().flex_wrap().gap(px(M)).w_full()
+        }
         Kind::Row => row().flex_wrap().items_start().gap(px(M)).w_full(),
         Kind::Chips => row().flex_wrap().gap(px(XS + 2.)).w_full(),
         // Table rows are flat, split by a hairline; the header is only quieter type.
@@ -911,8 +926,8 @@ fn native_base(node: &Node, palette: Palette, ctx: &Ctx) -> Div {
         Kind::Card if ctx.in_card => design::tile(palette).w_full(),
         Kind::Card => design::card(palette),
         // A clickable tile is drawn whole by its press target.
-        Kind::Tile { .. } if node.action.is_some() => column().w_full().min_w_0(),
-        Kind::Tile { .. } => design::tile(palette).w_full(),
+        Kind::Tile { .. } if node.action.is_some() => column().w_full().flex_1().min_w_0(),
+        Kind::Tile { .. } => design::tile(palette).w_full().flex_1(),
         _ => column().gap(px(XS)).min_w_0(),
     }
 }
@@ -1058,7 +1073,12 @@ fn native_icon_frame(
 
 /// The tiles that draw themselves: stat, item, meter, streak, week, heat and weather.
 fn native_rich(mut root: Div, node: &Node, icon: Option<&'static str>, palette: Palette) -> Div {
-    root = root.w_full().child(widgets::rich(node, icon, palette));
+    // Number cards side by side stretch to their row's height.
+    let stretch = matches!(node.kind, Kind::Stat { .. } | Kind::Meter { .. });
+    root = root
+        .w_full()
+        .when(stretch, |r| r.flex_1())
+        .child(widgets::rich(node, icon, palette).when(stretch, |card| card.flex_1()));
     root
 }
 

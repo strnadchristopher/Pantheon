@@ -11,9 +11,10 @@ add it here and to the helpers, or use one that exists.
   chart, a callout) sits on one card with its title inside. Items inside a card are tiles: fill only, no
   border. Never a box inside a box inside a box: a card inside a card draws as a tile, and the chat
   adds no sheet around a board.
-- **Colour is rare.** Neutral greys do the work. The accent marks one thing: the active step, a progress
-  fill, a link, a chip the author marked `"tone": "accent"`. The main action is filled in ink, not in
-  colour. Tones (tip, warn, danger, success) are a small icon or a tinted word, never a flooded box.
+- **Colour is rare.** Neutral greys do the work. The accent marks one thing: the active step, a link, a
+  chip the author marked `"tone": "accent"`. The main action is filled in ink, not in colour. Data
+  marks (a progress or meter fill, a single-series chart) are softened ink; categorical colour starts
+  at a chart's second series, and a full meter turns the success tone. Tones (tip, warn, danger, success) are a small icon or a tinted word, never a flooded box.
 - **Calm, readable text.** Titles are stronger than notes by weight and colour; reading text has roomy
   leading; secondary facts are smaller and muted. Inline `**bold**` and `` `code` `` render as marks,
   never as asterisks or backticks.
@@ -77,7 +78,8 @@ of a dead button. Charts keep their own press, hover and keyboard behaviour (`pl
 - **table**: a card; a quiet Caption header; 44 px rows split by hairlines; numbers right aligned; each
   column starts at its longest word and grows by its typical length, so long cells wrap; a table wider
   than its card scrolls sideways inside it (a vertical wheel still scrolls the page).
-- **kpis / stat / progress / bar / streak / weather**: their own card, the reading in Number.
+- **kpis / stat / progress / bar / streak / weather**: their own card, the reading in Number; number
+  cards side by side share one height.
 - **list / timeline / calendar / upnext / checklist / source**: a card of rows, no dividers; a rank is
   a muted number, a time sits on a quiet rail, a date is a small tile. Empty: "Nothing here yet."
 - **tabs**: a segmented bar that hugs its labels; the tab's blocks below.
