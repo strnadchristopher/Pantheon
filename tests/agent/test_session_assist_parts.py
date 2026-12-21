@@ -102,6 +102,16 @@ def test_tiers_map_to_offered_models(tier, route, expected):
     assert (choice.model, choice.effort) == expected
 
 
+@pytest.mark.parametrize(('tier', 'expected'), [
+    ('hard', ('claude-opus-5-6', 'high')),
+    ('quick', ('claude-sonnet-5-6[1m]', 'medium')),
+])
+def test_a_seat_offering_the_newest_release_routes_to_it(tier, expected):
+    offered = {'claude-max': ['claude-opus-5-6', 'claude-sonnet-5-6[1m]', 'claude-opus-5-5', 'claude-sonnet-5-5']}
+    choice = auto_route.pick_route(tier, ('claude-max', subscriptions.OPUS, 'medium'), offered)
+    assert (choice.model, choice.effort) == expected
+
+
 def test_unknown_catalog_or_tier_keeps_the_deterministic_pick():
     seat = ('claude-max', subscriptions.OPUS, 'medium')
     assert auto_route.pick_route('quick', seat, {}).tier is None

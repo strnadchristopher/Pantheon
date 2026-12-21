@@ -47,7 +47,7 @@ SWITCHBOARD = "fork-switchboard"
 AUTO = "fork-auto"
 OPENAI_ROUTE = "fork-openai"
 DIRECTSDK = "claude-subscription-directsdk-experimental"
-OPUS = "claude-opus-5-5"
+OPUS = "claude-opus-5-6"
 SOL = "gpt-6.2-sol"
 ROUTES = (*CLAUDE_SEATS, OPENAI_ROUTE, SWITCHBOARD)
 # Quota rows are listed in this order (Claude Max first).
