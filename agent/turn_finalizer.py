@@ -694,6 +694,8 @@ def finalize_turn(
     if (
         not final_response
         and not interrupted
+        # A known storage failure keeps its cause and warning; a synthetic tail result must not relabel it.
+        and _turn_exit_reason != "session_persistence_failed"
         and messages
         and isinstance(messages[-1], dict)
         and messages[-1].get("role") == "tool"
