@@ -122,7 +122,10 @@ def test_script_results_roll_up_and_recover(dashboard, monkeypatch):
     recovered = client.get("/api/routines").json()
     assert recovered["items"] == []
     assert recovered["routines"][0]["state"] == "active"
-    assert len(recovered["routines"][0]["history"]) == 4
+    # Four run outcomes, plus self-repair saying it started looking into the failure.
+    history = recovered["routines"][0]["history"]
+    assert len(history) == 5
+    assert [entry["status"] for entry in history].count("repair_investigating") == 1
 
     _run_script(home, job_id, "echo 'Service unreachable' >&2\nexit 2\n")
     (new_incident,) = client.get("/api/routines").json()["items"]

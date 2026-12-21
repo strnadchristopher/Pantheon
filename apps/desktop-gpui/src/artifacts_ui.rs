@@ -1,5 +1,6 @@
 //! Compact chat output rows and read-only previews.
 use super::*;
+use crate::transcript_selection::FileVerb;
 use unicode_segmentation::UnicodeSegmentation;
 
 impl Workspace {
@@ -11,8 +12,36 @@ impl Workspace {
     ) -> Stateful<Div> {
         let tile = self.tile();
         let items = tile.artifacts.clone();
+        let drawer = self.proof_drawer(palette, cx);
+        let ledger = self.decision_ledger(palette, cx);
+        // An item opened from elsewhere scrolls into view (its row follows the drawers), and
+        // keeps asking until it is: the list may have only just opened.
+        let reveal = &self.right_sidebar.reveal;
+        if reveal.get() > 0
+            && let Some(at) = data
+                .and_then(|d| d.selected.as_deref())
+                .and_then(|id| items.iter().position(|item| item.id == id))
+        {
+            let handle = &self.right_sidebar.items_scroll;
+            let row = usize::from(drawer.is_some()) + usize::from(ledger.is_some()) + at;
+            let view = handle.bounds();
+            let offset = handle.offset().y;
+            let shown = view.size.height > px(1.)
+                && handle.bounds_for_item(row).is_some_and(|b| {
+                    b.top() + offset >= view.top() - px(1.)
+                        && b.bottom() + offset <= view.bottom() + px(1.)
+                });
+            if shown {
+                reveal.set(0);
+            } else {
+                handle.scroll_to_item(row);
+                reveal.set(reveal.get() - 1);
+                cx.notify();
+            }
+        }
         column()
             .id("rightbar-items")
+            .track_scroll(&self.right_sidebar.items_scroll)
             .min_h_0()
             .max_h(relative(if data.is_some_and(|d| d.preview.is_some()) {
                 0.43
@@ -22,8 +51,8 @@ impl Workspace {
             .flex_shrink()
             .overflow_y_scroll()
             .p(px(12.))
-            .children(self.proof_drawer(palette, cx))
-            .children(self.decision_ledger(palette, cx))
+            .children(drawer)
+            .children(ledger)
             .when(items.is_empty(), |list| {
                 list.child(
                     muted("No artifacts in this chat yet.", palette)
@@ -121,12 +150,17 @@ impl Workspace {
                             )
                             .child(
                                 muted(
-                                    if matches!(kind, "Image" | "Video")
-                                        && item.meta.starts_with("File")
-                                    {
-                                        format!("{kind} · in this chat")
-                                    } else {
-                                        item.meta.clone()
+                                    match &item.output {
+                                        // A file says what it is, as its card in the chat does.
+                                        Output::Image(_) if item.meta.starts_with("File") => {
+                                            "Image · in this chat".to_owned()
+                                        }
+                                        Output::File(path) if item.meta.starts_with("File") => {
+                                            let kind =
+                                                if video { "Video" } else { file_kind(path) };
+                                            format!("{kind} · in this chat")
+                                        }
+                                        _ => item.meta.clone(),
                                     },
                                     palette,
                                 )
@@ -149,6 +183,7 @@ impl Workspace {
     ) -> AnyElement {
         let title = match preview {
             Preview::Text { title, .. }
+            | Preview::Markdown { title, .. }
             | Preview::Image { title, .. }
             | Preview::Metric { title, .. }
             | Preview::File { title, .. }
@@ -156,65 +191,85 @@ impl Workspace {
         };
         let mut heading = row()
             .px(px(20.))
-            .py(px(12.))
-            .gap(px(8.))
+            .py(px(10.))
+            .gap(px(6.))
             .flex_none()
             .border_t_1()
             .border_color(palette.line)
             .child(
                 row_title(title.clone())
+                    .flex_1()
                     .text_size(crate::theme::scaled(12.))
                     .font_weight(FontWeight::SEMIBOLD),
             );
-        if let Preview::Text { text, .. } = preview {
+        if let Preview::Text { text, .. } | Preview::Markdown { text, .. } = preview {
             let text = text.clone();
             heading = heading.child(
                 button("rightbar-copy", "Copy", palette)
                     .children(probe::region(&self.probe, "rightbar-copy", None))
                     .text_size(crate::theme::scaled(12.))
+                    .tooltip(crate::shell_widgets::tooltip("Copy the text", palette))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()))
                     }),
             );
         }
-        if !matches!(preview, Preview::File { .. }) {
-            if let Some(path) = self
+        let file = match preview {
+            Preview::File { path, .. } => Some(path.clone()),
+            _ => self
                 .right_sidebar
                 .panels
                 .get(&self.active)
-                .and_then(|p| p.file_path.clone())
-            {
-                let reveal = path.clone();
-                heading = heading
-                    .child(
-                        button(
-                            "rightbar-open",
-                            if self.launch.remote.is_none() {
-                                "Open"
-                            } else {
-                                "Copy path"
-                            },
-                            palette,
-                        )
-                        .text_size(crate::theme::scaled(12.))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if app.launch.remote.is_some() {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            } else {
-                                app.open_right_file(&path, false, cx);
-                            }
-                        })),
+                .and_then(|p| p.file_path.clone()),
+        };
+        if let Some(path) = file {
+            // Every file preview offers the same actions as its card in the chat.
+            let tile = self.active;
+            let open = path.clone();
+            heading = heading
+                .child(
+                    right_icon(
+                        "rightbar-open",
+                        "arrow-right",
+                        "Open with default app",
+                        palette,
+                        cx,
                     )
-                    .when(self.launch.remote.is_none(), |h| {
-                        h.child(
-                            right_icon("rightbar-reveal", "folder", "Show in folder", palette, cx)
-                                .on_click(cx.listener(move |app, _, _, cx| {
-                                    app.open_right_file(&reveal, true, cx)
-                                })),
-                        )
-                    });
-            }
+                    .children(probe::region(&self.probe, "rightbar-open", None))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.file_verb(tile, open.clone(), FileVerb::OpenWithApp, cx)
+                    })),
+                )
+                .child(
+                    right_icon(
+                        "rightbar-file-more",
+                        "more",
+                        "More for this file",
+                        palette,
+                        cx,
+                    )
+                    .children(probe::region(&self.probe, "rightbar-file-more", None))
+                    .on_click(cx.listener(
+                        move |app, event: &ClickEvent, _, cx| {
+                            app.open_file_menu(tile, path.clone(), event.position(), true, cx)
+                        },
+                    )),
+                );
         }
+        let panel = self.right_sidebar.panels.get(&self.active);
+        let loading = panel.is_some_and(|p| p.preview_loading);
+        let refused = panel.and_then(|p| p.preview_error.clone());
+        let status = if let Some(reason) = refused.clone() {
+            Some(
+                super::preview_refused(reason, palette, &self.probe)
+                    .px(px(20.))
+                    .pb(px(12.)),
+            )
+        } else if loading {
+            Some(super::preview_skeleton(palette).px(px(20.)).pb(px(16.)))
+        } else {
+            None
+        };
         let body = match preview {
             Preview::Text {
                 language,
@@ -350,40 +405,82 @@ impl Workspace {
                 .child(value.clone())
                 .into_any_element(),
             Preview::File { path, .. } => {
+                // A kind the sidebar cannot show (or not yet: while it loads): what it is, and
+                // the one action that reads it.
+                let tile = self.active;
                 let path = path.clone();
-                let reveal_path = path.clone();
-                let remote = self.launch.remote.is_some() && !path.starts_with("http");
-                row()
+                let kind = file_kind(&path);
+                column()
                     .px(px(20.))
                     .pb(px(16.))
-                    .gap(px(8.))
-                    .child(
-                        button(
-                            "rightbar-open-file",
-                            if remote { "Copy path" } else { "Open file" },
-                            palette,
+                    .gap(px(10.))
+                    .when(!loading && refused.is_none(), |c| {
+                        c.child(
+                            muted(
+                                if file_view(&path) == FileView::External {
+                                    format!("{kind} · opens in its own app")
+                                } else {
+                                    kind.to_owned()
+                                },
+                                palette,
+                            )
+                            .text_size(crate::theme::scaled(12.)),
                         )
-                        .text_size(crate::theme::scaled(12.))
-                        .on_click(cx.listener(move |app, _, _, cx| {
-                            if remote {
-                                cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
-                            } else {
-                                app.open_right_file(&path, false, cx);
-                            }
-                        })),
-                    )
+                    })
+                    // Nothing to open once the file is gone.
                     .when(
-                        self.launch.remote.is_none() && !reveal_path.starts_with("http"),
-                        |r| {
-                            r.child(
-                                button("rightbar-reveal-file", "Show in folder", palette)
-                                    .text_size(crate::theme::scaled(12.))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.open_right_file(&reveal_path, true, cx)
-                                    })),
+                        refused.as_deref() != Some(preview_refusal("not found")),
+                        |c| {
+                            c.child(
+                                row().gap(px(8.)).child(
+                                    button("rightbar-open-file", "Open with default app", palette)
+                                        .children(probe::region(
+                                            &self.probe,
+                                            "rightbar-open-file",
+                                            None,
+                                        ))
+                                        .text_size(crate::theme::scaled(12.))
+                                        .on_click(cx.listener(move |app, _, _, cx| {
+                                            app.file_verb(
+                                                tile,
+                                                path.clone(),
+                                                FileVerb::OpenWithApp,
+                                                cx,
+                                            )
+                                        })),
+                                ),
                             )
                         },
                     )
+                    .into_any_element()
+            }
+            Preview::Markdown { blocks, note, .. } => {
+                let highlighting = self.highlighting.as_ref();
+                column()
+                    .id("rightbar-markdown")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(20.))
+                    .pb(px(20.))
+                    .gap(px(10.))
+                    .text_size(crate::theme::scaled(13.))
+                    .text_color(palette.ink)
+                    .children(probe::region(&self.probe, "rightbar-markdown", None))
+                    .children(
+                        note.clone()
+                            .map(|n| muted(n, palette).text_size(crate::theme::scaled(11.))),
+                    )
+                    .children(blocks.iter().map(|block| {
+                        crate::ui::render_md_block(
+                            block,
+                            palette,
+                            None,
+                            highlighting.map(|h| (h, &**cx)),
+                            false,
+                            None,
+                        )
+                    }))
                     .into_any_element()
             }
         };
@@ -392,6 +489,7 @@ impl Workspace {
             .min_h_0()
             .children(probe::region(&self.probe, "rightbar-preview", None))
             .child(heading)
+            .children(status)
             .child(body)
             .into_any_element()
     }
@@ -563,6 +661,25 @@ pub(super) fn text_preview(
         text: Arc::new(text),
         lines,
         diff,
+        note,
+    }
+}
+/// A Markdown file, rendered as the chat renders Markdown (bounded like a text preview).
+pub(super) fn markdown_preview(title: String, text: String, note: Option<String>) -> Preview {
+    let mut end = text.len().min(512 * 1024);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let note = if end < text.len() {
+        Some("Showing first 512 KB · Copy includes the full text".into())
+    } else {
+        note
+    };
+    let blocks = Arc::new(crate::markdown::parse(&text[..end]));
+    Preview::Markdown {
+        title,
+        text: Arc::new(text),
+        blocks,
         note,
     }
 }

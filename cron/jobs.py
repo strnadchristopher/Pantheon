@@ -1820,6 +1820,8 @@ def create_job(
     routine_lifetime: Optional[str] = None,
     routine_notify: Optional[str] = None,
     origin_session_id: Optional[str] = None,
+    title: Optional[str] = None,
+    about: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1931,6 +1933,7 @@ def create_job(
         ("creator_session_id", creator_session_id),
         ("routine_lifetime", routine_lifetime), ("routine_notify", routine_notify),
         ("origin_session_id", origin_session_id),
+        *_routine_title_fields(name, title, about),
     ):
         if value is not None:
             job[key] = value
@@ -1938,6 +1941,15 @@ def create_job(
     with _jobs_lock():
         save_jobs(load_jobs() + [job])
     return job
+
+
+def _routine_title_fields(name: str, title: Optional[str], about: Optional[str]) -> tuple:
+    """The plain ``title`` (supplied, else derived when the name reads like a slug) and ``about``."""
+    from cron.routine_titles import clean, humanize, is_slug
+
+    title = clean(title) or (humanize(name) if is_slug(name) else None)
+    about = " ".join(str(about or "").split())[:140] or None
+    return ("title", title), ("about", about)
 
 
 def get_job(job_id: str) -> Optional[dict[str, Any]]:

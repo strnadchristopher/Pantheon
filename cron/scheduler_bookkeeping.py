@@ -78,6 +78,12 @@ def _record_routine_completion(d, finished, *, local, logger):
         routine_care.completed(job, finished["id"], d.success, finished["error"])
     except Exception:
         logger.warning("Could not record Routine Care completion for cron job %s", job["id"], exc_info=True)
+    from cron import routine_repair
+
+    # Any failed run (or refused delivery) starts one repair; a repair run reports its verdict.
+    routine_repair.observe(job, success=d.success, error=finished["error"], delivery_error=d.delivery_error,
+                           execution_id=finished["id"], response=getattr(d, "routine_response", None),
+                           session_id=job.get("_run_session_id"))
 
 
 def finish_completed_run(d, fire_owner: Optional[str], execution_id: str, *, recovered=False,

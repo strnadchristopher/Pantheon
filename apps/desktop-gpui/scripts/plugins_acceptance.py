@@ -27,6 +27,30 @@ def loaded(window, surface):
     return frame
 
 
+def quiet_board(window, log, surface, seconds=12):
+    """An unchanged board stays as drawn through its background polls (every 5 s): the Plan
+    board on a project page reloaded on screen with a "Refreshing…" row on each one."""
+    reads = log.with_name("plugins-reads")
+
+    def fetched():
+        lines = reads.read_text(encoding="utf-8").splitlines() if reads.is_file() else []
+        return sum(1 for line in lines if not line.endswith("/state"))
+
+    def drawn():
+        views = [v for v in window.read()["state"]["nativePlugins"] if v["surface"] == surface]
+        return [[(n["key"], n["text"]) for n in v["nodes"]] for v in views]
+    settled, before, end = drawn(), fetched(), time.time() + seconds
+    while time.time() < end:
+        now = drawn()
+        require(not any(key == "refreshing" for view in now for key, _ in view),
+                "a background poll showed Refreshing… on the board")
+        require(now == settled, "an unchanged board redrew during a quiet period")
+        time.sleep(.05)
+    polls = fetched() - before
+    require(1 <= polls <= seconds // 5 + 1, f"{polls} board reads in {seconds}s of quiet")
+    print(f"quiet board ({surface}): unchanged for {seconds}s through {polls} polls")
+
+
 def plugins_journey(window, out, log):
     from shell_acceptance import set_appearance
     set_appearance(window)
@@ -46,6 +70,7 @@ def plugins_journey(window, out, log):
     loaded(window, "blocks")
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks.png")
+    quiet_board(window, log, "blocks")
     # Keep the 320px tile floor while exercising three side-by-side tiles.
     window.runner.contract["viewports"]["plugins-three"] = [1600, 900]
     window.resize("plugins-three")
@@ -80,6 +105,7 @@ def plugins_journey(window, out, log):
         require(apply_rect(frame["anchors"]["chat"])[2] <= apply_rect(frame["anchors"]["native-pane/hermes-genui/board"])[0] + 1,
                 "native pane overlaps the chat")
     window.png(out / "plugins-genui-board.png")
+    quiet_board(window, log, "board")
     stage.write_text("fail")
     window.click("plugin-control/refresh-board")
     window.wait(lambda f: any(v["surface"] == "board" and v["error"] for v in f["state"]["nativePlugins"]), "failure missing")

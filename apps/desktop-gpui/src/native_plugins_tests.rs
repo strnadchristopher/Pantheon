@@ -1406,3 +1406,88 @@ fn an_app_formula_that_cannot_be_read_shows_a_dash_and_buttons_can_count_and_sen
     let sent = apply(&mut h, &key, share);
     assert!(matches!(&sent[..], [Effect::Send { text, force: false }] if text == "I scored 3"));
 }
+
+/// The Plan board on a project page reloaded on screen every few seconds: each background
+/// poll put a "Refreshing…" row above the board until its unchanged answer came back.
+/// A quiet minute of polls fetches at the poll interval and never changes what is drawn.
+#[test]
+fn a_quiet_board_polls_without_redrawing_or_losing_its_open_tab() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    let board = json!({"blocks":[
+        {"type":"heading","text":"Plan"},
+        {"type":"tabs","tabs":[{"label":"Now","blocks":[{"type":"text","text":"a"}]},
+                               {"label":"Later","blocks":[{"type":"text","text":"b"}]}]}
+    ],"version":3});
+    h.finish(&key, &scope(), "data", Ok(board.clone()));
+    h.finish(&key, &scope(), "saved", Ok(json!({"state":{}})));
+    h.local(&key, "1/tab".into(), json!(1));
+    let drawn = |h: &Host| {
+        h.render(&key)
+            .walk()
+            .map(|n| format!("{}={}", n.key, n.text))
+            .collect::<Vec<_>>()
+    };
+    let settled = drawn(&h);
+    assert!(settled.iter().any(|n| n.ends_with("=b")), "{settled:?}");
+    let rpc = h.handle("hermes-genui").unwrap();
+    let plugin = h.plugin("hermes-genui").unwrap();
+    let interval = plugin.poll_interval(&h.views[&key].view).unwrap();
+    let start = std::time::Instant::now();
+    let (mut last, mut fetches, mut redraws) = (Some(start), 0, 0);
+    for second in 1..=60u64 {
+        let now = start + std::time::Duration::from_secs(second);
+        if !h.poll_due(&key, last, now, interval) {
+            continue;
+        }
+        last = Some(now);
+        for effect in plugin.poll(&h.views[&key].view, &rpc).unwrap() {
+            let Effect::Request { slot, request } = effect else {
+                continue;
+            };
+            fetches += 1;
+            let revision = h.start_background(&key, &slot, &request).unwrap();
+            redraws += usize::from(drawn(&h) != settled);
+            h.finish_revision(&key, &scope(), &slot, revision, Ok(board.clone()));
+            redraws += usize::from(drawn(&h) != settled);
+        }
+    }
+    assert_eq!(redraws, 0, "a quiet board must not change on screen");
+    assert!(fetches <= (60 / interval) as usize, "{fetches} fetches");
+    // An explicit Refresh still says so.
+    for effect in h.act(&key, &Action::new("refresh", Value::Null)).unwrap() {
+        if let Effect::Request { slot, request } = effect {
+            h.start(&key, &slot, &request);
+        }
+    }
+    assert!(h.render(&key).walk().any(|n| n.text == "Refreshing…"));
+}
+
+/// A real update swaps the content in place: the open tab of a block that is still there stays open.
+#[test]
+fn a_board_update_keeps_interaction_state_for_blocks_that_remain() {
+    let mut h = host();
+    let key = ViewKey::new("hermes-genui", "blocks", "7f3a09bc", Some("s1".into()));
+    h.open(key.clone()).unwrap();
+    let tabs = json!({"type":"tabs","tabs":[{"label":"Now","blocks":[{"type":"text","text":"a"}]},
+                                            {"label":"Later","blocks":[{"type":"text","text":"b"}]}]});
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"heading","text":"Plan"}, tabs.clone()],"version":3})),
+    );
+    h.local(&key, "1/tab".into(), json!(1));
+    h.local(&key, "0/flip".into(), json!(true));
+    h.finish(
+        &key,
+        &scope(),
+        "data",
+        Ok(json!({"blocks":[{"type":"callout","text":"Plan v2"}, tabs],"version":4})),
+    );
+    let local = &h.views[&key].view.local;
+    assert_eq!(local.get("1/tab"), Some(&json!(1)), "the open tab survives");
+    // The first block changed kind, so its state no longer applies.
+    assert_eq!(local.get("0/flip"), None);
+}

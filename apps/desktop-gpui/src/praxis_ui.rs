@@ -155,6 +155,7 @@ impl Workspace {
         let presentation = crate::activity_rows::Presentation {
             probe: self.probe.clone().filter(|_| key == self.active),
             highlighting: self.highlighting.clone(),
+            tile: Some(key),
         };
         crate::activity_rows::render_thinking(
             message,
@@ -234,6 +235,7 @@ impl Workspace {
         let presentation = crate::activity_rows::Presentation {
             probe: self.probe.clone(),
             highlighting: self.highlighting.clone(),
+            tile: Some(key),
         };
         let details =
             crate::activity_rows::tool_details(key, messages, message, palette, &presentation, cx);
