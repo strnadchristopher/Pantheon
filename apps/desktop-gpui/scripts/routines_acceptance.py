@@ -37,6 +37,41 @@ def sample():
     ]}
 
 
+def check_glass_cover(window, out, shot):
+    """In glass the page used `canvas.opacity(1.)`, still clear, so the chat read through it.
+
+    Opens a busy chat, then Routines over it in dark (Walglass) and light glass, and samples the
+    page's empty band below its list and above the status bar (drawn over every page), which
+    sits over the chat's composer: one fill colour, or it leaks."""
+    from PIL import Image
+    from parity_driver import apply_rect
+    from shell_acceptance import reveal_row, rightbar_theme, set_appearance
+    reveal_row(window, "stored:synthetic-096")
+    window.click("stored:synthetic-096")
+    window.wait(lambda f: f["state"].get("session") == "synthetic-096", "busy chat did not open")
+    for look in ("dark", "light"):
+        if look == "dark":
+            rightbar_theme(window, out, True)
+        else:
+            set_appearance(window, "Light", True)
+        window.click("sidebar-routines")
+        frame = window.wait(lambda f: "routine-row" in f["anchors"] and "page" in f["anchors"],
+                            f"Routines did not open in {look} glass")
+        shot(f"glass-{look}")
+        left, _, right, bottom = apply_rect(frame["anchors"]["page"])
+        with Image.open(out / f"routines-glass-{look}.png") as rendered:
+            image = rendered.convert("RGB")
+            pixels = {image.getpixel((x, round(bottom - y)))
+                      for x in range(round(left) + 8, round(right) - 8, 3) for y in (52, 64)}
+        require(len(pixels) == 1, f"the chat reads through the Routines page in {look} glass: "
+                f"{len(pixels)} colours in its empty band")
+        window.click("close")
+        window.ready()
+    set_appearance(window)
+    window.click("sidebar-routines")
+    window.wait(lambda f: "routine-row" in f["anchors"], "Routines did not reopen after the glass check")
+
+
 def journey(window, out, log):
     store = Path(log).with_name("routines.json")
     store.write_text(json.dumps(sample()), encoding="utf-8")
@@ -57,6 +92,7 @@ def journey(window, out, log):
         window.wait(lambda f: "routine-row" in f["anchors"], "No routine inventory")
         require("rightbar-routines" not in window.read()["anchors"], "Routines also appears in the right sidebar")
         shot("home")
+        check_glass_cover(window, out, shot)
         window.click("routine-row")
         window.wait(lambda f: "routine-toggle" in f["anchors"], "Missing pause action")
         shot("detail")
