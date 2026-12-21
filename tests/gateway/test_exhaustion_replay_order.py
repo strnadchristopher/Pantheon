@@ -107,11 +107,13 @@ async def test_compacted_assistant_tool_call_blocks_exhaustion_replay(native_fif
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("live_waiter", [True, False], ids=["adapter-task-awaits", "relay-or-recovered"])
-async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(native_fifo, monkeypatch, live_waiter):
+@pytest.mark.parametrize("live_waiter,terminal", [
+    (True, {}), (False, {}), (True, {"queued_terminal_inbound_id": "next"}), (True, {"queued_terminal_inbound_id": None}),
+], ids=["adapter-task-awaits", "relay-or-recovered", "queued", "queued-without-id"])
+async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(native_fifo, monkeypatch, live_waiter, terminal):
     """The retry goes in the adapter's pending slot, which only the adapter task awaiting the native
     waiter drains after the turn. A relay or restart-recovered row has no such task: a retry parked
-    there would sit until some unrelated later turn, so it keeps the resend notice instead."""
+    there would sit until some unrelated later turn. A queued follow-up cannot use the opening event."""
     native = native_fifo
     runner, authority, adapter = native.runner, native.authority, native.adapter
     _event, admission = await _admit(native, "plan my week")
@@ -121,7 +123,7 @@ async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(
 
     async def turn(event, source, session_key, run_generation):
         entry = runner.session_store.lookup_by_session_key(session_key)
-        result = {"failed": True, "compression_exhausted": True, "messages": []}
+        result = {"failed": True, "compression_exhausted": True, "messages": [], **terminal}
         execution_result.get()["result"] = result
         await runner._hmwa_compression_exhaustion_reset(result, "copy", entry, session_key, source, event=event)
         queued_after_reset.append(adapter._pending_messages.get(session_key))
@@ -130,4 +132,7 @@ async def test_exhausted_request_is_parked_only_where_an_adapter_task_drains_it(
     monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
     await authority._drain(admission.ref)
     parked = queued_after_reset[0]
-    assert (parked is not None and parked.text == "plan my week") is live_waiter, parked
+    if live_waiter and not terminal:
+        assert parked is not None and parked.text == "plan my week"
+    else:
+        assert parked is None
