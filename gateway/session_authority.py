@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import uuid
 
 from gateway.config import Platform
+from gateway.session_boot_backfill import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot,
@@ -901,7 +902,7 @@ class SessionAuthority:
         self._schedule(ref)
 
     async def recover_native_sessions(self, bindings):
-        """Bind only server-observed native routes; unknown work stays paused."""
+        """Bind only server-observed native routes; unknown work that does not settle itself stays paused."""
         from collections import Counter
         from gateway.session_envelope import check_native_route
         bindings = list(bindings)
@@ -935,7 +936,11 @@ class SessionAuthority:
                 self._require_admission_open()
                 self.sessions.setdefault(sid, LiveSession(source, route))
                 if any(row['status'] == 'unknown' for row in rows):
-                    raise AuthorityRefusal('unknown_execution')
+                    # A chat message lost across the restart settles now and its chat is told, so the
+                    # queued messages run without the person writing first (#164405).
+                    from gateway.session_unattended_unknown import settle_unattended_unknown
+                    if not await settle_unattended_unknown(self, SessionRef(self.profile_id, sid)):
+                        raise AuthorityRefusal('unknown_execution')
                 self._schedule(SessionRef(self.profile_id, sid))
                 results[sid] = 'ready'
             except AuthorityRefusal as exc:
@@ -1223,7 +1228,8 @@ class SessionAuthority:
         await self.receipt(actor, ref, admission_id)
         return await self.resolve_unknown_as_owner(ref, admission_id, generation)
 
-    async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None):
+    async def resolve_unknown_as_owner(self, ref, admission_id, generation, *, notice=None, owner_settle=False,
+                                       on_commit=None):
         """``resolve_unknown`` past authorization: also the owner's own call when the last viewer
         closed a session whose turn recovered ``unknown`` (gateway/session_viewer_close), or when an
         unattended automation turn settles itself (``notice``: its transcript copy, GW-10)."""
@@ -1245,10 +1251,12 @@ class SessionAuthority:
             captured=None if prepared is None else CapturedResult(*prepared),
             # ``notice`` says the turn was interrupted: only when that is the outcome, never beside a
             # captured result this resolution commits as the turn's own answer.
-            notice=notice),
-            then=partial(self._resolved_unknown, ref, admission_id, prepared, captured))
+            notice=notice, owner_settle=owner_settle),
+            then=partial(self._resolved_unknown, ref, admission_id, prepared, captured, on_commit=on_commit))
 
-    async def _resolved_unknown(self, ref, admission_id, prepared, captured, record):
+    async def _resolved_unknown(self, ref, admission_id, prepared, captured, record, *, on_commit=None):
+        if on_commit is not None:
+            on_commit(record)  # first, inside the shielded commit follow-up: nothing before it can be cancelled
         row = admission_row(record)
         self.pending_results.pop(admission_id, None)
         # A resolution racing recovery leaves publication, delivery and collection to the drain. A
@@ -1686,7 +1694,7 @@ class SessionAuthority:
         """The drain's next ``(row, first)``, waiting out transient storage and a classic turn on the
         route; None when the drain must exit (paused, held by a Stop, or stopping with committed rows
         left queued)."""
-        backoff, conflicted, refusing = 0.0, None, None
+        backoff, conflicted, refusing, rechecked = 0.0, None, None, False
         while True:
             # The refusal handling's own reads and writes share the claim's storage retry, which finishes
             # that exact refusal first: once its cancellation commits, the claim no longer sees the row.
@@ -1699,9 +1707,11 @@ class SessionAuthority:
                     row, first = await self._claim_next(ref, live)
                 except AuthorityRefusal as exc:
                     if exc.reason == 'unknown_execution':
-                        # A fresh input can close a previous owner's turn while the claim yields.
-                        from gateway.session_unattended_unknown import settle_unattended_unknown
-                        if await settle_unattended_unknown(self, ref) or live.rescan:
+                        # A fresh input can close a previous owner's turn while the claim yields; a chat's
+                        # lost turn or an automation turn settles itself, re-read once before pausing.
+                        from gateway.session_unattended_unknown import unknown_refusal_cleared
+                        cleared, rechecked = await unknown_refusal_cleared(self, ref, rechecked)
+                        if cleared or live.rescan:
                             continue
                     if exc.reason == 'admission_conflict':
                         # A verdict on the head alone (its route or binding moved under it) that every drain
@@ -1893,47 +1903,6 @@ class SessionAuthority:
         if released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
-
-
-def backfill_legacy_session_owners(store):
-    """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
-
-    The owner is the only writer while it holds the profile, so the offline REST backfill is
-    refused for as long as it runs; doing it here is what migrates an upgraded install. Idempotent
-    and never overwrites an owner, so every start runs it. A store outside the profile tree has
-    no derivable owner and keeps NULL. *store* is the profile's storage interface handle.
-    """
-    import logging
-    from persistence_assembly import store_location
-    stamp = store.sessions.store_owner()
-    if not stamp:
-        return 0
-    try:
-        stamped = store.sessions.backfill_session_owners(stamp=stamp)
-    except Exception:
-        logging.getLogger(__name__).warning('Legacy session owner backfill failed for %s', store_location(store.scope),
-                                            exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
-    return stamped
-
-
-def backfill_compression_created_sources(store):
-    """List conversations compressed before write-time stamping under their surface again: a chain
-    root without a created_source takes its nearest stamped continuation's. Idempotent and never
-    overwrites a known value, so every start runs it, like the owner backfill above."""
-    import logging
-    from persistence_assembly import store_location
-    try:
-        stamped = store.lineage.stamp_legacy_compression_chains()
-    except Exception:
-        logging.getLogger(__name__).warning('Compression created_source repair failed for %s',
-                                            store_location(store.scope), exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
-    return stamped
 
 
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):

@@ -516,7 +516,7 @@ def _finish_unknown(holder, conn, row, outcome, notice):
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
-                                  notice=None, _captured=None) -> dict:
+                                  notice=None, _captured=None, owner_settle=False) -> dict:
     """Explicit operator acknowledgement; resolves uncertainty, never requeues it.
 
     The discarded turn's transcript boundary commits in this same write, so the FIFO can never advance past an
@@ -528,7 +528,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
-        if (type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
+        if (not owner_settle and type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
                 and (row['outcome'] == 'interrupted' or conn.execute(
                     'SELECT 1 FROM state_meta WHERE key=?', (RESULT_PREFIX + admission_id,)).fetchone())):
             return _row(row)

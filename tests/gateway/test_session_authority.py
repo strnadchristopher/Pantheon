@@ -62,7 +62,7 @@ def test_native_queue_survives_owner_kill_without_replaying_unknown(tmp_path):
                 child.kill()
                 child.wait(timeout=10)
     env['AUTHORITY_PROBE_MODE'] = 'recover'
-    for expected_calls in (3, 0):
+    for expected_calls in (3, 0):  # the safe row, the lost turn's follower (#164405), then a fresh message
         result = subprocess.run(command, cwd=tmp_path, env=env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=70, check=False)
         assert result.returncode == 0, result.stdout + '\n' + result.stderr
