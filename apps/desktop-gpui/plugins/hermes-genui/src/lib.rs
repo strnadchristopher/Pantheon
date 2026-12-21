@@ -118,9 +118,6 @@ impl Plugin for GenUi {
             .map(Vec::as_slice)
             .unwrap_or(&[]);
         Node::new("board", Kind::Column, "")
-            .children([Node::new("refresh-board", Kind::Ghost, "Refresh board")
-                .icon("retry")
-                .action("refresh", Value::Null)])
             .children((blocks.is_empty() && !view.data.is_null()).then(|| {
                 Node::new("empty-board", Kind::Column, "").children([
                     Node::new(
@@ -144,6 +141,11 @@ impl Plugin for GenUi {
                 ])
             }))
             .children(draw_all(blocks, "", view, 0))
+            // Boards refresh themselves every few seconds; the manual door stays, quietly, last.
+            .children([Node::new("refresh-board", Kind::Ghost, "Refresh board")
+                .icon("retry")
+                .tooltip("Refresh board")
+                .action("refresh", Value::Null)])
     }
     fn act(&self, view: &View, action: &Action, rpc: &ScopedRpc) -> Result<Vec<Effect>, String> {
         let a = &action.value;
@@ -326,7 +328,15 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
     let kind = b["type"].as_str().unwrap_or("");
     let children =
         |values: &[Value]| draw_all(values, &format!("{path}.children."), view, depth + 1);
-    let mut root = Node::new(path, Kind::Column, "");
+    let mut root = Node::new(
+        path,
+        if CARDED.contains(&kind) {
+            Kind::Card
+        } else {
+            Kind::Column
+        },
+        "",
+    );
     let t = title(b);
     if !t.is_empty()
         && !matches!(
@@ -340,10 +350,11 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 | "badge"
                 | "link"
                 | "chart"
+                | "callout"
         )
     {
         root.children
-            .push(Node::new(format!("{path}/title"), Kind::Heading, t));
+            .push(Node::new(format!("{path}/title"), Kind::Heading, t.clone()));
     }
     match kind {
         "heading" => root.children.push(Node::new(
@@ -355,7 +366,20 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             },
             word(b, &["text", "title"]),
         )),
-        "text" | "badge" | "callout" => root.children.push(Node::new(
+        "callout" => root.children.push(
+            Node::new(
+                format!("{path}/text"),
+                Kind::Note {
+                    tone: word(b, &["tone", "kind"]),
+                },
+                word(b, &["text", "body"]),
+            )
+            .children(
+                (!t.is_empty())
+                    .then(|| Node::new(format!("{path}/title"), Kind::Heading, t.clone())),
+            ),
+        ),
+        "text" | "badge" => root.children.push(Node::new(
             format!("{path}/text"),
             match kind {
                 "callout" => Kind::Note {
@@ -386,17 +410,13 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     .and_then(Value::as_bool)
                     .unwrap_or(b["collapsed"] == true);
                 root.children.push(
-                    Node::button(
-                        format!("{path}/toggle"),
-                        title(b),
-                        "select",
-                        json!({"key": collapsed_key, "value": !collapsed}),
-                    )
-                    .icon(if collapsed {
-                        "chevron-right"
-                    } else {
-                        "chevron-down"
-                    }),
+                    Node::new(format!("{path}/toggle"), Kind::Heading, title(b))
+                        .action("select", json!({"key": collapsed_key, "value": !collapsed}))
+                        .icon(if collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        }),
                 );
                 if collapsed {
                     return root;
@@ -412,7 +432,7 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             root.children
                 .push(Node::new(format!("{path}/tabs"), Kind::Row, "").children(
                     tabs.iter().enumerate().map(|(i, t)| {
-                        Node::new(format!("{path}/tab/{i}"), Kind::Check(at == i), named(t))
+                        Node::new(format!("{path}/tab/{i}"), Kind::Tab(at == i), named(t))
                             .action("tab", json!({"key": key, "value": i}))
                     }),
                 ));
@@ -480,7 +500,7 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             word(b, &["run", "ask", "prompt"]),
             false,
         )),
-        "actions" | "tiles" => {
+        "actions" => {
             root.kind = Kind::Row;
             root.children
                 .extend(
@@ -488,13 +508,45 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                         .iter()
                         .enumerate()
                         .map(|(i, a)| {
-                            send_button(
+                            let mut button = send_button(
                                 &format!("{path}/{i}"),
                                 named(a),
                                 word(a, &["run", "ask", "prompt"]),
                                 false,
+                            );
+                            // The first is the recommended one: the board's single filled action.
+                            if i == 0 {
+                                button.kind = Kind::Primary;
+                            }
+                            button
+                        }),
+                );
+        }
+        "tiles" => {
+            root.kind = Kind::Row;
+            root.children
+                .extend(
+                    list(b, &["items", "actions"])
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| {
+                            let prompt = word(a, &["run", "ask", "prompt"]);
+                            let mut tile = Node::new(
+                                format!("{path}/{i}"),
+                                Kind::Tile {
+                                    marker: String::new(),
+                                    active: false,
+                                },
+                                named(a),
                             )
-                            .icon("sparkle")
+                            .children(subtitle(a, &format!("{path}/{i}")));
+                            if let Some(icon) = a["icon"].as_str() {
+                                tile.icon = Some(icon.into());
+                            }
+                            if !prompt.is_empty() {
+                                tile = tile.action("send", json!({"text": prompt, "force": false}));
+                            }
+                            tile
                         }),
                 );
         }
@@ -512,11 +564,21 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     text(&s["accessed"]),
                     desc(s)
                 );
-                root.children.push(if let Some(url) = s["url"].as_str() {
-                    link(&format!("{path}/{i}"), label, url)
-                } else {
-                    Node::text(format!("{path}/{i}"), label)
-                });
+                let key = format!("{path}/{i}");
+                let meta = [text(&s["kind"]), text(&s["accessed"]), desc(s)]
+                    .into_iter()
+                    .filter(|w| !w.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                root.children
+                    .push(Node::new(&key, Kind::Group, label).children([
+                        if let Some(url) = s["url"].as_str() {
+                            link(&format!("{key}/link"), named(s), url)
+                        } else {
+                            Node::new(format!("{key}/name"), Kind::Text, named(s))
+                        },
+                        Node::new(format!("{key}/meta"), Kind::Muted, meta),
+                    ]));
             }
         }
         "image" => root.children.push(picture(b, &format!("{path}/image"))),
@@ -573,6 +635,9 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     })),
                 );
             }
+            if items.is_empty() {
+                rows.children.push(nothing(path));
+            }
             root.children.push(rows);
         }
         "form" => return forms::draw(b, path, view),
@@ -582,7 +647,7 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             let mut flow = Node::new(
                 format!("{path}/nodes"),
                 if b["direction"] == "down" {
-                    Kind::Column
+                    Kind::Group
                 } else {
                     Kind::Row
                 },
@@ -595,63 +660,83 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                 .get(&format!("flow:{flow_id}/active"))
                 .and_then(Value::as_str);
             let holdings = view.local.get(&format!("flow:{flow_id}/holds"));
+            // One quiet marker per step: its number. A label that already starts with
+            // one ("1. Atlas") gives it up to the marker instead of showing it twice.
             for (i, n) in nodes.iter().enumerate() {
-                if i > 0 {
-                    flow.children
-                        .push(Node::text(format!("{path}/arrow/{i}"), "").icon(
-                            if b["direction"] == "down" {
-                                "arrow-down"
-                            } else {
-                                "arrow-right"
-                            },
-                        ));
-                }
+                let (number, label) = numbered(&named(n), i + 1);
+                let on = active.is_some() && active == n["id"].as_str();
+                let holds = holdings
+                    .and_then(|v| n["id"].as_str().and_then(|id| v[id].as_array()))
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| list(n, &["holds"]));
+                let note = desc(n);
                 flow.children.push(
-                    Node::new(format!("{path}/{i}"), Kind::Callout, named(n))
-                        .icon(if active == n["id"].as_str() && active.is_some() {
-                            "chevron-right"
-                        } else {
-                            "circle"
-                        })
-                        .children([
-                            Node::text(format!("{path}/{i}/note"), desc(n)),
-                            Node::text(
-                                format!("{path}/{i}/holds"),
-                                holdings
-                                    .and_then(|v| n["id"].as_str().and_then(|id| v[id].as_array()))
-                                    .map(Vec::as_slice)
-                                    .unwrap_or_else(|| list(n, &["holds"]))
-                                    .iter()
-                                    .map(named)
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            ),
-                        ]),
+                    Node::new(
+                        format!("{path}/{i}"),
+                        Kind::Tile {
+                            marker: number,
+                            active: on,
+                        },
+                        label,
+                    )
+                    .children(
+                        (!note.is_empty()).then(|| Node::text(format!("{path}/{i}/note"), note)),
+                    )
+                    .children([chips(holds, &format!("{path}/{i}/holds"))]),
                 );
             }
             root.children.push(flow);
             for (i, g) in list(b, &["groups"]).iter().enumerate() {
-                root.children.push(Node::text(
+                let members: Vec<String> = list(g, &["nodes"])
+                    .iter()
+                    .filter_map(|id| {
+                        nodes
+                            .iter()
+                            .find(|n| n["id"] == *id)
+                            .map(|n| numbered(&named(n), 0).1)
+                    })
+                    .collect();
+                root.children.push(Node::new(
                     format!("{path}/group/{i}"),
-                    format!("{} ×{}", named(g), string(&g["count"])),
+                    Kind::Muted,
+                    match (members.is_empty(), g["count"].as_u64()) {
+                        (false, Some(n)) => {
+                            format!("{}: {} runs {n} times", named(g), members.join(", "))
+                        }
+                        (false, None) => format!("{}: {}", named(g), members.join(", ")),
+                        (true, Some(n)) => format!("{} ×{n}", named(g)),
+                        (true, None) => named(g),
+                    },
                 ));
             }
         }
         "flip" => {
+            let mut cards = Node::new(format!("{path}/cards"), Kind::Row, "");
             for (i, c) in list(b, &["cards"]).iter().enumerate() {
                 let key = format!("{path}/flip/{i}");
                 let flipped = view.local.get(&key) == Some(&Value::Bool(true));
-                root.children.push(Node::button(
-                    format!("{path}/{i}"),
-                    if flipped {
-                        word(c, &["back", "answer"])
+                cards.children.push(
+                    Node::new(
+                        format!("{path}/{i}"),
+                        Kind::Tile {
+                            marker: String::new(),
+                            active: flipped,
+                        },
+                        if flipped {
+                            word(c, &["back", "answer"])
+                        } else {
+                            word(c, &["front", "question"])
+                        },
+                    )
+                    .tooltip(if flipped {
+                        "Show the question"
                     } else {
-                        word(c, &["front", "question"])
-                    },
-                    "flip",
-                    json!({"key":key,"value":!flipped}),
-                ));
+                        "Show the answer"
+                    })
+                    .action("flip", json!({"key":key,"value":!flipped})),
+                );
             }
+            root.children.push(cards);
         }
         "steps" | "layers" => {
             let items = list(
@@ -667,8 +752,12 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
             root.children.push(
                 Node::new(format!("{path}/choices"), Kind::Row, "").children(
                     items.iter().enumerate().map(|(i, item)| {
-                        Node::new(format!("{path}/{i}"), Kind::Check(i == at), named(item))
-                            .action("step", json!({"key":key,"value":i}))
+                        Node::new(
+                            format!("{path}/{i}"),
+                            Kind::Tab(i == at),
+                            word(item, &["title", "label", "name", "text"]),
+                        )
+                        .action("step", json!({"key":key,"value":i}))
                     }),
                 ),
             );
@@ -904,11 +993,13 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
                     }
                 }
             }
+            if root.children.iter().all(|n| n.kind == Kind::Heading) {
+                root.children.push(nothing(path));
+            }
             let ask = word(b, &["ask", "run"]);
             if !ask.is_empty() {
-                root.children.push(
-                    send_button(&format!("{path}/ask"), ask.clone(), ask, false).icon("sparkle"),
-                );
+                root.children
+                    .push(send_button(&format!("{path}/ask"), ask.clone(), ask, false));
             }
         }
         "calculator" | "simulate" => return formula::draw(b, path, view),
@@ -927,6 +1018,74 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
         )),
     }
     root
+}
+/// Blocks that sit on their own card, title inside. The rest are loose text,
+/// layout, or widgets that draw their own card (stat, meter, streak, heatmap, weather).
+const CARDED: &[&str] = &[
+    "flow",
+    "steps",
+    "layers",
+    "source",
+    "checklist",
+    "timeline",
+    "calendar",
+    "upnext",
+    "list",
+    "tracker",
+    "flip",
+    "prepared",
+    "briefing",
+    "heatmap",
+];
+/// "1. Atlas" → ("1", "Atlas"); "Tokens" at step 2 → ("2", "Tokens").
+fn numbered(label: &str, step: usize) -> (String, String) {
+    let digits: String = label.chars().take_while(char::is_ascii_digit).collect();
+    let rest = &label[digits.len()..];
+    match rest.strip_prefix(['.', ')']) {
+        Some(tail) if !digits.is_empty() && tail.starts_with(' ') && !tail.trim().is_empty() => {
+            (digits, tail.trim().to_string())
+        }
+        _ => (step.to_string(), label.to_string()),
+    }
+}
+/// Neutral chips; the plain reading ("names · commands") stays on the node. A chip the
+/// author marked `"tone": "accent"` keeps that one emphasis.
+fn chips(items: &[Value], key: &str) -> Node {
+    let items: Vec<(String, bool)> = items
+        .iter()
+        .take(40)
+        .map(|c| (named(c), c["tone"] == "accent"))
+        .filter(|(w, _)| !w.is_empty())
+        .collect();
+    let reading = items
+        .iter()
+        .map(|(w, _)| w.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    Node::new(key, Kind::Chips, reading).children(items.into_iter().enumerate().map(
+        |(i, (w, accent))| {
+            Node::new(
+                format!("{key}/{i}"),
+                Kind::Badge {
+                    tone: if accent {
+                        "accent".into()
+                    } else {
+                        String::new()
+                    },
+                },
+                w,
+            )
+        },
+    ))
+}
+/// An empty list or checklist says so in one line instead of showing a bare title.
+fn nothing(path: &str) -> Node {
+    Node::new(format!("{path}/empty"), Kind::Muted, "Nothing here yet.")
+}
+/// A tile's second line, when the block gives one.
+fn subtitle(v: &Value, key: &str) -> Option<Node> {
+    let note = word(v, &["subtitle", "note", "description"]);
+    (!note.is_empty()).then(|| Node::new(format!("{key}/note"), Kind::Muted, note))
 }
 fn metric(b: &Value, path: &str) -> Node {
     let points = b["unit"] == "%" || b["change_unit"] == "pt";
@@ -1278,7 +1437,7 @@ fn detail_rows(items: &[Value], path: &str, style: &str) -> Node {
         let ask = word(v, &["ask", "run"]);
         if !ask.is_empty() {
             node.children
-                .push(send_button(&format!("{key}/ask"), ask.clone(), ask, false).icon("sparkle"));
+                .push(send_button(&format!("{key}/ask"), ask.clone(), ask, false));
         }
         node
     });
