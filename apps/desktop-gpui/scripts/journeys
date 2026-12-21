@@ -134,6 +134,7 @@ src/rfb.rs PARITY_REVIVE_ONLY=1
 src/review_ui.rs PARITY_RIGHTBAR_ONLY=1
 src/right_sidebar.rs PARITY_RIGHTBAR_ONLY=1
 src/right_sidebar_ui.rs PARITY_RIGHTBAR_ONLY=1
+src/routine_ask_ui.rs PARITY_ROUTINES_ONLY=1
 src/routine_detail_ui.rs PARITY_ROUTINES_ONLY=1
 src/routine_hub.rs logic
 src/routines.rs logic

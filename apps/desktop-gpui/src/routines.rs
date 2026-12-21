@@ -64,7 +64,9 @@ wire_enum!(Action {
     Care,
     Budget,
     Undo,
-    Edit
+    Edit,
+    Repair,
+    Ask
 });
 
 #[derive(Debug, Default, Deserialize)]
@@ -96,13 +98,33 @@ pub struct Routine {
     pub mode: Mode,
     pub history: Vec<Outcome>,
     pub care: Option<Care>,
+    /// The internal name (gateways with `routine_repair` send the plain title as `name`).
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// One plain line under the title: what the routine does.
+    #[serde(default)]
+    pub about: Option<String>,
+    #[serde(default)]
+    pub repair: Option<Repair>,
 }
 
 impl Routine {
     pub fn attention(&self) -> bool {
         self.needs_you.is_some()
-            || self.state == State::Error
+            || (self.state == State::Error && !self.repairing())
             || self.review.as_ref().is_some_and(|s| !s.trim().is_empty())
+    }
+
+    /// Pantheon is working on it right now (investigating, or checking a fix).
+    pub fn repairing(&self) -> bool {
+        self.repair.as_ref().is_some_and(Repair::active)
+    }
+
+    /// The internal name, when it differs from the title shown.
+    pub fn internal_name(&self) -> Option<&str> {
+        self.slug
+            .as_deref()
+            .filter(|slug| !slug.trim().is_empty() && *slug != self.name)
     }
 
     pub fn schedule_label(&self) -> &str {
@@ -110,12 +132,18 @@ impl Routine {
     }
 
     pub fn state_label(&self) -> &'static str {
+        if self.repairing() {
+            return "Being fixed";
+        }
+        if self.needs_you.as_ref().is_some_and(Need::is_ask) {
+            return "Needs you";
+        }
         match self.state {
             State::Active => "Scheduled",
             State::Running => "Running",
             State::Paused => "Paused",
             State::Finished => "Finished",
-            State::Error => "Failed",
+            State::Error => "Stopped working",
         }
     }
 }
@@ -124,6 +152,82 @@ impl Routine {
 pub struct Need {
     pub reason: String,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// An ask: the action in plain words, and what to do.
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    /// Stable key of an ask; `Action::Ask` with this value marks it done.
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<NeedAction>,
+    /// What happens meanwhile ("It keeps checking quietly…").
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+impl Need {
+    pub fn is_ask(&self) -> bool {
+        self.kind.as_deref() == Some("ask")
+    }
+
+    pub fn headline(&self) -> &str {
+        self.subject.as_deref().unwrap_or(&self.reason)
+    }
+
+    pub fn text(&self) -> Option<&str> {
+        self.subject
+            .as_ref()
+            .map(|_| self.body.as_deref().unwrap_or(&self.reason))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct NeedAction {
+    pub label: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub run: bool,
+}
+
+impl NeedAction {
+    /// Only web pages open from a button.
+    pub fn link(&self) -> Option<&str> {
+        self.url
+            .as_deref()
+            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Repair {
+    pub enabled: bool,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub headline: Option<String>,
+    #[serde(default)]
+    pub at: Option<String>,
+    #[serde(default)]
+    pub cause: Option<String>,
+    #[serde(default)]
+    pub changed: Option<String>,
+    #[serde(default)]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+}
+
+impl Repair {
+    pub fn active(&self) -> bool {
+        matches!(self.status.as_deref(), Some("investigating" | "verifying"))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +236,20 @@ pub struct NeedEvent {
     pub name: String,
     pub reason: String,
     pub needs_you_count: usize,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+impl NeedEvent {
+    /// The notification's title and text.
+    pub fn notice(&self) -> (&str, &str) {
+        (
+            self.subject.as_deref().unwrap_or(&self.name),
+            self.body.as_deref().unwrap_or(&self.reason),
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -167,6 +285,26 @@ pub struct Outcome {
     pub status: String,
     pub summary: Option<String>,
     pub session_id: Option<String>,
+}
+
+impl Outcome {
+    /// The history line's label in plain words.
+    pub fn label(&self) -> &str {
+        match self.status.as_str() {
+            "change" => "Result",
+            "briefing" => "Briefing",
+            "failure" => "Run stopped",
+            "quiet" => "Quiet run",
+            "repair_investigating" => "Pantheon looked into it",
+            "repair_verifying" => "Pantheon tried a fix",
+            "repair_fixed" => "Fixed by Pantheon",
+            "repair_needs_you" => "Asked for your help",
+            "repair_not_failure" => "Not a problem",
+            "repair_waiting" => "Repair postponed",
+            "repair_recovered" => "Working again",
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -232,6 +370,8 @@ impl Write {
             (Action::Edit, Some(value)) => {
                 !value.trim().is_empty() && !value.contains(['\n', '\r'])
             }
+            (Action::Repair, Some("on" | "off" | "now")) => true,
+            (Action::Ask, Some(value)) => !value.trim().is_empty(),
             _ => false,
         }
     }
@@ -261,6 +401,12 @@ impl Write {
             Action::Edit => job.state != State::Finished,
             Action::Care | Action::Budget => job.care.is_some(),
             Action::Undo => job.care.as_ref().is_some_and(|care| care.can_undo),
+            Action::Repair => job.repair.is_some() && job.state != State::Finished,
+            Action::Ask => job
+                .needs_you
+                .as_ref()
+                .and_then(|need| need.key.as_deref())
+                .is_some_and(|key| Some(key) == self.value.as_deref()),
             Action::Dismiss | Action::Notify => false,
         }
     }
@@ -356,6 +502,60 @@ mod tests {
         assert!(!action(Action::Budget, "job", Some("+50")).valid());
         assert!(action(Action::Budget, "job", Some("0")).valid());
         assert!(from_value::<Snapshot>(json!({"items":[]})).is_err());
+    }
+
+    #[test]
+    fn asks_and_repairs_read_plainly_and_gate_their_actions() {
+        let s: Snapshot = from_value(json!({
+            "routines":[{"id":"guard","name":"Keep the qBittorrent port open","slug":"qbittorrent-windscribe-port-guard",
+            "about":"Checks the torrent port every hour.","source":"cron","schedule":"every 60m","state":"active",
+            "notify":"changes","lifetime":"ongoing","mode":"script","history":[{"at":"2026-12-21T08:00:00Z",
+            "status":"repair_fixed","summary":"Fixed by Pantheon."}],
+            "repair":{"enabled":true,"status":"needs_you","headline":"Pantheon needs your help"},
+            "needs_you":{"kind":"ask","key":"new-port","subject":"Time for a new qBittorrent port",
+            "body":"Get one from Windscribe.","reason":"Get one from Windscribe.",
+            "actions":[{"label":"Open Windscribe","url":"https://windscribe.com"},{"label":"Bad","url":"file:///etc"},
+            {"label":"Check again","run":true}]}},
+            {"id":"bookmarks","name":"Collect X bookmarks","source":"cron","schedule":"every 15m","state":"error",
+            "notify":"changes","lifetime":"ongoing","mode":"script","history":[],
+            "repair":{"enabled":true,"status":"investigating"}}],
+            "items":[]
+        }))
+        .unwrap();
+        let (guard, bookmarks) = (&s.routines[0], &s.routines[1]);
+        let need = guard.needs_you.as_ref().unwrap();
+        assert!(need.is_ask() && guard.attention());
+        assert_eq!(need.headline(), "Time for a new qBittorrent port");
+        assert_eq!(need.text(), Some("Get one from Windscribe."));
+        assert_eq!(need.actions[0].link(), Some("https://windscribe.com"));
+        assert_eq!(need.actions[1].link(), None);
+        assert_eq!(guard.state_label(), "Needs you");
+        assert_eq!(
+            guard.internal_name(),
+            Some("qbittorrent-windscribe-port-guard")
+        );
+        assert_eq!(guard.history[0].label(), "Fixed by Pantheon");
+        // Being fixed: not shouting for attention while Pantheon works on it.
+        assert!(bookmarks.repairing() && !bookmarks.attention());
+        assert_eq!(bookmarks.state_label(), "Being fixed");
+        let write = |action, id: &str, value: &str| Write {
+            action,
+            id: id.into(),
+            value: Some(value.into()),
+        };
+        assert!(write(Action::Ask, "guard", "new-port").allowed(&s));
+        assert!(!write(Action::Ask, "guard", "other").allowed(&s));
+        assert!(write(Action::Repair, "bookmarks", "now").allowed(&s));
+        assert!(!write(Action::Repair, "bookmarks", "maybe").valid());
+        // An older gateway: no repair card, no title fields; still reads.
+        let old: Snapshot = from_value(
+            json!({"routines":[{"id":"r","name":"r","source":"cron","schedule":"x",
+            "state":"error","notify":"changes","lifetime":"ongoing","mode":"script","history":[],
+            "needs_you":{"reason":"The last run failed."}}],"items":[]}),
+        )
+        .unwrap();
+        assert!(old.routines[0].attention() && !write(Action::Repair, "r", "on").allowed(&old));
+        assert_eq!(old.routines[0].needs_you.as_ref().unwrap().text(), None);
     }
 
     #[test]

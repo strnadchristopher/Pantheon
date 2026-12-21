@@ -8,7 +8,9 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from cron import (
+    routine_asks,
     routine_care,
+    routine_repair,
     routine_outcomes as outcomes,
     routine_store as store,
     routine_webhooks,
@@ -39,6 +41,8 @@ class RoutineAction(BaseModel):
         "undo",
         "edit",
         "run",
+        "repair",
+        "ask",
     ]
     id: str = Field(min_length=1, max_length=512)
     value: str | None = Field(default=None, max_length=1024)
@@ -161,6 +165,12 @@ def _apply(home, jobs, cron, webhooks, body):
         )
     if body.action in ("notify", "keep", "lifetime"):
         _preference(home, job or webhook, body)
+    elif body.action == "repair":
+        routine_repair.act(home, job, body.value or "")
+    elif body.action == "ask":
+        # "Done": the person handled it. If the condition is still there, the next run asks again.
+        if not body.value or not routine_asks.clear(home, job["id"], key=body.value):
+            raise ValueError("That request is already settled. Refresh Routines.")
     elif body.action in _CARE_ACTIONS:
         _care(job, body)
     else:
