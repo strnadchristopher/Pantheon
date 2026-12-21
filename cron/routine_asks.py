@@ -111,47 +111,55 @@ def from_script_output(output: str | None, *, title: str | None = None) -> tuple
 
 
 def raise_asks(home: Path, routine_id: str, asks: list[dict], *, source: str, note: str | None = None) -> None:
+    with store.ledger(home, write=True) as conn:
+        upsert(conn, routine_id, asks, source=source, note=note)
+
+
+def upsert(conn, routine_id: str, asks: list[dict], *, source: str, note: str | None = None) -> None:
+    """Open (or refresh) ``asks`` inside the caller's ledger transaction."""
     if source not in SOURCES:
         raise ValueError(f"unknown ask source {source!r}")
+    ensure_schema(conn)
     now = outcomes.utc_now()
-    with store.ledger(home, write=True) as conn:
-        ensure_schema(conn)
-        for ask in asks:
-            conn.execute(
-                """INSERT INTO routine_asks
-                   (routine_id, key, source, subject, body, actions, note, opened_at, seen_at, cleared_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-                   ON CONFLICT (routine_id, key) DO UPDATE SET
-                     source=excluded.source, subject=excluded.subject, body=excluded.body,
-                     actions=excluded.actions, note=excluded.note, seen_at=excluded.seen_at,
-                     opened_at=CASE WHEN routine_asks.cleared_at IS NULL THEN routine_asks.opened_at
-                                    ELSE excluded.opened_at END,
-                     cleared_at=NULL""",
-                (routine_id, ask["key"], source, ask["subject"], ask["body"],
-                 json.dumps(ask.get("actions") or []), note, now, now),
-            )
+    for ask in asks:
+        conn.execute(
+            """INSERT INTO routine_asks
+               (routine_id, key, source, subject, body, actions, note, opened_at, seen_at, cleared_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
+               ON CONFLICT (routine_id, key) DO UPDATE SET
+                 source=excluded.source, subject=excluded.subject, body=excluded.body,
+                 actions=excluded.actions, note=excluded.note, seen_at=excluded.seen_at,
+                 opened_at=CASE WHEN routine_asks.cleared_at IS NULL THEN routine_asks.opened_at
+                                ELSE excluded.opened_at END,
+                 cleared_at=NULL""",
+            (routine_id, ask["key"], source, ask["subject"], ask["body"],
+             json.dumps(ask.get("actions") or []), note, now, now),
+        )
 
 
 def clear(home: Path, routine_id: str, *, source: str | None = None, keep=(), key: str | None = None) -> int:
     """Clear open asks of ``routine_id`` (only ``source``'s, only ``key``), except the keys in ``keep``."""
-    path = home / "cron" / "routines.db"
-    if not path.is_file():
+    if not (home / "cron" / "routines.db").is_file():
         return 0
     with store.ledger(home, write=True) as conn:
-        ensure_schema(conn)
-        query = "UPDATE routine_asks SET cleared_at=? WHERE routine_id=? AND cleared_at IS NULL"
-        params: list = [outcomes.utc_now(), routine_id]
-        if source is not None:
-            query += " AND source=?"
-            params.append(source)
-        if key is not None:
-            query += " AND key=?"
-            params.append(key)
-        keep = list(keep)
-        if keep:
-            query += f" AND key NOT IN ({','.join('?' * len(keep))})"
-            params.extend(keep)
-        return int(conn.execute(query, params).rowcount or 0)
+        return clear_in(conn, routine_id, source=source, keep=keep, key=key)
+
+
+def clear_in(conn, routine_id: str, *, source: str | None = None, keep=(), key: str | None = None) -> int:
+    ensure_schema(conn)
+    query = "UPDATE routine_asks SET cleared_at=? WHERE routine_id=? AND cleared_at IS NULL"
+    params: list = [outcomes.utc_now(), routine_id]
+    if source is not None:
+        query += " AND source=?"
+        params.append(source)
+    if key is not None:
+        query += " AND key=?"
+        params.append(key)
+    keep = list(keep)
+    if keep:
+        query += f" AND key NOT IN ({','.join('?' * len(keep))})"
+        params.extend(keep)
+    return int(conn.execute(query, params).rowcount or 0)
 
 
 def open_asks(conn, routine_id: str) -> list[dict]:

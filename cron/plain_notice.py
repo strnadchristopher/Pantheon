@@ -60,10 +60,10 @@ def is_plain(subject: str | None, body: str | None) -> bool:
 
 def fallback(title: str | None) -> tuple[str, str]:
     """Plain copy for when nothing better is known: name the routine, point at its page."""
-    name = (title or "").strip() or "A routine"
-    if _SLUG.search(name) or len(name) > SUBJECT_LIMIT - 20:
-        name = "A routine"
-    return f"{name} needs a hand", "Pantheon couldn't sort it out alone. Open the routine to see what it tried."
+    name = (title or "").strip()
+    if not name or _SLUG.search(name) or len(name) > SUBJECT_LIMIT - 20 or not is_plain(name, "Open it."):
+        return "A routine needs a hand", "Pantheon couldn't sort it out alone. Open the routine to see what it tried."
+    return f"“{name}” needs a hand", "Pantheon couldn't sort it out alone. Open the routine to see what it tried."
 
 
 def ensure(subject: str | None, body: str | None, *, title: str | None = None) -> tuple[str, str, bool]:

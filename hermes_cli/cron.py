@@ -832,7 +832,8 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
                    ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
-                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
+                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"),
+                   ("title", "title"), ("about", "about"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:
@@ -1065,6 +1066,42 @@ def cron_cancel(args) -> int:
     return 0
 
 
+def cron_titles(args) -> int:
+    """Propose plain titles for every routine; ``--apply`` writes them (``--from``: reviewed titles)."""
+    from cron.jobs import list_jobs, update_job
+    from cron.routine_titles import load_reviewed, propose
+
+    reviewed = None
+    if getattr(args, "titles_from", None):
+        try:
+            reviewed = load_reviewed(Path(args.titles_from).expanduser())
+        except (OSError, ValueError) as exc:
+            print(color(f"Could not read {args.titles_from}: {exc}", Colors.RED))
+            return 1
+    rows = propose(list_jobs(include_disabled=True), reviewed=reviewed, ai=getattr(args, "ai", False))
+    if not getattr(args, "all", False):
+        rows = [row for row in rows if not row["current"] or row["source"] == "reviewed"]
+    # A name that already reads as the right title needs nothing written.
+    rows = [row for row in rows if row["proposed"] not in (row["current"], row["name"]) or row.get("about")]
+    if getattr(args, "json", False):
+        print(json.dumps(rows, indent=2, ensure_ascii=False))
+    else:
+        for row in rows:
+            print(f"{row['id']}  {row['name']!r}\n    -> {row['proposed']}  ({row['source']})")
+            if row.get("about"):
+                print(f"       {row['about']}")
+        if not rows:
+            print("Every routine already has a plain title.")
+    if not getattr(args, "apply", False):
+        if rows:
+            print("\nDry run. Re-run with --apply to write these titles.")
+        return 0
+    for row in rows:
+        update_job(row["id"], {"title": row["proposed"], **({"about": row["about"]} if row.get("about") else {})})
+    print(color(f"Wrote {len(rows)} title(s).", Colors.GREEN))
+    return 0
+
+
 # Late-bound lambdas keep module-level monkeypatching working; list/status/runs return None -> 0.
 _CRON_SUBCOMMANDS = {
     "list": lambda a: cron_list(getattr(a, "all", False)) or 0,
@@ -1074,6 +1111,7 @@ _CRON_SUBCOMMANDS = {
     "runs": lambda a: cron_runs(getattr(a, "job_id", None), getattr(a, "limit", 20)) or 0,
     "incidents": lambda a: cron_incidents(a),
     "notepad": lambda a: cron_notepad(a),
+    "titles": lambda a: cron_titles(a),
     "create": lambda a: cron_create(a),
     "edit": lambda a: cron_edit(a),
     "pause": lambda a: _job_action("pause", a.job_id, "Paused"),

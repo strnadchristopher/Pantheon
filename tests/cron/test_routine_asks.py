@@ -50,7 +50,7 @@ def test_the_ask_line_is_parsed_validated_and_kept_plain():
                               {"label": "Check again", "run": True}]
     noisy, _ = routine_asks.from_script_output(
         'PANTHEON_ASK {"subject": "port-guard failed", "body": "Script exited with code 1"}', title="Keep the port open")
-    assert noisy[0]["subject"] == "Keep the port open needs a hand"
+    assert noisy[0]["subject"] == "“Keep the port open” needs a hand"
 
 
 def test_a_script_ask_is_not_a_failure_dedupes_and_clears_when_the_condition_goes_away(home):

@@ -92,4 +92,11 @@ CRON_DEFAULTS = {
     "routine_phone_notify": True,
     # A routine's still-open ask (cron/routine_asks.md) reminds at most once per this many hours; 0 = never.
     "routine_ask_remind_hours": 24,
+    # Self-repair (cron/routine_repair.md): a failed routine run starts one agent repair run on the
+    # routine's own model route. enabled=false turns it off everywhere (one routine: Routines view, or
+    # `routine_repair: false` on the job). The same failure is not investigated again for
+    # retry_after_hours. Caps: max_turns per repair, per_day across routines, per_routine_per_day.
+    # notify_fixed=true also lists quiet fixes among the routine's updates.
+    "routine_repair": {"enabled": True, "max_turns": 40, "per_day": 8, "per_routine_per_day": 2,
+                       "retry_after_hours": 24, "notify_fixed": False},
 }

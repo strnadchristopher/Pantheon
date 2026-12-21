@@ -3,7 +3,10 @@
 import logging
 from datetime import datetime, timedelta
 
-from cron import routine_asks, routine_care, routine_outcomes as outcomes, routine_store as store, schedule_words
+from cron import (
+    routine_asks, routine_care, routine_outcomes as outcomes, routine_repair, routine_store as store, routine_titles,
+    schedule_words,
+)
 
 logger = logging.getLogger(__name__)
 _REVIEW_PERIOD = timedelta(days=30)
@@ -92,9 +95,12 @@ def _routine(conn, job, event, now):
         lifetime = "ongoing"
     if not event and is_once(job):
         lifetime = "once"
+    title = routine_titles.title_for(job) if not event else job["name"]
     row = dict(
         id=routine_id,
-        name=outcomes.preview(job["name"], 120) or "Routine",
+        name=outcomes.preview(title, 120) or "Routine",
+        slug=job["name"],
+        about=None if event else routine_titles.about_for(job),
         source="webhook" if event else "cron",
         schedule=outcomes.preview(job["schedule_display"], 180) or "Unknown schedule",
         state=_state(job, last),
@@ -125,6 +131,8 @@ def _routine(conn, job, event, now):
     row["schedule_text"] = ("When its webhook is called" if event
                             else schedule_words.describe(job.get("schedule_display")))
     row["asks"] = routine_asks.open_asks(conn, routine_id)
+    if not event:
+        row["repair"] = routine_repair.snapshot(conn, job)
     row["needs_you"] = needs_you(row, now=now)
     return row
 
@@ -144,7 +152,7 @@ def needs_you(row: dict, *, now: str | None = None) -> dict | None:
     repair = row.get("repair") or {}
     if row["state"] == "error" and repair.get("status") not in ("investigating", "verifying"):
         title = row.get("name") or "This routine"
-        return {"kind": "failed", "subject": f"{title} stopped working",
+        return {"kind": "failed", "subject": f"“{title}” stopped working",
                 "body": "Open it to see what happened, then run it again.",
                 "reason": "Open it to see what happened, then run it again.", "at": row.get("last_at")}
     if row.get("review"):
@@ -233,6 +241,8 @@ def snapshot(home, jobs, webhooks) -> dict:
     now = outcomes.utc_now()
     rows, items, recency = [], [], {}
     # Decide and publish review signals under the same transaction used by renew and dismiss.
+    # Repair runs are part of the routine they repair (its ``repair`` card), not routines of their own.
+    jobs = [job for job in jobs if not routine_repair.is_repair_job(job)]
     with store.ledger(home, write=bool(jobs)) as conn:
         for event, inventory in ((False, jobs), (True, webhooks)):
             for job in inventory:

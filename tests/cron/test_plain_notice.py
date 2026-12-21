@@ -34,7 +34,7 @@ def test_noise_is_caught(subject, body, why):
 
 def test_ensure_swaps_noise_for_a_plain_fallback_that_itself_passes():
     subject, body, plain = plain_notice.ensure("Cron 'x' failed", "Script exited with code 1", title="Back up photos")
-    assert not plain and subject == "Back up photos needs a hand"
+    assert not plain and subject == "“Back up photos” needs a hand"
     assert plain_notice.is_plain(subject, body)
     subject, body, _ = plain_notice.ensure("x", "Script exited with code 1", title="hyper-stash-vault-backup-watch")
     assert subject == "A routine needs a hand" and plain_notice.is_plain(subject, body)

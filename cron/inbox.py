@@ -107,7 +107,7 @@ def file_run(job: dict, content: str) -> Optional[str]:
     # continues on a child, and the scheduled output belongs to the transcript the user will open. The
     # tip is returned so the unread watermark lands on the same row.
     tip = store.sessions.patch_model_config_at_tip(session_id, {INBOX_MARKER: {
-        "job_id": job.get("id"), "job_name": job.get("name") or job.get("id"),
+        "job_id": job.get("id"), "job_name": _title(job),
         "delivered_at": time.time(), "preview": preview}})
     store.sessions.set_read(tip, False)
     return None
@@ -122,3 +122,9 @@ def _run_session(store, job: dict) -> Optional[str]:
         return None
     runs = store.sessions.list_cron_job_runs(str(job["id"]), SessionWindow(limit=20))
     return next((str(run.entry.session.session_id) for run in runs if run.cron_execution_id == execution_id), None)
+
+
+def _title(job: dict) -> str:
+    """The routine's plain title (``cron/routine_titles.py``), what the Inbox shows."""
+    from cron.routine_titles import title_for
+    return title_for(job) if job.get("name") else str(job.get("id") or "")

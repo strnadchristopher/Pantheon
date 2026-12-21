@@ -31,6 +31,8 @@ def test_schedules_read_in_plain_words(display, words):
 def test_a_failed_routine_needs_you_comes_first_and_can_run_now(dashboard, monkeypatch):
     client, home = dashboard
     monkeypatch.setattr(scheduler, '_launch_external_cron_worker', lambda job: False)
+    # With self-repair off nobody is fixing it, so the failure itself needs the person.
+    (home / 'config.yaml').write_text('model: test-model\ncron:\n  routine_repair:\n    enabled: false\n', encoding='utf-8')
     (home / 'scripts' / 'check.sh').touch()
     quiet = _create_script(client, name='Quiet check')
     broken = _create_script(client, name='Broken check')
@@ -40,6 +42,8 @@ def test_a_failed_routine_needs_you_comes_first_and_can_run_now(dashboard, monke
     assert rows[0]['name'] == 'Broken check'
     first = rows[0]
     assert first['needs_you']['kind'] == 'failed' and first['needs_you']['reason']
+    assert first['needs_you']['subject'] == '“Broken check” stopped working'
+    assert 'exit' not in first['needs_you']['reason'] and first['why'].startswith('Script exited with code 3')
     assert first['schedule_text'] == 'Every hour'
     assert {row['name']: row['needs_you'] for row in rows}['Quiet check'] is None
     response = _action(client, 'run', quiet['id'])
@@ -91,9 +95,9 @@ def test_a_new_need_is_pushed_once_and_reaches_the_phone_only_when_nobody_is_loo
     event, = [frame['params'] for frame in frames]
     assert event['type'] == 'routines.needs_you' and event['payload']['routine_id'] == 'r2'
     # The notice is plain words, never the raw failure text.
-    assert phone == [('Routine r2 needs a hand', "Pantheon couldn't sort it out alone. Open the routine to see what it tried.",
+    assert phone == [('“Routine r2” needs a hand', "Pantheon couldn't sort it out alone. Open the routine to see what it tried.",
                       'r2')]
-    assert event['payload']['name'] == 'Routine r2 needs a hand' and event['payload']['title'] == 'Routine r2'
+    assert event['payload']['name'] == '“Routine r2” needs a hand' and event['payload']['title'] == 'Routine r2'
     assert asyncio.run(routine_attention.look(authority)) == []  # told once
     # Someone has Pantheon in front of them: the push still goes, the phone stays quiet.
     desk.pantheon_foreground = True

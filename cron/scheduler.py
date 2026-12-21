@@ -1485,6 +1485,12 @@ def _run_no_agent_job(
     if (asked := observe_script_run(job, ok, output)) is not None:
         return True, f"{header}**Status:** asked for help\n\n{asked}\n", SILENT_MARKER, None
 
+    from cron.routine_repair import quiet_exit
+    if not ok and quiet_exit(job, output):
+        # Its repair found this exit code means "nothing to do" for this script, not a fault.
+        logger.info("Job '%s' (no_agent): quiet exit code — silent run", job_id)
+        return True, f"{header}**Status:** silent (nothing to do)\n\n{output}\n", SILENT_MARKER, None
+
     if not ok:
         # Deliver the error: a silently broken watchdog is the worst-case outcome.
         alert = (
@@ -2293,7 +2299,9 @@ def _resolve_cron_agent_setup(job: dict, job_id: str, job_name: str, jc) -> _Cro
 
     # resolve_turn_limit() honors none/unlimited (sys.maxsize) and explicit 0 / null.
     from hermes_cli.config import resolve_turn_limit as _resolve_turn_limit
-    _mt = _cfg.get("agent", {}).get("max_turns")
+    _mt = job.get("max_turns")  # a repair run carries its own cap (cron/routine_repair.py)
+    if _mt is None:
+        _mt = _cfg.get("agent", {}).get("max_turns")
     if _mt is None:
         _mt = _cfg.get("max_turns")
     setup.max_iterations = _resolve_turn_limit(_mt)
@@ -2790,7 +2798,13 @@ def _compose_run_delivery(
         incident_acked, failure_incident_id = _upsert_incident_for_failure(
             job, error or "", output_file=output_file, failure_type="agent" if agent_declared else None
         )
-        if incident_acked:
+        # Self-repair owns this routine's failures: it fixes them quietly or raises one plain ask
+        # (cron/routine_repair.py), so the per-run failure ping would only be noise.
+        # Only on the local lane: a failure target on another platform is the owner's explicit choice.
+        from cron.routine_repair import owns_failures
+        repair_owned = owns_failures(job) and _normalize_deliver_value(
+            _delivery_lane_value(job, for_failure=True)).strip() == "local"
+        if incident_acked or repair_owned:
             deliver_content = ""
         elif agent_declared:
             # The agent already diagnosed the failure in prose; the summarizer's substring

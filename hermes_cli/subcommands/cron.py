@@ -54,7 +54,9 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_create.add_argument("schedule", help="Schedule like '30m', 'every 2h', or '0 9 * * *'")
     cron_create.add_argument(
         "prompt", nargs="?", help="Optional self-contained prompt or task instruction")
-    cron_create.add_argument("--name", help="Optional human-friendly job name")
+    cron_create.add_argument("--name", help="Optional short internal job name")
+    cron_create.add_argument("--title", help="Plain title: what it does for you, e.g. 'Keep the torrent port open'")
+    cron_create.add_argument("--about", help="One plain sentence shown under the title")
     cron_create.add_argument("--deliver",
         help="Delivery target: origin, local, telegram, discord, signal, "
             "platform:chat_id, or bot-chat[:profile] (inject output into a "
@@ -140,6 +142,8 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
     cron_edit.add_argument("--schedule", help="New schedule")
     cron_edit.add_argument("--prompt", help="New prompt/task instruction")
     cron_edit.add_argument("--name", help="New job name")
+    cron_edit.add_argument("--title", help="New plain title")
+    cron_edit.add_argument("--about", help="New one-sentence description")
     cron_edit.add_argument("--deliver", help="New delivery target")
     cron_edit.add_argument("--failure-deliver", dest="failure_deliver",
         help="Override target for failure notices (same grammar as --deliver; "
@@ -245,6 +249,17 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
         "incident_action", nargs="?", default="list", choices=["list", "ack"],
         help="Action (default: list)")
     cron_incidents.add_argument("incident_id", nargs="?", help="Incident ID to acknowledge (ack)")
+
+    # titles: plain titles for every routine (dry run unless --apply)
+    cron_titles = cron_subparsers.add_parser(
+        "titles", help="Propose plain titles for every routine (dry run; --apply writes them)")
+    cron_titles.add_argument("--apply", action="store_true", help="Write the proposed titles")
+    cron_titles.add_argument("--from", dest="titles_from", metavar="FILE",
+        help="JSON of routine id or name -> title (or {title, about}) to use instead of derived titles")
+    cron_titles.add_argument("--ai", action="store_true",
+        help="Ask the auxiliary title model (auxiliary.title_generation) for titles it can improve")
+    cron_titles.add_argument("--json", action="store_true", help="Print the proposals as JSON")
+    cron_titles.add_argument("--all", action="store_true", help="Also retitle routines that already have a title")
 
     # notepad: per-job durable KV, injected into the job prompt each run.
     cron_notepad = cron_subparsers.add_parser(
