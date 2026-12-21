@@ -1,0 +1,451 @@
+"""Oracle attention journey (`PARITY_ORACLE_ATTENTION_ONLY=1`), synthetic only.
+
+Real XTest pointer and keys against `oracle_attention_fixture.py`: Oracle opens as its conversation
+with the attention panel on the right, grouped Needs You / In Progress / Done and by project
+(Gimme, Finances, No project). The journey drags the divider both ways, folds and opens a group and
+a project, watches a running row's live line change, approves an approval, picks a question's
+choice, sees a refused action roll back with its sentence, opens the finished work's file through
+Review (the chat in the pane, its artifacts beside it), marks it done, merges a ready pull request
+after its confirmation (and finds no Merge on the red one), dismisses a finished row and then all,
+walks the rows by keyboard, sees a new ask arrive, the hidden pane's dot, a failed refresh, the calm
+empty state, 200 rows, and the narrow window. Screenshots at 1024×720 and 1600×1100 in dark and light.
+"""
+import json
+import subprocess
+import time
+
+from frame_capture import CaptureError
+from parity_driver import Unavailable, apply_rect, require
+
+HOME = "fixture-shared-home"
+LARGE = [1600, 1100]
+
+
+def oracle(frame):
+    return frame["state"]["oracle"]
+
+
+def feed(frame):
+    return oracle(frame)["panel"]
+
+
+def rect(frame, name):
+    return apply_rect(frame["anchors"][name])
+
+
+def group(frame, key):
+    return next((item for item in feed(frame)["groups"] if item["key"] == key), None)
+
+
+def rows(frame, key=None):
+    """Every shown row, in order (one group's when `key` is given)."""
+    return [row for item in feed(frame)["groups"] if key in (None, item["key"])
+            for project in item["projects"] for row in project["rows"]]
+
+
+def where(frame, row_key):
+    for item in feed(frame)["groups"]:
+        for project in item["projects"]:
+            for row in project["rows"]:
+                if row["key"] == row_key:
+                    return item["key"], project["name"], row
+    return None, None, None
+
+
+def flag(log, name):
+    log.with_name(name).touch()
+
+
+def rest_pointer(window):
+    """Park the pointer where no hover or tooltip shows: the conversation's margin, else the corner."""
+    frame = window.read()
+    if "oracle-stage" in frame["anchors"]:
+        left, top, _, _ = rect(frame, "oracle-stage")
+        window.ids.move_in_client(window.window, round(left + 6), round(top + 60))
+    else:
+        window.ids.move_in_client(window.window, 2, 2)
+
+
+def shot(window, out, name, settle=0.4):
+    rest_pointer(window)
+    time.sleep(settle)
+    window.png(out / f"{name}.png")
+    (out / f"{name}.json").write_text(json.dumps(window.read()), encoding="utf-8")
+
+
+def panel_shown(frame):
+    state = oracle(frame)
+    return (state["view"] and feed(frame)["supported"] and feed(frame)["loaded"] and state["paneProgress"] == 1
+            and state["thread"] is None and state["threadProgress"] == 0 and "attention-panel" in frame["anchors"]
+            and "oracle-stage" in frame["anchors"])
+
+
+def back_on_oracle(frame):
+    return panel_shown(frame) and frame["state"]["session"] == HOME and frame["state"]["home"]
+
+
+def thread_open(frame, session):
+    state = oracle(frame)
+    return ((state["thread"] or {}).get("session") == session and state["threadProgress"] == 1
+            and "oracle-thread" in frame["anchors"] and frame["state"]["session"] == session)
+
+
+def reveal(window, name):
+    """Wheel the panel's list until `name` sits fully inside the panel."""
+    for _ in range(40):
+        frame = window.wait(lambda f: "attention-panel" in f["anchors"] and name in f["anchors"],
+                            f"{name} is not in the panel")
+        _, view_top, _, view_bottom = rect(frame, "attention-panel")
+        left, top, right, bottom = rect(frame, name)
+        if top >= view_top - 1 and bottom <= view_bottom + 1:
+            return
+        window.ids.move_in_client(window.window, round((left + right) / 2), round((view_top + view_bottom) / 2))
+        wheel = 5 if bottom > view_bottom else 4  # X11 wheel: 5 scrolls down, 4 up
+        window.ids.button(True, wheel)
+        window.ids.button(False, wheel)
+        time.sleep(0.12)
+    raise Unavailable(f"{name} never scrolled into the panel")
+
+
+def tap(window, name):
+    reveal(window, name)
+    window.click(name)
+
+
+def focus_panel(window):
+    """A click in the panel gives it the keys (a group header, folded and opened again)."""
+    for _ in range(2):
+        tap(window, "attention-group:needs_you")
+    window.wait(lambda f: feed(f)["focused"] and not group(f, "needs_you")["collapsed"],
+                "a click in the panel did not give it the keys")
+
+
+def size(window, viewport):
+    window.viewport = viewport
+    window.ids.resize(window.window, *viewport)
+    window.wait(lambda frame: frame["viewport"] == viewport, f"client viewport did not resize to {viewport}")
+
+
+def open_oracle(window, out):
+    window.resize("wide")
+    window.state(boot="ready", overlay=None)
+    if not window.read()["state"]["home"]:
+        window.click("noah-home")
+    frame = window.wait(lambda f: back_on_oracle(f) and len(rows(f)) >= 12,
+                        "Oracle did not open with its attention panel beside it")
+    state = oracle(frame)
+    require(state["beside"] and state["paneOpen"], f"the panel is not beside Oracle: {state}")
+    stage, pane = rect(frame, "oracle-stage"), rect(frame, "oracle-pane")
+    require(stage[2] <= pane[0] + 1, f"the conversation is not left of the panel: {stage} {pane}")
+    labels = [item["label"] for item in feed(frame)["groups"]]
+    require(labels == ["Needs You", "In Progress", "Done"], f"group order: {labels}")
+    needs = group(frame, "needs_you")
+    require([project["name"] for project in needs["projects"]] == ["Finances", "Gimme", "No project"],
+            f"Needs You is not split by project: {needs['projects']}")
+    require(needs["count"] == 6 and feed(frame)["needsYou"] == 6, f"Needs You counts {needs['count']}")
+    # Each ask carries its own answer.
+    for name in ("attention-choice:att-cache:once", "attention-choice:att-cache:session",
+                 "attention-choice:att-cache:always", "attention-choice:att-cache:deny",
+                 "attention-choice:att-offsite:friday", "attention-choice:att-offsite:saturday",
+                 "attention-merge:att-export", "attention-checks:att-export", "attention-review:att-export",
+                 "attention-checks:att-login", "attention-review:att-login",
+                 "attention-done:att-q3", "attention-review:att-q3", "attention-answer:att-photos",
+                 "attention-group:needs_you", "attention-group:running", "attention-group:done",
+                 "attention-project:needs_you:p_gimme", "attention-project:needs_you:",
+                 "attention-dismiss:att-standup", "attention-dismiss-all"):
+        require(name in frame["anchors"], f"{name} did not paint")
+    # A red pull request can be reviewed, never merged from here.
+    require("attention-merge:att-login" not in frame["anchors"], "a pull request with failing checks offers Merge")
+    _, _, login = where(frame, "att-login")
+    require(login["checks"] == "failing", f"the red PR's checks: {login}")
+    _, _, export = where(frame, "att-export")
+    require(export["checks"] == "passing" and export["line"] == "PR #41 is ready to merge", f"the ready PR: {export}")
+    # Running rows say what they do now; long names stay on one line inside the panel.
+    _, _, settings = where(frame, "att-settings")
+    require(settings["line"] == "Reading settings.rs" and settings["elapsed"].endswith("m"), f"running row: {settings}")
+    long, short = rect(frame, "attention-row:att-export-long"), rect(frame, "attention-row:att-newsletter")
+    require(long[2] <= pane[2] + 1 and abs((long[3] - long[1]) - (short[3] - short[1])) <= 1,
+            f"a long name breaks its row: {long} against {short}")
+    require("oracle-pane-toggle" in frame["anchors"] and "oracle-pane-dot" not in frame["anchors"],
+            "the open panel's toggle is missing or carries a dot")
+
+
+def at_size(window, name):
+    """Resize (a contract view or an exact size), wait for Oracle laid out at the new width, and show
+    the panel: beside the conversation when there is room, slid over it when narrow."""
+    before = oracle(window.read())["width"]
+    if isinstance(name, list):
+        size(window, name)
+    else:
+        window.resize(name)
+    frame = window.wait(lambda f: oracle(f)["view"] and oracle(f)["width"] != before and oracle(f)["width"] > 0
+                        and not f["state"].get("motion", {}).get("panes"), f"Oracle did not lay out at {name}")
+    if oracle(frame)["paneProgress"] == 0:
+        window.click("oracle-pane-toggle")
+    return window.wait(lambda f: oracle(f)["paneProgress"] == 1 and "attention-panel" in f["anchors"],
+                       f"the panel did not show at {name}")
+
+
+def hide_slide_over(window):
+    if not oracle(window.read())["beside"]:
+        window.click("oracle-pane-toggle")
+        window.wait(lambda f: oracle(f)["paneProgress"] == 0, "the narrow panel did not slide away")
+
+
+def check_looks(window, out):
+    """The panel at the smallest and the largest window, in dark and light."""
+    from shell_acceptance import set_appearance
+    for look in ("dark", "light"):
+        if look == "light":
+            set_appearance(window, "Light", False)
+        for name, viewport in (("narrow", "narrow"), ("large", LARGE), ("wide", "wide")):
+            at_size(window, viewport)
+            if name != "wide":
+                shot(window, out, f"attention-{name}-{look}")
+            hide_slide_over(window)
+    set_appearance(window, "Dark", False)
+    window.wait(back_on_oracle, "Oracle did not come back wide")
+    shot(window, out, "attention-wide-dark")
+
+
+def check_divider(window, out):
+    from project_manager_acceptance import check_divider as drag
+    drag(window, "oracle-divider", "oracle-stage", "oracle-pane", oracle, log=out / "attention-divider.json")
+    window.wait(back_on_oracle, "the divider left Oracle's view")
+
+
+def check_folds(window):
+    tap(window, "attention-group:running")
+    frame = window.wait(lambda f: group(f, "running")["collapsed"] and "attention-row:att-settings" not in f["anchors"],
+                        "In Progress did not fold")
+    require(group(frame, "running")["count"] == 4, "a folded group lost its count")
+    tap(window, "attention-group:running")
+    window.wait(lambda f: not group(f, "running")["collapsed"] and "attention-row:att-settings" in f["anchors"],
+                "In Progress did not open again")
+    tap(window, "attention-project:done:p_fin")
+    window.wait(lambda f: "attention-row:att-reconcile" not in f["anchors"]
+                and "attention-row:att-standup" in f["anchors"], "a project inside Done did not fold")
+    tap(window, "attention-project:done:p_fin")
+    window.wait(lambda f: "attention-row:att-reconcile" in f["anchors"], "the project did not open again")
+
+
+def check_live(window, log):
+    flag(log, "attention-latest")
+    window.wait(lambda f: where(f, "att-settings")[2]["line"] == "Running tests",
+                "the running row's live line did not update")
+
+
+def check_answers(window, out, log):
+    tap(window, "attention-choice:att-cache:once")
+    frame = window.wait(lambda f: where(f, "att-cache")[0] == "running", "Approve did not move the row at once")
+    window.wait(lambda f: where(f, "att-cache")[2]["line"] == "Running rm -rf build/cache"
+                and not where(f, "att-cache")[2]["pending"], "the approval did not land")
+    # A second click on a row already answered changes nothing (the button is gone).
+    require("attention-choice:att-cache:once" not in window.read()["anchors"], "the answered approval kept its buttons")
+    tap(window, "attention-choice:att-offsite:friday")
+    window.wait(lambda f: where(f, "att-offsite")[2] and where(f, "att-offsite")[2]["line"] == "Booking Friday",
+                "picking a choice did not answer the question")
+    # A refusal rolls the row back and says why.
+    flag(log, "attention-refuse")
+    tap(window, "attention-done:att-q3")
+    frame = window.wait(lambda f: where(f, "att-q3")[0] == "needs_you" and where(f, "att-q3")[2]["refused"]
+                        and "attention-refused:att-q3" in f["anchors"], "a refused action did not roll back")
+    require("changed since you saw it" in where(frame, "att-q3")[2]["refused"], "the refusal is not a sentence")
+    shot(window, out, "attention-refused")
+
+
+def check_review(window, out):
+    tap(window, "attention-review:att-q3")
+    frame = window.wait(lambda f: thread_open(f, "att-q3") and "rightbar-panel" in f["anchors"]
+                        and (f["state"]["files"]["selected"] or "").endswith("q3-summary.md"),
+                        "Review did not open the chat with q3-summary.md selected in its artifacts")
+    require(feed(frame)["reviewed"] == "/synthetic/finances/reports/q3-summary.md", f"Review opened {feed(frame)['reviewed']}")
+    shot(window, out, "attention-review")
+    window.click("rightbar-close")
+    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "the artifacts panel did not close")
+    window.click("oracle-thread-back")
+    window.wait(back_on_oracle, "Back did not return to the panel")
+    tap(window, "attention-done:att-q3")
+    window.wait(lambda f: where(f, "att-q3")[0] == "done", "Mark done did not move the row to Done")
+
+
+def check_merge(window, out):
+    tap(window, "attention-merge:att-export")
+    window.wait(lambda f: feed(f)["confirmMerge"] == "att-export"
+                and "attention-merge-confirm:att-export" in f["anchors"], "Merge did not ask first")
+    shot(window, out, "attention-merge-confirm")
+    tap(window, "attention-merge-confirm:att-export")
+    window.wait(lambda f: where(f, "att-export")[0] == "done"
+                and "Merged PR #41" in where(f, "att-export")[2]["line"], "the merge did not land in Done")
+
+
+def check_dismiss(window, out):
+    tap(window, "attention-dismiss:att-standup")
+    window.wait(lambda f: where(f, "att-standup")[0] is None, "Dismiss did not clear the row")
+    shot(window, out, "attention-after-actions")
+    tap(window, "attention-dismiss-all")
+    window.wait(lambda f: group(f, "done")["count"] == 0 and "attention-group:done" not in f["anchors"],
+                "Dismiss all did not clear Done")
+
+
+def check_keyboard(window):
+    focus_panel(window)
+    window.ids.key("Down")
+    frame = window.wait(lambda f: feed(f)["selected"] is not None, "Down did not select a row")
+    first = feed(frame)["selected"]
+    window.ids.key("Down")
+    frame = window.wait(lambda f: feed(f)["selected"] not in (None, first), "Down did not move to the next row")
+    second = feed(frame)["selected"]
+    window.ids.key("Up")
+    window.wait(lambda f: feed(f)["selected"] == first, "Up did not move back")
+    window.ids.key("Return")
+    frame = window.wait(lambda f: oracle(f)["thread"] is not None and oracle(f)["threadProgress"] == 1,
+                        "Enter did not open the selected row")
+    window.click("oracle-thread-back")
+    window.wait(back_on_oracle, "Back did not return to the panel")
+    focus_panel(window)
+    window.ids.key("Escape")
+    window.wait(lambda f: not feed(f)["focused"] and f["state"]["draftFocused"],
+                "Escape did not return the keys to Oracle's composer")
+    return second
+
+
+def check_arrivals(window, out, log):
+    flag(log, "attention-new")
+    window.wait(lambda f: where(f, "att-budget")[0] == "needs_you" and where(f, "att-deploy")[0] == "needs_you"
+                and "attention-choice:att-budget:-500" in f["anchors"], "a new question did not arrive")
+    window.click("oracle-pane-toggle")
+    frame = window.wait(lambda f: oracle(f)["paneProgress"] == 0 and "oracle-pane-dot" in f["anchors"],
+                        "the hidden panel has no dot while something needs you")
+    require(oracle(frame)["dot"], "the probe reports no dot")
+    shot(window, out, "attention-hidden-dot")
+    window.click("oracle-pane-toggle")
+    window.wait(back_on_oracle, "the panel did not come back")
+
+
+def check_states(window, out, log):
+    flag(log, "attention-fail")
+    flag(log, "attention-change")
+    window.wait(lambda f: feed(f)["error"] and feed(f)["loaded"] and "attention-stale" in f["anchors"],
+                "a failed refresh did not keep the list and say so")
+    shot(window, out, "attention-stale")
+    tap(window, "attention-refresh")
+    window.wait(lambda f: not feed(f)["error"] and "attention-stale" not in f["anchors"], "Try again did not read")
+    empty = log.with_name("attention-empty")
+    empty.touch()
+    flag(log, "attention-change")
+    try:
+        window.wait(lambda f: "attention-empty" in f["anchors"] and feed(f)["needsYou"] == 0,
+                    "nothing to show is not the calm empty state")
+        shot(window, out, "attention-empty-dark")
+    finally:
+        empty.unlink(missing_ok=True)
+    flag(log, "attention-change")
+    window.wait(lambda f: where(f, "att-budget")[0] == "needs_you", "the list did not come back")
+
+
+def check_hostile(window, out, log):
+    """A double-clicked Approve answers once; an answer sent after the chat already answered says so."""
+    reveal(window, "attention-choice:att-deploy:once")
+    left, top, right, bottom = rect(window.read(), "attention-choice:att-deploy:once")
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    for _ in range(2):
+        window.ids.button(True)
+        window.ids.button(False)
+    window.wait(lambda f: where(f, "att-deploy")[0] == "running" and not where(f, "att-deploy")[2]["pending"],
+                "the double-clicked approval did not land")
+    time.sleep(0.5)
+    answers = json.loads(log.with_name("attention-answers.json").read_text(encoding="utf-8"))
+    require([answer for answer in answers if answer[0] == "att-deploy"] == [["att-deploy", "once"]],
+            f"a double click answered more than once: {answers}")
+    elsewhere = log.with_name("attention-elsewhere")
+    elsewhere.touch()
+    window.wait(lambda f: not elsewhere.exists(), "the fixture did not answer in the chat")
+    tap(window, "attention-choice:att-budget:-500")
+    window.wait(lambda f: where(f, "att-budget")[0] == "running"
+                and (where(f, "att-budget")[2]["refused"] or "").startswith("Already answered elsewhere"),
+                "an answer after the chat answered did not say so")
+    shot(window, out, "attention-answered-elsewhere")
+
+
+def check_many(window, out, log):
+    flag(log, "attention-many")
+    frame = window.wait(lambda f: group(f, "running")["count"] >= 200, "200 working rows did not arrive")
+    started = time.monotonic()
+    flag(log, "attention-latest")
+    window.wait(lambda f: group(f, "running")["count"] >= 200, "the long list stopped painting")
+    require(time.monotonic() - started < 5, "the long list is slow to repaint")
+    shot(window, out, "attention-many")
+    # The keyboard walks into the long list and keeps the row in view.
+    focus_panel(window)
+    for _ in range(30):
+        window.ids.key("Down")
+    frame = window.wait(lambda f: (f["anchors"].get(f"attention-row:{feed(f)['selected']}") is not None),
+                        "the selected row is not painted")
+    row = rect(frame, f"attention-row:{feed(frame)['selected']}")
+    pane = rect(frame, "attention-panel")
+    require(pane[1] - 1 <= row[1] and row[3] <= pane[3] + 1, f"the selected row is out of view: {row} {pane}")
+
+
+def check_narrow(window, out):
+    window.resize("narrow")
+    frame = window.wait(lambda f: oracle(f)["view"] and "oracle-stage" in f["anchors"]
+                        and (oracle(f)["beside"] or oracle(f)["paneProgress"] == 0),
+                        "the narrow view did not keep the conversation")
+    if not oracle(frame)["beside"]:
+        window.wait(lambda f: "oracle-pane-dot" in f["anchors"], "the narrow conversation has no dot")
+        shot(window, out, "attention-narrow-toggle")
+        window.click("oracle-pane-toggle")
+        frame = window.wait(lambda f: oracle(f)["paneProgress"] == 1 and "attention-panel" in f["anchors"],
+                            "the panel did not slide over the narrow conversation")
+        window.click("oracle-pane-toggle")
+        window.wait(lambda f: oracle(f)["paneProgress"] == 0, "the narrow panel did not slide away")
+    window.resize("wide")
+    window.wait(lambda f: oracle(f)["beside"] and oracle(f)["paneProgress"] == 1, "the wide split did not return")
+
+
+class Diagnosed:
+    """A failed wait leaves the frame it stopped on: a screenshot and what Oracle reported."""
+
+    def __init__(self, window, out):
+        self.window, self.out = window, out
+        self.inner = window.wait
+
+    def __call__(self, condition, reason):
+        try:
+            return self.inner(condition, reason)
+        except (Unavailable, KeyError, TypeError):
+            frame = self.window.read() or {}
+            state = frame.get("state") or {}
+            print("oracle-attention: last attention state:",
+                  json.dumps((state.get("oracle") or {}).get("panel"))[:4000], flush=True)
+            print("oracle-attention: session", state.get("session"), "anchors",
+                  sorted(name for name in (frame.get("anchors") or {}) if "attention" in name or "oracle" in name),
+                  flush=True)
+            try:
+                self.window.png(self.out / "attention-failed.png")
+                (self.out / "attention-failed.json").write_text(json.dumps(frame), encoding="utf-8")
+            except (CaptureError, Unavailable, OSError, subprocess.SubprocessError) as error:
+                print("oracle-attention: no failure capture:", error, flush=True)
+            raise
+
+
+def journey(window, out, log):
+    window.wait = Diagnosed(window, out)
+    open_oracle(window, out)
+    check_looks(window, out)
+    check_divider(window, out)
+    check_folds(window)
+    check_live(window, log)
+    check_answers(window, out, log)
+    check_review(window, out)
+    check_merge(window, out)
+    check_dismiss(window, out)
+    check_keyboard(window)
+    check_arrivals(window, out, log)
+    check_states(window, out, log)
+    check_hostile(window, out, log)
+    check_many(window, out, log)
+    check_narrow(window, out)
+    window.png(out / "shell-quota-refreshed.png")
+    print("Oracle attention journey passed", flush=True)

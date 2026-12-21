@@ -9,11 +9,9 @@ import json
 import os
 from pathlib import Path
 import select
-import struct
 import sys
 import time
 from typing import Any, cast
-import zlib
 
 # The installed fixture is concatenated by gateway.rs; standalone Python tests
 # import the same helper module through their scripts directory.
@@ -35,6 +33,8 @@ if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
+if "OracleAttentionLane" not in globals():
+    from oracle_attention_fixture import OracleAttentionLane, attention_enabled
 if "RoutinesLane" not in globals():
     from routines_fixture import RoutinesLane, routines_enabled
 if "TurnRetryLane" not in globals():
@@ -44,7 +44,7 @@ if "AgentSettingsLane" not in globals():
 if "ChatFilesLane" not in globals():
     from chat_files_fixture import ChatFilesLane
 if "MediaLane" not in globals():
-    from media_fixture import MediaLane, media_enabled
+    from media_fixture import MediaLane, media_enabled, quadrant_png
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
@@ -113,22 +113,6 @@ PANE_BOARDS = {
 # The right pane's reply delivers one portrait image through the gateway file route.
 PANE_MEDIA = "/home/synthetic/.cache/pane/portrait.png"
 PANE_MEDIA_SIZE = (120, 200)
-# Four flat quadrants (top-left, top-right, bottom-left, bottom-right), so painted
-# pixels can be read back.
-QUADRANTS = ((220, 40, 40), (40, 180, 60), (40, 70, 220), (235, 200, 30))
-
-
-def quadrant_png(width, height):
-    rows = bytearray()
-    for y in range(height):
-        rows.append(0)
-        for x in range(width):
-            rows.extend(QUADRANTS[(y >= height // 2) * 2 + (x >= width // 2)])
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
 
 
 def composer_before_request(fixture, method, params):
@@ -286,6 +270,7 @@ class Fixture:
         self.pm = ProjectManagerLane(self)
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
         self.oracle = OracleOverviewLane(self)
+        self.attention = OracleAttentionLane(self, write)
         self.routine_lane, self.turn_retry, self.media = RoutinesLane(self), TurnRetryLane(self), MediaLane(self)
         self.agent_settings = AgentSettingsLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
@@ -1261,7 +1246,7 @@ class Fixture:
             if handled is not None:
                 return handled
         for handler in (self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
-                        self.r5_request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
+                        self.r5_request, self.attention.request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
                         self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
                         *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
@@ -1973,16 +1958,18 @@ def main():
         features.append("retry_with")
     if media_enabled():
         features.append("media_input_modes")
+    features.extend(fixture.attention.features())
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})
-    if fixture.active_chats or routines_enabled():
+    if fixture.active_chats or routines_enabled() or attention_enabled():
         pending = b""
         while True:
             if fixture.active_chats:
                 fixture.active_chats.tick()
-            else:
+            elif routines_enabled():
                 fixture.routine_lane.push_needs(write)
+            fixture.attention.tick()
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)

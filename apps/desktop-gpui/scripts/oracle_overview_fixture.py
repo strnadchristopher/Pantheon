@@ -34,7 +34,8 @@ def oracle_line(value, limit):
 class OracleOverviewLane:
     def __init__(self, fixture):
         self.fixture = fixture
-        self.on = os.environ.get("PARITY_ORACLE_OVERVIEW_ONLY") == "1"
+        # Oracle's view (and so its attention panel) needs the overview's capability.
+        self.on = "1" in (os.environ.get("PARITY_ORACLE_OVERVIEW_ONLY"), os.environ.get("PARITY_ORACLE_ATTENTION_ONLY"))
         self.threads = [dict(thread) for thread in ORACLE_LOOSE]
         if self.on:
             self.seed()

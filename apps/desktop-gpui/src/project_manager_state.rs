@@ -180,6 +180,7 @@ impl Split {
             "paneWidth": if pm::side_by_side(width) { self.pane_width(width) } else { width },
             "paneOpen": self.wanted(), "paneProgress": self.progress,
             "ratio": self.ratio(), "permille": self.permille,
+            "divider": self.divider.is_some(), "paneMin": pm::PANE_MIN, "stageMin": pm::STAGE_MIN,
         })
     }
 }

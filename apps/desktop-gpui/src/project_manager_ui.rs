@@ -46,6 +46,9 @@ pub(super) struct SplitLayout {
     pub fade: f32,
 }
 
+/// How far the divider's grip reaches either side of its hairline.
+const GRIP_REACH: f32 = 4.;
+
 impl Workspace {
     // --- the header ------------------------------------------------------------------------
 
@@ -67,6 +70,14 @@ impl Workspace {
                     (true, _) => "Hide the board",
                     (false, true) => "Show the board · a thread needs you",
                     (false, false) => "Show the board",
+                },
+            ),
+            Pane::Oracle if self.attention_supported() => (
+                "oracle",
+                match (open, dot) {
+                    (true, _) => "Hide your sessions",
+                    (false, true) => "Show your sessions · something needs you",
+                    (false, false) => "Show your sessions",
                 },
             ),
             Pane::Oracle => (
@@ -212,15 +223,17 @@ impl Workspace {
         })
         .when_some(content.filter(|_| layout.shown > 0.), |body, content| {
             if layout.beside {
-                body.child(self.split_divider(pane, palette, cx)).child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .h_full()
-                        .w(px(layout.shown))
-                        .overflow_hidden()
-                        .child(holder(content)),
-                )
+                body.child(self.split_divider(pane, palette, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .h_full()
+                            .w(px(layout.shown))
+                            .overflow_hidden()
+                            .child(holder(content)),
+                    )
+                    .child(self.split_grip(pane, layout.shown, palette, cx))
             } else {
                 // Narrow: the pane slides over the conversation, which stays put underneath.
                 body.child(
@@ -370,55 +383,113 @@ impl Workspace {
         }
     }
 
-    /// A hairline with a wider grip: drag to share the view differently, double-click to reset.
+    /// The hairline between the conversation and the pane. Its grip is drawn after the pane
+    /// (`split_grip`), so a thread's layer in the pane never covers half of it.
     fn split_divider(&self, pane: Pane, palette: Palette, cx: &mut Context<Self>) -> Div {
         let dragging = self.split(pane).divider.is_some();
-        let name = match pane {
-            Pane::Project => "pm-divider",
-            Pane::Oracle => "oracle-divider",
-        };
         div()
             .relative()
             .flex_none()
             .w(px(1.))
             .h_full()
             .bg(palette.hairline)
+            // While held, the divider follows the pointer wherever it goes: over a thread's layer
+            // (which occludes what is under it), past the view's edge, off a narrow pane.
+            .when(dragging, |line| line.child(self.divider_capture(cx)))
+    }
+
+    /// The divider's grip over the hairline, `shown` from the view's right edge: drag to share
+    /// the view differently, double-click to reset. Drawn last, so nothing in the pane covers it.
+    fn split_grip(
+        &self,
+        pane: Pane,
+        shown: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let dragging = self.split(pane).divider.is_some();
+        let name = match pane {
+            Pane::Project => "pm-divider",
+            Pane::Oracle => "oracle-divider",
+        };
+        div()
+            .id(name)
+            .group(name)
+            .absolute()
+            .top_0()
+            .bottom_0()
+            // Centred on the hairline, which sits just left of the pane.
+            .right(px(shown - GRIP_REACH))
+            .w(px(2. * GRIP_REACH + 1.))
+            .occlude()
+            .cursor(CursorStyle::ResizeLeftRight)
+            .children(probe::region(&self.probe, name, None))
             .child(
                 div()
-                    .id(name)
-                    .group(name)
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(-4.))
-                    .w(px(9.))
-                    .cursor(CursorStyle::ResizeLeftRight)
-                    .children(probe::region(&self.probe, name, None))
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .bottom_0()
-                            .left(px(3.5))
-                            .w(px(2.))
-                            .rounded_full()
-                            .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))
-                            .group_hover(name, |grip| grip.bg(palette.brand_ink.opacity(0.4))),
-                    )
-                    .tooltip(tooltip("Drag to resize · double-click to reset", palette))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            if event.click_count >= 2 {
-                                app.reset_divider(pane, cx);
-                            } else {
-                                app.begin_divider(pane, f32::from(event.position.x));
+                    .left(px(GRIP_REACH - 0.5))
+                    .w(px(2.))
+                    .rounded_full()
+                    .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))
+                    .group_hover(name, |grip| grip.bg(palette.brand_ink.opacity(0.4))),
+            )
+            .tooltip(tooltip("Drag to resize · double-click to reset", palette))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |app, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count >= 2 {
+                        app.reset_divider(pane, cx);
+                    } else {
+                        app.begin_divider(pane, f32::from(event.position.x));
+                        cx.notify();
+                    }
+                }),
+            )
+    }
+
+    /// The held divider's pointer, read in the capture phase so no element in front of the
+    /// view can take it: a move carries the divider, a release (or a move with no button held,
+    /// when the release happened outside the window) drops it.
+    fn divider_capture(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = cx.entity().downgrade();
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                let moving = app.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let held = event.pressed_button == Some(MouseButton::Left);
+                    let _ = moving.update(cx, |app, cx| {
+                        if held {
+                            app.drag_divider(f32::from(event.position.x), cx);
+                        } else if app.end_divider(cx) {
+                            cx.notify();
+                        }
+                    });
+                    if held {
+                        // Nothing under the pointer reacts to a divider being carried over it.
+                        cx.stop_propagation();
+                    }
+                });
+                let released = app.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        let _ = released.update(cx, |app, cx| {
+                            if app.end_divider(cx) {
                                 cx.notify();
                             }
-                        }),
-                    ),
-            )
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_0()
     }
 
     // --- the pane --------------------------------------------------------------------------

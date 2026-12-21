@@ -6225,6 +6225,729 @@
         "title": "AttachedMediaResult",
         "type": "object"
       },
+      "AttentionAnswerParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "title": "Execution Generation",
+            "type": "integer"
+          },
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "approval",
+              "clarify"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "choice": {
+            "default": "",
+            "title": "Choice",
+            "type": "string"
+          },
+          "answer": {
+            "default": "",
+            "maxLength": 16384,
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "execution_generation",
+          "prompt_id",
+          "kind"
+        ],
+        "title": "AttentionAnswerParams",
+        "type": "object"
+      },
+      "AttentionAnswerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "resolved",
+              "already_resolved"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "prompt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Id"
+          }
+        },
+        "required": [
+          "status",
+          "prompt_id"
+        ],
+        "title": "AttentionAnswerResult",
+        "type": "object"
+      },
+      "AttentionAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "approval",
+              "clarify",
+              "merge",
+              "review",
+              "answer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionChoice"
+            },
+            "maxItems": 8,
+            "title": "Choices",
+            "type": "array"
+          },
+          "prompt_id": {
+            "default": "",
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "execution_generation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Generation"
+          },
+          "command": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Command",
+            "type": "string"
+          },
+          "multi_select": {
+            "default": false,
+            "title": "Multi Select",
+            "type": "boolean"
+          },
+          "free_text": {
+            "default": false,
+            "title": "Free Text",
+            "type": "boolean"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionPullRequest"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind",
+          "session_id",
+          "choices"
+        ],
+        "title": "AttentionAsk",
+        "type": "object"
+      },
+      "AttentionCard": {
+        "additionalProperties": false,
+        "properties": {
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "revision",
+          "status"
+        ],
+        "title": "AttentionCard",
+        "type": "object"
+      },
+      "AttentionChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "profile_id": {
+            "title": "Profile Id",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "profile_id",
+          "at"
+        ],
+        "title": "AttentionChangedPayload",
+        "type": "object"
+      },
+      "AttentionChoice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "AttentionChoice",
+        "type": "object"
+      },
+      "AttentionDismissParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionDismissRow"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows"
+        ],
+        "title": "AttentionDismissParams",
+        "type": "object"
+      },
+      "AttentionDismissResult": {
+        "additionalProperties": false,
+        "properties": {
+          "dismissed": {
+            "title": "Dismissed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dismissed"
+        ],
+        "title": "AttentionDismissResult",
+        "type": "object"
+      },
+      "AttentionDismissRow": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          }
+        },
+        "required": [
+          "key",
+          "since"
+        ],
+        "title": "AttentionDismissRow",
+        "type": "object"
+      },
+      "AttentionFoldParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "key": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "collapsed"
+        ],
+        "title": "AttentionFoldParams",
+        "type": "object"
+      },
+      "AttentionFoldResult": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "collapsed"
+        ],
+        "title": "AttentionFoldResult",
+        "type": "object"
+      },
+      "AttentionGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "enum": [
+              "needs_you",
+              "running",
+              "done"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "count",
+          "collapsed",
+          "projects"
+        ],
+        "title": "AttentionGroup",
+        "type": "object"
+      },
+      "AttentionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "if_none_match": {
+            "default": "",
+            "title": "If None Match",
+            "type": "string"
+          }
+        },
+        "title": "AttentionParams",
+        "type": "object"
+      },
+      "AttentionProject": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "name": {
+            "maxLength": 200,
+            "title": "Name",
+            "type": "string"
+          },
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "collapsed": {
+            "title": "Collapsed",
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionRow"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "project_id",
+          "name",
+          "count",
+          "collapsed",
+          "rows"
+        ],
+        "title": "AttentionProject",
+        "type": "object"
+      },
+      "AttentionPullRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "number": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          },
+          "repo": {
+            "title": "Repo",
+            "type": "string"
+          },
+          "base": {
+            "title": "Base",
+            "type": "string"
+          },
+          "head_sha": {
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "mergeable": {
+            "title": "Mergeable",
+            "type": "boolean"
+          },
+          "checks": {
+            "enum": [
+              "passing",
+              "failing",
+              "pending",
+              "none",
+              "unknown"
+            ],
+            "title": "Checks",
+            "type": "string"
+          },
+          "detail": {
+            "maxLength": 160,
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "number",
+          "url",
+          "repo",
+          "base",
+          "head_sha",
+          "mergeable",
+          "checks",
+          "detail"
+        ],
+        "title": "AttentionPullRequest",
+        "type": "object"
+      },
+      "AttentionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/AttentionGroup"
+            },
+            "maxItems": 3,
+            "title": "Groups",
+            "type": "array"
+          },
+          "not_modified": {
+            "default": false,
+            "title": "Not Modified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "groups"
+        ],
+        "title": "AttentionResult",
+        "type": "object"
+      },
+      "AttentionReview": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "artifact",
+              "pr"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "target": {
+            "maxLength": 1024,
+            "title": "Target",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 120,
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "target",
+          "label"
+        ],
+        "title": "AttentionReview",
+        "type": "object"
+      },
+      "AttentionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "title": {
+            "maxLength": 120,
+            "title": "Title",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "task",
+              "manager",
+              "thread",
+              "chat"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "needs_you",
+              "running",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "line": {
+            "maxLength": 240,
+            "title": "Line",
+            "type": "string"
+          },
+          "line_kind": {
+            "enum": [
+              "status",
+              "ask",
+              "action",
+              "thinking",
+              "stalled",
+              "summary"
+            ],
+            "title": "Line Kind",
+            "type": "string"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          },
+          "ask": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionAsk"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionReview"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttentionCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dismissible": {
+            "title": "Dismissible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "session_id",
+          "title",
+          "kind",
+          "state",
+          "project_id",
+          "line",
+          "line_kind",
+          "since",
+          "ask",
+          "review",
+          "card",
+          "dismissible"
+        ],
+        "title": "AttentionRow",
+        "type": "object"
+      },
       "AutoContinue": {
         "additionalProperties": false,
         "description": "A crash-interrupted turn was scheduled to continue right after this resume.",
@@ -55637,6 +56360,78 @@
       }
     },
     {
+      "name": "home.attention",
+      "summary": "Every session that needs the person, is working, or recently finished, for Oracle's panel.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.answer",
+      "summary": "Answer a session's parked approval or question from the attention list; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionAnswerParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionAnswerResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.dismiss",
+      "summary": "Hide Done rows on every client until they finish again.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionDismissParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionDismissResult"
+        }
+      }
+    },
+    {
+      "name": "home.attention.fold",
+      "summary": "Fold or open a group or a project inside one, on every client.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionFoldParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AttentionFoldResult"
+        }
+      }
+    },
+    {
       "name": "home.overview",
       "summary": "",
       "params": [
@@ -57420,6 +58215,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/GroupsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "home.attention.changed",
+      "summary": "The attention list may have changed: read home.attention again (at most once a second).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/AttentionChangedPayload"
           }
         }
       ]

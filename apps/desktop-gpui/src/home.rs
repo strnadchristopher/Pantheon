@@ -9,6 +9,8 @@ pub(super) struct Home {
     pub(super) resolved: bool,
     /// Oracle's overview pane (`home-overview-v1`).
     pub(super) overview: super::oracle::Overview,
+    /// Oracle's attention panel in that pane (`home_attention`).
+    pub(super) attention: super::attention::Attention,
 }
 
 impl Workspace {

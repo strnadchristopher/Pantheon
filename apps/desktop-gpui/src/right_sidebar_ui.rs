@@ -67,6 +67,9 @@ pub struct State {
     file_notice: Option<file_actions::FileNotice>,
     /// Journeys: what the system was last asked to open (path, as its folder).
     file_opened: Option<(String, bool)>,
+    /// An item asked for on a chat that is still resuming (no session to read through, no
+    /// list yet): `sync_right_sidebar` opens it once the chat has its session.
+    pending_open: Option<(u64, ArtifactTarget)>,
 }
 const REVEAL_FRAMES: u8 = 12;
 /// What [`Workspace::open_artifact`] opens: an id from the chat's list (a file's id is its path
@@ -354,6 +357,16 @@ impl Workspace {
                 },
             );
             self.refresh_right_sidebar(cx);
+        }
+        match self.right_sidebar.pending_open.take() {
+            Some((key, target)) if key == self.active && self.tile().session.is_some() => {
+                self.open_artifact(key, target, cx);
+            }
+            // Still resuming: keep waiting. Another chat came forward: the request is dropped.
+            Some(pending) if pending.0 == self.active => {
+                self.right_sidebar.pending_open = Some(pending);
+            }
+            _ => {}
         }
         self.pump_right_thumbs(cx);
     }
@@ -866,7 +879,15 @@ impl Workspace {
         }
         // The panel belongs to this chat before the selection lands, or the next frame resets it.
         self.sync_right_sidebar(cx);
-        let item = match target.into() {
+        let target = target.into();
+        // A stored chat that is still resuming has neither its list nor a session to read
+        // the file through: the item opens when it does.
+        if self.tile().session.is_none() && self.tile().stored.is_some() {
+            self.right_sidebar.pending_open = Some((tile, target));
+            cx.notify();
+            return;
+        }
+        let item = match target {
             ArtifactTarget::Id(id) => artifact_for(&self.tile().artifacts, &id).map(|(_, a)| a),
             ArtifactTarget::Item(item) => Some(item),
         };

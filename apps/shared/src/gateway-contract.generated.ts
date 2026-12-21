@@ -4850,6 +4850,114 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface AttentionParams {
+  profile?: string | null
+  if_none_match?: string
+}
+export interface AttentionResult {
+  revision: string
+  groups: AttentionGroup[]
+  not_modified?: boolean
+}
+export interface AttentionGroup {
+  key: 'needs_you' | 'running' | 'done'
+  label: string
+  count: number
+  collapsed: boolean
+  projects: AttentionProject[]
+}
+export interface AttentionProject {
+  key: string
+  project_id: string | null
+  name: string
+  count: number
+  collapsed: boolean
+  rows: AttentionRow[]
+}
+export interface AttentionRow {
+  key: string
+  session_id: string | null
+  title: string
+  kind: 'task' | 'manager' | 'thread' | 'chat'
+  state: 'needs_you' | 'running' | 'done'
+  project_id: string | null
+  line: string
+  line_kind: 'status' | 'ask' | 'action' | 'thinking' | 'stalled' | 'summary'
+  since: number
+  ask: AttentionAsk | null
+  review: AttentionReview | null
+  card: AttentionCard | null
+  dismissible: boolean
+}
+export interface AttentionAsk {
+  kind: 'approval' | 'clarify' | 'merge' | 'review' | 'answer'
+  session_id: string | null
+  choices: AttentionChoice[]
+  prompt_id?: string
+  execution_generation?: number | null
+  command?: string
+  multi_select?: boolean
+  free_text?: boolean
+  pr?: AttentionPullRequest | null
+}
+export interface AttentionChoice {
+  id: string
+  label: string
+}
+export interface AttentionPullRequest {
+  number: number | null
+  url: string
+  repo: string
+  base: string
+  head_sha: string
+  mergeable: boolean
+  checks: 'passing' | 'failing' | 'pending' | 'none' | 'unknown'
+  detail: string
+}
+export interface AttentionReview {
+  kind: 'artifact' | 'pr'
+  target: string
+  label: string
+}
+export interface AttentionCard {
+  project_id: string
+  id: string
+  revision: number
+  status: string
+}
+export interface AttentionDismissParams {
+  profile?: string | null
+  rows: AttentionDismissRow[]
+}
+export interface AttentionDismissRow {
+  key: string
+  since: number
+}
+export interface AttentionDismissResult {
+  dismissed: number
+}
+export interface AttentionFoldParams {
+  profile?: string | null
+  key: string
+  collapsed: boolean
+}
+export interface AttentionFoldResult {
+  key: string
+  collapsed: boolean
+}
+export interface AttentionAnswerParams {
+  profile?: string | null
+  session_id: string
+  execution_generation: number
+  prompt_id: string
+  kind: 'approval' | 'clarify'
+  choice?: string
+  answer?: string
+}
+export interface AttentionAnswerResult {
+  status: 'resolved' | 'already_resolved'
+  prompt_id: string | null
+}
 export interface BoardProjectParams {
   profile?: string | null
   project_id: string
@@ -7086,6 +7194,10 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
+export interface AttentionChangedPayload {
+  profile_id: string
+  at: number
+}
 /** The whole Active list after a change, pushed to every client of the profile within the change. */
 export interface ActiveChatsChangedPayload {
   revision: number
@@ -7957,6 +8069,14 @@ export interface CanonicalRpcMethods {
   /** Operator only: revoke one grant this gateway issued, by its exact room scope. */
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
+  /** Every session that needs the person, is working, or recently finished, for Oracle's panel. */
+  'home.attention': { params: AttentionParams; result: AttentionResult }
+  /** Answer a session's parked approval or question from the attention list; repeating is safe. */
+  'home.attention.answer': { params: AttentionAnswerParams; result: AttentionAnswerResult }
+  /** Hide Done rows on every client until they finish again. */
+  'home.attention.dismiss': { params: AttentionDismissParams; result: AttentionDismissResult }
+  /** Fold or open a group or a project inside one, on every client. */
+  'home.attention.fold': { params: AttentionFoldParams; result: AttentionFoldResult }
   'home.overview': { params: HomeOverviewParams; result: HomeOverviewResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
@@ -8102,6 +8222,10 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.register',
   'groups.peer.revoke',
   'groups.retry',
+  'home.attention',
+  'home.attention.answer',
+  'home.attention.dismiss',
+  'home.attention.fold',
   'home.overview',
   'image.attach_bytes',
   'inbox.list',
@@ -8282,6 +8406,8 @@ export interface BackendGatewayEventMap {
   'gateway.ready': GatewayReadyPayload
   /** A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state. */
   'groups.changed': GroupsChangedPayload
+  /** The attention list may have changed: read home.attention again (at most once a second). */
+  'home.attention.changed': AttentionChangedPayload
   /** The turn ended: final text, usage and outcome. */
   'message.complete': MessageCompletePayload
   /** One streamed chunk of the assistant reply (null text: segment boundary). */
@@ -8433,6 +8559,7 @@ export const GATEWAY_EVENT_TYPES = [
   'error',
   'gateway.ready',
   'groups.changed',
+  'home.attention.changed',
   'message.complete',
   'message.delta',
   'message.interim',

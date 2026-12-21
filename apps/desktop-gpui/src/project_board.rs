@@ -2053,6 +2053,8 @@ mod tests {
             menu_open: true,
             project: Some("p".into()),
             drafts: saved.clone(),
+            // Where the person left the project view's divider survives a restart.
+            pane_permille: Some(312),
             ..Memory::default()
         };
         let again: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
