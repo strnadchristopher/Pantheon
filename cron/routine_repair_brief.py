@@ -76,7 +76,7 @@ def _read(path: Path | None, limit: int) -> str:
     if path is None:
         return "(none)"
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
     except OSError as exc:
         return f"(could not read {path}: {exc.strerror})"
     return text if len(text) <= limit else text[:limit] + f"\n… ({len(text) - limit} more characters in {path})"

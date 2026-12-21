@@ -224,7 +224,7 @@ def propose(jobs: list[dict], *, reviewed: dict | None = None, ai: bool = False)
 
 def load_reviewed(path: Path) -> dict:
     """``{id or name: title}`` or ``{id or name: {"title": ..., "about": ...}}``."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or not all(
             isinstance(value, str) or (isinstance(value, dict) and isinstance(value.get("title"), str))
             for value in data.values()):
