@@ -1470,6 +1470,7 @@ class Fixture:
                 self.append_message(sid, "user", p["text"])
                 self.sessions[sid]["messages"][-1].update(display_kind="steer",
                                                           display_metadata={"voice_aside": True})
+            self.turn_retry.steered(sid, p["text"])
             return {"status": "queued", "execution_generation": row["generation"], "authority_epoch": 1}
         if method == "prompt.submit" and row and row["running"] and p.get("queued"):
             return {"status": "queued", "authority_epoch": 1, "execution_generation": None,
@@ -1896,6 +1897,7 @@ def dispatch(fixture, request):
     activity_tick(fixture)
     fixture.goal.tick()
     fixture.pm.tick()
+    fixture.turn_retry.tick()
     fixture.oracle.tick()
     if fixture.rounds:
         fixture.rounds.tick()

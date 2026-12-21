@@ -7,8 +7,13 @@ offered route drops that row and completes the turn, as gateway/session_retry_wi
 A prompt starting "Pick up the old chat" is held the way agent/cold_compaction.py holds a cold long
 chat it could not compact (``compaction_held``). ``prompt.retry_with`` with ``cold_compaction``
 "compact" marks the user row ``compacted_before`` and completes; "send" completes as it is.
+
+A prompt starting "Start the long refactor" keeps running. A steer starting "oh and" is then
+read the way the agent reads one (its own ``display_kind: steer`` user row) and acknowledged
+with a live 👍 ``message.reaction`` on that row, no text reply; the turn ends a moment later.
 """
 import os
+import time
 
 
 def turn_retry_enabled():
@@ -26,6 +31,29 @@ class TurnRetryLane:
 
     def __init__(self, fixture):
         self.fixture = fixture
+        # (session, steer text, when it arrived) until it is read; then (session, when it was reacted to).
+        self.steer = None
+        self.reacted = None
+
+    def steered(self, sid, text):
+        """The fixture accepted a steer for the running turn (its ordinary receipt)."""
+        if turn_retry_enabled() and text.startswith("oh and"):
+            self.steer = (sid, text, time.monotonic())
+
+    def tick(self):
+        if self.steer and time.monotonic() - self.steer[2] > 0.4:
+            sid, text, _ = self.steer
+            self.steer = None
+            row_id = self.fixture.append_message(sid, "user", text)
+            reactions = [{"emoji": "\U0001F44D", "author": "agent", "at": time.time()}]
+            self.fixture.sessions[sid]["messages"][-1].update(
+                display_kind="steer", display_metadata={"reactions": reactions})
+            self.fixture.event(sid, "message.reaction", {"row_id": row_id, "reactions": reactions, "role": "user"})
+            self.reacted = (sid, time.monotonic())
+        if self.reacted and time.monotonic() - self.reacted[1] > 1.5:
+            sid, _ = self.reacted
+            self.reacted = None
+            self.fixture.complete(sid, "Refactored the parser and renamed the module.")
 
     def request(self, method, p):
         if method != "prompt.retry_with" or not turn_retry_enabled():
@@ -42,8 +70,11 @@ class TurnRetryLane:
 
     def submit(self, sid, text):
         """Fail the turn (True) when it is this journey's prompt."""
-        if not turn_retry_enabled() or not text.startswith(("Check the fixture", "Pick up the old chat")):
+        if not turn_retry_enabled() or not text.startswith(("Check the fixture", "Pick up the old chat",
+                                                             "Start the long refactor")):
             return False
+        if text.startswith("Start the long refactor"):
+            return True  # runs until its steer is read
         surface = dict(self.HELD if text.startswith("Pick up") else self.SURFACE)
         row = self.fixture.sessions[sid]
         self.fixture.append_message(sid, "assistant", surface["sentence"])

@@ -1,5 +1,6 @@
 """Failed text sends, explicit Yes/No, and repeated gestures on the retry control; a cold long chat's
-held send with its Send anyway / Try compacting again choice and the compaction marker."""
+held send with its Send anyway / Try compacting again choice and the compaction marker; a follow-up
+sent mid-turn acknowledged with a 👍 on its own bubble, live and after the turn ends."""
 import json
 
 from parity_driver import require
@@ -30,6 +31,7 @@ def journey(window, out, log):
     require(sum(row["method"] == "prompt.retry_with" for row in rows) == 1, "retry was sent more than once")
     window.png(out / "turn-retry-settled.png")
     held(window, out, log)
+    steer_reaction(window, out)
 
 
 def held(window, out, log):
@@ -56,3 +58,42 @@ def held(window, out, log):
     rows = [json.loads(line) for line in log.with_name("composer-calls.jsonl").read_text().splitlines()]
     choices = [row.get("cold_compaction") for row in rows if row["method"] == "prompt.retry_with"]
     require(choices[-2:] == ["compact", "send"], f"held sends went out as {choices}")
+
+
+def steer_reaction(window, out):
+    thumbs = "/\U0001F44D"
+
+    def reaction(live):
+        return lambda f: any(name.startswith("message-reaction/") and name.endswith(thumbs)
+                             and name.startswith("message-reaction/live") == live for name in f["anchors"])
+
+    window.wait(lambda f: not f["state"]["running"], "the earlier turn did not settle")
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("Start the long refactor of the parser")
+    window.ids.key("Return")
+    window.wait(lambda f: f["state"]["running"] and f["state"]["draft"] == ""
+                and ["user", "Start the long refactor of the parser"] in [list(m) for m in f["state"]["messages"]],
+                "the long turn did not start")
+    window.ids.type_ascii("oh and rename the module too")
+    window.ids.key("Return")
+    window.wait(reaction(live=True), "the follow-up was not acknowledged on its own bubble")
+    window.png(out / "steer-reaction-live-wide.png")
+    window.wait(lambda f: not f["state"]["running"] and reaction(live=False)(f),
+                "the stored reaction did not survive the turn's end")
+    messages = window.read()["state"]["messages"]
+    require([text for role, text in messages if role == "user"][-1] == "oh and rename the module too",
+            f"the follow-up is not the newest user message: {messages[-3:]}")
+    window.png(out / "steer-reaction-stored-wide.png")
+    window.resize("narrow")
+    window.wait(reaction(live=False), "the reaction did not survive the narrow window")
+    window.png(out / "steer-reaction-stored-narrow.png")
+    # Light theme: the chip, the compaction divider and the held panel's surface read on a light page.
+    window.ids.key("comma", "Control_L")
+    window.state(overlay="appearance")
+    window.click("appearance-light")
+    window.wait(lambda f: f["state"]["shell"].get("appearance") == "Light", "Light did not apply")
+    window.ids.key("Escape")
+    window.ready()
+    window.wait(reaction(live=False), "the reaction did not survive the light theme")
+    window.png(out / "steer-reaction-light-narrow.png")

@@ -3601,16 +3601,14 @@ pub(crate) fn render_message(
             let reactions = reaction_chips(message, palette, probe);
             let bubble = row()
                 .justify_end()
-                .py(px(if running || palette.classic {
+                .pt(px(if running || palette.classic {
                     1.
                 } else {
                     landing::PROMPT_CLEARANCE
                 }))
-                // A reaction hangs off the bubble's lower corner: room below so it never
-                // touches the next message.
-                .when(reactions.is_some(), |row| {
-                    row.pb(px(landing::PROMPT_CLEARANCE + 6.))
-                })
+                // Room below every user bubble for a reaction to hang into: one that arrives
+                // live (a 👍 on a follow-up mid-turn) never moves the transcript.
+                .pb(px(landing::PROMPT_CLEARANCE))
                 .child(
                     column()
                         .min_w_0()
@@ -3658,7 +3656,11 @@ pub(crate) fn render_message(
                             )
                         }))
                         .children(reactions.map(|chips| {
-                            div().absolute().left(px(-8.)).bottom(px(-16.)).child(chips)
+                            div()
+                                .absolute()
+                                .left(px(-8.))
+                                .bottom(px(-landing::PROMPT_CLEARANCE))
+                                .child(chips)
                         })),
                 );
             match transcript::compaction_marker(message) {
