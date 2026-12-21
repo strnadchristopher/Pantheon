@@ -82,3 +82,15 @@ class TurnRetryLane:
         row["running"] = False
         self.fixture.event(sid, "message.complete", {"status": "error", "text": None, "error_surface": surface})
         return True
+
+
+def studio_seat_move(fixture, sid, row):
+    """PARITY_STUDIO_ONLY: the gateway found the chat's seat cannot run its model (a learned refusal),
+    so it moves the chat to Claude Max before the send and says so once (gateway/session_assist.py
+    route_notice). The journey arms it with a ``studio-seat-move`` file beside its log."""
+    move = fixture.studio and fixture.quota_log_path and fixture.quota_log_path.with_name("studio-seat-move")
+    if move and move.exists():
+        move.unlink()
+        row["provider"] = "claude-max"
+        fixture.event(sid, "session.updated", {"provider": "claude-max", "model": row["model"],
+                                               "route_notice": "Switched to Claude Max for Claude Opus 5.5"})
