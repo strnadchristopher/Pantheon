@@ -1516,6 +1516,7 @@ impl Workspace {
                         {
                             choice.provider = provider.clone();
                         }
+                        tile.quiet_notice = Some(note.clone());
                         tile.notice = Some(note);
                     }
                 }

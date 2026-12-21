@@ -1389,6 +1389,16 @@ class Fixture:
                    and model not in p.get("unavailable_models", [])
                    for p in self.composer_catalog()["providers"])
 
+    def studio_seat_move(self, sid, row):
+        """The gateway found the chat's seat cannot run its model (a learned refusal): it moves the chat
+        to Claude Max before the send and says so once (gateway/session_assist.py route_notice)."""
+        move = self.studio and self.quota_log_path and self.quota_log_path.with_name("studio-seat-move")
+        if move and move.exists():
+            move.unlink()
+            row["provider"] = "claude-max"
+            self.event(sid, "session.updated", {"provider": "claude-max", "model": row["model"],
+                                                "route_notice": "Switched to Claude Max for Claude Opus 5.5"})
+
     def composer_catalog(self):
         if self.model_switch:
             return {"providers": [{"slug": "mock", "name": "Mock",
@@ -1713,6 +1723,7 @@ class Fixture:
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.media.record_sent(p)
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
+        self.studio_seat_move(sid, row)
         if self.turn_retry.submit(sid, text) or (self.rounds and self.rounds.submit(sid, text)) \
                 or (self.genui_app and self.genui_app.submit(sid, text)) \
                 or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):

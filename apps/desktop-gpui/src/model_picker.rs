@@ -789,6 +789,7 @@ impl Workspace {
                     snapshot.revision = Some(receipt.revision);
                     snapshot.execution_generation = receipt.execution_generation;
                 }
+                tile.quiet_notice = note.clone();
                 tile.notice = note;
                 if let Some(stored) = stored {
                     if pinned {

@@ -182,6 +182,18 @@ def journey(window, out, log):
     window.click("stored:" + session)
     window.state(session=session, subscriptionPinned=True, composerProvider="claude-1", refreshing=False)
     capture("restored")
+    # The pinned seat cannot run the chat's model any more: the gateway moves the chat to one that
+    # can before the send, and the composer follows with one quiet line.
+    log.with_name("studio-seat-move").touch()
+    draft("Keep going on whichever seat runs it")
+    key("Return")
+    window.wait(lambda f: "composer-notice" in f["anchors"] and f["state"]["composerProvider"] == "claude-max"
+                and not f["state"]["running"], "the seat move was not followed or not said")
+    capture("seat-moved-wide")
+    window.resize("narrow")
+    window.wait(lambda f: "composer-notice" in f["anchors"], "the seat move line did not survive the resize")
+    capture("seat-moved-narrow")
+    window.resize("wide")
     set_appearance(window, "Light", False)
     draft("Bright and muted text at Extra high")
     capture("light")

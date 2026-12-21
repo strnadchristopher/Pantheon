@@ -345,6 +345,9 @@ pub struct Tile {
     pub(crate) optimistic: Option<hermes_desktop_gpui::optimistic_send::OptimisticSend>,
     pub outbox: Vec<OutboxPrompt>,
     pub notice: Option<String>,
+    /// A notice that only informs (the gateway moved the chat to a seat that runs its model): painted
+    /// muted while it is still the notice shown, so any later notice keeps the error colour.
+    pub(crate) quiet_notice: Option<String>,
     turn_retry: Option<turn_retry::Offer>,
     pub stored: Option<String>,
     pub generation: u64,
@@ -536,6 +539,7 @@ impl Tile {
             optimistic: None,
             outbox: Vec::new(),
             notice: None,
+            quiet_notice: None,
             turn_retry: None,
             stored: None,
             generation: 0,
