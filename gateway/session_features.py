@@ -20,4 +20,6 @@ FEATURES = (
     'voice_auto_engine',
     # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.
     'media_input_modes',
+    # Oracle's attention list: home.attention (+ .dismiss/.fold/.answer) and the home.attention.changed push.
+    'home_attention',
 )

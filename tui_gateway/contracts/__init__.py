@@ -12,6 +12,7 @@ from . import (
     display,
     events,
     groups_bot_relay,
+    home_attention,
     i18n,
     liveness,
     machine,
