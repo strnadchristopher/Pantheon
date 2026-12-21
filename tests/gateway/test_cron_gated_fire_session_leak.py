@@ -157,7 +157,8 @@ async def _fire(owner, authority, db, job, *, script=None, agent=False, suppress
     after = _counts(owner.home, db)
     delta = {key: after[key] - before[key] for key in after}
     assert delta == (_ENDED if admitted else _NOTHING), delta
-    assert jobs.get_job(job['id'])['last_status'] == 'ok'
+    # Pantheon records a successful run whose send is still queued as ``delivery_queued``.
+    assert jobs.get_job(job['id'])['last_status'] in ('ok', 'delivery_queued')
     for name in ('save_job_output', 'mark_job_run'):
         assert owner.effects[name].call_count == effects[name] + 1
     if counter:
