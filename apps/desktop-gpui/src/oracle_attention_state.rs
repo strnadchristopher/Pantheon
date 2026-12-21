@@ -578,10 +578,11 @@ impl Workspace {
             return;
         }
         self.attention_open(key, window, cx);
-        // The `fixes` lane adds `open_artifact(tile, target)` (select and show one item); until
-        // it lands, the chat's artifacts panel opens on its list.
-        if self.home.overview.thread.is_some() {
-            self.open_right_sidebar(super::right_sidebar::RightTab::Artifacts, cx);
+        // The chat's artifacts panel opens on that very file, selected and previewed.
+        if self.home.overview.thread.is_some()
+            && let Some(tile) = self.boards.shown
+        {
+            self.open_artifact(tile, review.target.clone(), cx);
             // The sidebar can leave Oracle's view too narrow to share: the chat under review then
             // slides over the conversation instead of leaving with the pane.
             let split = &mut self.home.overview.split;

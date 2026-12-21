@@ -1283,6 +1283,7 @@ FRESH_CHAT_LANES = {
     "PARITY_MEDIA_ONLY": "media_acceptance",
     "PARITY_GENUI_ROUNDS_ONLY": "genui_rounds_acceptance",
     "PARITY_GENUI_APP_ONLY": "genui_app_acceptance",
+    "PARITY_GENUI_GALLERY_ONLY": "genui_gallery_acceptance",
     "PARITY_GOAL_ONLY": "goal_acceptance",
     "PARITY_FIVE_ONLY": "five_acceptance",
     "PARITY_REVIVE_ONLY": "revive_acceptance",
@@ -1407,6 +1408,7 @@ PROJECT_JOURNEYS = {
     "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
     "PARITY_ORACLE_OVERVIEW_ONLY": ("oracle_overview_acceptance", False),
     "PARITY_ORACLE_ATTENTION_ONLY": ("oracle_attention_acceptance", False),
+    "PARITY_CHAT_FILES_ONLY": ("chat_files_acceptance", True),
 }
 
 
@@ -1822,7 +1824,7 @@ def main():
                  "PARITY_ORACLE_OVERVIEW_ONLY", "PARITY_ORACLE_ATTENTION_ONLY", "PARITY_CARD_REFS_ONLY",
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
-                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
+                 "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_GENUI_GALLERY_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
                  "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_TURN_RETRY_ONLY", "PARITY_MEDIA_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"

@@ -702,7 +702,8 @@ impl RenderOnce for Ticker {
             .value
             .map_or_else(|| "–".to_string(), |_| fixed(shown, self.decimals));
         let (size, side, weight) = match self.look {
-            Look::Hero => (44., 24., FontWeight::SEMIBOLD),
+            // The design system's Number step (plugins/hermes-genui/DESIGN.md).
+            Look::Hero => (28., 16., FontWeight::SEMIBOLD),
             Look::Small => (17., 13., FontWeight::SEMIBOLD),
             Look::Inline => (15., 12., FontWeight::SEMIBOLD),
         };
@@ -739,19 +740,11 @@ impl RenderOnce for Ticker {
             return figure;
         }
         let label = div()
-            .text_size(crate::theme::scaled(if self.look == Look::Hero {
-                11.
-            } else {
-                11.5
-            }))
+            .text_size(crate::theme::scaled(12.))
             .line_height(crate::theme::scaled(16.))
             .font_weight(FontWeight::MEDIUM)
             .text_color(palette.muted)
-            .child(if self.look == Look::Hero {
-                self.label.to_uppercase()
-            } else {
-                self.label.clone()
-            });
+            .child(self.label.clone());
         column()
             .gap(px(if self.look == Look::Hero { 2. } else { 1. }))
             .child(label)
@@ -775,7 +768,8 @@ pub(super) fn readout(root: Div, node: &Node, node_id: &SharedString, palette: P
     };
     root.when(*big, |r| r.w_full())
         .when(!*big, |r| r.min_w(px(96.)))
-        .px(px(8.))
+        // The big reading lines up with the fields above it.
+        .when(!*big, |r| r.px(px(8.)))
         .pt(px(if *big { 14. } else { 0. }))
         .pb(px(if *big { 0. } else { 10. }))
         .child(Ticker {

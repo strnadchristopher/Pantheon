@@ -30,6 +30,9 @@ pub struct TurnFailure {
     pub sentence: String,
     #[serde(default)]
     pub alternatives: Vec<RetryRoute>,
+    /// `compaction_held`: how large the held send is (`error_surface.tokens`).
+    #[serde(default)]
+    pub tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -49,7 +52,10 @@ method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
     pub route: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    pub request_id: String
+    pub request_id: String,
+    /// A held cold send (`compaction_held`): `send` as it is, or `compact` again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cold_compaction: Option<&'static str>
 });
 
 method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });

@@ -9,11 +9,9 @@ import json
 import os
 from pathlib import Path
 import select
-import struct
 import sys
 import time
 from typing import Any, cast
-import zlib
 
 # The installed fixture is concatenated by gateway.rs; standalone Python tests
 # import the same helper module through their scripts directory.
@@ -43,8 +41,10 @@ if "TurnRetryLane" not in globals():
     from turn_retry_fixture import TurnRetryLane, turn_retry_enabled
 if "AgentSettingsLane" not in globals():
     from agent_settings_fixture import AgentSettingsLane
+if "ChatFilesLane" not in globals():
+    from chat_files_fixture import ChatFilesLane
 if "MediaLane" not in globals():
-    from media_fixture import MediaLane, media_enabled
+    from media_fixture import MediaLane, media_enabled, quadrant_png
 if "GoalLane" not in globals():
     from goal_fixture import GoalLane
 if "FiveLane" not in globals():
@@ -113,22 +113,6 @@ PANE_BOARDS = {
 # The right pane's reply delivers one portrait image through the gateway file route.
 PANE_MEDIA = "/home/synthetic/.cache/pane/portrait.png"
 PANE_MEDIA_SIZE = (120, 200)
-# Four flat quadrants (top-left, top-right, bottom-left, bottom-right), so painted
-# pixels can be read back.
-QUADRANTS = ((220, 40, 40), (40, 180, 60), (40, 70, 220), (235, 200, 30))
-
-
-def quadrant_png(width, height):
-    rows = bytearray()
-    for y in range(height):
-        rows.append(0)
-        for x in range(width):
-            rows.extend(QUADRANTS[(y >= height // 2) * 2 + (x >= width // 2)])
-
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
 
 
 def composer_before_request(fixture, method, params):
@@ -240,6 +224,7 @@ class Fixture:
                                and os.environ.get("PARITY_PANE_PASTE") == "1")
         if self.pane_paste:
             self.seed_pane_paste()
+        self.chat_files = os.environ.get("PARITY_CHAT_FILES_ONLY") == "1" and ChatFilesLane.seed(self, quadrant_png)
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -293,7 +278,8 @@ class Fixture:
         self.rounds = (GenUiRoundsLane(self, Path(quota_log))
                        if quota_log and os.environ.get("PARITY_GENUI_ROUNDS_ONLY") == "1" else None)
         self.genui_app = (GenUiAppLane(self, Path(quota_log))
-                          if quota_log and os.environ.get("PARITY_GENUI_APP_ONLY") == "1" else None)
+                          if quota_log and "1" in (os.environ.get("PARITY_GENUI_APP_ONLY"),
+                                                   os.environ.get("PARITY_GENUI_GALLERY_ONLY")) else None)
         self.voiceux = VoiceUxLane()
         # Five evidence features (`PARITY_FIVE_ONLY=1`): flag files beside the quota log.
         self.five = FiveLane(self, Path(quota_log) if quota_log else None)
@@ -1086,6 +1072,8 @@ class Fixture:
             return None
         if stage.read_text() == "fail":
             raise ValueError("plugin_load_failed")
+        with self.quota_log_path.with_name("plugins-reads").open("a", encoding="utf-8") as reads:
+            reads.write(route["path"] + "\n")
         if route["path"].endswith("/state"):
             return None
         today = route["path"] == "/dashboard"
@@ -1257,10 +1245,9 @@ class Fixture:
             handled = self.active_chats.request(method, p)
             if handled is not None:
                 return handled
-        for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
-                        self.r5_request, self.attention.request,
-                        self.home_request, self.board.request, self.pm.request, self.oracle.request,
-                        self.goal.request, self.media.request, self.routine_lane.request, self.turn_retry.request,
+        for handler in (self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
+                        self.r5_request, self.attention.request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
+                        self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
                         *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
             handled = handler(method, p)
@@ -1385,7 +1372,7 @@ class Fixture:
                 if (self.studio or self.model_switch or self.home_dispatch_fixture) and method == "prompt.submit":
                     row = self.sessions.get(p["session_id"], {})
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
-                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
+                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", [])), **{k: p[k] for k in ("cold_compaction",) if k in p}}) + "\n")
 
     def valid_choice(self, model, provider):
         return any(p["slug"] == provider and model in p["models"]
@@ -1537,6 +1524,8 @@ class Fixture:
     def http_get(self, route, params):
         if (voice_settings := self.voiceux.http_get(route, params)) is not None:
             return voice_settings
+        if self.chat_files and (files := ChatFilesLane.http_get(route, params)) is not None:
+            return files
         if self.session_canvas and route == "/api/fs/read-data-url":
             return self.session_canvas_image(params)
         if self.pane_paste and route == "/api/fs/read-data-url":
@@ -1899,6 +1888,7 @@ def dispatch(fixture, request):
     activity_tick(fixture)
     fixture.goal.tick()
     fixture.pm.tick()
+    fixture.turn_retry.tick()
     fixture.oracle.tick()
     if fixture.rounds:
         fixture.rounds.tick()

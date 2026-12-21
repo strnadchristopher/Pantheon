@@ -36,6 +36,8 @@ class CompactionOutcome:
     compressed: bool = False
     # Preflight proved an immediate retry ineffective (no progress / insufficient).
     blocked: bool = False
+    # A cold send could not be compacted: the message is held, no model call (agent/cold_compaction.py).
+    held: Any = None
 
 
 # ── Helpers shared by every compression-attempt site ──
@@ -139,6 +141,10 @@ def run_turn_start_compaction(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
     )
+    from agent import cold_compaction
+    cold_compaction.run(agent, out, system_message, user_message, effective_task_id)
+    if out.held is not None:
+        return out
     _idle_compaction(agent, out, system_message, user_message, effective_task_id)
     _preflight_compression(agent, out, system_message, user_message, effective_task_id)
     from agent.turn_proactive_prune import turn_start_cold_prune

@@ -671,6 +671,9 @@ class RetryWithParams(ProfileParams):
     model: str | None = None
     # Idempotency key: a repeat answers the admission already made (``replayed: true``).
     request_id: str
+    # A held cold send (error_surface.kind compaction_held): ``send`` sends it uncompacted, ``compact``
+    # tries compacting again. The chat keeps its route; ``route`` names it.
+    cold_compaction: Literal["send", "compact"] | None = None
 
 
 class RetryWithResult(Result):
@@ -693,9 +696,11 @@ class RoutinesSnapshotParams(ProfileParams):
 
 class RoutinesSnapshotResult(Result):
     """``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and
-    ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and
+    ``needs_you: {kind: failed|review|approval|question|ask, reason, at, session_id?} | null``), ``items`` and
     ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,
-    ``last_result``, ``why``, ``history``, …)."""
+    ``last_result``, ``why``, ``history``, …). With ``routine_repair``: ``name`` is the plain title,
+    ``slug`` the internal name, ``about`` one line, ``repair`` the self-repair card, and an ``ask`` need
+    carries ``subject``, ``body``, ``key``, ``actions`` and ``note``."""
 
     model_config = Result.model_config | {"extra": "allow"}
     routines: list[dict[str, JsonValue]]
@@ -704,7 +709,8 @@ class RoutinesSnapshotResult(Result):
 
 
 class RoutinesActionParams(ProfileParams):
-    # pause, resume, run, edit (value: the new schedule), keep, notify, lifetime, dismiss, care, budget, undo.
+    # pause, resume, run, edit (value: the new schedule), keep, notify, lifetime, dismiss, care, budget, undo;
+    # with routine_repair: repair (on | off | now) and ask (value: the ask's key, marks it done).
     action: str
     id: str
     value: str | None = None
@@ -723,12 +729,19 @@ class RoutineNeedsYouPayload(Payload):
     """A routine newly needs the person (pushed once per need to every socket of the profile)."""
 
     routine_id: str
+    # The notification's title and text: plain words (``cron/plain_notice.py``).
     name: str
-    kind: Literal['failed', 'review', 'approval', 'question']
+    kind: Literal['failed', 'review', 'approval', 'question', 'ask']
     reason: str
     at: str | float | None = None
     session_id: str | None = None
     needs_you_count: int
+    # routine_repair: the routine's plain title, the notice as subject + body, and an ask's key and buttons.
+    title: str | None = None
+    subject: str | None = None
+    body: str | None = None
+    key: str | None = None
+    actions: list[dict[str, JsonValue]] = []
 
 
 canonical_method('routines.snapshot', params=RoutinesSnapshotParams, result=RoutinesSnapshotResult,
@@ -738,7 +751,7 @@ canonical_method('routines.action', params=RoutinesActionParams, result=Routines
 canonical_method('client.presence', params=ClientPresenceParams, result=ClientPresenceResult,
                  doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
 event("routines.needs_you", RoutineNeedsYouPayload,
-      doc="A routine newly needs the person (failed, a review, an approval or a question); refetch routines.")
+      doc="A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines.")
 
 
 class VoiceLiveDefaultParams(ProfileParams):

@@ -724,8 +724,11 @@ def catalog(config, provider="", model="", *, refresh=False, non_blocking=False)
                 caps[model_id] = _capability(codex_supported_efforts(base) if levels is None else levels)
         else:
             caps = {model_id: _claude_capability(config, slug, model_id) for model_id in ids}
-        rows.append({"slug": slug, "name": LABELS[CODEX if slug == OPENAI_ROUTE else slug],
-                     "models": ids, "capabilities": caps})
+        row = {"slug": slug, "name": LABELS[CODEX if slug == OPENAI_ROUTE else slug], "models": ids, "capabilities": caps}
+        if slug in CLAUDE_SEATS:
+            from hermes_cli.seat_capability import unavailable_models
+            row["unavailable_models"] = unavailable_models(slug, ids)  # learned refusals: the picker skips them
+        rows.append(row)
     if local:
         rows.append({"slug": SWITCHBOARD, "name": "Local Inference (Archie)", "models": list(local),
                      "capabilities": {model_id: {

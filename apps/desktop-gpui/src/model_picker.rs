@@ -680,6 +680,11 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
+        // Seat names for a possible "Switched to …" line, read before the tile borrow.
+        let seat_catalog = choice
+            .as_ref()
+            .filter(|c| model_routing::is_seat(&c.provider))
+            .and_then(|_| self.models.catalog.as_ref()?.as_ref().ok().cloned());
         let Some(tile) = self.tile_mut(key).filter(|tile| {
             tile.session
                 .as_ref()
@@ -710,7 +715,12 @@ impl Workspace {
                             c,
                             Some(&receipt.model),
                             receipt.provider.as_deref(),
+                        ) || model_routing::seat_moved(
+                            c,
+                            Some(&receipt.model),
+                            receipt.provider.as_deref(),
                         )
+                        .is_some()
                     })
             }
             _ => false,
@@ -749,6 +759,19 @@ impl Workspace {
             }
             Ok(ModelReply::Applied(receipt)) if saved => {
                 tile.generation = receipt.execution_generation;
+                // The gateway moved a seat that cannot run the model: adopt its seat, say so once.
+                let moved = choice.as_ref().and_then(|c| {
+                    model_routing::seat_moved(c, Some(&receipt.model), receipt.provider.as_deref())
+                });
+                let choice = choice.map(|mut c| {
+                    if let Some(seat) = &moved {
+                        c.provider = seat.clone();
+                    }
+                    c
+                });
+                let note = moved.as_ref().map(|seat| {
+                    model_routing::seat_move_note(seat_catalog.as_ref(), seat, &receipt.model)
+                });
                 let choice = choice.or_else(|| {
                     Some(ModelChoice {
                         provider: receipt.provider.clone().unwrap_or_default(),
@@ -766,7 +789,8 @@ impl Workspace {
                     snapshot.revision = Some(receipt.revision);
                     snapshot.execution_generation = receipt.execution_generation;
                 }
-                tile.notice = None;
+                tile.quiet_notice = note.clone();
+                tile.notice = note;
                 if let Some(stored) = stored {
                     if pinned {
                         self.models.pins.insert(stored.clone());

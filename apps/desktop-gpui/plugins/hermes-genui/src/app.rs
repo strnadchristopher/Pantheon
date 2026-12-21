@@ -133,7 +133,7 @@ pub(super) fn fill(text: &str, vars: &BTreeMap<String, f64>) -> String {
 
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let vars = state(b, path, view);
-    let mut root = Node::new(path, Kind::Column, "");
+    let mut root = Node::new(path, Kind::Card, "");
     let heading = title(b);
     if !heading.is_empty() {
         root.children
@@ -150,7 +150,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .enumerate()
         .filter_map(|(i, c)| control(c, path, i, &vars))
         .collect();
-    let mut panel = Node::new(format!("{path}/panel"), Kind::Card, "");
+    let mut panel = Node::new(format!("{path}/panel"), Kind::Column, "");
     let shows_results = !results.is_empty();
     if shows_results {
         panel
@@ -158,11 +158,6 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             .push(Node::new(format!("{path}/results"), Kind::Row, "").children(results));
     }
     if !rows.is_empty() {
-        if shows_results {
-            panel
-                .children
-                .push(Node::new(format!("{path}/rule"), Kind::Divider, ""));
-        }
         panel
             .children
             .push(Node::new(format!("{path}/controls"), Kind::Group, "").children(rows));

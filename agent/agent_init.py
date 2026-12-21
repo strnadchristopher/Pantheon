@@ -1291,7 +1291,7 @@ def _parse_compression_config(agent, _agent_cfg) -> CompressionSettings:
         codex_app_server_auto=_codex_app_server_auto(cfg),
         codex_responses_native=responses_native,
         codex_responses_compact_threshold=compact_threshold,
-        idle_compact_after_seconds=idle_compact_after_seconds,
+        idle_compact_after_seconds=idle_compact_after_seconds, cold_compact_tokens=max(0, _parse_config_int(cfg.get("cold_compact_tokens", 50_000), 50_000)),
         prepare_ahead=is_truthy_value(cfg.get("prepare_ahead"), default=True),
     )
 
@@ -1752,7 +1752,7 @@ def _build_context_engine(agent, _agent_cfg, cs, _custom_providers, _effective_c
         is_codex_backend=(agent.provider or "").strip().lower() == "openai-codex",
     )
     agent.max_compression_attempts = cs.max_attempts
-    agent.compression_idle_compact_after_seconds = cs.idle_compact_after_seconds
+    agent.compression_idle_compact_after_seconds, agent.compression_cold_compact_tokens = cs.idle_compact_after_seconds, cs.cold_compact_tokens
 
 
 def _enforce_minimum_context(agent):

@@ -330,7 +330,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .flatten()
         .filter_map(|(k, v)| v.as_f64().map(|n| (k.clone(), n)))
         .collect();
-    let mut root = Node::new(path, Kind::Column, "").children([Node::new(
+    let mut root = Node::new(path, Kind::Card, "").children([Node::new(
         format!("{path}/title"),
         Kind::Heading,
         title(b),
@@ -397,8 +397,12 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         }
     } else {
         for (i, o) in list(b, &["outputs", "results"]).iter().take(6).enumerate() {
-            root.children
-                .push(output(o, &format!("{path}/output/{i}"), &vars));
+            let mut out = output(o, &format!("{path}/output/{i}"), &vars);
+            // The first result is the answer the tool exists for.
+            if let Kind::Readout { big, .. } = &mut out.kind {
+                *big = i == 0;
+            }
+            root.children.push(out);
         }
     }
     if b["chart"].is_object() {
@@ -448,16 +452,26 @@ fn sample_chart(chart: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node 
     )])
 }
 fn output(o: &Value, key: &str, vars: &BTreeMap<String, f64>) -> Node {
+    let unit = text(&o["unit"]);
+    let (prefix, suffix) = split_unit(&unit);
+    let value = evaluate(&word(o, &["formula", "expr", "value"]), vars);
     Node::new(
         key,
-        Kind::Metric,
+        Kind::Readout {
+            label: named(o),
+            value,
+            prefix,
+            unit: suffix,
+            decimals: 2,
+            big: false,
+        },
         format!(
             "{}: {} {}",
             named(o),
-            evaluate(&word(o, &["formula", "expr", "value"]), vars)
+            value
                 .map(|n| format!("{n:.2}"))
                 .unwrap_or_else(|| "No data".into()),
-            text(&o["unit"])
+            unit
         ),
     )
 }

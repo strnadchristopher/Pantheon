@@ -16,10 +16,17 @@ FEATURES = (
     'retry_with',
     # G5: routines.snapshot / routines.action, needs_you rows, routines.needs_you push, client.presence.
     'routines_needs_you',
+    # G5b: routine rows carry title/slug/about and a repair card; ask needs; routines.action repair + ask.
+    'routine_repair',
     # G6: voice.live_default; a voice_live open frame with auto_engine: true lets the gateway pick.
     'voice_auto_engine',
     # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.
     'media_input_modes',
     # Oracle's attention list: home.attention (+ .dismiss/.fold/.answer) and the home.attention.changed push.
     'home_attention',
+    # G8: a seat that cannot run the chat's model is moved (receipt / session.updated route_notice).
+    'seat_authority',
+    # G9: a cold long chat that could not be compacted fails as compaction_held; prompt.retry_with
+    # takes cold_compaction: send | compact.
+    'cold_compaction_hold',
 )

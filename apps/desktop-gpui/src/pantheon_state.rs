@@ -1507,6 +1507,22 @@ impl Workspace {
                     if let Some(project) = &project {
                         info.session_project = project.clone();
                     }
+                    // The gateway moved the chat to a seat that runs its model: the composer
+                    // follows, and says so once.
+                    if let Some(note) = text("route_notice") {
+                        if let Some(choice) = tile.draft_model.as_mut()
+                            && let (Some(model), Some(provider)) = (&info.model, &info.provider)
+                            && choice.model == *model
+                        {
+                            choice.provider = provider.clone();
+                        }
+                        tile.quiet_notice = Some(note.clone());
+                        tile.notice = Some(note);
+                    }
+                }
+                if payload.get("route_notice").is_some() {
+                    // A learned seat refusal changes which seats offer the model.
+                    self.warm_model_catalog(cx);
                 }
                 if let Some(title) = payload
                     .get("title")

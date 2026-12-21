@@ -231,6 +231,28 @@ pub enum Kind {
         low: Option<f64>,
         now: Option<f64>,
     },
+    /// An item inside a block card: a quiet filled tile, no border. `Node.text` is its
+    /// title; `marker` (a step number) draws in a small circle before it, in the accent
+    /// when `active`. Children (a note, chips) follow under the title.
+    Tile {
+        marker: String,
+        active: bool,
+    },
+    /// A tight, wrapping run of neutral chips; children are `Badge` nodes. `Node.text`
+    /// keeps the plain reading ("names · commands").
+    Chips,
+    /// A table's body: a `TableHead` and `TableRow`s. Each column starts at its
+    /// `floors` (its longest word, in characters) and shares the rest by `widths`
+    /// (its typical text length). Wider than its card, the table scrolls sideways.
+    Table {
+        widths: Vec<u16>,
+        floors: Vec<u16>,
+    },
+    /// One choice of a segmented control (tabs, steps); `true` is the selected one.
+    /// Needs an action. A `Row` of tabs draws as one segmented bar.
+    Tab(bool),
+    /// The board's main action: filled in the accent. Needs an action like `Button`.
+    Primary,
     /// One live result of a model-authored tool. `Node.text` keeps the plain
     /// reading ("Each pays: $33.98"); the host ticks the number to each new value.
     Readout {

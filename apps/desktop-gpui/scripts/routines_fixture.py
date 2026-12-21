@@ -23,6 +23,21 @@ def _routine_care(row, action):
     row["care"]["enabled"] = action["value"] == "on"
 
 
+def _routine_repair(row, action):
+    if action["value"] == "now":
+        row["repair"].update(status="investigating", headline="Pantheon is looking into it")
+        row["needs_you"] = None
+    else:
+        row["repair"]["enabled"] = action["value"] == "on"
+
+
+def _routine_ask(row, action):
+    need = row.get("needs_you") or {}
+    if need.get("key") != action["value"]:
+        raise ValueError("invalid_params")
+    row["needs_you"] = None
+
+
 # verb -> (row, action) -> None, as the dashboard's routine actions (hermes_cli/web_server_routines.py).
 ROUTINE_ACTIONS = {
     "pause": lambda row, action: row.update(state="paused"),
@@ -32,6 +47,8 @@ ROUTINE_ACTIONS = {
     "notify": lambda row, action: row.update(notify=action["value"]),
     "lifetime": lambda row, action: row.update(lifetime=action["value"]),
     "care": _routine_care,
+    "repair": _routine_repair,
+    "ask": _routine_ask,
 }
 
 

@@ -445,6 +445,22 @@ def project_block(project: dict) -> str:
     return '\n'.join(lines)
 
 
+def _capable_choice(config: dict, choice, seat, offered):
+    """``choice`` on a seat that can run its model: the quota-picked seat stays when it can, else the
+    tier's model moves to a seat that can (Fable to the plan that has it), else the tier steps down."""
+    from dataclasses import replace
+    from agent import auto_route
+    from hermes_cli.seat_capability import seat_for
+    from hermes_cli import fork_subscriptions as subscriptions
+    while choice.tier is not None and choice.provider in subscriptions.CLAUDE_SEATS:
+        moved = seat_for(config, choice.model, choice.provider)
+        if moved is not None:
+            return replace(choice, provider=moved.seat)
+        lower = auto_route.TIERS[choice.tier]['lower']
+        choice = auto_route.pick_route(lower, seat, offered, choice.reason) if lower else replace(choice, tier=None)
+    return choice
+
+
 async def _apply_route(connection, ref, config: dict, assessment, quota) -> Optional[dict]:
     """Pin the tier's model on the session's seat. Returns the info fields to publish, or None."""
     from agent import auto_route, helper_model
@@ -458,10 +474,11 @@ async def _apply_route(connection, ref, config: dict, assessment, quota) -> Opti
     offered = await asyncio.to_thread(helper_model._catalog_models, config, block=False)
     choice = auto_route.pick_route(assessment.tier if assessment else None, seat, offered,
                                    assessment.reason if assessment else '')
+    choice = await asyncio.to_thread(_capable_choice, config, choice, seat, offered)
     if choice.tier is None:
         await asyncio.to_thread(assist.update, home, ref.session_id, auto_state='fallback')
         return None
-    if (choice.model, choice.effort) != (model, effort):
+    if (choice.provider, choice.model, choice.effort) != (provider, model, effort):
         from gateway.session_mutations import mutate_session
         record = await asyncio.to_thread(authority_persistence(connection.authority).sessions.get, ref.session_id)
         try:
@@ -500,6 +517,8 @@ async def prepare_submit(connection, ref, params: dict) -> dict:
         source = await asyncio.to_thread(_policy_source, authority, ref.session_id)
     except Exception:  # health: allow BLE001 -- an unreadable policy is no GUI chat
         source = None
+    if not params.get('display_kind'):
+        await correct_seat(connection, ref)
     if source not in _GUI_SOURCES or params.get('display_kind') or params.get('api_text') or params.get('finite'):
         return params
     home = _home(authority)
@@ -513,6 +532,45 @@ async def prepare_submit(connection, ref, params: dict) -> dict:
     except Exception:  # health: allow BLE001 -- an assist never costs the user their message
         logger.warning('session assist failed for %s; admitting the prompt as typed', ref.session_id, exc_info=True)
         return params
+
+
+def _seat_correction(authority, session_id):
+    """``(seat, model, note)`` when the chat's seat cannot run its model and another seat can, else None."""
+    from gateway.session_policy import profile_config
+    from hermes_cli import fork_subscriptions as subscriptions
+    from hermes_cli.seat_capability import seat_for, switch_note
+    provider, model, _ = _frozen_route(authority, session_id)
+    if provider not in subscriptions.CLAUDE_SEATS or not model:
+        return None
+    moved = seat_for(profile_config(authority), model, provider)
+    if moved is None or not moved.switched:
+        return None
+    return moved.seat, model, switch_note(moved.seat, model)
+
+
+async def correct_seat(connection, ref) -> None:
+    """Before a message is admitted on an idle chat, move a seat that cannot run the chat's model (a
+    refusal learned on an earlier turn, a resumed chat, another client's pick) to one that can, and
+    tell the viewer in one quiet line. The per-turn resolver already runs the turn on a capable seat;
+    this makes the chat itself say so. Never blocks the message."""
+    authority = connection.authority
+    try:
+        if authority._handle(ref).execution_state == 'running':
+            return  # a follow-up joins the running turn, which already resolved its seat
+        found = await asyncio.to_thread(_seat_correction, authority, ref.session_id)
+        if found is None:
+            return
+        seat, model, note = found
+        from gateway.session_mutations import mutate_session
+        record = await asyncio.to_thread(authority_persistence(authority).sessions.get, ref.session_id)
+        await mutate_session(authority, connection.actor, ref, {
+            'session_id': ref.session_id, 'request_id': f'seat-{uuid.uuid4().hex}', 'operation': 'model',
+            'expected_revision': record.runtime_revision, 'expected_generation': record.runtime_generation,
+            'payload': {'model': model, 'provider': seat}})
+    except Exception:  # health: allow BLE001 -- the turn's own resolver still picks a capable seat
+        logger.info('seat correction for %s skipped', ref.session_id, exc_info=True)
+        return
+    _publish(authority, ref.session_id, {'provider': seat, 'model': model, 'route_notice': note})
 
 
 def _with_text(params: dict, original: str, sent: str) -> dict:

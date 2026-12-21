@@ -231,6 +231,13 @@ def _surface_from_result(result: Any, provider: str = "", model: str = "") -> Op
         if (reason in ("auth", "auth_permanent") and isinstance(primary := result.get("primary_auth_failure"), dict)
                 and primary.get("provider")):
             return _surface(LAYER_AUTH, "auth", False, str(primary["provider"]))
+        if reason == "cold_compaction_held":
+            # A long chat with a cold cache that could not be compacted: the message waits for the user.
+            surface = _surface(LAYER_GATEWAY, reason, True, provider, model)
+            surface["kind"] = "compaction_held"
+            if isinstance(tokens := result.get("cold_tokens"), int) and not isinstance(tokens, bool):
+                surface["tokens"] = tokens
+            return surface
         if not reason:  # failed result without a classified reason (legacy paths)
             drop = _looks_like_stream_drop(error_text)
             return _surface(LAYER_STREAMING if drop else LAYER_PROVIDER, "stream_drop" if drop else "unknown", True, provider, model)

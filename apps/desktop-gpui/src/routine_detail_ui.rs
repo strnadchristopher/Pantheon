@@ -29,6 +29,7 @@ impl Workspace {
             Source::Webhook => "Webhook",
         };
         let state = match job.state {
+            _ if job.repairing() => "Being fixed",
             State::Active => "Active",
             State::Running => "Running",
             State::Paused => "Paused",
@@ -90,6 +91,14 @@ impl Workspace {
                         ))
                     }),
             )
+            .when_some(job.about.as_ref(), |body, about| {
+                body.child(
+                    div()
+                        .text_size(crate::theme::scaled(13.))
+                        .line_clamp(2)
+                        .child(about.clone()),
+                )
+            })
             .child(
                 muted(
                     format!("{source} · {state} · {}", job.schedule_label()),
@@ -100,24 +109,16 @@ impl Workspace {
             )
             .when_some(job.needs_you.as_ref(), |body, need| {
                 body.child(
-                    column()
-                        .gap(px(6.))
-                        .p(px(10.))
-                        .rounded(px(8.))
-                        .bg(palette.elevated)
-                        .child(muted("Needs you", palette).text_color(palette.error))
-                        .child(div().child(need.reason.clone()))
-                        .when_some(need.session_id.clone(), |body, id| {
-                            body.child(self.session_link(
-                                "routine-open-run",
-                                "Open run",
-                                id,
-                                palette,
-                                cx,
-                            ))
-                        }),
+                    div()
+                        .pt(px(8.))
+                        .child(self.routine_need_card(job, need, palette, cx)),
                 )
             })
+            .children(
+                job.repair
+                    .as_ref()
+                    .and_then(|repair| self.routine_repair_line(repair, palette, cx)),
+            )
             .when(
                 job.source == Source::Cron && job.state != State::Finished,
                 |body| {
@@ -151,11 +152,27 @@ impl Workspace {
                 },
             )
             .when_some(job.why.as_ref(), |body, why| {
+                // A failed run's raw output is a detail, not the message: quiet and labelled.
+                let raw = job.state == State::Error;
                 body.child(
-                    div()
-                        .text_size(crate::theme::scaled(13.))
-                        .line_clamp(4)
-                        .child(why.clone()),
+                    column()
+                        .gap(px(2.))
+                        .when(raw, |details| {
+                            details.child(
+                                muted("What the last run said", palette)
+                                    .text_size(crate::theme::scaled(12.)),
+                            )
+                        })
+                        .child(if raw {
+                            muted(why.clone(), palette)
+                                .text_size(crate::theme::scaled(12.))
+                                .line_clamp(3)
+                        } else {
+                            div()
+                                .text_size(crate::theme::scaled(13.))
+                                .line_clamp(4)
+                                .child(why.clone())
+                        }),
                 )
             })
             .when_some(job.review.as_ref(), |body, review| {
@@ -213,6 +230,13 @@ impl Workspace {
                                 .text_size(crate::theme::scaled(12.)),
                         )
                     })
+                    .when_some(job.internal_name(), |body, slug| {
+                        body.child(
+                            muted(format!("Internal name · {slug}"), palette)
+                                .text_size(crate::theme::scaled(12.))
+                                .line_clamp(1),
+                        )
+                    })
                     .when_some(
                         job.last_result.as_ref().filter(|_| job.history.is_empty()),
                         |body, result| {
@@ -259,7 +283,7 @@ impl Workspace {
                                         div()
                                             .text_size(crate::theme::scaled(13.))
                                             .line_clamp(1)
-                                            .child(outcome.status.clone()),
+                                            .child(outcome.label().to_owned()),
                                     )
                                     .when_some(outcome.summary.as_ref(), |body, text| {
                                         body.child(
@@ -334,6 +358,7 @@ impl Workspace {
             return body;
         }
         body = body
+            .children(self.routine_repair_controls(job, palette, cx))
             .when(job.lifetime != Lifetime::Once, |body| {
                 body.child(muted("Review policy", palette).text_size(crate::theme::scaled(12.)))
                     .child(

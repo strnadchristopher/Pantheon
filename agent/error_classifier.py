@@ -380,6 +380,14 @@ CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER = "model is not supported when using code
 # Claude plan without the model in its allowance (Fable on a Pro or Team standard seat with no usage
 # credits). Anthropic sends it as a 429, but no wait fixes it: another login whose plan includes the model does.
 CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER = "usage credits are required for this model"
+# The same refusal as a structured code from the Claude subscription transport (credits_required /
+# out_of_credits): on a subscription seat it means this plan cannot run the model, which another seat may.
+_CLAUDE_SEAT_CREDIT_CODES = frozenset({"credits_required", "out_of_credits"})
+
+
+def _claude_plan_refuses_model(c) -> bool:
+    return CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in c.msg or (
+        c.code in _CLAUDE_SEAT_CREDIT_CODES and c.provider_slug == "claude-subscription-directsdk-experimental")
 
 # Account gating of the model itself ("The model X is not supported for this account"); an id carries a
 # digit, separator or quote, so a feature or parameter named first is not gating.
@@ -1359,11 +1367,11 @@ def _status_429(c: _Ctx) -> Verdict:
     # A structured billing code is decisive: LiteLLM stamps
     # ``terminal_quota_exhausted`` (a hard cap, not throttling) on 429s, and
     # this handler always returns, so _by_error_code never sees the code.
+    # A Claude plan that lacks the model: rotate to a login whose plan has it, never wait on this one.
+    if _claude_plan_refuses_model(c):
+        return _V_MODEL_ENTITLEMENT
     if c.code in _BILLING_ERROR_CODES:
         return _V_BILLING
-    # A Claude plan that lacks the model: rotate to a login whose plan has it, never wait on this one.
-    if CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in c.msg:
-        return _V_MODEL_ENTITLEMENT
     # Z.AI/Zhipu reuse 429 for server-wide overload: back off on the same
     # key instead of burning the pool (#14038).
     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
@@ -1488,7 +1496,7 @@ def _classify_400(c: _Ctx) -> Verdict:
         return verdict
     # Codex ChatGPT-account model rejection: exact normalized text only, so arbitrary 400s never
     # rotate. Before request-validation, whose "not supported" wording would abort as format_error (#71970).
-    if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg or CLAUDE_PLAN_MODEL_ENTITLEMENT_MARKER in msg:
+    if CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER in msg or _claude_plan_refuses_model(c):
         return _V_MODEL_ENTITLEMENT
     # Invalid encrypted reasoning replay blob (OpenAI Responses); before
     # overflow because "encrypted content … could not be verified" trips it.

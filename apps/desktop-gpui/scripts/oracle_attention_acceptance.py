@@ -256,8 +256,9 @@ def check_answers(window, out, log):
 
 def check_review(window, out):
     tap(window, "attention-review:att-q3")
-    frame = window.wait(lambda f: thread_open(f, "att-q3") and "rightbar-panel" in f["anchors"],
-                        "Review did not open the chat with its artifacts")
+    frame = window.wait(lambda f: thread_open(f, "att-q3") and "rightbar-panel" in f["anchors"]
+                        and (f["state"]["files"]["selected"] or "").endswith("q3-summary.md"),
+                        "Review did not open the chat with q3-summary.md selected in its artifacts")
     require(feed(frame)["reviewed"] == "/synthetic/finances/reports/q3-summary.md", f"Review opened {feed(frame)['reviewed']}")
     shot(window, out, "attention-review")
     window.click("rightbar-close")

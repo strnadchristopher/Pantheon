@@ -216,10 +216,11 @@ impl Workspace {
                 )
             })
             .when_some(tile.notice.clone(), |view, notice| {
+                let quiet = tile.quiet_notice.as_ref() == Some(&notice);
                 view.child(
                     muted(notice, palette)
                         .relative()
-                        .text_color(palette.error)
+                        .when(!quiet, |line| line.text_color(palette.error))
                         .children(probe::region(&probe, "composer-notice", None)),
                 )
             })
