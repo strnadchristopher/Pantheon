@@ -16,11 +16,14 @@ from typing import Any, Literal
 
 from persistence.authority.vocabulary import (
     ADMISSION_QUEUE_MAX, ADMITTED_REQUEST_CONFLICT, STEERING, admission_fingerprint, retry_input)
-from persistence.authority.admissions import AdmissionStatus, raise_gate, transition_admission
+from persistence.authority.admissions import (
+    AdmissionStatus, merged_wait, raise_gate, transition_admission, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
 
+from .._schema import _delete_meta, _meta_row
 from ._admission_owner import authorize_admission, close_discarded_turn
 from ._runtime import (
+    WAIT_PREFIX,
     _cancel_queued,
     _admission,
     _epoch,
@@ -47,10 +50,13 @@ __all__ = [
     "admit_session_input",
     "cancel_session_input",
     "claim_session_input",
+    "clear_session_wait",
     "find_session_admission",
     "get_session_admission",
     "latest_session_admission",
     "list_session_admissions",
+    "read_session_wait",
+    "record_session_wait",
     "recover_session_inputs",
     "rehome_queued_inputs",
     "resolve_unknown_session_input",
@@ -213,6 +219,8 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
         # tell this turn's own failed-turn boundary from an earlier turn's (#134889 GW-21).
         claimed['transcript_mark'] = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages').fetchone()[0]
         claimed['queued_owner_epoch'] = row['owner_epoch']
+        # A fresh claim starts with no wait: a returned claim's generation is reused, so its record must not read on.
+        _drop_wait(conn, row['admission_id'])
         return claimed
     return holder._execute_write(write)
 
@@ -244,6 +252,7 @@ def return_session_claim(holder, *, epoch: int, admission_id: str, generation: i
         conn.execute("UPDATE session_admissions SET status=?,owner_epoch=?,generation=NULL "
                      "WHERE admission_id=? AND status=?", (status, queued_owner_epoch, admission_id, AdmissionStatus.STARTED))
         conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (generation - 1, row['target_session_id']))
+        _drop_wait(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
 
@@ -256,12 +265,7 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
         raise AuthorityRefusal('invalid_params')
     def write(conn):
         _epoch(conn, epoch)
-        row = _admission(conn, admission_id)
-        session = _session(conn, row['target_session_id'])
-        if (row['status'] != AdmissionStatus.STARTED or row['owner_epoch'] != epoch
-                or type(generation) is not int or row['generation'] != generation
-                or session['runtime_generation'] != generation):
-            raise AuthorityRefusal('stale_generation')
+        row = _current_claim(conn, epoch, admission_id, generation)
         _retire_admission_workers(conn, row, epoch)
         if boundary is not None:
             close_discarded_turn(holder, conn, row, boundary.notice, replace_after=boundary.replace_after,
@@ -274,10 +278,71 @@ def settle_session_input(holder, *, epoch: int, admission_id: str, generation: i
                          (RESULT_PREFIX + admission_id, _sqlite_text(encoded)))
         status = transition_admission(AdmissionStatus(row['status']), AdmissionStatus.TERMINAL)
         conn.execute("UPDATE session_admissions SET status=?,outcome=? WHERE admission_id=?", (status, outcome, admission_id))
+        _drop_wait(conn, admission_id)
         settle_steer_transfers(conn, epoch=epoch, generation=generation, transfers=_transfers, outcome=outcome)
         conn.execute('UPDATE sessions SET runtime_revision=runtime_revision+1 WHERE id=?', (row['target_session_id'],))
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)
+
+
+def _current_claim(conn, epoch: int, admission_id: str, generation: int):
+    """The admission row while ``(epoch, generation)`` is its live claim (``settle``'s fence), else ``stale_generation``."""
+    row = _admission(conn, admission_id)
+    session = _session(conn, row['target_session_id'])
+    if (row['status'] != AdmissionStatus.STARTED or row['owner_epoch'] != epoch
+            or type(generation) is not int or row['generation'] != generation
+            or session['runtime_generation'] != generation):
+        raise AuthorityRefusal('stale_generation')
+    return row
+
+
+def _held_wait(conn, admission_id):
+    row = _meta_row(conn, WAIT_PREFIX + admission_id)
+    return None if row is None else json.loads(row[0])
+
+
+def _drop_wait(conn, *admission_ids: str) -> None:
+    _delete_meta(conn, *(WAIT_PREFIX + admission_id for admission_id in admission_ids))
+
+
+def record_session_wait(holder, *, epoch: int, admission_id: str, generation: int,
+                        first_observed_at: float, deadline_at: float):
+    """``AdmissionRepository.record_wait``: evidence beside the claim, under ``settle``'s fence."""
+    first, deadline = wait_values(first_observed_at, deadline_at)
+    def write(conn):
+        _epoch(conn, epoch)
+        row = _current_claim(conn, epoch, admission_id, generation)
+        record = merged_wait(_held_wait(conn, admission_id), epoch=epoch, generation=generation,
+                             first=first, deadline=deadline)
+        conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                     (WAIT_PREFIX + admission_id, _json(record)))
+        return wait_view(admission_id, record, row['status'], row['owner_epoch'], row['generation'])
+    # Evidence written from inside the live wait: a busy writer must not hold the turn for the full write budget.
+    return holder._execute_write(write, patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
+
+
+def clear_session_wait(holder, *, epoch: int, admission_id: str, generation: int) -> bool:
+    """``AdmissionRepository.clear_wait``: only the caller's own fence's record goes."""
+    def write(conn):
+        _epoch(conn, epoch)
+        held = _held_wait(conn, admission_id)
+        if held is None or held.get('epoch') != epoch or held.get('generation') != generation:
+            return False
+        _drop_wait(conn, admission_id)
+        return True
+    # Run on every wait exit, Stop included; a record it leaves behind is dropped by settlement.
+    return holder._execute_write(write, patience_s=holder._ACTIVITY_WRITE_PATIENCE_S)
+
+
+def read_session_wait(holder, *, admission_id: str):
+    """``AdmissionRepository.wait``: the record read against the row's current claim; writes nothing."""
+    with holder._read_ctx() as conn:
+        held = _held_wait(conn, admission_id)
+        if held is None:
+            return None
+        row = conn.execute('SELECT status, owner_epoch, generation FROM session_admissions WHERE admission_id=?',
+                           (admission_id,)).fetchone()
+        return None if row is None else wait_view(admission_id, held, row[0], row[1], row[2])
 
 
 def cancel_session_input(holder, *, epoch: int, admission_id: str) -> dict:
@@ -451,7 +516,7 @@ def _finish_unknown(holder, conn, row, outcome, notice):
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,
-                                  notice=None, _captured=None) -> dict:
+                                  notice=None, _captured=None, owner_settle=False) -> dict:
     """Explicit operator acknowledgement; resolves uncertainty, never requeues it.
 
     The discarded turn's transcript boundary commits in this same write, so the FIFO can never advance past an
@@ -463,7 +528,7 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
     def write(conn):
         _epoch(conn, epoch)
         row = _admission(conn, admission_id)
-        if (type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
+        if (not owner_settle and type(generation) is int and row['generation'] == generation and row['status'] == AdmissionStatus.TERMINAL
                 and (row['outcome'] == 'interrupted' or conn.execute(
                     'SELECT 1 FROM state_meta WHERE key=?', (RESULT_PREFIX + admission_id,)).fetchone())):
             return _row(row)
@@ -481,5 +546,6 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
         # ``notice`` says the turn was interrupted: never beside a captured result this resolution commits.
         _finish_unknown(holder, conn, row, outcome, None if (
             _captured is not None and row['owner_epoch'] == epoch) else notice)
+        _drop_wait(conn, admission_id)
         return _row(_admission(conn, admission_id))
     return holder._execute_write(write)

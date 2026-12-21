@@ -49,6 +49,7 @@ from gateway.run_session_housekeeping import (
     _collect_live_session_exclude_ids, _launch_sessions_dir, _profile_sessions_dir,
 )
 from gateway.run_common import _csv_or_list_to_set
+from gateway.response_filters import storage_failure_reply
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
 from gateway.turn_executor import _UnboundedThreadExecutor
@@ -1031,14 +1032,14 @@ def _is_fresh_gateway_interruption(
 
 
 def build_resume_recovery_note(reason: Optional[str], message: str = "", *, interactive: bool = True,
-                               history: Any = ()) -> str:
+                               history: Any = (), shown: Any = None) -> str:
     """Build the resume-pending recovery system note for an interrupted turn (empty ``message`` = auto-resume).
 
     An empty auto-resume continues the unanswered task on every platform, never a "restored, what next?"
     ack; non-interactive platforms (``interactive_resume = False``) also stay silent (#57056). A real new
     message comes first, but a "continue" or a correction resumes the task (the restart notice promises
     that). A tool call with no recorded result has an unknown effect: inspect state, never blindly redo it.
-    ``history`` names the calls sequence repair drops unseen; who can be asked is ``interactive``, never message text.
+    ``history`` and ``shown`` (the replay, default ``history``) decide which calls are named; who can be asked is ``interactive``, never message text.
     """
     reason_phrase = (
         "a gateway restart" if reason == "restart_timeout"
@@ -1068,12 +1069,12 @@ def build_resume_recovery_note(reason: Optional[str], message: str = "", *, inte
         f"irreversible action, {unverifiable}")
     return (f"[System note: The previous turn was interrupted by {reason_phrase}; the gateway is now back online. "
             f"Any restart/shutdown command in the history has already run — do NOT re-execute or verify it. "
-            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history)}]"
+            f"{resume_guidance} {tail_guidance}{unanswered_tool_calls_record(history, shown)}]"
             + (f"\n\n{message}" if message else ""))
 
 
 def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str], *, interactive: bool = True,
-                                    history: Any = ()) -> tuple[str, str]:
+                                    history: Any = (), shown: Any = None) -> tuple[str, str]:
     """Return the recovery message and the user text to persist.
 
     Empty original: persist the note (a "" user row trips the pre-call sanitizer). Real text: persist clean.
@@ -1085,7 +1086,7 @@ def _prepare_resume_pending_message(reason: Optional[str], message: Optional[str
     words: the transcript stays scaffold-free (the model still receives the wrapped note), and a non-empty
     row never trips the sanitizer.
     """
-    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history)
+    recovery_message = build_resume_recovery_note(reason, message or "", interactive=interactive, history=history, shown=shown)
     persist_message = message if isinstance(message, str) and message.strip() else recovery_message
     return recovery_message, persist_message
 
@@ -2924,9 +2925,7 @@ def _normalize_empty_agent_response(
         # Persistence failures: suggesting /reset would destroy context without fixing storage.
         failure_reason = str(agent_result.get("failure_reason") or "")
         if failure_reason.startswith("session_persistence_failed") or "session storage" in error_str:
-            if failure_reason.endswith(":disk") or "disk" in error_str:
-                return t("gateway.errors.session_storage_unavailable_disk")
-            return t("gateway.errors.session_storage_unavailable")
+            return storage_failure_reply(agent_result, failure_reason, error_str)
         if is_overflow:
             return _context_overflow_reply()
         # Raw exception text (class names, JSON bodies, URLs) stays in the gateway log.

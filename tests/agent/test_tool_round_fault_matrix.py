@@ -118,8 +118,7 @@ def test_stop_racing_the_last_failing_result_has_one_cause(tmp_path, stop, flush
         stored_results = {m["tool_call_id"]: str(m.get("content")) for m in stored if m.get("role") == "tool"}
         if flush_fails:
             assert refused
-            # Pantheon writes a concurrent round in one flush ("concurrent batch (N tools)"), not per result.
-            assert sum(c.kwargs["stage"].startswith("concurrent batch") for c in progress.call_args_list) == 1
+            assert sum(c.kwargs["stage"].startswith("tool result ") for c in progress.call_args_list) == 1
         assert stored_results == results
         resumed = _agent(db)
         resumed._interruptible_api_call = lambda kw: requests.append(kw["messages"]) or _mock_response(content="done")

@@ -1016,6 +1016,8 @@ class TestSessionRowExistsBeforePreflightCompaction:
             # when compression starts — the DB writes right after this call
             # (archive_and_compact / child create_session) reference it.
             seen["row_at_compress"] = session_row(db, sid)
+            # Like the built-in compressor, the surviving current-turn row keeps its message_uid.
+            compacted[-1]["message_uid"] = _messages[-1]["message_uid"]
             return compacted
 
         compressor = MagicMock()

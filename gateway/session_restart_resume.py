@@ -18,7 +18,9 @@ fences it ``unknown``. ``recover_lost_at_boot`` then reads the turn's persisted 
 side-effecting tool call is left unanswered there (the turn died mid-stream, between tools, or inside a
 read-only tool) the last safe state is unambiguous, so the row resolves ``interrupted`` and resumes like
 a graceful restart. When a side-effecting call (a command, a push, a message) has no recorded result,
-its outcome is unknowable: the row stays ``unknown`` and the FIFO pauses for a person to review.
+its outcome is unknowable: the row stays ``unknown`` and the FIFO pauses for a person to review. A
+messaging chat's row is the exception: it settles ``interrupted`` once its adapter connects, and the
+chat is told and keeps going (``session_unattended_unknown``, #164405).
 
 A continuation the next backend cannot run at all (its provider or credentials do not resolve, as after
 a bad release) does not spend its attempt: ``wait_for_backend`` keeps the intent with a backoff and

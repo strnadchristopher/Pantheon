@@ -1350,6 +1350,12 @@ agent:
   # Set 0 to disable (default 5).
   # auto_recovery_cycles: 5
 
+  # When this machine cannot reach the provider at all (no network, DNS down, proxy gone),
+  # wait up to this many minutes for the route's first hop to answer again, then resend the
+  # same request instead of ending the turn. Spends no retries or recovery cycles; Esc stops
+  # it. Set 0 to disable (default 360).
+  # offline_wait_minutes: 360
+
   # After the agent edits code without fresh passing verification, nudge it to
   # verify before finishing. Off by default (false). Set true to force it on
   # everywhere, or "auto" for the surface-aware mode: on for interactive
