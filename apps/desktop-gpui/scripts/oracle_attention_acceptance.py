@@ -26,7 +26,7 @@ def oracle(frame):
 
 
 def feed(frame):
-    return oracle(frame)["attention"]
+    return oracle(frame)["panel"]
 
 
 def rect(frame, name):
@@ -311,7 +311,7 @@ def check_keyboard(window):
 
 def check_arrivals(window, out, log):
     flag(log, "attention-new")
-    window.wait(lambda f: where(f, "att-budget")[0] == "needs_you"
+    window.wait(lambda f: where(f, "att-budget")[0] == "needs_you" and where(f, "att-deploy")[0] == "needs_you"
                 and "attention-choice:att-budget:-500" in f["anchors"], "a new question did not arrive")
     window.click("oracle-pane-toggle")
     frame = window.wait(lambda f: oracle(f)["paneProgress"] == 0 and "oracle-pane-dot" in f["anchors"],
@@ -341,6 +341,30 @@ def check_states(window, out, log):
         empty.unlink(missing_ok=True)
     flag(log, "attention-change")
     window.wait(lambda f: where(f, "att-budget")[0] == "needs_you", "the list did not come back")
+
+
+def check_hostile(window, out, log):
+    """A double-clicked Approve answers once; an answer sent after the chat already answered says so."""
+    reveal(window, "attention-choice:att-deploy:once")
+    left, top, right, bottom = rect(window.read(), "attention-choice:att-deploy:once")
+    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+    for _ in range(2):
+        window.ids.button(True)
+        window.ids.button(False)
+    window.wait(lambda f: where(f, "att-deploy")[0] == "running" and not where(f, "att-deploy")[2]["pending"],
+                "the double-clicked approval did not land")
+    time.sleep(0.5)
+    answers = json.loads(log.with_name("attention-answers.json").read_text(encoding="utf-8"))
+    require([answer for answer in answers if answer[0] == "att-deploy"] == [["att-deploy", "once"]],
+            f"a double click answered more than once: {answers}")
+    elsewhere = log.with_name("attention-elsewhere")
+    elsewhere.touch()
+    window.wait(lambda f: not elsewhere.exists(), "the fixture did not answer in the chat")
+    tap(window, "attention-choice:att-budget:-500")
+    window.wait(lambda f: where(f, "att-budget")[0] == "running"
+                and (where(f, "att-budget")[2]["refused"] or "").startswith("Already answered elsewhere"),
+                "an answer after the chat answered did not say so")
+    shot(window, out, "attention-answered-elsewhere")
 
 
 def check_many(window, out, log):
@@ -393,7 +417,7 @@ class Diagnosed:
             frame = self.window.read() or {}
             state = frame.get("state") or {}
             print("oracle-attention: last attention state:",
-                  json.dumps((state.get("oracle") or {}).get("attention"))[:4000], flush=True)
+                  json.dumps((state.get("oracle") or {}).get("panel"))[:4000], flush=True)
             print("oracle-attention: session", state.get("session"), "anchors",
                   sorted(name for name in (frame.get("anchors") or {}) if "attention" in name or "oracle" in name),
                   flush=True)
@@ -419,6 +443,7 @@ def journey(window, out, log):
     check_keyboard(window)
     check_arrivals(window, out, log)
     check_states(window, out, log)
+    check_hostile(window, out, log)
     check_many(window, out, log)
     check_narrow(window, out)
     window.png(out / "shell-quota-refreshed.png")

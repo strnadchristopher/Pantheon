@@ -956,6 +956,9 @@ pub fn elapsed(since: f64, now: f64) -> String {
     }
 }
 
+/// An answer that arrived after the ask was answered somewhere else.
+pub const ALREADY_ANSWERED: &str = "Already answered elsewhere. The row shows where it stands now.";
+
 /// Why the first read failed, in words: a reason code becomes a plain sentence.
 pub fn read_failure(reason: &str) -> String {
     let reason = reason.to_lowercase();

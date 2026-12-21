@@ -287,6 +287,13 @@ impl Workspace {
                     None => Ok(String::new()),
                 };
                 match (result, act) {
+                    // Answered in the chat or on another client first: say so, and let the
+                    // read that follows put the row where it is now.
+                    (Ok(status), _) if status == "already_resolved" => self
+                        .home
+                        .attention
+                        .overlay
+                        .refused(&key, model::ALREADY_ANSWERED.into(), Instant::now()),
                     (Ok(_), _) => self.home.attention.overlay.applied(&key),
                     (Err(reason), Some(act)) => {
                         let why = model::refusal(&act, &reason);

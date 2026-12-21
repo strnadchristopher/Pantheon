@@ -17,6 +17,7 @@ Flag files beside the private quota log steer it: `attention-refuse` (refuse the
 `attention-new` (a new question arrives), `attention-fail` (refuse the next read),
 `attention-empty` (nothing to show), `attention-many` (200 working chats).
 """
+import json
 import os
 import time
 
@@ -187,9 +188,12 @@ class OracleAttentionLane:
         self.refuse()
         picked = p.get("choice") if p["kind"] == "approval" else p.get("answer")
         self.answers.append([row["key"], picked])
+        log = self.fixture.quota_log_path
+        if log:
+            log.with_name("attention-answers.json").write_text(json.dumps(self.answers), encoding="utf-8")
         row.update(state="running", ask=None, line_kind="action", since=time.time(),
                    line="Told the chat no" if picked == "deny" else
-                   "Running rm -rf build/cache" if p["kind"] == "approval" else f"Booking {picked}")
+                   f"Running {ask.get('command')}" if p["kind"] == "approval" else f"Booking {picked}")
         self.changed()
         return {"status": "resolved", "prompt_id": p["prompt_id"]}
 
@@ -268,7 +272,15 @@ class OracleAttentionLane:
             self.add(att_row("att-budget", "Set the travel budget", "chat", "needs_you",
                           "How much should each person get for travel?", "ask", 0,
                           ask=att_clarify("att-budget", ["€300", "€500", "€800"])))
+            deploy = att_approval("att-deploy")
+            deploy["command"] = "fly deploy --app staging"
+            self.add(att_row("att-deploy", "Deploy the staging build", "task", "needs_you",
+                             "Wants to run fly deploy --app staging", "ask", 0, ATT_GIMME, ask=deploy))
             self.changed()
+        if self.flag("attention-elsewhere"):
+            # Answered in the chat while the panel still shows the question (no push yet).
+            self.rows["att-budget"].update(state="running", ask=None, line="Booking €500 per person",
+                                           line_kind="action", since=time.time())
         if self.flag("attention-many"):
             for index in range(200):
                 self.add(att_row(f"att-many-{index:03d}", f"Synthetic job {index:03d}", "chat", "running",

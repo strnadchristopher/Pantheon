@@ -2520,7 +2520,7 @@ impl Workspace {
         state["pantheon"] = self.pantheon_observation();
         state["board"] = self.board_observation(window, cx);
         state["oracle"] = self.oracle_observation();
-        state["oracle"]["attention"]["focused"] = self.attention_focused(window).into();
+        state["oracle"]["panel"]["focused"] = self.attention_focused(window).into();
         state["banner"] = self.banner.as_deref().into();
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {

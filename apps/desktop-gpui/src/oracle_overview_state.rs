@@ -403,7 +403,7 @@ impl Workspace {
                 "tile": self.boards.shown,
             })),
             "threadProgress": overview.thread_progress,
-            "attention": self.attention_observation(),
+            "panel": self.attention_observation(),
             "stageKey": self.stage_key(),
             "homeKey": self.home.saved.key,
         });
