@@ -3,7 +3,7 @@
     "prompt_tokens": {
       "context": 134,
       "stable": 1803,
-      "volatile": 1587
+      "volatile": 1588
     },
     "tool_tokens": 9791,
     "tools": [
@@ -34,7 +34,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1192,
-      "volatile": 1587
+      "volatile": 1588
     },
     "tool_tokens": 9791,
     "tools": [
@@ -127,7 +127,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1192,
-      "volatile": 1587
+      "volatile": 1588
     },
     "tool_tokens": 9791,
     "tools": [
@@ -188,10 +188,10 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1519,
-      "volatile": 1901
+      "stable": 1544,
+      "volatile": 1902
     },
-    "tool_tokens": 10446,
+    "tool_tokens": 10496,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -221,7 +221,7 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1211,
-      "volatile": 1588
+      "volatile": 1589
     },
     "tool_tokens": 9791,
     "tools": [

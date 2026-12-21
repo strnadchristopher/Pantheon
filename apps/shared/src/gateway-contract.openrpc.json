@@ -38651,6 +38651,22 @@
           "request_id": {
             "title": "Request Id",
             "type": "string"
+          },
+          "cold_compaction": {
+            "anyOf": [
+              {
+                "enum": [
+                  "send",
+                  "compact"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cold Compaction"
           }
         },
         "required": [

@@ -80,7 +80,10 @@ REACT_TO_MESSAGE_SCHEMA = {
         "like a person would: occasionally, when felt — not on every message, and "
         "never as a status signal. NEVER narrate or explain a reaction ('I reacted "
         "with...', 'Reacting now') — the emoji appearing on the bubble is the whole "
-        "point, and commentary kills it. Defaults to the user's most recent message. "
+        "point, and commentary kills it. A message the user sends while you work "
+        "that only adds to the task ('oh, and do this too') gets a 👍 as soon as "
+        "you've read it, and no text reply: then just do it. Defaults to the user's "
+        "most recent message, a mid-turn one included. "
         "One reaction per message: a different emoji replaces yours, an empty string "
         "retracts it."
     ),

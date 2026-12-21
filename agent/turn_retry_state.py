@@ -23,6 +23,8 @@ class TurnRetryState:
     # separate one for a non-auth error the profile reads as a stale credential.
     provider_auth_refresh_attempted: bool = False
     provider_stale_refresh_attempted: bool = False
+    # A Claude seat's plan refused the model: moved once to a seat that runs it (agent/seat_failover.py).
+    seat_failover_done: bool = False
     vertex_auth_retry_attempted: bool = False
 
     # Format / payload recovery guards

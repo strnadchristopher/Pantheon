@@ -337,8 +337,30 @@ def upstream_switched(before: Optional[str], after: Optional[str]) -> bool:
     return bool(before and after and before != after)
 
 
+#: The Claude subscription transport: one provider and endpoint for every seat, so the seat (a separate
+#: account with its own cache) is the route's provider (``requested_provider``).
+_SEAT_TRANSPORT = "claude-subscription-directsdk-experimental"
+
+
+def _route_provider(agent: Any) -> str:
+    provider = str(getattr(agent, "provider", "") or "")
+    requested = str(getattr(agent, "requested_provider", "") or "")
+    if provider == _SEAT_TRANSPORT and requested and requested != provider:
+        from hermes_cli.fork_subscriptions import CLAUDE_SEATS
+        if requested in CLAUDE_SEATS:
+            return requested
+    return provider
+
+
+def _same_route(recorded: tuple[str, str, str], current: tuple[str, str, str]) -> bool:
+    """Equal routes, or a clock recorded before seats were named (the bare transport) read against a seat."""
+    if recorded == current:
+        return True
+    return recorded[1:] == current[1:] and _SEAT_TRANSPORT in (recorded[0], current[0])
+
+
 def _display_route(agent: Any) -> tuple[str, str, str]:
-    return _route_key(getattr(agent, "provider", ""), getattr(agent, "base_url", ""), getattr(agent, "model", ""))
+    return _route_key(_route_provider(agent), getattr(agent, "base_url", ""), getattr(agent, "model", ""))
 
 
 def _compression_count(agent: Any) -> int:
@@ -404,7 +426,7 @@ def _invalid_reason(event: CacheEvent, *, session_id: str, generation: Optional[
         return "storage_unavailable"
     if generation is not None and event.generation != generation:
         return "compacted"
-    if route is not None and event.route != route:
+    if route is not None and not _same_route(tuple(event.route), tuple(route)):
         return "route_changed"
     return None
 
@@ -707,7 +729,7 @@ def _saved_route_changed(event: CacheEvent, saved: tuple[Any, Any, Any]) -> bool
     provider, base_url, model = _route_key(*saved)
     ev_provider, ev_url, ev_model = event.route
     return bool((model and model != ev_model) or (base_url and base_url != ev_url)
-                or (provider and ev_provider != "custom" and provider != ev_provider))
+                or (provider and ev_provider not in ("custom", _SEAT_TRANSPORT) and provider != ev_provider))
 
 
 def _stored_window(raw_clock: Any, *, session_id: str, generation: Optional[int],

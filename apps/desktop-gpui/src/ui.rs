@@ -3609,18 +3609,16 @@ pub(crate) fn render_message(
                 return div();
             }
             let reactions = reaction_chips(message, palette, probe);
-            row()
+            let bubble = row()
                 .justify_end()
-                .py(px(if running || palette.classic {
+                .pt(px(if running || palette.classic {
                     1.
                 } else {
                     landing::PROMPT_CLEARANCE
                 }))
-                // A reaction hangs off the bubble's lower corner: room below so it never
-                // touches the next message.
-                .when(reactions.is_some(), |row| {
-                    row.pb(px(landing::PROMPT_CLEARANCE + 6.))
-                })
+                // Room below every user bubble for a reaction to hang into: one that arrives
+                // live (a 👍 on a follow-up mid-turn) never moves the transcript.
+                .pb(px(landing::PROMPT_CLEARANCE))
                 .child(
                     column()
                         .min_w_0()
@@ -3668,9 +3666,20 @@ pub(crate) fn render_message(
                             )
                         }))
                         .children(reactions.map(|chips| {
-                            div().absolute().left(px(-8.)).bottom(px(-16.)).child(chips)
+                            div()
+                                .absolute()
+                                .left(px(-8.))
+                                .bottom(px(-landing::PROMPT_CLEARANCE))
+                                .child(chips)
                         })),
-                )
+                );
+            match transcript::compaction_marker(message) {
+                Some(label) => column()
+                    .w_full()
+                    .child(compaction_divider(label, palette, probe))
+                    .child(bubble),
+                None => bubble,
+            }
         }
         "assistant" => {
             let owned;
@@ -3739,6 +3748,29 @@ pub(crate) fn render_message(
             ),
         _ => div(),
     }
+}
+
+/// A hairline with a quiet caption where a cold long chat was compacted before this message went
+/// out. Everything above it is still the full transcript.
+fn compaction_divider(label: String, palette: Palette, probe: Option<&probe::Probe>) -> Div {
+    let rule = || div().flex_1().h(px(1.)).bg(palette.line);
+    row()
+        .relative()
+        .w_full()
+        .items_center()
+        .gap(px(10.))
+        .pt(px(14.))
+        .pb(px(6.))
+        .children(probe.map(|probe| probe.region("compaction-marker", None)))
+        .child(rule())
+        .child(
+            div()
+                .flex_none()
+                .text_size(crate::theme::scaled(12.))
+                .text_color(palette.muted)
+                .child(label),
+        )
+        .child(rule())
 }
 
 /// How long after a live reaction arrives it still pops in (a later paint shows it settled).

@@ -1260,10 +1260,9 @@ class Fixture:
             handled = self.active_chats.request(method, p)
             if handled is not None:
                 return handled
-        for handler in (self.revive.request, self.five.request, self.composer_request, self.shell_request,
-                        self.r5_request,
-                        self.home_request, self.board.request, self.pm.request, self.oracle.request,
-                        self.goal.request, self.media.request, self.routine_lane.request, self.turn_retry.request,
+        for handler in (self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
+                        self.r5_request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
+                        self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
                         *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
             handled = handler(method, p)
@@ -1388,7 +1387,7 @@ class Fixture:
                 if (self.studio or self.model_switch or self.home_dispatch_fixture) and method == "prompt.submit":
                     row = self.sessions.get(p["session_id"], {})
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
-                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
+                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", [])), **{k: p[k] for k in ("cold_compaction",) if k in p}}) + "\n")
 
     def valid_choice(self, model, provider):
         return any(p["slug"] == provider and model in p["models"]
@@ -1904,6 +1903,7 @@ def dispatch(fixture, request):
     activity_tick(fixture)
     fixture.goal.tick()
     fixture.pm.tick()
+    fixture.turn_retry.tick()
     fixture.oracle.tick()
     if fixture.rounds:
         fixture.rounds.tick()

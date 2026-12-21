@@ -772,6 +772,36 @@ impl TurnClock {
     }
 }
 
+/// `Compacted · 412k → 38k tokens`: where a long chat was shrunk before a send because its prompt
+/// cache had gone cold (`display_metadata.compacted_before` on the message that triggered it).
+pub fn compaction_marker(message: &Message) -> Option<String> {
+    let mark = &message.display_metadata["compacted_before"];
+    let (from, to) = (mark["from"].as_u64()?, mark["to"].as_u64()?);
+    (from > to).then(|| {
+        format!(
+            "Compacted · {} → {} tokens",
+            token_count(from),
+            token_count(to)
+        )
+    })
+}
+
+/// A token count as people say it: `840`, `38k`, `412k`, `1.2M`.
+pub fn token_count(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..999_500 => format!("{}k", (tokens + 500) / 1_000),
+        _ => {
+            let tenths = (tokens + 50_000) / 100_000;
+            if tenths % 10 == 0 {
+                format!("{}M", tenths / 10)
+            } else {
+                format!("{}.{}M", tenths / 10, tenths % 10)
+            }
+        }
+    }
+}
+
 pub fn elapsed_label(seconds: u64) -> String {
     if seconds < 60 {
         format!("{seconds}s")
@@ -852,6 +882,33 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_cold_send_compaction_marks_its_message() {
+        let message = |metadata: serde_json::Value| -> Message {
+            serde_json::from_value(serde_json::json!({"role": "user", "text": "again?",
+                "display_metadata": metadata}))
+            .unwrap()
+        };
+        assert_eq!(
+            compaction_marker(&message(serde_json::json!({
+                "compacted_before": {"from": 412_300, "to": 38_400}
+            })))
+            .as_deref(),
+            Some("Compacted · 412k → 38k tokens")
+        );
+        assert_eq!(compaction_marker(&message(serde_json::json!({}))), None);
+        assert_eq!(
+            [840, 38_400, 999_499, 999_500, 1_234_567, 2_000_000].map(token_count),
+            ["840", "38k", "999k", "1M", "1.2M", "2M"]
+        );
+        assert_eq!(
+            compaction_marker(&message(serde_json::json!({
+                "compacted_before": {"from": 10, "to": 20}
+            }))),
+            None
+        );
+    }
 
     fn notice(text: &str, task: serde_json::Value) -> Message {
         serde_json::from_value(serde_json::json!({

@@ -1653,6 +1653,13 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
+    if (hold := getattr(agent, "_cold_compaction_hold", None)) is not None:
+        # A cold, long chat that could not be compacted: hold the message rather than send it huge.
+        # The user's message is kept (persisted with the transcript); the client offers to send or retry.
+        from agent.cold_compaction import HELD_REASON, held_sentence
+        agent._persist_session(s.messages, s.conversation_history)
+        return _partial_turn_result(held_sentence(hold), s.messages, 0, failed=True, turn_exit_reason=HELD_REASON,
+                                    failure_reason=HELD_REASON, failure_retryable=True, cold_tokens=hold.tokens)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
 

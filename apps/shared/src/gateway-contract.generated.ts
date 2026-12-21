@@ -6013,6 +6013,7 @@ export interface RetryWithParams {
   route: string
   model?: string | null
   request_id: string
+  cold_compaction?: 'send' | 'compact' | null
 }
 export interface RetryWithResult {
   session_id: string
