@@ -28,13 +28,17 @@ logger = logging.getLogger(__name__)
 # OpenAI: Sol medium for bugs and features, Astra at higher effort for open-ended work, Terra for
 # visual and computer use. ``lower`` is where a tier falls when its model is not offered on the route.
 TIERS: dict[str, dict] = {
-    "quick":    {"claude": ("claude-sonnet-5-5", "medium"), "openai": ("gpt-6.2-sol", "low"),     "lower": None},
-    "everyday": {"claude": ("claude-opus-5-5", "medium"),   "openai": ("gpt-6.2-sol", "medium"),  "lower": "quick"},
-    "visual":   {"claude": ("claude-opus-5-5", "medium"),   "openai": ("gpt-6.1-terra", "medium"), "lower": "everyday"},
-    "design":   {"claude": ("claude-opus-5-5", "medium"),   "openai": ("gpt-6.2-astra", "medium"), "lower": "everyday"},
-    "hard":     {"claude": ("claude-opus-5-5", "high"),     "openai": ("gpt-6.2-astra", "medium"), "lower": "everyday"},
+    "quick":    {"claude": ("claude-sonnet-5-6", "medium"), "openai": ("gpt-6.2-sol", "low"),     "lower": None},
+    "everyday": {"claude": ("claude-opus-5-6", "medium"),   "openai": ("gpt-6.2-sol", "medium"),  "lower": "quick"},
+    "visual":   {"claude": ("claude-opus-5-6", "medium"),   "openai": ("gpt-6.1-terra", "medium"), "lower": "everyday"},
+    "design":   {"claude": ("claude-opus-5-6", "medium"),   "openai": ("gpt-6.2-astra", "medium"), "lower": "everyday"},
+    "hard":     {"claude": ("claude-opus-5-6", "high"),     "openai": ("gpt-6.2-astra", "medium"), "lower": "everyday"},
     "frontier": {"claude": ("claude-fable-5-2", "high"),    "openai": ("gpt-6.2-astra", "xhigh"),  "lower": "hard"},
 }
+
+# Same tier, previous release: offered when a seat's Claude Code is too old for the tier's model
+# (Opus/Sonnet 5.6 need Claude Code 2.1.354+).
+PREDECESSORS = {"claude-opus-5-6": "claude-opus-5-5", "claude-sonnet-5-6": "claude-sonnet-5-5"}
 
 HELPER_TIMEOUT_S = 3.5
 _MESSAGE_LIMIT = 4000
@@ -124,9 +128,11 @@ def pick_route(tier: Optional[str], seat: tuple[str, str, str], offered: dict[st
         candidate, candidate_effort = TIERS[current][family]
         # A route whose catalog is unknown keeps the deterministic pick: never guess an id. The
         # session's current pin stays when it already is this model (no needless route change).
-        found = model if base_id(model) == candidate else offered_id(candidate, models or ())
-        if models and found:
-            return RouteChoice(route, found, candidate_effort, current, reason)
+        # A seat whose Claude Code predates the tier's model still serves the tier on its predecessor.
+        for name in (candidate, PREDECESSORS.get(candidate)):
+            found = name and (model if base_id(model) == name and model in (models or ()) else offered_id(name, models or ()))
+            if models and found:
+                return RouteChoice(route, found, candidate_effort, current, reason)
         current = TIERS[current]["lower"]
     return RouteChoice(route, model, effort, None, "")
 
