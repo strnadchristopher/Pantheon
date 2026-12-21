@@ -15,6 +15,7 @@ import logging
 from pathlib import Path
 import sqlite3
 import threading
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -70,9 +71,12 @@ class LiveSession:
     subscribers: dict = field(default_factory=dict)
     event_stream: SessionEvents = field(default_factory=SessionEvents)
     controls: PendingControls = field(init=False)
-    # The messaging ingress tells the platform user once per pause episode (unknown head,
-    # preflight refusal), not per message; the drain clears it when the FIFO moves again.
-    pause_notified: bool = False
+    # The messaging ingress tells the platform user about a pause (unknown head, preflight
+    # refusal) once, then at most every few minutes (session_ingress.pause_notice), not per
+    # message; the drain clears it when the FIFO moves again. None: not told this episode.
+    pause_notified_at: float | None = None
+    pause_notified = property(lambda self: self.pause_notified_at is not None, lambda self, told: setattr(
+        self, 'pause_notified_at', time.monotonic() if told else None))
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -1810,7 +1814,7 @@ class SessionAuthority:
                 self._pause(ref, 'session_busy')
                 return
             # The FIFO is moving again (or empty): the next pause is a new episode.
-            live.pause_notified = False
+            live.pause_notified_at = None
             if row is None:
                 from gateway.session_acp_lifecycle import end_idle_acp_session
                 # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
