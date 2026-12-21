@@ -777,14 +777,29 @@ impl TurnClock {
 pub fn compaction_marker(message: &Message) -> Option<String> {
     let mark = &message.display_metadata["compacted_before"];
     let (from, to) = (mark["from"].as_u64()?, mark["to"].as_u64()?);
-    let short = |tokens: u64| {
-        if tokens >= 1_000 {
-            format!("{}k", (tokens + 500) / 1_000)
-        } else {
-            tokens.to_string()
+    (from > to).then(|| {
+        format!(
+            "Compacted · {} → {} tokens",
+            token_count(from),
+            token_count(to)
+        )
+    })
+}
+
+/// A token count as people say it: `840`, `38k`, `412k`, `1.2M`.
+pub fn token_count(tokens: u64) -> String {
+    match tokens {
+        0..1_000 => tokens.to_string(),
+        1_000..999_500 => format!("{}k", (tokens + 500) / 1_000),
+        _ => {
+            let tenths = (tokens + 50_000) / 100_000;
+            if tenths % 10 == 0 {
+                format!("{}M", tenths / 10)
+            } else {
+                format!("{}.{}M", tenths / 10, tenths % 10)
+            }
         }
-    };
-    (from > to).then(|| format!("Compacted · {} → {} tokens", short(from), short(to)))
+    }
 }
 
 pub fn elapsed_label(seconds: u64) -> String {
@@ -883,6 +898,10 @@ mod tests {
             Some("Compacted · 412k → 38k tokens")
         );
         assert_eq!(compaction_marker(&message(serde_json::json!({}))), None);
+        assert_eq!(
+            [840, 38_400, 999_499, 999_500, 1_234_567, 2_000_000].map(token_count),
+            ["840", "38k", "999k", "1M", "1.2M", "2M"]
+        );
         assert_eq!(
             compaction_marker(&message(serde_json::json!({
                 "compacted_before": {"from": 10, "to": 20}

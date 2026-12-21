@@ -39,6 +39,12 @@ def test_every_classified_failure_has_a_stable_kind_and_one_sentence(result, kin
     assert sentence and '\n' not in sentence and '/' not in sentence and sentence.endswith('.')
 
 
+def test_a_held_cold_send_names_its_size_as_people_say_it():
+    for tokens, size in ((412_300, '412k'), (1_240_000, '1.2M'), (2_000_000, '2M')):
+        sentence = sentence_for('compaction_held', {'tokens': tokens})
+        assert f'(about {size} tokens)' in sentence and 'compacting' in sentence and 'shrinking' not in sentence
+
+
 def test_an_exception_surface_is_described_too():
     surface = build_error_surface_from_exception(RuntimeError('boom'))
     assert surface['kind'] == 'internal' and surface['sentence']

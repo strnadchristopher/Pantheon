@@ -43,7 +43,10 @@ impl Offer {
 /// `Send anyway (about 412k tokens)`: the held send's size, rounded like the transcript marker.
 fn send_anyway_label(tokens: Option<u64>) -> String {
     match tokens.filter(|&tokens| tokens >= 1_000) {
-        Some(tokens) => format!("Send anyway (about {}k tokens)", (tokens + 500) / 1_000),
+        Some(tokens) => format!(
+            "Send anyway (about {} tokens)",
+            hermes_desktop_gpui::transcript::token_count(tokens)
+        ),
         None => "Send anyway".into(),
     }
 }
@@ -331,6 +334,10 @@ mod tests {
             "Send anyway (about 412k tokens)"
         );
         assert_eq!(send_anyway_label(None), "Send anyway");
+        assert_eq!(
+            send_anyway_label(Some(1_240_000)),
+            "Send anyway (about 1.2M tokens)"
+        );
         assert_eq!(send_anyway_label(Some(900)), "Send anyway");
     }
 }

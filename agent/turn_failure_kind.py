@@ -24,6 +24,13 @@ KINDS = ('subscription_exhausted', 'auth_expired', 'rate_limited', 'network', 'm
 
 logger = logging.getLogger(__name__)
 
+
+def _token_count(tokens: int) -> str:
+    """``38k``, ``412k``, ``1.2M``: a size as people say it."""
+    if tokens >= 999_500:
+        return f'{tokens / 1_000_000:.1f}'.removesuffix('.0') + 'M'
+    return f'{round(tokens / 1000)}k' if tokens >= 1000 else str(tokens)
+
 _SUBSCRIPTION = {'billing', 'billing_unverified', 'usage_window', 'free_plan_limit', 'model_entitlement',
                  'long_context_tier'}
 _AUTH = {'auth', 'auth_permanent', 'launch_credentials_unavailable'}
@@ -123,7 +130,7 @@ def sentence_for(kind: str, surface: Optional[Mapping[str, Any]] = None, *, labe
         return f"{who} isn't available for this chat right now. Pick another model."
     if kind == 'compaction_held':
         tokens = surface.get('tokens')
-        size = f' (about {round(tokens / 1000):,}k tokens)' if isinstance(tokens, int) and tokens > 0 else ''
+        size = f' (about {_token_count(tokens)} tokens)' if isinstance(tokens, int) and tokens > 0 else ''
         return (f"This chat is long and its cache has gone cold, and compacting it didn't work{size}. "
                 "Your message is waiting: send it as it is, or try compacting again.")
     if kind == 'gateway_restarting':
