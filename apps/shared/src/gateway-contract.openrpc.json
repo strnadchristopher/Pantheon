@@ -40288,7 +40288,8 @@
               "failed",
               "review",
               "approval",
-              "question"
+              "question",
+              "ask"
             ],
             "title": "Kind",
             "type": "string"
@@ -40327,6 +40328,63 @@
           "needs_you_count": {
             "title": "Needs You Count",
             "type": "integer"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Subject"
+          },
+          "body": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Body"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Key"
+          },
+          "actions": {
+            "default": [],
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Actions",
+            "type": "array"
           }
         },
         "required": [
@@ -40403,7 +40461,7 @@
       },
       "RoutinesSnapshotResult": {
         "additionalProperties": true,
-        "description": "``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and\n``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and\n``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,\n``last_result``, ``why``, ``history``, \u2026).",
+        "description": "``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and\n``needs_you: {kind: failed|review|approval|question|ask, reason, at, session_id?} | null``), ``items`` and\n``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``,\n``last_result``, ``why``, ``history``, \u2026). With ``routine_repair``: ``name`` is the plain title,\n``slug`` the internal name, ``about`` one line, ``repair`` the self-repair card, and an ``ask`` need\ncarries ``subject``, ``body``, ``key``, ``actions`` and ``note``.",
         "properties": {
           "routines": {
             "items": {
@@ -57712,7 +57770,7 @@
     },
     {
       "name": "routines.needs_you",
-      "summary": "A routine newly needs the person (failed, a review, an approval or a question); refetch routines.",
+      "summary": "A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines.",
       "params": [
         {
           "name": "payload",

@@ -73,6 +73,8 @@ mod prompt_cap;
 pub(crate) mod recovery_ui;
 #[path = "right_sidebar_ui.rs"]
 pub(crate) mod right_sidebar;
+#[path = "routine_ask_ui.rs"]
+mod routine_ask_ui;
 #[path = "routine_detail_ui.rs"]
 mod routine_detail_ui;
 #[path = "routine_hub.rs"]

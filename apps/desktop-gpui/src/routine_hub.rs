@@ -167,9 +167,10 @@ impl Workspace {
                 .identity
                 .as_ref()
                 .map(|identity| identity.profile_id.clone());
+            let (subject, body) = need.notice();
+            let title: String = subject.chars().take(160).collect();
+            let reason: String = body.chars().take(480).collect();
             let id = need.routine_id;
-            let title: String = need.name.chars().take(160).collect();
-            let reason: String = need.reason.chars().take(480).collect();
             let output = cx.background_executor().spawn(async move {
                 Command::new("notify-send")
                     .args([
