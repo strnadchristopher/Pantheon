@@ -251,6 +251,16 @@ class TestSteerChannelNote:
             stable = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform=platform))
             assert "STEER" in stable, platform
 
+    def test_an_add_on_steer_is_acknowledged_with_a_reaction_where_one_is_offered(self):
+        from agent.prompt_builder import STEER_REACTION_NOTE
+
+        with_reactions = _stable_prompt(_make_agent(valid_tool_names=["read_file", "react_to_message"], platform="cli"))
+        assert STEER_REACTION_NOTE in with_reactions
+        assert "react 👍" in STEER_REACTION_NOTE and len(STEER_REACTION_NOTE) < 120
+        # Naming a tool the model does not have invites a hallucinated call.
+        without = _stable_prompt(_make_agent(valid_tool_names=["read_file"], platform="cli"))
+        assert "react_to_message" not in without
+
 
 def _init_code_repo(path):
     """A git repo that actually holds code — the coding posture requires a source

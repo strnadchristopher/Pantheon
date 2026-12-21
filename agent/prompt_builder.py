@@ -609,6 +609,11 @@ STEER_CHANNEL_NOTE = (
 )
 
 
+# Appended to STEER_CHANNEL_NOTE only where react_to_message is offered: an add-on steer is acknowledged with a
+# reaction on its own bubble (the tool's default target is that steer row), never a "Got it!" reply.
+STEER_REACTION_NOTE = "A steer that only adds to the work needs no reply: react 👍 to it (react_to_message) and carry on."
+
+
 def hud_surface_note(valid_tool_names: set[str] | None = None,
                      deferred_tool_names: frozenset[str] | set[str] = frozenset()) -> str:
     """Per-turn note for a message typed into the desktop's floating HUD ("this"/"here" = the app behind it).
