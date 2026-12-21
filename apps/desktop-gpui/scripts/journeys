@@ -47,6 +47,7 @@ src/editor_smart.rs PARITY_EDITOR_ONLY=1
 src/editor_wrap.rs PARITY_EDITOR_ONLY=1
 src/error_log.rs logic
 src/evidence_ui.rs PARITY_FIVE_ONLY=1
+src/file_actions_ui.rs PARITY_CHAT_FILES_ONLY=1
 src/frame_stats.rs logic
 src/frontend_switch.rs logic
 src/gateway.rs logic
@@ -239,6 +240,7 @@ scripts/active_chats_* PARITY_ACTIVE_CHATS_ONLY=1
 src/workspace_turn_retry.rs PARITY_TURN_RETRY_ONLY=1
 scripts/turn_retry_* PARITY_TURN_RETRY_ONLY=1
 scripts/media_acceptance.py PARITY_MEDIA_ONLY=1
+scripts/chat_files_* PARITY_CHAT_FILES_ONLY=1
 scripts/media_fixture.py PARITY_MEDIA_ONLY=1
 scripts/pane_paste_acceptance.py PARITY_PANE_PASTE=1,PARITY_MEDIA_ONLY=1
 scripts/routines_acceptance.py PARITY_ROUTINES_ONLY=1

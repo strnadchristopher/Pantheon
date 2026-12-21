@@ -4,16 +4,20 @@
 //! stored session (the same route and guards as the Artifacts preview), so a
 //! gateway reads from the session's configured file backend. Only absolute or
 //! home-relative image paths are requested; everything else, and any refusal, is a
-//! quiet file row that keeps the path as a selectable literal.
+//! quiet file card.
+//!
+//! A plain click reads the file in the right sidebar (its Artifacts row selected), or opens
+//! it with the computer's app when the sidebar cannot show it. Hover shows the other
+//! actions; a right click lists them all (`file_actions_ui`).
 use crate::{
     probe::Probe,
     theme::Palette,
-    transcript_selection::{Binding, Media, OpenArtifacts, ViewImage},
-    transcript_text::TranscriptText,
+    transcript_selection::{Binding, FileRequest, FileVerb, Media, ViewImage},
     ui::{column, row},
 };
 use base64::Engine as _;
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::right_sidebar::{self, FileView};
 use std::sync::Arc;
 
 /// The formats the transcript can decode from the route's data URL.
@@ -91,6 +95,48 @@ pub(crate) fn data_image(url: &str) -> Option<Arc<Image>> {
     )))
 }
 
+/// A small icon action over a file card or image, shown on hover.
+fn hover_action(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    palette: Palette,
+    probe: Option<Canvas<()>>,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .size(px(28.))
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        // One depth cue: an opaque fill, readable over a picture and over glass.
+        .bg(palette.elevated)
+        .hover(move |s| s.bg(palette.hover))
+        .children(probe)
+        .tooltip(crate::shell_widgets::tooltip(label, palette))
+        .child(crate::icons::icon(icon, palette.ink.opacity(0.8), 14.))
+}
+
+/// The folder a file sits in, shortened to its last two parts.
+fn folder(path: &str) -> Option<String> {
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let (parent, _) = trimmed.rsplit_once(['/', '\\'])?;
+    let parts: Vec<&str> = parent
+        .rsplit(['/', '\\'])
+        .filter(|p| !p.is_empty())
+        .take(3)
+        .collect();
+    match parts.len() {
+        0 => Some("/".into()),
+        1 | 2 => Some(parent.to_owned()).filter(|p| !p.is_empty()),
+        _ => Some(format!("…/{}/{}", parts[1], parts[0])),
+    }
+}
+
 impl RenderOnce for MediaBlock {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let palette = self.palette;
@@ -116,15 +162,48 @@ impl RenderOnce for MediaBlock {
             state = Some(Media::Loading);
         }
         let name = SharedString::from(file_name(&self.path).to_owned());
-        let open = self.binding.clone();
-        let open_artifacts = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            if let Some(binding) = &open {
-                binding.state.update(cx, |_, cx| cx.emit(OpenArtifacts));
+        // A delivered file answers once its reply settles; while it streams it is only named.
+        let live = self.settled.then(|| self.binding.clone()).flatten();
+        let request = {
+            let binding = live.clone();
+            let path = self.path.clone();
+            move |verb: FileVerb, cx: &mut App| {
+                if let Some(binding) = &binding {
+                    let request = FileRequest(path.clone(), verb);
+                    binding.state.update(cx, |_, cx| cx.emit(request));
+                }
             }
-            cx.stop_propagation();
+        };
+        let click = {
+            let request = request.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                request(FileVerb::Read, cx);
+                cx.stop_propagation();
+            }
+        };
+        let menu = {
+            let request = request.clone();
+            move |event: &MouseDownEvent, _: &mut Window, cx: &mut App| {
+                request(FileVerb::Menu(event.position), cx);
+                cx.stop_propagation();
+            }
+        };
+        let action = |id: &'static str, icon, label, verb: FileVerb, region: &str| {
+            let request = request.clone();
+            hover_action(id, icon, label, palette, self.region(region)).on_click(
+                move |event: &ClickEvent, _, cx: &mut App| {
+                    let verb = match verb {
+                        FileVerb::Menu(_) => FileVerb::Menu(event.position()),
+                        verb => verb,
+                    };
+                    request(verb, cx);
+                    cx.stop_propagation();
+                },
+            )
         };
         let key = self.binding.as_ref().map_or(0, |binding| binding.key.1);
         let id = ("transcript-media", key);
+        let group = SharedString::from(format!("transcript-media-{key}"));
         match state {
             Some(Media::Ready(source, original)) if image => {
                 let dimensions = source.size(0).map(|value| px(value.0 as f32));
@@ -140,8 +219,16 @@ impl RenderOnce for MediaBlock {
                 let view = self.binding.clone();
                 let file = name.to_string();
                 let frames = source.clone();
+                let full = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    if let Some(binding) = &view {
+                        let request = ViewImage(file.clone(), original.clone(), frames.clone());
+                        binding.state.update(cx, |_, cx| cx.emit(request));
+                    }
+                    cx.stop_propagation();
+                };
                 column()
                     .id(id)
+                    .group(group.clone())
                     .relative()
                     .w(width)
                     .max_w_full()
@@ -149,15 +236,8 @@ impl RenderOnce for MediaBlock {
                     .gap(px(6.))
                     .child(
                         frame
-                            .tooltip(crate::shell_widgets::tooltip("View image", palette))
-                            .on_click(move |_, _, cx| {
-                                if let Some(binding) = &view {
-                                    let request =
-                                        ViewImage(file.clone(), original.clone(), frames.clone());
-                                    binding.state.update(cx, |_, cx| cx.emit(request));
-                                }
-                                cx.stop_propagation();
-                            })
+                            .on_click(click.clone())
+                            .on_mouse_down(MouseButton::Right, menu.clone())
                             .child(
                                 img(source)
                                     .absolute()
@@ -165,18 +245,49 @@ impl RenderOnce for MediaBlock {
                                     .size_full()
                                     .rounded(px(8.))
                                     .object_fit(ObjectFit::Contain),
-                            ),
+                            )
+                            .when(live.is_some(), |frame| {
+                                frame.child(
+                                    row()
+                                        .absolute()
+                                        .top(px(8.))
+                                        .right(px(8.))
+                                        .gap(px(4.))
+                                        .invisible()
+                                        .group_hover(group.clone(), |s| s.visible())
+                                        .child(
+                                            hover_action(
+                                                "media-view",
+                                                "fullscreen",
+                                                "View full size",
+                                                palette,
+                                                self.region("view"),
+                                            )
+                                            .on_click(full),
+                                        )
+                                        .child(action(
+                                            "media-save",
+                                            "download",
+                                            "Save as…",
+                                            FileVerb::SaveAs,
+                                            "save",
+                                        ))
+                                        .child(action(
+                                            "media-more",
+                                            "more",
+                                            "More for this file",
+                                            FileVerb::Menu(Point::default()),
+                                            "more",
+                                        )),
+                                )
+                            }),
                     )
-                    // The caption keeps the existing way into Artifacts.
                     .child(
                         div()
                             .id("caption")
                             .cursor_pointer()
-                            .tooltip(crate::shell_widgets::tooltip(
-                                "View image in Artifacts",
-                                palette,
-                            ))
-                            .on_click(open_artifacts)
+                            .on_click(click)
+                            .on_mouse_down(MouseButton::Right, menu)
                             .child(caption(name, palette)),
                     )
                     .into_any_element()
@@ -207,45 +318,58 @@ impl RenderOnce for MediaBlock {
                 .child(caption(name, palette))
                 .into_any_element(),
             other => {
-                let (icon, note): (&str, SharedString) = match other {
-                    Some(Media::Failed(reason)) => ("image", reason),
-                    _ if image && !self.settled => ("image", "Receiving…".into()),
-                    _ if image => ("image", "Open the chat to load this image".into()),
-                    _ if is_image(&self.path) => (
-                        "image",
-                        "Image path needs a location on the connected machine".into(),
-                    ),
-                    _ => ("file", "File attachment".into()),
+                let failed = matches!(other, Some(Media::Failed(_)));
+                let kind = right_sidebar::file_kind(&self.path);
+                let external = right_sidebar::file_view(&self.path) == FileView::External;
+                let note: SharedString = match other {
+                    Some(Media::Failed(reason)) => reason,
+                    _ if !self.settled => "Receiving…".into(),
+                    _ => match folder(&self.path) {
+                        Some(folder) => format!("{kind} · {folder}").into(),
+                        None => kind.into(),
+                    },
                 };
-                let retry = matches!(
-                    self.binding
-                        .as_ref()
-                        .and_then(|b| b.state.read(cx).media.get(&self.path)),
-                    Some(Media::Failed(_))
-                )
-                .then(|| self.binding.clone())
-                .flatten();
-                let literal = self.binding.clone();
+                let icon = match right_sidebar::file_view(&self.path) {
+                    FileView::Image => "image",
+                    FileView::Markdown => "book",
+                    FileView::External if kind == "Archive" => "archive",
+                    FileView::Text if kind == "Code" => "terminal",
+                    FileView::Text if kind == "Data" || kind == "Table" => "database",
+                    FileView::Video => "panel-bottom",
+                    _ => "file",
+                };
+                let retry = failed.then(|| self.binding.clone()).flatten();
                 let path = self.path.clone();
-                let show_artifacts = !is_image(&path) && self.settled && self.binding.is_some();
+                let tile = div()
+                    .size(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(8.))
+                    .bg(palette.ink.opacity(if palette.dark { 0.06 } else { 0.045 }))
+                    .child(crate::icons::icon(icon, palette.ink.opacity(0.7), 16.));
                 row()
                     .id(id)
+                    .group(group.clone())
                     .w_full()
+                    .max_w(px(560.))
                     .relative()
                     .flex_none()
-                    .items_start()
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .px(px(12.))
-                    .py(px(10.))
-                    .rounded(px(8.))
+                    .py(px(8.))
+                    .rounded(px(12.))
                     .border_1()
                     .border_color(palette.line)
                     .children(self.region("fallback"))
-                    .child(div().pt(px(2.)).flex_none().child(crate::icons::icon(
-                        icon,
-                        palette.muted,
-                        15.,
-                    )))
+                    .when(live.is_some(), |card| {
+                        card.cursor_pointer()
+                            .hover(move |s| s.bg(palette.hover))
+                            .on_click(click)
+                            .on_mouse_down(MouseButton::Right, menu)
+                    })
+                    .child(tile)
                     .child(
                         column()
                             .min_w_0()
@@ -263,33 +387,48 @@ impl RenderOnce for MediaBlock {
                                 div()
                                     .text_size(crate::theme::scaled(12.))
                                     .text_color(palette.muted)
+                                    .truncate()
                                     .child(note),
-                            )
-                            // The path stays exact and selectable, never a link.
-                            .child(
-                                div()
-                                    .pt(px(4.))
-                                    .text_color(palette.ink.opacity(0.78))
-                                    .child(TranscriptText {
-                                        value: self.path.clone(),
-                                        selection: literal,
-                                        links: Vec::new(),
-                                        code: true,
-                                        highlighting: None,
-                                        paint: None,
-                                        observe: None,
-                                        spans: Vec::new(),
-                                        size: None,
-                                        accent: Some(palette.brand_ink),
-                                        fade_tail: 0,
-                                        fade_alphas: Vec::new(),
-                                    }),
                             ),
                     )
-                    .when(show_artifacts, |row| {
-                        row.child(
-                            crate::ui::button("view-media-artifact", "Artifacts", palette)
-                                .on_click(open_artifacts),
+                    .when(live.is_some(), |card| {
+                        card.child(
+                            row()
+                                .gap(px(4.))
+                                .flex_none()
+                                .invisible()
+                                .group_hover(group.clone(), |s| s.visible())
+                                .child(if external {
+                                    action(
+                                        "media-preview",
+                                        "sidebar-right",
+                                        "Open in sidebar",
+                                        FileVerb::Preview,
+                                        "preview",
+                                    )
+                                } else {
+                                    action(
+                                        "media-open",
+                                        "arrow-right",
+                                        "Open with default app",
+                                        FileVerb::OpenWithApp,
+                                        "open",
+                                    )
+                                })
+                                .child(action(
+                                    "media-save",
+                                    "download",
+                                    "Save as…",
+                                    FileVerb::SaveAs,
+                                    "save",
+                                ))
+                                .child(action(
+                                    "media-more",
+                                    "more",
+                                    "More for this file",
+                                    FileVerb::Menu(Point::default()),
+                                    "more",
+                                )),
                         )
                     })
                     .when_some(retry, |row, binding| {
@@ -324,7 +463,22 @@ fn caption(name: SharedString, palette: Palette) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{fetchable, file_name, is_image};
+    use super::{fetchable, file_name, folder, is_image};
+
+    #[test]
+    fn a_card_names_the_folder_briefly() {
+        assert_eq!(
+            folder("/home/u/project/docs/notes.md").as_deref(),
+            Some("…/project/docs")
+        );
+        assert_eq!(folder("/tmp/a.md").as_deref(), Some("/tmp"));
+        assert_eq!(folder("/a.md").as_deref(), Some("/"));
+        assert_eq!(
+            folder("C:\\work\\out\\a b.txt").as_deref(),
+            Some("…/work/out")
+        );
+        assert_eq!(folder("notes.md"), None);
+    }
 
     #[test]
     fn only_absolute_image_paths_are_requested() {

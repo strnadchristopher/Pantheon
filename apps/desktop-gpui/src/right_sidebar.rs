@@ -263,7 +263,7 @@ fn deliverable(args: &Value, items: &mut Vec<Artifact>) {
 
 /// A snippet's id is its content, so the live row and the stored row it settles into (whose
 /// indices count different row lists) are the same artifact and a selection survives the swap.
-fn code_id(language: &str, text: &str) -> String {
+pub fn code_id(language: &str, text: &str) -> String {
     let digest = Sha256::new()
         .chain_update(language.as_bytes())
         .chain_update([0u8])
@@ -489,13 +489,173 @@ fn collect_message(
     }
 }
 
-fn file_artifact(path: String) -> Artifact {
+pub fn file_artifact(path: String) -> Artifact {
     Artifact {
         id: path.clone(),
         title: short_name(&path),
         meta: "File · in this chat".into(),
         output: file_output(path),
     }
+}
+
+/// The path a file output reads from, as the chat wrote it.
+fn output_path(output: &Output) -> Option<&str> {
+    match output {
+        Output::File(path) | Output::Image(path) => Some(path),
+        Output::Code { .. } | Output::Metric(_) => None,
+    }
+}
+
+/// A path as two mentions of one file agree on it: no quotes or `file://`, no `./`.
+fn same_file(a: &str, b: &str) -> bool {
+    fn plain(path: &str) -> &str {
+        let path = path.trim().trim_matches(['"', '\'', '`']);
+        let path = path.strip_prefix("file://localhost").unwrap_or(path);
+        let path = path.strip_prefix("file://").unwrap_or(path);
+        path.strip_prefix("./").unwrap_or(path)
+    }
+    plain(a) == plain(b)
+}
+
+/// The artifact a click names: the listed item with this `id`, else the listed file at this
+/// path, else (a file the list does not hold, such as one older than the list's limit) that
+/// file on its own. Returns its place in `items` when it is listed.
+pub fn artifact_for(items: &[Artifact], id: &str) -> Option<(Option<usize>, Artifact)> {
+    if let Some(index) = items.iter().position(|item| item.id == id) {
+        return Some((Some(index), items[index].clone()));
+    }
+    if let Some(index) = items
+        .iter()
+        .position(|item| output_path(&item.output).is_some_and(|path| same_file(path, id)))
+    {
+        return Some((Some(index), items[index].clone()));
+    }
+    let path = id.trim();
+    (!path.is_empty() && is_artifact_link(path)).then(|| (None, file_artifact(path.to_owned())))
+}
+
+/// How a delivered file is read: in the sidebar, or handed to the computer's default app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileView {
+    /// Text, code, data and logs: shown as lines, highlighted by language.
+    Text,
+    /// Rendered as the chat renders Markdown.
+    Markdown,
+    Image,
+    /// Played inline (`artifact_media`).
+    Video,
+    /// A document or binary the sidebar cannot show (a PDF, an archive, a spreadsheet).
+    External,
+}
+
+fn extension(path: &str) -> String {
+    let name = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default();
+    name.rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase())
+        .unwrap_or_default()
+}
+
+const EXTERNAL: &[&str] = &[
+    "pdf", "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar", "doc", "docx", "xls", "xlsx",
+    "ppt", "pptx", "odt", "ods", "odp", "key", "numbers", "pages", "epub", "exe", "msi", "dmg",
+    "pkg", "deb", "rpm", "appimage", "iso", "img", "bin", "so", "dll", "dylib", "o", "a", "class",
+    "jar", "pyc", "wasm", "mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "sqlite", "db", "psd",
+    "ai", "sketch", "fig", "ttf", "otf", "woff", "woff2", "ico", "heic", "tif", "tiff",
+];
+
+pub fn file_view(path: &str) -> FileView {
+    let ext = extension(path);
+    match ext.as_str() {
+        "md" | "markdown" | "mdx" => FileView::Markdown,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => FileView::Image,
+        _ if crate::artifact_media::is_video(path) => FileView::Video,
+        ext if EXTERNAL.contains(&ext) => FileView::External,
+        _ => FileView::Text,
+    }
+}
+
+/// A file's kind in a few plain words, for its card.
+pub fn file_kind(path: &str) -> &'static str {
+    let ext = extension(path);
+    match file_view(path) {
+        FileView::Markdown => "Markdown",
+        FileView::Image => "Image",
+        FileView::Video => "Video",
+        FileView::External => match ext.as_str() {
+            "pdf" => "PDF",
+            "doc" | "docx" | "odt" | "pages" | "epub" => "Document",
+            "xls" | "xlsx" | "ods" | "numbers" => "Spreadsheet",
+            "ppt" | "pptx" | "odp" | "key" => "Presentation",
+            "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => "Archive",
+            "mp3" | "wav" | "flac" | "ogg" | "m4a" | "aac" | "opus" => "Audio",
+            _ => "File",
+        },
+        FileView::Text => match ext.as_str() {
+            "json" | "jsonl" | "yaml" | "yml" | "toml" | "xml" | "ini" | "env" => "Data",
+            "csv" | "tsv" => "Table",
+            "log" | "out" | "err" => "Log",
+            "txt" | "text" | "" => "Text",
+            "html" | "htm" => "Web page",
+            "rs" | "py" | "js" | "mjs" | "ts" | "tsx" | "jsx" | "go" | "java" | "kt" | "swift"
+            | "c" | "h" | "cc" | "cpp" | "hpp" | "cs" | "rb" | "php" | "sh" | "bash" | "zsh"
+            | "fish" | "ps1" | "sql" | "lua" | "r" | "scala" | "dart" | "vue" | "svelte"
+            | "css" | "scss" | "zig" | "nix" | "ex" | "exs" | "hs" | "ml" | "pl" => "Code",
+            _ => "File",
+        },
+    }
+}
+
+/// The file's name, for a card and a Save as… suggestion.
+pub fn file_name(path: &str) -> String {
+    let path = path.trim().trim_matches(['"', '\'', '`']);
+    let path = path.strip_prefix("file://").unwrap_or(path);
+    short_name(path)
+}
+
+/// One sentence for a preview the gateway refused, by its reason.
+pub fn preview_refusal(reason: &str) -> &'static str {
+    match reason {
+        "http 404" | "not found" | "http_404" => {
+            "This file is no longer there. It may have been moved or deleted."
+        }
+        "http 413" | "http_413" => {
+            "This file is too large to show here. Open it with its app instead."
+        }
+        "http 403" | "http_403" | "permission denied" => {
+            "The connected machine does not share this file."
+        }
+        _ => "This file could not be read. Select it to try again.",
+    }
+}
+
+/// The bytes of a `data:` URL the gateway's file route answered.
+pub fn data_url_bytes(url: &str) -> Option<Vec<u8>> {
+    use base64::Engine as _;
+    let (header, data) = url.strip_prefix("data:")?.split_once(',')?;
+    if header.ends_with(";base64") {
+        base64::engine::general_purpose::STANDARD.decode(data).ok()
+    } else {
+        Some(data.as_bytes().to_vec())
+    }
+}
+
+/// Where a file fetched from the connected machine is kept to open it here: its own folder
+/// per source path (two `notes.md` never collide), under its own name (so the right app opens it).
+pub fn fetched_copy(root: &Path, path: &str) -> PathBuf {
+    let digest = Sha256::digest(path.as_bytes());
+    let name = file_name(path);
+    let name = if name.is_empty() || name == "." || name == ".." {
+        "file".to_owned()
+    } else {
+        name.replace(['/', '\\', ':'], "_")
+    };
+    root.join(hex16(&digest)).join(name)
 }
 
 /// Merge newest-first artifacts collected from an append-only transcript delta into `base`,
@@ -645,6 +805,76 @@ pub struct ImagePreview {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn delivered_files_read_here_or_open_with_their_app() {
+        assert_eq!(file_view("/tmp/notes.md"), FileView::Markdown);
+        assert_eq!(file_view("/tmp/main.RS"), FileView::Text);
+        assert_eq!(file_view("/tmp/data.csv"), FileView::Text);
+        assert_eq!(file_view("/tmp/build"), FileView::Text);
+        assert_eq!(file_view("/tmp/shot.PNG"), FileView::Image);
+        assert_eq!(file_view("/tmp/clip.mp4"), FileView::Video);
+        assert_eq!(file_view("/tmp/report.pdf"), FileView::External);
+        assert_eq!(file_view("C:\\out\\bundle.zip"), FileView::External);
+        assert_eq!(file_kind("/tmp/report.pdf"), "PDF");
+        assert_eq!(file_kind("/tmp/server.log"), "Log");
+        assert_eq!(file_kind("/tmp/a.py"), "Code");
+        assert_eq!(file_kind("/tmp/firmware.dat"), "File");
+        assert_eq!(file_name("\"/tmp/my notes – ü.md\""), "my notes – ü.md");
+        assert_eq!(file_name("file:///tmp/a.txt"), "a.txt");
+        assert_eq!(
+            preview_refusal("http 404"),
+            "This file is no longer there. It may have been moved or deleted."
+        );
+        assert!(preview_refusal("http 413").contains("too large"));
+        assert!(!preview_refusal("gateway http failed").contains("http"));
+        assert_eq!(
+            data_url_bytes("data:text/plain;base64,aGk="),
+            Some(b"hi".to_vec())
+        );
+        assert_eq!(data_url_bytes("nope"), None);
+        let root = Path::new("/cache");
+        let a = fetched_copy(root, "/srv/a/notes.md");
+        let b = fetched_copy(root, "/srv/b/notes.md");
+        assert_ne!(a, b);
+        assert_eq!(a.file_name().unwrap(), "notes.md");
+        assert!(fetched_copy(root, "/srv/..").starts_with(root));
+        assert!(
+            !fetched_copy(root, "C:\\x\\..")
+                .to_string_lossy()
+                .contains("..")
+        );
+    }
+
+    #[test]
+    fn a_click_names_its_own_artifact() {
+        let items = collect_artifacts(&rows(json!([
+            {"role":"tool", "content":"MEDIA:/tmp/notes.md"},
+            {"role":"assistant", "content":"Here: [plan](<./plan v2 – ünï.md>)\n```rust\nfn a() {}\n```"},
+            {"role":"tool", "content":"MEDIA:/tmp/shot.png"},
+        ])));
+        let pick = |id: &str| artifact_for(&items, id).map(|(at, item)| (at, item.id));
+        // Each caller's id selects that very row.
+        for (at, item) in items.iter().enumerate() {
+            assert_eq!(pick(&item.id), Some((Some(at), item.id.clone())));
+        }
+        assert!(pick(&code_id("rust", "fn a() {}")).unwrap().0.is_some());
+        // A file mentioned another way is still the listed one.
+        let notes = items.iter().position(|i| i.id == "/tmp/notes.md");
+        assert_eq!(pick("file:///tmp/notes.md").unwrap().0, notes);
+        assert_eq!(pick("\"/tmp/notes.md\"").unwrap().0, notes);
+        let plan = items.iter().position(|i| i.id == "./plan v2 – ünï.md");
+        assert!(plan.is_some());
+        assert_eq!(pick("plan v2 – ünï.md").unwrap().0, plan);
+        // A file the list does not hold still opens, unlisted; nonsense opens nothing.
+        let (at, other) = artifact_for(&items, "/srv/other session/report.csv").unwrap();
+        assert_eq!(
+            (at, other.output),
+            (None, Output::File("/srv/other session/report.csv".into()))
+        );
+        assert!(artifact_for(&items, "").is_none());
+        assert!(artifact_for(&items, "#heading").is_none());
+    }
+
     #[test]
     fn file_mentions_open_artifacts_and_web_navigation_stays_external() {
         for target in [

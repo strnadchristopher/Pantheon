@@ -41,6 +41,8 @@ if "TurnRetryLane" not in globals():
     from turn_retry_fixture import TurnRetryLane, turn_retry_enabled
 if "AgentSettingsLane" not in globals():
     from agent_settings_fixture import AgentSettingsLane
+if "ChatFilesLane" not in globals():
+    from chat_files_fixture import ChatFilesLane
 if "MediaLane" not in globals():
     from media_fixture import MediaLane, media_enabled
 if "GoalLane" not in globals():
@@ -238,6 +240,7 @@ class Fixture:
                                and os.environ.get("PARITY_PANE_PASTE") == "1")
         if self.pane_paste:
             self.seed_pane_paste()
+        self.chat_files = os.environ.get("PARITY_CHAT_FILES_ONLY") == "1" and ChatFilesLane.seed(self, quadrant_png)
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
@@ -1083,7 +1086,6 @@ class Fixture:
             return None
         if stage.read_text() == "fail":
             raise ValueError("plugin_load_failed")
-        # Every board read, so a journey can count the polls over a quiet period.
         with self.quota_log_path.with_name("plugins-reads").open("a", encoding="utf-8") as reads:
             reads.write(route["path"] + "\n")
         if route["path"].endswith("/state"):
@@ -1537,6 +1539,8 @@ class Fixture:
     def http_get(self, route, params):
         if (voice_settings := self.voiceux.http_get(route, params)) is not None:
             return voice_settings
+        if self.chat_files and (files := ChatFilesLane.http_get(route, params)) is not None:
+            return files
         if self.session_canvas and route == "/api/fs/read-data-url":
             return self.session_canvas_image(params)
         if self.pane_paste and route == "/api/fs/read-data-url":
