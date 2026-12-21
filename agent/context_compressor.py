@@ -31,6 +31,7 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
+from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import compute_threshold_tokens, effective_input_window
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
@@ -58,6 +59,7 @@ from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
 from session_rules import turns as _turns
+from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
 from tools.todo_tool import TODO_INJECTION_HEADER
@@ -448,25 +450,6 @@ def stamp_db_persisted_markers(messages: list[dict[str, Any]]) -> None:
             msg[_DB_PERSISTED_MARKER] = True
 
 
-def _is_checkpoint_item(item: Any) -> bool:
-    return isinstance(item, dict) and item.get("type") == "compaction"
-
-
-def _newest_checkpoint_carrier(messages: list[dict[str, Any]], key: str) -> int:
-    """Index of the last assistant message carrying a ``type: "compaction"`` item under *key*, or -1.
-    Transcript-side mirror of ``native_compaction.prune_pre_checkpoint_items``' newest-run-wins rule:
-    the wire builder drops every checkpoint before the last one, so this is the only carrier whose
-    checkpoint can still reach a request."""
-    for i in range(len(messages) - 1, -1, -1):
-        msg = messages[i]
-        if not isinstance(msg, dict) or msg.get("role") != "assistant":
-            continue
-        items = msg.get(key)
-        if isinstance(items, list) and any(_is_checkpoint_item(item) for item in items):
-            return i
-    return -1
-
-
 def _set_sidecar(msg: dict[str, Any], key: str, kept: list[Any]) -> None:
     """Filter items, never leave an empty sidecar behind."""
     if kept:
@@ -483,7 +466,7 @@ def drop_shadowed_checkpoints(
     ``prune_pre_checkpoint_items`` rebuilds each request around the newest checkpoint run and the replay
     gate drops checkpoints wholesale once native compaction is ineligible. Non-checkpoint items stay.
     In place; returns the indices rewritten."""
-    newest = _newest_checkpoint_carrier(messages, key)
+    newest = newest_checkpoint_carrier(messages, key)
     stop = newest if before is None else min(newest, before)
     rewritten: list[int] = []
     for i in range(max(stop, 0)):
@@ -491,9 +474,10 @@ def drop_shadowed_checkpoints(
         if not isinstance(msg, dict) or msg.get("role") != "assistant":
             continue
         items = msg.get(key)
-        if not isinstance(items, list) or not any(_is_checkpoint_item(item) for item in items):
+        kept = without_checkpoints(items)
+        if kept is None:
             continue
-        _set_sidecar(msg, key, [item for item in items if not _is_checkpoint_item(item)])
+        _set_sidecar(msg, key, kept)
         rewritten.append(i)
     return rewritten
 
@@ -2217,7 +2201,7 @@ class ContextCompressor(
         # Wall-clock time of the next summary-model probe while the fallback streak benches it; 0.0 = unarmed.
         self._fallback_probe_at = 0.0
         # Armed at a completed boundary; consumed by the next real prompt count in update_from_response().
-        self._verify_compaction_cleared_threshold = False
+        self._verify_compaction_cleared_threshold, self._refill_watch = False, RefillWatch()
         # Lets the boundary wrapper tell a completed rewrite from a no-op without inferring from length.
         self._last_compression_made_progress = False
         # Transient summary errors must not block a fresh session.
@@ -2582,12 +2566,12 @@ class ContextCompressor(
         self._tail_token_budget = None
         _ = self.tail_token_budget  # eager recompute, same timing as before
         self.max_summary_tokens = min(int(context_length * 0.05), _SUMMARY_TOKENS_CEILING)
-        # Old usage cannot price a new model. Clear it without arming the post-compaction
-        # latch: the next response supplies usage or enables the usage-less fallback.
+        # Old usage cannot price a new model; clear without arming the post-compaction latch.
         self.last_prompt_tokens = self.last_completion_tokens = self.last_total_tokens = 0
         self._reset_real_usage_pairing()
         # Strikes were judged against the previous threshold; void them durably too.
         self._record_ineffective_compression_verdict(0)
+        self._refill_watch.reset()
         self._prellm_skip_count = 0
         if runtime_changed:
             self._fallback_compression_streak = 0
@@ -2722,7 +2706,6 @@ class ContextCompressor(
         self._resolved_context_length: int | None = None
         self._threshold_tokens = self._tail_token_budget = self._max_summary_tokens = None
         self.compression_count = 0
-        # The init log reports resolved budgets; emit it on first resolution to keep construction non-blocking.
         # The "initialized" log reports resolved token budgets, which would force the deferred
         # get_model_context_length() probe to run inside __init__ and re-introduce the exact synchronous
         # blocking this change removes (#32221). Emit it on first context-length resolution instead so
@@ -2758,8 +2741,6 @@ class ContextCompressor(
             if self.last_prompt_tokens < self.threshold_tokens:
                 # Any real reading below the trigger proves the prompt fits: clear the latch. The fallback streak survives.
                 self._record_ineffective_compression_verdict(0)
-            # Anti-thrash verdict lives HERE: effectiveness is "prompt under threshold" per the provider's real count,
-            # not "messages shrank"; should_compress() runs twice per turn with mixed measures and would reset it.
             # Anti-thrashing verdict, judged HERE because this is the only place that sees the provider's
             # real prompt count for the just-compacted conversation. Effectiveness is "did the prompt get
             # under the threshold?", not "did the message list shrink?": compaction can only shrink
@@ -2770,19 +2751,23 @@ class ContextCompressor(
             # two different measures (a rough preflight estimate and the real post-response count, #36718),
             # and the rough one can dip below the threshold and reset the strike every turn, re-opening the
             # loop. Keying on real usage compares like with like and fires exactly once per compaction.
-            if self._verify_compaction_cleared_threshold:
-                if self.last_prompt_tokens >= self.threshold_tokens:
-                    self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
-                    if not self.quiet_mode:
-                        logger.warning(
-                            "Compaction did not clear the threshold: %d real tokens still >= %d. The "
-                            "incompressible prompt (system prompt + tool schemas) may already exceed it, "
-                            "in which case shrinking messages cannot help. ineffective_compression_count=%d",
-                            self.last_prompt_tokens, self.threshold_tokens,
-                            self._ineffective_compression_count,
-                        )
-                else:
-                    self._record_ineffective_compression_verdict(0)
+            if not self._verify_compaction_cleared_threshold:
+                self._refill_watch.note_reading(self.last_prompt_tokens, self.threshold_tokens)
+            elif self.last_prompt_tokens >= self.threshold_tokens:
+                self._refill_watch.note_not_cleared()
+                self._record_ineffective_compression_verdict(self._ineffective_compression_count + 1)
+                if not self.quiet_mode:
+                    logger.warning(
+                        "Compaction did not clear the threshold: %d real tokens still >= %d. The "
+                        "incompressible prompt (system prompt + tool schemas) may already exceed it, "
+                        "in which case shrinking messages cannot help. ineffective_compression_count=%d",
+                        self.last_prompt_tokens, self.threshold_tokens,
+                        self._ineffective_compression_count,
+                    )
+            else:
+                # Cleared, but barely clearing then refilling within a few calls is its own loop.
+                self._refill_watch.note_cleared(self.last_prompt_tokens, self.threshold_tokens)
+                self._record_ineffective_compression_verdict(0)
 
     def maybe_seed_preflight_display_tokens(self, preflight_tokens: int) -> None:
         """Display-only seed of ``last_prompt_tokens`` from the 0 state; the -1 sentinel and real readings are preserved."""
@@ -2839,19 +2824,20 @@ class ContextCompressor(
             return False
         return not self._provider_omits_usage
 
-    def should_compress(self, prompt_tokens: int | None = None) -> bool:
+    def should_compress(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> bool:
         """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
-        return self.should_compress_info(prompt_tokens)[0]
+        return self.should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)[0]
 
-    def should_compress_info(self, prompt_tokens: int | None = None) -> tuple[bool, str | None]:
+    def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
-        ``reason`` is None unless compression is needed but blocked: ``"cooldown:<seconds>"`` or
-        ``"ineffective"``. Callers should surface a warning when it is non-None."""
+        ``reason`` is None unless blocked: ``"cooldown:<s>"``, ``"structural_backoff:<s>"``,
+        ``"ineffective"``, or ``"rapid_refill"``. Callers surface a warning when non-None."""
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
         if tokens < self.threshold_tokens:
             return False, None
-        if self._automatic_compression_blocked():
-            return False, self._compression_block_reason() or "blocked"
+        self._refill_watch.note_over_threshold(tokens, self.threshold_tokens)
+        if self._automatic_compression_blocked(ignore_cooldown=ignore_cooldown):
+            return False, self._compression_block_reason(ignore_cooldown=ignore_cooldown) or "blocked"
         return True, None
 
     def _compression_block_reason(self, *, ignore_cooldown: bool = False) -> str | None:
@@ -2862,7 +2848,9 @@ class ContextCompressor(
             remaining = until - time.monotonic()
             if remaining > 0:
                 return f"{label}:{remaining:.0f}"
-        return "ineffective" if self._tripped() else None
+        if self._tripped():
+            return "ineffective"
+        return RAPID_REFILL_REASON if self._refill_watch.tripped and not ignore_cooldown else None
 
     def _tripped(self) -> bool:
         """Only provider-confirmed ineffective compactions trip the breaker.
@@ -2906,10 +2894,7 @@ class ContextCompressor(
                 if not self.quiet_mode:
                     logger.debug("Compression deferred — %s for %.0fs more", what, remaining)
                 return True
-        # Anti-thrash back-off must not be permanent: after _ANTI_THRASH_RECOVERY_SECONDS blocked, allow ONE
-        # probe by dropping the ineffective count to 1 strike (persisted). Deadline is armed lazily and persisted on the row.
         if self._tripped():
-            # Wall clock: the deadline is persisted so a rebuilt compressor resumes the SAME window.
             # Wall clock, not monotonic: the deadline is persisted on the session row (#100185) so a fresh
             # compressor bound to the same session — the gateway rebuilds the AIAgent on every cache
             # eviction — resumes the SAME window instead of restarting it. Without that, a blocked messaging
@@ -2959,7 +2944,8 @@ class ContextCompressor(
             return True
         # Guard not tripped: disarm any pending clock so a later trip starts a full window.
         self._set_anti_thrash_recovery_deadline(0.0)
-        return False
+        # Rapid refill pauses only elective passes: overflow recovery passes ignore_cooldown=True.
+        return self._refill_watch.tripped and not ignore_cooldown
 
     def _walk_tail_budget(
         self, messages: list[dict[str, Any]], head_end: int, ceiling: int, min_tail: int, *, cut_at_break: bool,
@@ -4879,8 +4865,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         spared = _pending_tool_round(compressed) if spare_pending_images else range(0)
         compressed = self._reappend_inflight_user_task(compressed, self._find_inflight_user_task(messages))
         self.compression_count += 1
-        # Replace historical image payloads with placeholders; multi-MB base64 blobs otherwise
-        # exceed body limits.
         # Replace image parts in all compressed messages before the newest image-bearing user turn with a
         # short text placeholder. Without this, tail messages keep their original multi-MB base-64 image
         # payloads forever, which can push every subsequent API request past the provider's body-size limit

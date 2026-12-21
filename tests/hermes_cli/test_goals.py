@@ -1103,6 +1103,20 @@ def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
         db.close()
 
 
+def test_concurrent_gate_edit_does_not_lose_to_a_stale_verdict(hermes_home):
+    from hermes_cli.goals.manager import GoalManager
+
+    mgr = GoalManager("late-check")
+    mgr.set("new task")
+    assert mgr.state is not None
+    with mgr.unless_replaced():
+        GoalManager(mgr.session_id).add_gate("check-output")
+        mgr.mark_done("stale result")
+    refreshed = GoalManager(mgr.session_id)
+    assert mgr.superseded and refreshed.is_active() and refreshed.state is not None
+    assert refreshed.state.gates[0].command == "check-output"
+
+
 def test_judged_save_loses_to_a_goal_replaced_after_its_identity_read(hermes_home, monkeypatch):
     """A ``/goal <new>`` committed between the judge's identity read and its write keeps its row:
     the judged save is one compare-and-set, so the stale verdict writes nothing and is superseded."""

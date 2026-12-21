@@ -11,6 +11,7 @@ import pytest
 from gateway.config import PlatformConfig
 from gateway.platforms import webhook_ingress
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
+from tests.waiting import async_wait_until
 
 
 def _make_adapter(routes=None):
@@ -90,7 +91,8 @@ async def test_rapid_same_entity_events_dispatch_once_with_latest(monkeypatch):
     """Three events on PR 7 → one run carrying the last event's prompt/delivery id and a superseded
     note; a different PR in the same burst is its own group; a provider retry (same delivery id)
     is dropped by idempotency before coalescing and is not counted."""
-    adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=0.05)})
+    # Each coalesced claim writes its replay receipt off-loop first: the window must outlast that on a loaded host.
+    adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=0.5)})
     admitted = _capture_admissions(adapter, monkeypatch)
 
     statuses = []
@@ -104,7 +106,7 @@ async def test_rapid_same_entity_events_dispatch_once_with_latest(monkeypatch):
     assert json.loads(other.text)["status"] == "coalesced"
     assert admitted == []
 
-    await asyncio.sleep(0.15)
+    await async_wait_until(lambda: len(admitted) == 2, timeout=10, what="both coalesced groups dispatched")
 
     events = {e.message_id: e for e in admitted}
     assert set(events) == {"d2", "other"}
@@ -116,7 +118,7 @@ async def test_rapid_same_entity_events_dispatch_once_with_latest(monkeypatch):
 @pytest.mark.asyncio
 async def test_max_wait_caps_starvation_and_unresolved_key_dispatches_immediately(monkeypatch):
     adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=10,
-                                                          max_wait_seconds=0.1)})
+                                                          max_wait_seconds=1.0)})
     admitted = _capture_admissions(adapter, monkeypatch)
 
     # An event without the key field must not be folded into a shared "{pull_request.number}" group.
@@ -124,11 +126,12 @@ async def test_max_wait_caps_starvation_and_unresolved_key_dispatches_immediatel
     assert json.loads(resp.text)["status"] == "accepted"
     assert len(admitted) == 1
 
-    # A stream faster than the 10s window still dispatches once max_wait (0.1s) elapses.
+    # A stream faster than the 10s window still dispatches once max_wait (1s; each claim writes a replay
+    # receipt off-loop, so the cap must outlast three of them on a loaded host) elapses.
     for i in range(3):
         await adapter._handle_webhook(_mock_request(_payload(5), delivery_id=f"s{i}"))
         await asyncio.sleep(0.02)
-    await asyncio.sleep(0.15)
+    await async_wait_until(lambda: len(admitted) >= 2, timeout=10, what="the max_wait dispatch")
     assert len(admitted) == 2
     assert "3 webhook events" in admitted[-1].text
 
