@@ -90,6 +90,9 @@ CRON_DEFAULTS = {
     # profile's phone notifier (scripts/notify/hermes_notify.py --channels iphone) once while no
     # Pantheon client is in the foreground (gateway/routine_attention.py). False = the desktop push only.
     "routine_phone_notify": True,
+    # Apple push to the Pantheon iPhone app, open or closed (gateway/phone_push.py): the path of an APNs auth
+    # key (.p8), its key ID and the team ID. Empty = off. With it, the notifier above is only the fallback.
+    "routine_push_apns": {"key_path": "", "key_id": "", "team_id": "", "topic": "com.mapleavenuelabs.pantheon"},
     # A routine's still-open ask (cron/routine_asks.md) reminds at most once per this many hours; 0 = never.
     "routine_ask_remind_hours": 24,
     # Self-repair (cron/routine_repair.md): a failed routine run starts one agent repair run on the

@@ -29,4 +29,6 @@ FEATURES = (
     # G9: a cold long chat that could not be compacted fails as compaction_held; prompt.retry_with
     # takes cold_compaction: send | compact.
     'cold_compaction_hold',
+    # push.register / push.unregister: routine alerts reach the iPhone app through Apple, open or closed.
+    'routine_push',
 )

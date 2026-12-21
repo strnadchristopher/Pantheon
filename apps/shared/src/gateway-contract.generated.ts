@@ -6155,6 +6155,18 @@ export interface ClientPresenceParams {
 export interface ClientPresenceResult {
   foreground: boolean
 }
+export interface PushRegisterParams {
+  profile?: string | null
+  token: string
+  environment: 'sandbox' | 'production'
+}
+export interface PushRegisterResult {
+  registered: boolean
+}
+export interface PushUnregisterParams {
+  profile?: string | null
+  token: string
+}
 export interface VoiceLiveDefaultParams {
   profile?: string | null
 }
@@ -8125,6 +8137,10 @@ export interface CanonicalRpcMethods {
   /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. An admission with attachments (steer-attachments-v1) has only its text steered and stays queued, answered with attachments_queued: true. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: CanonicalSteerQueuedResult }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
+  /** Send this iPhone routine alerts through Apple push, also while the app is closed. */
+  'push.register': { params: PushRegisterParams; result: PushRegisterResult }
+  /** Stop sending this iPhone routine alerts (sign-out). */
+  'push.unregister': { params: PushUnregisterParams; result: PushRegisterResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot. */
@@ -8255,6 +8271,8 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.retry_with',
   'prompt.steer_queued',
   'prompt.submit',
+  'push.register',
+  'push.unregister',
   'rollback.session_diff',
   'routines.action',
   'routines.snapshot',

@@ -725,6 +725,21 @@ class ClientPresenceResult(Result):
     foreground: bool
 
 
+class PushRegisterParams(ProfileParams):
+    # The APNs device token in lowercase hex, and which Apple service issued it (a development build: sandbox).
+    token: str
+    environment: Literal['sandbox', 'production']
+
+
+class PushUnregisterParams(ProfileParams):
+    token: str
+
+
+class PushRegisterResult(Result):
+    # False when this gateway has no APNs key: the app keeps to its own local notifications.
+    registered: bool
+
+
 class RoutineNeedsYouPayload(Payload):
     """A routine newly needs the person (pushed once per need to every socket of the profile)."""
 
@@ -750,6 +765,10 @@ canonical_method('routines.action', params=RoutinesActionParams, result=Routines
                  doc="Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot.")
 canonical_method('client.presence', params=ClientPresenceParams, result=ClientPresenceResult,
                  doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
+canonical_method('push.register', params=PushRegisterParams, result=PushRegisterResult,
+                 doc="Send this iPhone routine alerts through Apple push, also while the app is closed.")
+canonical_method('push.unregister', params=PushUnregisterParams, result=PushRegisterResult,
+                 doc="Stop sending this iPhone routine alerts (sign-out).")
 event("routines.needs_you", RoutineNeedsYouPayload,
       doc="A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines.")
 
