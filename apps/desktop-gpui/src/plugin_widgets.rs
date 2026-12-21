@@ -756,6 +756,11 @@ fn heat(
         .fold(0., |a: f64, v| a.max(v.abs()))
         .max(f64::EPSILON);
     let diverging = all.clone().any(|v| v < 0.);
+    // One measure rarely starts at zero (sleep scores run 64 to 91), so shade
+    // across the values' own range; from zero they would all look alike.
+    let low = all.clone().fold(f64::INFINITY, f64::min);
+    let span = (peak - low).max(f64::EPSILON);
+    let ranged = !diverging && low.is_finite() && peak - low > f64::EPSILON;
     let side = |text: String| {
         design::words(text, Type::Caption, palette)
             .flex_none()
@@ -788,7 +793,13 @@ fn heat(
                         // One hue for one measure: ink, stronger as the value grows.
                         _ => palette.ink,
                     };
-                    let strength = v.map_or(0., |v| (v.abs() / peak) as f32);
+                    let strength = v.map_or(0., |v| {
+                        if ranged {
+                            ((v - low) / span) as f32
+                        } else {
+                            (v.abs() / peak) as f32
+                        }
+                    });
                     design::type_(row(), Type::Caption)
                         .flex_1()
                         .min_w_0()
@@ -800,7 +811,7 @@ fn heat(
                             cell.bg(color.opacity(if diverging {
                                 0.08 + 0.42 * strength
                             } else {
-                                0.04 + 0.22 * strength
+                                0.05 + 0.30 * strength
                             }))
                             .text_color(palette.ink)
                         })
