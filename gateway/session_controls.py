@@ -480,6 +480,8 @@ class AuthorityConnection:
         handlers.update(retry_with_handlers(self))
         from gateway.routine_attention import handlers as routine_handlers
         handlers.update(routine_handlers(self))
+        from gateway.phone_push import handlers as phone_push_handlers
+        handlers.update(phone_push_handlers(self))
         from tui_gateway.voice_default import handlers as voice_default_handlers
         handlers.update(voice_default_handlers(self))
         from gateway.session_media_modes import handlers as media_mode_handlers

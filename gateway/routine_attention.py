@@ -7,8 +7,9 @@ row's ``needs_you`` completed from live state: a run waiting on an approval (``a
 answers the new snapshot.
 
 A watcher on the serving gateway looks every :data:`EVERY` seconds. A routine that newly needs the person is
-pushed to every socket of the profile as ``routines.needs_you``; when no client says it is in the foreground
-(``client.presence``), the existing phone notifier (``scripts/notify/hermes_notify.py --channels iphone`` in the
+pushed to every socket of the profile as ``routines.needs_you`` and, through Apple, to every iPhone that
+registered (``gateway/phone_push.py``), app open or not. When no iPhone took it and no client says it is in the
+foreground (``client.presence``), the existing phone notifier (``scripts/notify/hermes_notify.py --channels iphone`` in the
 Hermes home: the Lookout app over APNs, else Home Assistant) is run once for it, unless config.yaml sets
 ``cron.routine_phone_notify: false``. What was notified is kept in
 ``state_meta`` (``routine_attention.v1``), so a restart does not notify again; the first look after this
@@ -204,10 +205,21 @@ def _phone_enabled():
     return not isinstance(cron, dict) or is_truthy_value(cron.get('routine_phone_notify'), default=True)
 
 
+def tell_phone(authority, title, why, group, looking):
+    """The Pantheon app over Apple push, else (nobody looking) the profile's notifier script."""
+    from gateway import phone_push
+    if not _phone_enabled():
+        return 'off'
+    try:
+        if accepted := phone_push.send_routine(_home(authority), title, why, group):
+            return f'pushed to {accepted}'
+    except Exception:  # health: allow BLE001 -- the notifier script is still there
+        logger.warning('routine %s: Apple push failed', group, exc_info=True)
+    return 'someone is looking' if looking else notify_phone(authority, title, why, group)
+
+
 def notify_phone(authority, title, why, group):
     """Run the profile's phone notifier once. Returns its verdict text, or None without a notifier."""
-    if not _phone_enabled():
-        return None
     script = _notifier(authority)
     if script is None:
         return None
@@ -264,12 +276,11 @@ async def look(authority):
                    'actions': need.get('actions') or [], 'at': need.get('at'),
                    'session_id': need.get('session_id'), 'needs_you_count': data['needs_you_count']}
         _push(authority, payload)
-        if not looking:
-            try:
-                verdict = await asyncio.to_thread(notify_phone, authority, subject, body, row['id'])
-                logger.info('routine %s needs you (%s): phone %s', row['id'], need['kind'], verdict or 'no notifier')
-            except Exception:  # health: allow BLE001 -- the push already reached open clients
-                logger.warning('routine %s: phone notification failed', row['id'], exc_info=True)
+        try:
+            verdict = await asyncio.to_thread(tell_phone, authority, subject, body, row['id'], looking)
+            logger.info('routine %s needs you (%s): phone %s', row['id'], need['kind'], verdict or 'no notifier')
+        except Exception:  # health: allow BLE001 -- the push already reached open clients
+            logger.warning('routine %s: phone notification failed', row['id'], exc_info=True)
     return fresh
 
 
@@ -291,6 +302,15 @@ def ensure_watcher(authority):
             _watch(authority), name='routine-attention')
     except RuntimeError:
         return
+
+
+def start_watchers(runner):
+    """At gateway start, for every served profile: with no client connected nothing else would look."""
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_authorities import serving_authorities
+    for authority in serving_authorities(runner):
+        with _profile_runtime_scope(_home(authority), hydrate_secrets=False):  # the task keeps this scope
+            ensure_watcher(authority)
 
 
 def handlers(connection):
