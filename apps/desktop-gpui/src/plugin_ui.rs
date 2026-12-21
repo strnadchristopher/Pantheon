@@ -284,6 +284,11 @@ impl Workspace {
             | Kind::Heat { .. }
             | Kind::Weather { .. }
             | Kind::Readout { .. }
+            | Kind::Tile { .. }
+            | Kind::Chips
+            | Kind::Table { .. }
+            | Kind::Tab(_)
+            | Kind::Primary
             | Kind::Control { .. } => return None,
         };
         let text = if node.kind == Kind::Error {
@@ -337,6 +342,11 @@ impl Workspace {
                 | Kind::Heat { .. }
                 | Kind::Weather { .. }
                 | Kind::Readout { .. }
+                | Kind::Tile { .. }
+                | Kind::Chips
+                | Kind::Table { .. }
+                | Kind::Tab(_)
+                | Kind::Primary
                 | Kind::Control { .. } => palette.ink,
             })
             .children(
@@ -1440,19 +1450,9 @@ fn number_field(kind: &Kind) -> Option<(String, bool)> {
     }
 }
 
-/// A GenUI board in the chat: one quiet outlined sheet (after Gimme's agent
-/// widgets). Inside it only type, hairlines and thin bars; no shadow.
-fn gimme_panel(board: Div, palette: Palette) -> Div {
-    let fill = if palette.glass {
-        palette.canvas.opacity(0.55)
-    } else {
-        palette.elevated
-    };
-    board
-        .px(px(18.))
-        .py(px(16.))
-        .rounded(px(18.))
-        .border_1()
-        .border_color(palette.ink.opacity(if palette.glass { 0.12 } else { 0.10 }))
-        .bg(fill)
+/// A GenUI board in the chat. Its blocks are cards of their own
+/// (`plugins/hermes-genui/DESIGN.md`), so the board adds no sheet around them:
+/// a box around the cards would be a box inside a box. Only the reply's measure.
+fn gimme_panel(board: Div, _palette: Palette) -> Div {
+    board.py(px(4.))
 }

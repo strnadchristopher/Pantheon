@@ -575,10 +575,12 @@ fn board_navigation_changes_tabs_and_the_flow_owned_by_steps() {
         }
     }
     let tree = h.render(&key);
-    assert!(
-        tree.walk()
-            .any(|n| n.text == "Attention" && n.icon.as_deref() == Some("chevron-right"))
-    );
+    assert!(tree.walk().any(|n| n.text == "Attention"
+        && n.kind
+            == Kind::Tile {
+                marker: "2".into(),
+                active: true
+            }));
     assert!(
         tree.walk()
             .any(|n| n.key == "12/1/holds" && n.text == "mixed")

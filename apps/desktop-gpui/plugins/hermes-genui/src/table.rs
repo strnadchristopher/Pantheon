@@ -75,6 +75,59 @@ fn display(v: &Value, col: &Value) -> String {
         None => words(v, col),
     }
 }
+/// Columns a table shows; a wider table scrolls sideways inside its card.
+const COLUMNS: usize = 16;
+/// Each column's share of the row: its typical text length, clamped, so a long
+/// "What" column gets room and a short "Effort" column does not hog it.
+fn widths(cols: &[Value], rows: &[Value]) -> Vec<u16> {
+    cols.iter()
+        .take(COLUMNS)
+        .enumerate()
+        .map(|(i, c)| {
+            let header = named(c).chars().count();
+            let sample: Vec<usize> = rows
+                .iter()
+                .take(30)
+                .map(|r| display(cell(r, c, i), c).chars().count())
+                .collect();
+            let typical = if sample.is_empty() {
+                0
+            } else {
+                sample.iter().sum::<usize>() / sample.len()
+            };
+            if c["kind"] == "bar" {
+                return 16;
+            }
+            typical.max(header).clamp(4, 60) as u16
+        })
+        .collect()
+}
+/// Each column's longest word (header included), so no word breaks mid-letter.
+fn floors(cols: &[Value], rows: &[Value]) -> Vec<u16> {
+    cols.iter()
+        .take(COLUMNS)
+        .enumerate()
+        .map(|(i, c)| {
+            if c["kind"] == "bar" {
+                return 16;
+            }
+            let texts: Vec<String> = rows
+                .iter()
+                .take(30)
+                .map(|r| display(cell(r, c, i), c))
+                .collect();
+            let word = std::iter::once(named(c))
+                .chain(texts.iter().cloned())
+                .flat_map(|t| t.split_whitespace().map(|w| w.chars().count()).max())
+                .max()
+                .unwrap_or(4);
+            // Short cells stay on one line; long ones wrap at a readable width.
+            let typical =
+                texts.iter().map(|t| t.chars().count()).sum::<usize>() / texts.len().max(1);
+            word.max(typical.min(12)).clamp(3, 24) as u16
+        })
+        .collect()
+}
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     let cols = columns(b);
     let rows = list(b, &["rows", "data"]);
@@ -86,7 +139,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .unwrap_or("")
         .to_lowercase();
     let filter = b["filterable"] == true || b["interactive"] == true;
-    let mut root = Node::new(path, Kind::Column, "");
+    let mut root = Node::new(path, Kind::Card, "");
     if !title(b).is_empty() {
         root.children
             .push(Node::new(format!("{path}/title"), Kind::Heading, title(b)));
@@ -118,7 +171,14 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let mut grid = Node::new(format!("{path}/grid"), Kind::Card, "");
+    let mut grid = Node::new(
+        format!("{path}/grid"),
+        Kind::Table {
+            widths: widths(cols, rows),
+            floors: floors(cols, rows),
+        },
+        "",
+    );
     let mut header = Node::new(format!("{path}/header"), Kind::TableHead, "");
     if b["interactive"] == true {
         header.children.push(Node::new(
@@ -130,7 +190,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     grid.children.push(
         header.children(
             cols.iter()
-                .take(8)
+                .take(COLUMNS)
                 .enumerate()
                 .map(|(i, c)| {
                     let best=b["highlight"]["column"].as_u64()==Some(i as u64);
@@ -210,7 +270,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                 .action("table-tick", json!({"key":tick_key,"value":next})),
             );
         }
-        for (j, c) in cols.iter().take(8).enumerate() {
+        for (j, c) in cols.iter().take(COLUMNS).enumerate() {
             let v = cell(row, c, j);
             let label = format!(
                 "{}{}",
@@ -263,7 +323,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         ));
     }
     root.children.push(grid);
-    let mut totals = Node::new(format!("{path}/aggregates"), Kind::Row, "");
+    let mut totals = Node::new(format!("{path}/aggregates"), Kind::Chips, "");
     for (i, a) in list(b, &["aggregates"]).iter().take(4).enumerate() {
         if let Some((ci, c)) = cols
             .iter()
