@@ -36,6 +36,7 @@ def stage_desktop_route(policy, config, params):
     if provider in subscriptions.ROUTES and params.get("model"):
         model = params["model"]
         effort = params.get("reasoning")
+        provider = capable_seat(config, provider, model)
     elif wants_auto(params):
         provider, model, effort = subscriptions.auto_pick(subscriptions.summary(config))
     else:
@@ -51,6 +52,18 @@ def stage_desktop_route(policy, config, params):
     return replace(policy, model=model, config_json=json.dumps(frozen))
 
 
+def capable_seat(config, provider, model):
+    """``provider`` unless it is a Claude seat that cannot run ``model``: then the seat that can.
+    Refuses in one sentence when no seat can (``seat_capability.no_seat_note``)."""
+    from hermes_cli import seat_capability
+    if provider not in subscriptions.CLAUDE_SEATS:
+        return provider
+    choice = seat_capability.seat_for(config, model, provider)
+    if choice is None:
+        raise AuthorityRefusal("model_resolution_failed", detail=seat_capability.no_seat_note(model))
+    return choice.seat
+
+
 def task_model_params(authority, model):
     """Resolve an optional thread model against the owner's configured subscription inventory."""
     from gateway.session_policy import profile_config
@@ -61,14 +74,17 @@ def task_model_params(authority, model):
     provider, _, name = model.partition(':')
     if provider not in subscriptions.ROUTES:
         catalog = subscriptions._cached_catalog(bound, refresh=False, non_blocking=True)
+        from hermes_cli.seat_capability import can_run
         routes = [route for route, models in catalog.verified_models.items()
-                  if route in subscriptions.ROUTES and model in models] if catalog else []
+                  if route in subscriptions.ROUTES and model in models and can_run(route, model)] if catalog else []
         if not routes:
             raise AuthorityRefusal('model_resolution_failed',
                                    detail='Choose a verified subscription model or use the default route.')
         configured = config.get('model')
         default = configured.get('provider') if isinstance(configured, dict) else None
         provider, name = (default if default in routes else routes[0]), model
+    else:
+        provider = capable_seat(config, provider, name)
     return {'provider': provider, 'model': name}
 
 
@@ -77,6 +93,9 @@ def switch_result(model, provider, config, current_provider):
     if not subscriptions.bindings(config).enabled or provider not in subscriptions.ROUTES:
         return ModelSwitchResult(success=False)
     try:
+        # A seat that cannot run the model is never chosen: the pick moves to one that can, now,
+        # rather than failing the next turn (the receipt carries the seat actually committed).
+        provider = capable_seat(config, provider, model)
         runtime = subscriptions.pinned_runtime(provider, config, model)
     except (RuntimeError, ValueError):
         return ModelSwitchResult(success=False)
@@ -121,11 +140,14 @@ def route_of_account(account_id):
     return subscriptions.OPENAI_ROUTE if account_id == subscriptions.CODEX else account_id
 
 
-def usable_routes(config, *, exclude=()):
+def usable_routes(config, *, exclude=(), model=None):
     """Subscriptions that could take a turn now: ``[{route, label, model, remaining_pct}]``, most headroom first.
 
     Reads only cached quota and catalog (never waits on a provider): a login whose fresh reading says a
-    window is spent is left out; an unread one is kept (it may well work) after the measured ones."""
+    window is spent is left out; an unread one is kept (it may well work) after the measured ones.
+    With the chat's ``model``, a Claude seat keeps that model and is listed only when it can run it
+    (a quota switch never lands Fable on a seat that refuses it, nor silently trades it for Opus)."""
+    from hermes_cli.seat_capability import base_model, can_run
     bound = subscriptions.bindings(config)
     if not bound.enabled:
         return []
@@ -142,8 +164,13 @@ def usable_routes(config, *, exclude=()):
         known = [window['remaining_pct'] for window in (row.get('five_hour') or {}, row.get('weekly') or {})
                  if window.get('status') == 'known' and isinstance(window.get('remaining_pct'), (int, float))]
         preferred = subscriptions.SOL if route == subscriptions.OPENAI_ROUTE else subscriptions.OPUS
-        model = preferred if preferred in models[route] else models[route][0]
-        out.append({'route': route, 'label': row.get('label') or route, 'model': model,
+        pick = preferred if preferred in models[route] else models[route][0]
+        if route in subscriptions.CLAUDE_SEATS and model and base_model(model).startswith('claude-'):
+            same = [m for m in models[route] if base_model(m) == base_model(model)]
+            if not same or not can_run(route, model):
+                continue
+            pick = model if model in same else same[0]
+        out.append({'route': route, 'label': row.get('label') or route, 'model': pick,
                     'remaining_pct': min(known) if known else None})
     out.sort(key=lambda item: (item['remaining_pct'] is None, -(item['remaining_pct'] or 0)))
     return out
@@ -157,6 +184,6 @@ def failure_alternatives(authority, surface):
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
         with _profile_runtime_scope(Path(authority.profile_id)):
-            return usable_routes(load_config(), exclude={surface.get('provider')})
+            return usable_routes(load_config(), exclude={surface.get('provider')}, model=surface.get('model'))
     except Exception:  # health: allow BLE001 -- the card still says what happened
         return []

@@ -72,7 +72,21 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
             runner._pre_agent_fallback_notice = notice
         return fallback_entry['model'], _runtime_agent_kwargs(runtime)
     kwargs = _runtime_agent_kwargs(runtime)
+    if record_notice and (note := runtime.get('seat_note')) and _first_seat_note(provider, runtime, model):
+        runner._pre_agent_fallback_notice = note
     return _default_model_if_unset(model, kwargs), kwargs
+
+
+_SEAT_NOTES: set = set()
+
+
+def _first_seat_note(provider, runtime, model) -> bool:
+    """A per-turn seat correction is announced once per process, not on every turn it repeats."""
+    key = (provider, runtime.get('requested_provider'), model)
+    if key in _SEAT_NOTES:
+        return False
+    _SEAT_NOTES.add(key)
+    return True
 
 
 def _default_model_if_unset(model, runtime_kwargs: dict):
