@@ -303,7 +303,7 @@ pub struct Tile {
     pub clarify: Entity<Editor>,
     pub list: ListState,
     pub(crate) selection: Entity<crate::transcript_selection::Selection>,
-    _selection_subscriptions: [Subscription; 4],
+    _selection_subscriptions: [Subscription; 5],
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
     list_tail: ThreadTail,
@@ -456,11 +456,14 @@ impl Tile {
         let selection = cx.new(crate::transcript_selection::Selection::new);
         let subscription = cx.subscribe(
             &selection,
-            move |app, _, _: &crate::transcript_selection::OpenArtifacts, cx| {
-                if app.tile_mut(key).is_some() {
+            move |app, _, request: &crate::transcript_selection::OpenArtifacts, cx| match &request.0
+            {
+                Some(id) => app.open_artifact(key, id.as_str(), cx),
+                None if app.tile_mut(key).is_some() => {
                     app.activate_tile(key, cx);
                     app.open_right_sidebar(right_sidebar::RightTab::Artifacts, cx);
                 }
+                None => {}
             },
         );
         let media = cx.subscribe(&selection, move |app, _, request: &FetchMedia, cx| {
@@ -478,6 +481,13 @@ impl Tile {
                 }
             }
         });
+        let file = cx.subscribe(
+            &selection,
+            move |app, _, request: &crate::transcript_selection::FileRequest, cx| {
+                let crate::transcript_selection::FileRequest(path, verb) = request;
+                app.file_verb(key, path.clone(), *verb, cx);
+            },
+        );
         Self {
             artifacts: Vec::new(),
             preview: false,
@@ -491,7 +501,7 @@ impl Tile {
             draft: cx.new(|cx| Editor::new(cx, "Ask Hermes", false)),
             child_session: None,
             selection,
-            _selection_subscriptions: [subscription, media, copy, view],
+            _selection_subscriptions: [subscription, media, copy, view, file],
             editing_message: None,
             pane_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),

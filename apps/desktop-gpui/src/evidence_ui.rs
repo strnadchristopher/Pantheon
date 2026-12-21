@@ -128,7 +128,7 @@ impl Workspace {
                 },
             },
         };
-        self.select_right_artifact(item, cx);
+        self.open_artifact(self.active, item, cx);
     }
 
     fn review_change(&mut self, path: Option<String>, cx: &mut Context<Self>) {
