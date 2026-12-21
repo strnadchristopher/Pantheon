@@ -1083,6 +1083,9 @@ class Fixture:
             return None
         if stage.read_text() == "fail":
             raise ValueError("plugin_load_failed")
+        # Every board read, so a journey can count the polls over a quiet period.
+        with self.quota_log_path.with_name("plugins-reads").open("a", encoding="utf-8") as reads:
+            reads.write(route["path"] + "\n")
         if route["path"].endswith("/state"):
             return None
         today = route["path"] == "/dashboard"
