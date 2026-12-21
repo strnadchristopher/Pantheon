@@ -768,7 +768,8 @@ pub(super) fn readout(root: Div, node: &Node, node_id: &SharedString, palette: P
     };
     root.when(*big, |r| r.w_full())
         .when(!*big, |r| r.min_w(px(96.)))
-        .px(px(8.))
+        // The big reading lines up with the fields above it.
+        .when(!*big, |r| r.px(px(8.)))
         .pt(px(if *big { 14. } else { 0. }))
         .pb(px(if *big { 0. } else { 10. }))
         .child(Ticker {

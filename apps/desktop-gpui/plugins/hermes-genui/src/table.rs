@@ -198,7 +198,9 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
                     if structured {Node::new(format!("{path}/h{i}"),if numeric(c, rows, i) {Kind::Num} else {Kind::Cell},label)}else{
                         let same=sort["column"].as_u64()==Some(i as u64);
                         let direction=sort["descending"]==true;
-                        Node::button(format!("{path}/h{i}"),label,"select",json!({"key":sort_key,"value":if same&&direction{Value::Null}else{json!({"column":i,"descending":same})}})).icon(if same { if direction {"arrow-down"} else {"arrow-up"} } else {"sort"})
+                        let sorter=Node::button(format!("{path}/h{i}"),label,"select",json!({"key":sort_key,"value":if same&&direction{Value::Null}else{json!({"column":i,"descending":same})}})).icon(if same { if direction {"arrow-down"} else {"arrow-up"} } else {"sort"});
+                        // A number column's sort control sits over its right-aligned numbers.
+                        if numeric(c, rows, i) {Node::new(format!("{path}/h{i}/end"),Kind::Num,"").children([sorter])} else {sorter}
                     }
                 }),
         ),

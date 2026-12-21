@@ -291,7 +291,12 @@ impl Workspace {
         let mut column_at = 0usize;
         let count = child_nodes.len();
         let child_ctx = Ctx {
-            cell: if head { 2 } else { table as u8 },
+            // A header's number column wraps its sort control to right-align it.
+            cell: if head || (ctx.cell == 2 && node.kind == Kind::Num) {
+                2
+            } else {
+                table as u8
+            },
             in_card: ctx.in_card,
             top: false,
             widths: if table { None } else { ctx.widths.clone() },
@@ -593,8 +598,11 @@ impl Workspace {
         } else {
             vec![]
         };
+        // A table header's sort control is quiet type until hovered.
+        let sorter = ctx.cell == 2;
         let (rest, press) = match node.kind {
             Kind::Primary => (palette.ink, palette.ink.opacity(0.78)),
+            Kind::Button if sorter => (transparent_black(), design::press_fill(palette)),
             Kind::Button => (design::chip_fill(palette), design::press_fill(palette)),
             Kind::Tab(true) => (selected_tab(palette), selected_tab(palette)),
             Kind::Tile { .. } => (design::tile_fill(palette), design::press_fill(palette)),
@@ -602,7 +610,7 @@ impl Workspace {
         };
         let hover = match node.kind {
             Kind::Primary => palette.ink.opacity(0.88),
-            Kind::Button => palette.ink.opacity(0.10),
+            Kind::Button if !sorter => palette.ink.opacity(0.10),
             Kind::Tab(true) => selected_tab(palette),
             Kind::Tile { .. } => palette.ink.opacity(if palette.dark { 0.08 } else { 0.06 }),
             _ => design::hover_fill(palette),
@@ -753,7 +761,7 @@ impl Workspace {
                 check.is_none() && !matches!(node.kind, Kind::Tile { .. }),
                 |r| r.items_start(),
             )
-            .when(bare, |r| r.items_end())
+            .when(bare, |r| r.w_full().items_end())
             .child(target);
         if check.is_some() {
             // A check's children are its trailing badges, drawn inside the row.
@@ -954,6 +962,14 @@ fn is_tab_bar(node: &Node) -> bool {
 
 /// Text-only leaves with nothing to say take no slot (and no gap).
 fn blank(node: &Node) -> bool {
+    // An empty container (kpis with no items) takes no gap in the stack.
+    if matches!(node.kind, Kind::Row | Kind::Column | Kind::Group)
+        && node.children.iter().all(blank)
+        && node.text.trim().is_empty()
+        && node.action.is_none()
+    {
+        return true;
+    }
     matches!(
         node.kind,
         Kind::Heading | Kind::Text | Kind::Muted | Kind::Label | Kind::Chips
@@ -1110,7 +1126,11 @@ fn native_label(mut root: Div, node: &Node, palette: Palette) -> Div {
 
 /// A right-aligned numeric table cell.
 fn native_num(mut root: Div, cell_text: String) -> Div {
-    root = root.w_full().items_end().text_right().child(cell_text);
+    root = root
+        .w_full()
+        .items_end()
+        .text_right()
+        .when(!cell_text.is_empty(), |r| r.child(cell_text));
     root
 }
 
