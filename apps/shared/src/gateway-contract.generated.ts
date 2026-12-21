@@ -6026,7 +6026,7 @@ export interface RetryWithResult {
 export interface RoutinesSnapshotParams {
   profile?: string | null
 }
-/** ``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and ``needs_you: {kind: failed|review|approval|question, reason, at, session_id?} | null``), ``items`` and ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``, ``last_result``, ``why``, ``history``, …). */
+/** ``cron/routines.py`` snapshot: ``routines`` (needs-you first; each row has ``schedule_text`` and ``needs_you: {kind: failed|review|approval|question|ask, reason, at, session_id?} | null``), ``items`` and ``needs_you_count``. Rows keep the dashboard's other fields (``state``, ``next_at``, ``last_at``, ``last_result``, ``why``, ``history``, …). With ``routine_repair``: ``name`` is the plain title, ``slug`` the internal name, ``about`` one line, ``repair`` the self-repair card, and an ``ask`` need carries ``subject``, ``body``, ``key``, ``actions`` and ``note``. */
 export interface RoutinesSnapshotResult {
   routines: Record<string, unknown>[]
   items: Record<string, unknown>[]
@@ -7103,11 +7103,16 @@ export interface SessionLatestPayload {
 export interface RoutineNeedsYouPayload {
   routine_id: string
   name: string
-  kind: 'failed' | 'review' | 'approval' | 'question'
+  kind: 'failed' | 'review' | 'approval' | 'question' | 'ask'
   reason: string
   at?: string | number | null
   session_id?: string | null
   needs_you_count: number
+  title?: string | null
+  subject?: string | null
+  body?: string | null
+  key?: string | null
+  actions?: Record<string, unknown>[]
 }
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
@@ -8336,7 +8341,7 @@ export interface BackendGatewayEventMap {
   'request.cancel': RequestCancelPayload
   /** Background review of the last turn finished. */
   'review.summary': ReviewSummaryPayload
-  /** A routine newly needs the person (failed, a review, an approval or a question); refetch routines. */
+  /** A routine newly needs the person (an ask, a failure nobody is fixing, a review, an approval or a question); refetch routines. */
   'routines.needs_you': RoutineNeedsYouPayload
   /** Persisted goal / loop / heartbeat state changed. */
   'session.control.update': SessionControlUpdatePayload

@@ -3,6 +3,8 @@
 mod artifacts;
 #[path = "evidence_ui.rs"]
 mod evidence;
+#[path = "file_actions_ui.rs"]
+mod file_actions;
 pub(super) use evidence::DecisionOp;
 #[path = "quota_ui.rs"]
 mod quota;
@@ -17,7 +19,7 @@ use crate::{
     theme::{self, Palette},
     ui::{button, column, muted, row, row_title},
 };
-use artifacts::{data_image, text_preview};
+use artifacts::{data_image, markdown_preview, text_preview};
 use gpui::{prelude::*, *};
 pub use hermes_desktop_gpui::right_sidebar::RightTab;
 use hermes_desktop_gpui::{
@@ -55,6 +57,38 @@ pub struct State {
     /// Decoded frames no longer shown, released from the window's atlas on
     /// the next tick or Play.
     retired: Vec<Arc<RenderImage>>,
+    /// The Artifacts list, so an opened item scrolls into view.
+    items_scroll: ScrollHandle,
+    /// Set by `open_artifact`: frames left to bring the selected row into view (GPUI scrolls
+    /// against the list's previous bounds, so a list that just opened needs a frame or two).
+    reveal: std::cell::Cell<u8>,
+    /// A chat file card's right-click menu, and the line about the last file action.
+    file_menu: Option<file_actions::FileMenu>,
+    file_notice: Option<file_actions::FileNotice>,
+    /// Journeys: what the system was last asked to open (path, as its folder).
+    file_opened: Option<(String, bool)>,
+}
+const REVEAL_FRAMES: u8 = 12;
+/// What [`Workspace::open_artifact`] opens: an id from the chat's list (a file's id is its path
+/// as the chat wrote it), or an item the caller built (a check's output).
+pub(crate) enum ArtifactTarget {
+    Id(String),
+    Item(Artifact),
+}
+impl From<&str> for ArtifactTarget {
+    fn from(id: &str) -> Self {
+        Self::Id(id.to_owned())
+    }
+}
+impl From<String> for ArtifactTarget {
+    fn from(id: String) -> Self {
+        Self::Id(id)
+    }
+}
+impl From<Artifact> for ArtifactTarget {
+    fn from(item: Artifact) -> Self {
+        Self::Item(item)
+    }
 }
 #[derive(Default)]
 struct Panel {
@@ -87,6 +121,13 @@ enum Preview {
         text: Arc<String>,
         lines: Arc<Vec<String>>,
         diff: bool,
+        note: Option<String>,
+    },
+    /// A Markdown file, rendered.
+    Markdown {
+        title: String,
+        text: Arc<String>,
+        blocks: Arc<Vec<crate::markdown::MdBlock>>,
         note: Option<String>,
     },
     Image {
@@ -133,6 +174,11 @@ enum Read {
     Mutation,
     /// `fork.subscriptions` for the Quota tab; shared by every tile.
     Quota,
+    /// A file on the connected machine, fetched to open or save here.
+    Fetch {
+        why: file_actions::Fetched,
+        dest: PathBuf,
+    },
 }
 
 macro_rules! mutation {
@@ -674,6 +720,7 @@ impl Workspace {
             Read::Video { token, second } => {
                 return self.right_video_response(pending.key, token, second, reply, cx);
             }
+            Read::Fetch { why, dest } => return self.right_fetch_response(why, dest, reply, cx),
             Read::Status
             | Read::Review
             | Read::Diff(_)
@@ -694,6 +741,7 @@ impl Workspace {
             | Read::Thumb { .. }
             | Read::Video { .. }
             | Read::Mutation
+            | Read::Fetch { .. }
             | Read::Quota => None,
         };
         if preview_id.is_some_and(|id| panel.selected.as_ref() != Some(id)) {
@@ -729,44 +777,51 @@ impl Workspace {
             }
             Read::Text(_) => {
                 let title = panel.preview_title.clone();
+                let markdown = panel
+                    .file_path
+                    .as_deref()
+                    .is_some_and(|path| file_view(path) == FileView::Markdown);
                 panel.preview_loading = false;
                 match reply.decode::<ReadText>() {
                     Ok(text) if !text.binary => {
-                        panel.preview = Some(text_preview(
-                            title,
-                            text.language.unwrap_or_else(|| "text".into()),
-                            text.text,
-                            false,
-                            text.truncated.then(|| {
-                                format!(
-                                    "Preview truncated · {}",
-                                    byte_size(text.byte_size.unwrap_or_default())
-                                )
-                            }),
-                        ))
+                        let note = text.truncated.then(|| {
+                            format!(
+                                "Showing the start of a {} file · Open it to read the rest",
+                                byte_size(text.byte_size.unwrap_or_default())
+                            )
+                        });
+                        panel.preview = Some(if markdown {
+                            markdown_preview(title, text.text, note)
+                        } else {
+                            text_preview(
+                                title,
+                                text.language.unwrap_or_else(|| "text".into()),
+                                text.text,
+                                false,
+                                note,
+                            )
+                        })
                     }
+                    // The File preview already there keeps its actions.
                     Ok(_) => {
-                        panel.preview_error = Some("Binary file. Use Open file to view it.".into())
-                    }
-                    Err(_) => {
                         panel.preview_error =
-                            Some("Preview unavailable. Select the artifact to retry.".into())
+                            Some("This file isn't text, so it can't be shown here.".into())
                     }
+                    Err(reason) => panel.preview_error = Some(preview_refusal(&reason).into()),
                 }
             }
             Read::Image(_) => {
                 let title = panel.preview_title.clone();
                 panel.preview_loading = false;
-                match reply
-                    .decode::<ReadImage>()
-                    .ok()
-                    .and_then(|p| data_image(&p.data_url))
-                {
-                    Some(image) => panel.preview = Some(Preview::Image { title, image }),
-                    None => {
-                        panel.preview_error =
-                            Some("Image unavailable. Select the artifact to retry.".into())
-                    }
+                match reply.decode::<ReadImage>() {
+                    Ok(picture) => match data_image(&picture.data_url) {
+                        Some(image) => panel.preview = Some(Preview::Image { title, image }),
+                        None => {
+                            panel.preview_error =
+                                Some("This image's format can't be shown here.".into())
+                        }
+                    },
+                    Err(reason) => panel.preview_error = Some(preview_refusal(&reason).into()),
                 }
             }
             Read::Mutation => {
@@ -788,7 +843,48 @@ impl Workspace {
                     }
                 }
             }
-            Read::Quota | Read::Thumb { .. } | Read::Video { .. } => {}
+            Read::Quota | Read::Thumb { .. } | Read::Video { .. } | Read::Fetch { .. } => {}
+        }
+        cx.notify();
+    }
+    /// The one way to open the Artifacts panel on an item, for every caller (chat chips and
+    /// file cards, tool rows, checks, boards, notifications, Oracle): activates `tile`, opens
+    /// the sidebar on Artifacts, selects the item, scrolls it into view and shows its preview.
+    /// An id the list does not hold that names a file still opens that file.
+    pub(crate) fn open_artifact(
+        &mut self,
+        tile: u64,
+        target: impl Into<ArtifactTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.tabs.iter().any(|t| t.key == tile) {
+            return;
+        }
+        self.activate_tile(tile, cx);
+        if !self.right_sidebar.prefs.open || self.right_sidebar.prefs.tab != RightTab::Artifacts {
+            self.open_right_sidebar(RightTab::Artifacts, cx);
+        }
+        // The panel belongs to this chat before the selection lands, or the next frame resets it.
+        self.sync_right_sidebar(cx);
+        let item = match target.into() {
+            ArtifactTarget::Id(id) => artifact_for(&self.tile().artifacts, &id).map(|(_, a)| a),
+            ArtifactTarget::Item(item) => Some(item),
+        };
+        if let Some(item) = item {
+            // A second click on what is already showing (or loading) does not read it again.
+            let showing = self
+                .right_sidebar
+                .panels
+                .get(&self.active)
+                .is_some_and(|p| {
+                    p.selected.as_deref() == Some(item.id.as_str())
+                        && p.preview_error.is_none()
+                        && (p.preview.is_some() || p.preview_loading)
+                });
+            if !showing {
+                self.select_right_artifact(item, cx);
+            }
+            self.right_sidebar.reveal.set(REVEAL_FRAMES);
         }
         cx.notify();
     }
@@ -1140,19 +1236,17 @@ impl Workspace {
         };
         // Previews belong to the chat tabs; Quota has none.
         if let Some(data) = data.filter(|_| tab != RightTab::Quota) {
-            if data.preview_loading {
-                panel = panel.child(muted("Loading preview…", palette).p(px(20.)));
-            }
-            if let Some(error) = &data.preview_error {
-                panel = panel.child(
-                    muted(error.clone(), palette)
-                        .children(probe::region(&self.probe, "rightbar-preview-error", None))
-                        .p(px(20.))
-                        .text_color(palette.error),
-                );
-            }
+            // A preview carries its own loading and refusal lines under its heading.
             if let Some(preview) = &data.preview {
                 panel = panel.child(self.right_preview(preview, palette, cx));
+            } else {
+                if data.preview_loading {
+                    panel = panel.child(preview_skeleton(palette).p(px(20.)));
+                }
+                if let Some(error) = &data.preview_error {
+                    panel = panel
+                        .child(preview_refused(error.clone(), palette, &self.probe).p(px(20.)));
+                }
             }
         }
         div()
@@ -1189,23 +1283,42 @@ impl Workspace {
             })
             .into_any_element()
     }
-    fn open_right_file(&mut self, path: &str, reveal: bool, cx: &mut Context<Self>) {
-        if path.starts_with("https://") || path.starts_with("http://") {
-            cx.open_url(path);
-        } else if self.launch.remote.is_some() {
-            self.right_sidebar
-                .panels
-                .entry(self.active)
-                .or_default()
-                .preview_error =
-                Some("This file lives on the connected machine. Use its inline preview.".into());
-        } else if reveal {
-            cx.reveal_path(std::path::Path::new(path));
-        } else {
-            cx.open_with_system(std::path::Path::new(path));
-        }
-        cx.notify();
-    }
+}
+/// Lines shaped like the text that is loading.
+fn preview_skeleton(palette: Palette) -> Div {
+    column()
+        .gap(px(10.))
+        .children([0.9, 0.72, 0.84, 0.5].map(|width| {
+            div()
+                .h(px(10.))
+                .w(relative(width))
+                .rounded(px(4.))
+                .bg(palette.ink.opacity(if palette.dark { 0.07 } else { 0.06 }))
+        }))
+}
+/// One plain sentence for a file that cannot be shown.
+fn preview_refused(text: String, palette: Palette, probe: &Option<probe::Probe>) -> Div {
+    row()
+        .relative()
+        .items_start()
+        .gap(px(8.))
+        .children(probe::region(probe, "rightbar-preview-error", None))
+        .child(
+            div()
+                .mt(px(6.))
+                .size(px(6.))
+                .flex_none()
+                .rounded_full()
+                .bg(palette.error),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(crate::theme::scaled(12.5))
+                .text_color(palette.ink.opacity(0.82))
+                .child(text),
+        )
 }
 /// A chat-relative path resolves against the tile's working directory.
 fn resolve(path: &str, cwd: Option<&str>) -> String {

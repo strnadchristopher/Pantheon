@@ -754,6 +754,7 @@ def _action_create(a: dict[str, Any]) -> str:
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
+            title=a["title"], about=a["about"],
             **({"paused": a["paused"], "paused_reason": a["paused_reason"]}
                if a["paused"] is not False or a["paused_reason"] is not None else {}))
     except CronSchedulerRegistrationError as exc:
@@ -892,6 +893,9 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
         # Blank name is a no-op, not a clear: a model re-sending the whole schema with
         # type-default empties must not wipe untouched fields.
         updates["name"] = a["name"]
+    for key in ("title", "about"):  # blank is a no-op here too
+        if a.get(key) is not None and str(a[key]).strip():
+            updates[key] = " ".join(str(a[key]).split())
     if deliver is not None:
         bot_chat_error = _validate_bot_chat_deliver(_normalize_deliver_param(deliver))
         if bot_chat_error:
@@ -1129,7 +1133,9 @@ def cronjob(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int | str] = None,
-    jitter_seconds: Optional[int | str] = None) -> str:
+    jitter_seconds: Optional[int | str] = None,
+    title: Optional[str] = None,
+    about: Optional[str] = None) -> str:
     """Unified cron job management tool."""
     a = dict(locals())
     try:
@@ -1191,7 +1197,15 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             },
             "name": {
                 "type": "string",
-                "description": "Optional human-friendly name"
+                "description": "Optional short internal name (scripts and the CLI use it)"
+            },
+            "title": {
+                "type": "string",
+                "description": "Create/update: what the routine does for the user, as they would say it: 2-7 plain words, sentence case, no ids or file names. 'Keep the qBittorrent port open', not 'qbittorrent-port-guard'. Shown everywhere the user sees the routine."
+            },
+            "about": {
+                "type": "string",
+                "description": "Create/update: one plain sentence under the title saying what it watches or does, e.g. 'Checks every hour that the torrent port is reachable from outside.'"
             },
             "repeat": {
                 "type": "integer",
@@ -1290,7 +1304,8 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response")
+    "paused_reason", "pinned", "timezone", "grace_minutes", "jitter_seconds", "catch_up", "wrap_response",
+    "title", "about")
 
 
 def _cronjob_handler(args, **kw):

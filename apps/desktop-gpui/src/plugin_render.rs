@@ -422,6 +422,7 @@ impl Workspace {
             &crate::activity_rows::Presentation {
                 probe: self.probe.clone(),
                 highlighting: self.highlighting.clone(),
+                tile: None,
             },
             cx,
         ));

@@ -16,6 +16,8 @@ FEATURES = (
     'retry_with',
     # G5: routines.snapshot / routines.action, needs_you rows, routines.needs_you push, client.presence.
     'routines_needs_you',
+    # G5b: routine rows carry title/slug/about and a repair card; ask needs; routines.action repair + ask.
+    'routine_repair',
     # G6: voice.live_default; a voice_live open frame with auto_engine: true lets the gateway pick.
     'voice_auto_engine',
     # G7: media.input_modes tells a client whether the chat's model takes audio/video natively.

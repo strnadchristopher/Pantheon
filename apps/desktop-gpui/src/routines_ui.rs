@@ -342,16 +342,33 @@ impl Workspace {
     ) -> Stateful<Div> {
         let id = job.id.clone();
         let schedule = format!("{} · {}", job.state_label(), job.schedule_label());
+        // One line under the schedule: what it needs, what Pantheon is doing, else what it does.
+        let repair = job
+            .repair
+            .as_ref()
+            .filter(|repair| repair.active())
+            .and_then(|repair| repair.headline.as_ref());
         let outcome = job
             .needs_you
             .as_ref()
-            .map(|need| &need.reason)
-            .or(job.review.as_ref())
-            .or(job.last_result.as_ref())
-            .or_else(|| job.history.first().and_then(|run| run.summary.as_ref()));
+            .map(|need| need.headline())
+            .or(repair.map(String::as_str))
+            .or(job.review.as_deref())
+            .or(job.about.as_deref())
+            .or(job.last_result.as_deref())
+            .or_else(|| job.history.first().and_then(|run| run.summary.as_deref()));
+        let ask = job.needs_you.as_ref().is_some_and(|need| need.is_ask());
+        let tone = if ask {
+            palette.brand_ink
+        } else if job.attention() {
+            palette.error
+        } else {
+            palette.muted
+        };
         button(("routine-row", index), "", palette)
             .relative()
             .w_full()
+            .h_auto()
             .min_h(px(66.))
             .py(px(8.))
             .px(px(8.))
@@ -379,7 +396,8 @@ impl Workspace {
                         div()
                             .text_size(crate::theme::scaled(14.))
                             .font_weight(FontWeight::MEDIUM)
-                            .line_clamp(1)
+                            .w_full()
+                            .truncate()
                             .child(job.name.clone()),
                     )
                     .child(
@@ -389,25 +407,21 @@ impl Workspace {
                     )
                     .when_some(outcome, |content, summary| {
                         content.child(
-                            muted(summary.clone(), palette)
-                                .text_color(if job.attention() {
-                                    palette.error
-                                } else {
-                                    palette.muted
-                                })
+                            muted(summary.to_owned(), palette)
+                                .text_color(tone)
                                 .text_size(crate::theme::scaled(12.))
                                 .line_clamp(2),
                         )
                     }),
             )
-            .when(job.attention(), |row| {
-                row.child(
-                    div()
-                        .size(px(5.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(palette.error),
-                )
+            .when(job.attention() || job.repairing(), |row| {
+                row.child(div().size(px(6.)).flex_none().rounded_full().bg(
+                    if job.attention() && !ask {
+                        palette.error
+                    } else {
+                        palette.brand
+                    },
+                ))
             })
             .child(
                 div()

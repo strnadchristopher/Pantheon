@@ -1406,6 +1406,7 @@ PROJECT_JOURNEYS = {
     "PARITY_CARD_REFS_ONLY": ("project_board_acceptance", True),
     "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
     "PARITY_ORACLE_OVERVIEW_ONLY": ("oracle_overview_acceptance", False),
+    "PARITY_CHAT_FILES_ONLY": ("chat_files_acceptance", True),
 }
 
 

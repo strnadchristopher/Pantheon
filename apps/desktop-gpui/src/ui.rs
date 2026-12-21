@@ -2521,6 +2521,7 @@ impl Workspace {
         state["board"] = self.board_observation(window, cx);
         state["oracle"] = self.oracle_observation();
         state["banner"] = self.banner.as_deref().into();
+        state["files"] = self.file_observation();
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
             let tile = self.tile();
@@ -3048,6 +3049,11 @@ fn render_transcript_block_with_fade(
                             .unwrap_or("Code")
                             .to_owned();
                         if let Some(binding) = selection.clone() {
+                            // The snippet's own row in Artifacts (its id is its content).
+                            let id = hermes_desktop_gpui::right_sidebar::code_id(
+                                language.filter(|l| !l.is_empty()).unwrap_or("text"),
+                                value,
+                            );
                             button(("code-artifacts", binding.key.1), label, palette)
                                 .h(px(24.))
                                 .px(px(4.))
@@ -3067,7 +3073,9 @@ fn render_transcript_block_with_fade(
                                 }))
                                 .on_click(move |_, _, cx| {
                                     binding.state.update(cx, |_, cx| {
-                                        cx.emit(crate::transcript_selection::OpenArtifacts)
+                                        cx.emit(crate::transcript_selection::OpenArtifacts(Some(
+                                            id.clone(),
+                                        )))
                                     });
                                     cx.stop_propagation();
                                 })
@@ -3461,7 +3469,9 @@ pub(crate) fn render_md_block(
                                 let picture = crate::plugin_images::loaded(&link, window, cx);
                                 binding.state.update(cx, |_, cx| match picture {
                                     Some(picture) => cx.emit(picture),
-                                    None => cx.emit(crate::transcript_selection::OpenArtifacts),
+                                    None => cx.emit(crate::transcript_selection::OpenArtifacts(
+                                        Some(link.to_string()),
+                                    )),
                                 });
                             } else if link.starts_with("https://") {
                                 cx.open_url(&link);
@@ -4339,6 +4349,7 @@ impl Workspace {
             .children(self.context_popover(palette, cx))
         })
         .children(self.row_menu(palette, cx))
+        .children(self.file_layer(palette, cx))
         .when_some(self.status_menu, |view, pos| {
             view.child(
                 anchored()

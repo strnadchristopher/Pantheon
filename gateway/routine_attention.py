@@ -169,7 +169,23 @@ def anyone_looking(authority):
 # -- watcher -----------------------------------------------------------------------------------------
 
 def _key(routine, need):
-    return f"{routine['id']}|{need['kind']}|{need.get('at') if need['kind'] in ('failed', 'review') else ''}"
+    """What was already told. A failure is told once per failing streak (its run time is not part of
+    the key, or every failed run would notify again); an ask once per key and reminder period."""
+    kind = need['kind']
+    if kind == 'ask':
+        return f"{routine['id']}|ask|{need.get('key')}|{need.get('reminder') or 0}"
+    return f"{routine['id']}|{kind}|{need.get('at') if kind == 'review' else ''}"
+
+
+def notice(row):
+    """``(subject, body)`` the person reads for a routine that needs them: plain words, never a slug,
+    an exit code or raw output (``cron/plain_notice.py``)."""
+    from cron import plain_notice
+    need = row['needs_you']
+    subject = need.get('subject') or row['name']
+    body = need.get('body') or need['reason']
+    subject, body, _plain = plain_notice.ensure(subject, body, title=row['name'])
+    return subject, body
 
 
 def _notifier(authority):
@@ -241,12 +257,16 @@ async def look(authority):
     looking = anyone_looking(authority)
     for row in fresh:
         need = row['needs_you']
-        payload = {'routine_id': row['id'], 'name': row['name'], 'kind': need['kind'], 'reason': need['reason'],
-                   'at': need.get('at'), 'session_id': need.get('session_id'), 'needs_you_count': data['needs_you_count']}
+        subject, body = notice(row)
+        # ``name``/``reason`` are what older clients show as the notification's title and text.
+        payload = {'routine_id': row['id'], 'name': subject, 'reason': body, 'title': row['name'],
+                   'subject': subject, 'body': body, 'kind': need['kind'], 'key': need.get('key'),
+                   'actions': need.get('actions') or [], 'at': need.get('at'),
+                   'session_id': need.get('session_id'), 'needs_you_count': data['needs_you_count']}
         _push(authority, payload)
         if not looking:
             try:
-                verdict = await asyncio.to_thread(notify_phone, authority, row['name'], need['reason'], row['id'])
+                verdict = await asyncio.to_thread(notify_phone, authority, subject, body, row['id'])
                 logger.info('routine %s needs you (%s): phone %s', row['id'], need['kind'], verdict or 'no notifier')
             except Exception:  # health: allow BLE001 -- the push already reached open clients
                 logger.warning('routine %s: phone notification failed', row['id'], exc_info=True)

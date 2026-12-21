@@ -146,6 +146,8 @@ pub struct Surface {
     pub error: Option<String>,
     pub revision: u64,
     pub versions: BTreeMap<String, u64>,
+    /// Loading slots that are background checks: they never show on screen.
+    pub background: BTreeSet<String>,
     pub touched: bool,
     pub effects: Vec<Effect>,
 }
@@ -381,7 +383,10 @@ impl Host {
             node.children
                 .insert(0, Node::new("delivery", Kind::Muted, message));
         }
-        if !s.loading.is_empty() {
+        // A background check stays invisible; a first load or an asked-for refresh shows.
+        if s.view.data.is_null() && !s.loading.is_empty()
+            || s.loading.iter().any(|slot| !s.background.contains(slot))
+        {
             node.children.insert(
                 0,
                 Node::new(
@@ -420,6 +425,40 @@ impl Host {
         }
         node
     }
+    /// Whether a background check of `key` is due: not while it loads, never into an error
+    /// a retry cannot fix, and at most once per `interval` seconds.
+    pub fn poll_due(
+        &self,
+        key: &ViewKey,
+        last: Option<std::time::Instant>,
+        now: std::time::Instant,
+        interval: u64,
+    ) -> bool {
+        let Some(surface) = self.views.get(key) else {
+            return false;
+        };
+        let permanent = surface.error.as_ref().is_some_and(|e| {
+            e.starts_with("This gateway does not have")
+                || e.starts_with("This board is unavailable")
+                || e.starts_with("This plugin is disabled")
+                || e.starts_with("This plugin route is unavailable")
+        });
+        !permanent
+            && surface.loading.is_empty()
+            && last.is_none_or(|at| now.duration_since(at).as_secs() >= interval.clamp(1, 3600))
+    }
+    /// A poll's request: it loads like any other but is never drawn as "Refreshing…", so an
+    /// unchanged board stays exactly as it is on screen.
+    pub fn start_background(
+        &mut self,
+        key: &ViewKey,
+        slot: &str,
+        request: &Request,
+    ) -> Option<u64> {
+        let revision = self.start(key, slot, request)?;
+        self.views.get_mut(key)?.background.insert(slot.into());
+        Some(revision)
+    }
     pub fn start(&mut self, key: &ViewKey, slot: &str, request: &Request) -> Option<u64> {
         if key.plugin != request.plugin() || !self.admits(request) {
             return None;
@@ -429,6 +468,7 @@ impl Host {
         surface.revision = self.next_revision;
         surface.versions.insert(slot.into(), surface.revision);
         surface.loading.insert(slot.into());
+        surface.background.remove(slot);
         surface.error = None;
         Some(surface.revision)
     }
@@ -466,6 +506,7 @@ impl Host {
             return;
         };
         s.loading.remove(slot);
+        s.background.remove(slot);
         match result {
             Err(e) => {
                 if python.is_some() {
@@ -519,11 +560,12 @@ impl Host {
                         && (s.view.data["blocks"] != data["blocks"]
                             || s.view.data["version"] != data["version"])
                     {
-                        let unavailable = s.view.local.get("state-unavailable").cloned();
-                        s.view.local.clear();
-                        if let Some(value) = unavailable {
-                            s.view.local.insert("state-unavailable".into(), value);
-                        }
+                        // Swapped in place: state of a block still there (an open tab, a
+                        // filter, a page) stays; state of a block that changed kind goes.
+                        let (old, new) = (&s.view.data["blocks"], &data["blocks"]);
+                        s.view
+                            .local
+                            .retain(|k, _| k == "state-unavailable" || same_block(old, new, k));
                     }
                     if key.plugin == "hermes-genui" && key.surface == "today" && s.view.data != data
                     {
@@ -606,6 +648,27 @@ pub fn directive(text: &str) -> Option<(&str, String)> {
         return None;
     }
     Some((name, id.into()))
+}
+
+/// Whether the GenUI block a local-state key (`"<path>/<control>"`, path `1` or `1.tabs.0.blocks.2`)
+/// belongs to is still the same block (same kind, same id when it has one) in `new`.
+fn same_block(old: &Value, new: &Value, key: &str) -> bool {
+    let Some((path, _)) = key.split_once('/') else {
+        return false;
+    };
+    let find = |blocks: &Value| {
+        let mut parts = path.split('.');
+        let mut block = blocks.get(parts.next()?.parse::<usize>().ok()?)?;
+        for part in parts {
+            block = match part.parse::<usize>() {
+                Ok(i) => block.get(i)?,
+                Err(_) => block.get(part)?,
+            };
+        }
+        // Its kind and, when it has one, its id: a different form is not the same form.
+        Some((block.get("type")?.clone(), block.get("id").cloned()))
+    };
+    find(old).is_some_and(|kind| find(new) == Some(kind))
 }
 
 /// Directive views to open and to refetch after a transcript scan.
