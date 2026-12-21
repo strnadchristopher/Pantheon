@@ -90,4 +90,6 @@ CRON_DEFAULTS = {
     # profile's phone notifier (scripts/notify/hermes_notify.py --channels iphone) once while no
     # Pantheon client is in the foreground (gateway/routine_attention.py). False = the desktop push only.
     "routine_phone_notify": True,
+    # A routine's still-open ask (cron/routine_asks.md) reminds at most once per this many hours; 0 = never.
+    "routine_ask_remind_hours": 24,
 }

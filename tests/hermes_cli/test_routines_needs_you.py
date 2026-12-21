@@ -90,7 +90,10 @@ def test_a_new_need_is_pushed_once_and_reaches_the_phone_only_when_nobody_is_loo
     assert [row['id'] for row in fresh] == ['r2']
     event, = [frame['params'] for frame in frames]
     assert event['type'] == 'routines.needs_you' and event['payload']['routine_id'] == 'r2'
-    assert phone == [('Routine r2', 'The last run failed.', 'r2')]
+    # The notice is plain words, never the raw failure text.
+    assert phone == [('Routine r2 needs a hand', "Pantheon couldn't sort it out alone. Open the routine to see what it tried.",
+                      'r2')]
+    assert event['payload']['name'] == 'Routine r2 needs a hand' and event['payload']['title'] == 'Routine r2'
     assert asyncio.run(routine_attention.look(authority)) == []  # told once
     # Someone has Pantheon in front of them: the push still goes, the phone stays quiet.
     desk.pantheon_foreground = True
@@ -131,3 +134,43 @@ def test_config_yaml_turns_the_phone_notifier_off(tmp_path):
     assert routine_attention.notify_phone(authority, 'Title', 'Why', 'g') is None
     config.write_text('cron:\n  routine_phone_notify: true\n', encoding='utf-8')
     assert routine_attention.notify_phone(authority, 'Title', 'Why', 'g') == 'sent'
+
+
+def _looker(monkeypatch, rows):
+    frames, phone = [], []
+    authority = _authority({'a': SimpleNamespace(write=frames.append)})
+    monkeypatch.setattr(routine_attention, 'snapshot', lambda authority: {
+        'routines': [dict(row) for row in rows], 'items': [], 'needs_you_count': len(rows)})
+    monkeypatch.setattr(routine_attention, 'authority_persistence', lambda authority: authority.persistence)
+
+    async def tracked(authority, work):
+        return work()
+    monkeypatch.setattr(session_runtime_workers, 'tracked_write', tracked)
+    monkeypatch.setattr(routine_attention, 'notify_phone', lambda authority, title, why, group: phone.append(
+        (title, why)) or 'sent')
+    asyncio.run(routine_attention.look(authority))  # the first look only records
+    return authority, phone
+
+
+def test_a_routine_failing_every_run_is_told_once_not_once_per_run(monkeypatch):
+    rows = []
+    authority, phone = _looker(monkeypatch, rows)
+    for minute in range(20):  # the same routine fails again every 15 minutes
+        rows[:] = [_row('bookmarks', at=f'2026-12-21T{5 + minute // 4:02d}:{minute % 4 * 15:02d}:00')]
+        asyncio.run(routine_attention.look(authority))
+    assert len(phone) == 1
+
+
+def test_an_ask_is_told_once_per_key_and_reminds_once_per_period(monkeypatch):
+    ask = {'kind': 'ask', 'key': 'new-port', 'subject': 'Time for a new qBittorrent port',
+           'body': 'Get one from Windscribe.', 'reason': 'Get one from Windscribe.', 'reminder': 0}
+    rows = []
+    authority, phone = _looker(monkeypatch, rows)
+    rows[:] = [{'id': 'guard', 'name': 'Keep the qBittorrent port open', 'needs_you': dict(ask)}]
+    for _ in range(5):
+        asyncio.run(routine_attention.look(authority))
+    assert phone == [('Time for a new qBittorrent port', 'Get one from Windscribe.')]
+    rows[0]['needs_you']['reminder'] = 1  # a day later and still open
+    asyncio.run(routine_attention.look(authority))
+    asyncio.run(routine_attention.look(authority))
+    assert len(phone) == 2

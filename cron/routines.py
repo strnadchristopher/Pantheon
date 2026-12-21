@@ -3,7 +3,7 @@
 import logging
 from datetime import datetime, timedelta
 
-from cron import routine_care, routine_outcomes as outcomes, routine_store as store, schedule_words
+from cron import routine_asks, routine_care, routine_outcomes as outcomes, routine_store as store, schedule_words
 
 logger = logging.getLogger(__name__)
 _REVIEW_PERIOD = timedelta(days=30)
@@ -124,15 +124,29 @@ def _routine(conn, job, event, now):
         _apply_review(conn, row, job, prefs.get("renewed_at"), now)
     row["schedule_text"] = ("When its webhook is called" if event
                             else schedule_words.describe(job.get("schedule_display")))
-    row["needs_you"] = needs_you(row)
+    row["asks"] = routine_asks.open_asks(conn, routine_id)
+    row["needs_you"] = needs_you(row, now=now)
     return row
 
 
-def needs_you(row: dict) -> dict | None:
-    """Why this routine needs the person now, or None: a failed run (``failed``) or a decision it
-    raised (``review``). The gateway adds ``question`` and ``approval`` while a run waits on them."""
-    if row["state"] == "error":
-        return {"kind": "failed", "reason": row.get("why") or "The last run failed.", "at": row.get("last_at")}
+def needs_you(row: dict, *, now: str | None = None) -> dict | None:
+    """Why this routine needs the person now, or None: an open ask (``ask``: a plain subject, what to
+    do, and buttons), a failed run nobody is fixing (``failed``) or a decision it raised (``review``).
+    The gateway adds ``question`` and ``approval`` while a run waits on them. ``reason`` is always
+    plain words: the raw error stays in ``why`` for the routine's details."""
+    if row.get("asks"):
+        ask = row["asks"][0]
+        hours = routine_asks.remind_hours()
+        return {"kind": "ask", "key": ask["key"], "subject": ask["subject"], "body": ask["body"],
+                "reason": ask["body"], "actions": ask["actions"], "source": ask["source"],
+                "note": ask.get("note"), "at": ask["opened_at"],
+                "reminder": routine_asks.reminder(ask["opened_at"], now or outcomes.utc_now(), hours)}
+    repair = row.get("repair") or {}
+    if row["state"] == "error" and repair.get("status") not in ("investigating", "verifying"):
+        title = row.get("name") or "This routine"
+        return {"kind": "failed", "subject": f"{title} stopped working",
+                "body": "Open it to see what happened, then run it again.",
+                "reason": "Open it to see what happened, then run it again.", "at": row.get("last_at")}
     if row.get("review"):
         return {"kind": "review", "reason": row["review"], "at": row.get("review_at")}
     return None

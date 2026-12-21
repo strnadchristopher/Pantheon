@@ -1479,6 +1479,11 @@ def _run_no_agent_job(
 
     now_iso = _hermes_now().strftime("%Y-%m-%d %H:%M:%S")
     header = _job_doc_header(job_name, job_id, now_iso, "no_agent (script)")
+    # A script can say what it needs from the person (cron/routine_asks.md). Raising an ask is
+    # not a failure, and the ask is the notice: the run itself stays silent.
+    from cron.routine_asks import observe_script_run
+    if (asked := observe_script_run(job, ok, output)) is not None:
+        return True, f"{header}**Status:** asked for help\n\n{asked}\n", SILENT_MARKER, None
 
     if not ok:
         # Deliver the error: a silently broken watchdog is the worst-case outcome.
