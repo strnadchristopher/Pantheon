@@ -3,6 +3,10 @@
 A prompt starting "Check the fixture" fails as gateway/turn_failure_kind.py describes it: a
 ``failed_turn`` row carrying the error surface and its alternatives. ``prompt.retry_with`` on the
 offered route drops that row and completes the turn, as gateway/session_retry_with.py does.
+
+A prompt starting "Pick up the old chat" is held the way agent/cold_compaction.py holds a cold long
+chat it could not compact (``compaction_held``). ``prompt.retry_with`` with ``cold_compaction``
+"compact" marks the user row ``compacted_before`` and completes; "send" completes as it is.
 """
 import os
 
@@ -16,6 +20,10 @@ class TurnRetryLane:
                "sentence": "Claude Work has used its limit for this window.",
                "alternatives": [{"route": "claude-backup", "label": "Claude Backup", "model": "mock-model"}]}
 
+    HELD = {"kind": "compaction_held", "tokens": 412_300,
+            "sentence": "This chat is long and its cache has gone cold, and compacting it didn't work "
+                        "(about 412k tokens). Your message is waiting: send it as it is, or try compacting again."}
+
     def __init__(self, fixture):
         self.fixture = fixture
 
@@ -23,17 +31,20 @@ class TurnRetryLane:
         if method != "prompt.retry_with" or not turn_retry_enabled():
             return None
         row = self.fixture.sessions[p["session_id"]]
-        assert p["route"] == "claude-backup" and p["request_id"]
+        cold = p.get("cold_compaction")
+        assert p["request_id"] and (p["route"] == "claude-backup" if cold is None else cold in ("send", "compact"))
         if row["messages"][-1].get("display_kind") == "failed_turn":
             row["messages"].pop()
-        self.fixture.complete(p["session_id"], "The retry completed.")
+        if cold == "compact":
+            row["messages"][-1]["display_metadata"] = {"compacted_before": {"from": 412_300, "to": 38_400}}
+        self.fixture.complete(p["session_id"], "The retry completed." if cold is None else "Picked it back up.")
         return {"admission_id": p["request_id"], "status": "terminal", "session_id": p["session_id"]}
 
     def submit(self, sid, text):
         """Fail the turn (True) when it is this journey's prompt."""
-        if not (turn_retry_enabled() and text.startswith("Check the fixture")):
+        if not turn_retry_enabled() or not text.startswith(("Check the fixture", "Pick up the old chat")):
             return False
-        surface = dict(self.SURFACE)
+        surface = dict(self.HELD if text.startswith("Pick up") else self.SURFACE)
         row = self.fixture.sessions[sid]
         self.fixture.append_message(sid, "assistant", surface["sentence"])
         row["messages"][-1].update(display_kind="failed_turn", display_metadata={"error_surface": surface})

@@ -12,10 +12,40 @@ use hermes_desktop_gpui::{
 use uuid::Uuid;
 
 pub(super) struct Offer {
-    route: RetryRoute,
+    retry: Retry,
     request_id: String,
     pub(super) pending: bool,
     error: Option<&'static str>,
+}
+
+/// What the offer sends again: the failed turn on another subscription, or a message held because a
+/// cold long chat could not be compacted (`compaction_held`), sent as it is or compacted once more.
+enum Retry {
+    Route(RetryRoute),
+    Held {
+        route: String,
+        tokens: Option<u64>,
+        choice: Option<&'static str>,
+    },
+}
+
+impl Offer {
+    fn new(retry: Retry) -> Self {
+        Self {
+            retry,
+            request_id: Uuid::new_v4().to_string(),
+            pending: false,
+            error: None,
+        }
+    }
+}
+
+/// `Send anyway (about 412k tokens)`: the held send's size, rounded like the transcript marker.
+fn send_anyway_label(tokens: Option<u64>) -> String {
+    match tokens.filter(|&tokens| tokens >= 1_000) {
+        Some(tokens) => format!("Send anyway (about {}k tokens)", (tokens + 500) / 1_000),
+        None => "Send anyway".into(),
+    }
 }
 
 fn completion_failure(event: &Event) -> Option<(bool, Option<TurnFailure>)> {
@@ -30,6 +60,12 @@ fn completion_failure(event: &Event) -> Option<(bool, Option<TurnFailure>)> {
 
 impl Tile {
     pub(super) fn turn_failure(&mut self, event: &Event, can_retry: bool) -> Option<Message> {
+        let route = self
+            .session
+            .as_ref()
+            .and_then(|session| session.info.provider.clone())
+            .filter(|route| !route.is_empty())
+            .unwrap_or_else(|| "current".into());
         let (interrupted, failure) = completion_failure(event)?;
         let short_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let sentence = failure
@@ -44,20 +80,19 @@ impl Tile {
                     "The gateway ended this turn without a reply.".into()
                 }
             });
-        if can_retry
-            && let Some(failure) = failure.as_ref()
-            && matches!(
-                failure.kind.as_str(),
-                "subscription_exhausted" | "auth_expired"
-            )
-            && let Some(route) = failure.alternatives.first()
-        {
-            self.turn_retry = Some(Offer {
-                route: route.clone(),
-                request_id: Uuid::new_v4().to_string(),
-                pending: false,
-                error: None,
-            });
+        if can_retry && let Some(failure) = failure.as_ref() {
+            self.turn_retry = match failure.kind.as_str() {
+                "subscription_exhausted" | "auth_expired" => failure
+                    .alternatives
+                    .first()
+                    .map(|route| Offer::new(Retry::Route(route.clone()))),
+                "compaction_held" => Some(Offer::new(Retry::Held {
+                    route,
+                    tokens: failure.tokens,
+                    choice: None,
+                })),
+                _ => None,
+            };
         }
         let mut message = Message::plain("assistant", sentence.clone());
         message.display_kind = Some("failed_turn".into());
@@ -70,7 +105,7 @@ impl Tile {
 }
 
 impl Workspace {
-    fn retry_turn(&mut self, key: u64, cx: &mut Context<Self>) {
+    fn retry_turn(&mut self, key: u64, choice: Option<&'static str>, cx: &mut Context<Self>) {
         if self.boot != Boot::Ready || !self.can_send_tile(self.tile()) {
             return;
         }
@@ -83,11 +118,23 @@ impl Workspace {
         if tile.running || offer.pending {
             return;
         }
+        let (route, model, cold_compaction) = match &mut offer.retry {
+            Retry::Route(route) => (route.route.clone(), route.model.clone(), None),
+            Retry::Held {
+                route,
+                choice: chosen,
+                ..
+            } => {
+                *chosen = choice;
+                (route.clone(), None, choice)
+            }
+        };
         let request = RetryPrompt {
             session_id: session.session_id.clone(),
             request_id: offer.request_id.clone(),
-            route: offer.route.route.clone(),
-            model: offer.route.model.clone(),
+            route,
+            model,
+            cold_compaction,
         };
         let request_id = request.request_id.clone();
         let queued = self.call(Operation::RetryTurn(key, request_id), request, cx);
@@ -149,6 +196,69 @@ impl Workspace {
         let key = tile.key;
         let enabled =
             !offer.pending && !tile.running && self.boot == Boot::Ready && self.can_send_tile(tile);
+        let action = |id: &'static str, label: String, choice: Option<&'static str>| {
+            button(id, label, palette)
+                .relative()
+                .flex_none()
+                .children(probe::region(&self.probe, id, None))
+                .when(enabled, |button| {
+                    button
+                        .on_click(cx.listener(move |app, _, _, cx| app.retry_turn(key, choice, cx)))
+                })
+                .when(!enabled, |button| button.opacity(0.5).tab_stop(false))
+        };
+        let (question, actions) = match &offer.retry {
+            Retry::Route(route) => (
+                format!("Try again with {}?", route.label),
+                vec![
+                    action(
+                        "turn-retry-yes",
+                        if offer.pending { "Retrying…" } else { "Yes" }.into(),
+                        None,
+                    ),
+                    button("turn-retry-no", "No", palette)
+                        .relative()
+                        .flex_none()
+                        .children(probe::region(&self.probe, "turn-retry-no", None))
+                        .when(!offer.pending, |button| {
+                            button.on_click(cx.listener(move |app, _, _, cx| {
+                                if let Some(tile) = app.tile_mut(key) {
+                                    tile.turn_retry = None;
+                                }
+                                cx.notify();
+                            }))
+                        })
+                        .when(offer.pending, |button| button.opacity(0.5).tab_stop(false)),
+                ],
+            ),
+            Retry::Held { tokens, choice, .. } => {
+                let pending = |which| offer.pending && *choice == Some(which);
+                (
+                    // The failure line above already says the message is waiting.
+                    String::new(),
+                    vec![
+                        action(
+                            "turn-retry-compact",
+                            if pending("compact") {
+                                "Compacting…".into()
+                            } else {
+                                "Try compacting again".into()
+                            },
+                            Some("compact"),
+                        ),
+                        action(
+                            "turn-retry-send",
+                            if pending("send") {
+                                "Sending…".into()
+                            } else {
+                                send_anyway_label(*tokens)
+                            },
+                            Some("send"),
+                        ),
+                    ],
+                )
+            }
+        };
         Some(
             column()
                 .relative()
@@ -161,44 +271,15 @@ impl Workspace {
                 .children(probe::region(&self.probe, "turn-retry-offer", None))
                 .child(
                     row()
+                        .flex_wrap()
                         .gap(px(8.))
                         .child(
-                            muted(format!("Try again with {}?", offer.route.label), palette)
+                            muted(question, palette)
                                 .flex_1()
-                                .min_w_0()
+                                .min_w(px(160.))
                                 .text_size(crate::theme::scaled(13.)),
                         )
-                        .child(
-                            button(
-                                "turn-retry-yes",
-                                if offer.pending { "Retrying…" } else { "Yes" },
-                                palette,
-                            )
-                            .relative()
-                            .flex_none()
-                            .children(probe::region(&self.probe, "turn-retry-yes", None))
-                            .when(enabled, |button| {
-                                button.on_click(
-                                    cx.listener(move |app, _, _, cx| app.retry_turn(key, cx)),
-                                )
-                            })
-                            .when(!enabled, |button| button.opacity(0.5).tab_stop(false)),
-                        )
-                        .child(
-                            button("turn-retry-no", "No", palette)
-                                .relative()
-                                .flex_none()
-                                .children(probe::region(&self.probe, "turn-retry-no", None))
-                                .when(!offer.pending, |button| {
-                                    button.on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(tile) = app.tile_mut(key) {
-                                            tile.turn_retry = None;
-                                        }
-                                        cx.notify();
-                                    }))
-                                })
-                                .when(offer.pending, |button| button.opacity(0.5).tab_stop(false)),
-                        ),
+                        .children(actions),
                 )
                 .children(
                     offer
@@ -211,7 +292,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use super::completion_failure;
+    use super::{completion_failure, send_anyway_label};
     use hermes_desktop_gpui::wire::Event;
     use serde_json::json;
 
@@ -241,5 +322,15 @@ mod tests {
             completion_failure(&completion("error", json!(null))),
             Some((false, None))
         ));
+    }
+
+    #[test]
+    fn a_held_send_names_its_size() {
+        assert_eq!(
+            send_anyway_label(Some(412_300)),
+            "Send anyway (about 412k tokens)"
+        );
+        assert_eq!(send_anyway_label(None), "Send anyway");
+        assert_eq!(send_anyway_label(Some(900)), "Send anyway");
     }
 }

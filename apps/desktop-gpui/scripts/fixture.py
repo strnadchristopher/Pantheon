@@ -1382,7 +1382,7 @@ class Fixture:
                 if (self.studio or self.model_switch or self.home_dispatch_fixture) and method == "prompt.submit":
                     row = self.sessions.get(p["session_id"], {})
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
-                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", []))}) + "\n")
+                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", [])), **{k: p[k] for k in ("cold_compaction",) if k in p}}) + "\n")
 
     def valid_choice(self, model, provider):
         return any(p["slug"] == provider and model in p["models"]

@@ -124,8 +124,8 @@ def sentence_for(kind: str, surface: Optional[Mapping[str, Any]] = None, *, labe
     if kind == 'compaction_held':
         tokens = surface.get('tokens')
         size = f' (about {round(tokens / 1000):,}k tokens)' if isinstance(tokens, int) and tokens > 0 else ''
-        return (f"This chat is long and its cache has gone cold, and shrinking it didn't work{size}. "
-                "Your message is waiting: send it as is, or try shrinking again.")
+        return (f"This chat is long and its cache has gone cold, and compacting it didn't work{size}. "
+                "Your message is waiting: send it as it is, or try compacting again.")
     if kind == 'gateway_restarting':
         return 'Pantheon restarted while this was running. Send it again.'
     if kind == 'cancelled':
