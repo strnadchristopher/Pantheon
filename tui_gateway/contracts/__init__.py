@@ -8,6 +8,7 @@ from . import (
     config_control,
     connectors,
     connectors_operation,
+    daily_results,
     desktop_ui,
     display,
     events,

@@ -1239,6 +1239,14 @@ class Fixture:
             return {"ok": True}
         return None
 
+    def results_days(self):
+        """One finished day over this fixture's own chats, as gateway/daily_results.py answers it."""
+        results = [{"session_id": sid, "title": row["title"], "outcome": "The synthetic check passes", "pr": pr}
+                   for (sid, row), pr in zip(self.sessions.items(), (12, None))]
+        return {"next": None, "days": [{
+            "day": "2026-01-02", "label": "Yesterday", "summary": "Finished the synthetic checks.", "pending": False,
+            "projects": [{"id": None, "name": "Other", "results": results}]}] if results else []}
+
     def request(self, method, p):
         self.composer_log(method, p)
         if self.active_chats:
@@ -1273,6 +1281,8 @@ class Fixture:
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
         if method == "fork.subscriptions":
             return self.subscription_summary()
+        if method == "results.days":
+            return self.results_days()
         if method == "model.options":
             return self.composer_catalog()
         if method == "setup.status":

@@ -32,6 +32,7 @@ src/composer_effort.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_STUDIO_ONLY=1
 src/composer_ui.rs PARITY_SEND_ONLY=1,PARITY_PRAXIS_VOICE=1
 src/context_ui.rs PARITY_FIVE_ONLY=1
 src/context_usage.rs logic
+src/daily_results.rs logic
 src/dictation.rs logic
 src/discovery.rs full
 src/drafts.rs logic
@@ -133,6 +134,7 @@ src/release_status.rs logic
 src/remote/auth.rs logic
 src/remote/mod.rs logic
 src/remote/transport.rs logic
+src/results_ui.rs full
 src/reveal.rs logic
 src/rfb.rs PARITY_REVIVE_ONLY=1
 src/review_ui.rs PARITY_RIGHTBAR_ONLY=1

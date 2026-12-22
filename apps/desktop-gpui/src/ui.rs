@@ -2474,6 +2474,7 @@ impl Workspace {
                 Some(Overlay::Page(Page::Machines)) => true,
                 Some(Overlay::Page(Page::Library)) => matches!(self.page_data.0.get(&Page::Library), Some(Ok(content)) if content.warning.is_none()),
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
+                Some(Overlay::Page(Page::Results)) => self.results_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,
             }, "bootDetails": self.boot_recovery.expanded.then(|| self.banner.as_deref()).flatten()});
@@ -2669,9 +2670,9 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            // Routines sits beside the pushed sidebar on the workspace's own canvas; in glass
-            // that canvas is clear, so it takes the raised surface like every other page.
-            .bg(if page == Page::Routines {
+            // Routines and Results sit beside the pushed sidebar on the workspace's own canvas; in
+            // glass that canvas is clear, so they take the raised surface like every other page.
+            .bg(if matches!(page, Page::Routines | Page::Results) {
                 palette.cover(palette.canvas)
             } else if self.archie.is_some() || palette.glass {
                 palette.elevated
@@ -4310,7 +4311,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         if let Some(page) = self.visible_page() {
             let shell = self.shell_geometry(size);
-            let sidebar = if page == Page::Routines {
+            let sidebar = if matches!(page, Page::Routines | Page::Results) {
                 self.pushed_sidebar_width()
             } else {
                 0.
