@@ -1163,8 +1163,11 @@ class CheckpointManager:
         try:
             from agent.checkpoints.pruning import store_lock
 
+            # Counted before the lock, which never waits: a slow walk under it cost every
+            # other session its snapshot.
+            oversized = _dir_file_count(abs_dir) > _MAX_FILES
             with store_lock(_resolve_checkpoint_base()):
-                return self._take(abs_dir, reason)
+                return self._take(abs_dir, reason, oversized=oversized)
         except Exception as e:
             logger.debug("Checkpoint failed (non-fatal): %s", e)
             return False
@@ -1497,7 +1500,8 @@ class CheckpointManager:
                     }
 
         # Take a pre-rollback snapshot so you can undo the undo.
-        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})", index_file, prune=False)
+        self._take(abs_dir, f"pre-rollback snapshot (restoring to {commit_hash[:8]})", index_file,
+                   oversized=_dir_file_count(abs_dir) > _MAX_FILES, prune=False)
 
         dir_hash = _project_hash(abs_dir)
 
@@ -1642,7 +1646,8 @@ class CheckpointManager:
     # Internal
     # ------------------------------------------------------------------
 
-    def _take(self, working_dir: str, reason: str, index_file: Path | None = None, *, prune: bool = True) -> bool:
+    def _take(self, working_dir: str, reason: str, index_file: Path | None = None, *,
+              oversized: bool, prune: bool = True) -> bool:
         """Take a snapshot.  Returns True on success."""
         store = _store_path()
 
@@ -1651,12 +1656,12 @@ class CheckpointManager:
             logger.debug("Checkpoint store init failed: %s", err)
             return False
 
-        _touch_project(store, working_dir)
-
-        # Quick size guard — don't try to snapshot enormous directories
-        if _dir_file_count(working_dir) > _MAX_FILES:
+        # Quick size guard — don't try to snapshot enormous directories, nor register them as
+        # projects: a registered root claims every write below it, so none would get a snapshot.
+        if oversized:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             return False
+        _touch_project(store, working_dir)
 
         if index_file is not None:
             return self._snapshot_index(store, working_dir, reason, index_file, prune=prune)
@@ -1666,6 +1671,7 @@ class CheckpointManager:
     def _snapshot_index(self, store: Path, working_dir: str, reason: str, index_file: Path, *, prune: bool) -> bool:
         dir_hash = _project_hash(working_dir)
         ref = _ref_name(dir_hash)
+
         # One read of the ref under store_lock: nothing else can move it before update-ref.
         ok_ref, ref_commit, ref_tree = _ref_tip_and_tree(store, working_dir, ref)
         if not ok_ref:
