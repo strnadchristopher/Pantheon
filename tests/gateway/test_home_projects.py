@@ -121,6 +121,54 @@ async def test_oracle_handoff_is_authorized_idempotent_and_gets_one_reply(tmp_pa
 
 
 @pytest.mark.asyncio
+async def test_a_started_thread_is_the_answer_and_a_later_one_is_announced(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(dispatch, 'host_owner_subject', lambda: env.owner.subject)
+        monkeypatch.setattr(reports, 'WINDOW', 0)
+        parent = (await _resume(env.viewer))['session_id']
+        monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
+        thread = seed_session(env.store, 'started-thread', 'gui')
+        handed, updates = [], []
+
+        async def model(event):
+            sid = event.source.chat_id
+            if sid != parent:
+                seed_messages(env.store, sid, {'role': 'user', 'content': event.text,
+                                               'display_kind': display_kind_for_event(event)})
+                handed.append(sid)
+                await asyncio.to_thread(_tool, env.authority, env.runner, event)
+                if len(handed) == 1:
+                    with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+                        _card(db, env, env.pid, 'Fix login', 'running', session=thread)
+                        db.execute("UPDATE project_cards SET created_at=created_at+1 WHERE id LIKE 'Fix login%'")
+                    return f'Started @session:{thread}.'
+                with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+                    db.execute("UPDATE project_cards SET created_at=1 WHERE id LIKE 'Fix login%'")
+                return f'@session:{thread} is still running.'
+            if event.internal:
+                await asyncio.to_thread(_tool, env.authority, env.runner, event)
+                updates.extend(json.loads(event.text.partition('\n\n')[2]))
+                return 'Still running.'
+            await asyncio.to_thread(_tool, env.authority, env.runner, event,
+                                    {'project': env.pid, 'text': event.text}, name='home_project')
+            return 'Gotcha, sent this to Sample project.'
+
+        env.runner._handle_message = model
+        for count, text in enumerate(('Fix the login.', 'How is the login going?'), 1):
+            await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id=f'ask-{count}', text=text)
+            await async_wait_until(lambda: len(handed) == count, what='manager turn')
+            await async_wait_until(lambda: not env.store.admissions.list(session_id=handed[0]), what='manager settled')
+            await supervisor._observe(env.authority)
+            await async_wait_until(lambda: not env.store.admissions.list(session_id=parent), what='Oracle settled')
+            notes = _home_notes(env, parent)
+            assert len(notes) == count
+            assert notes[-1]['session'] == thread and notes[-1]['title'].startswith('Fix login')
+            # The card alone answers the handoff that started the thread.
+            assert len(updates) == count - 1
+        assert updates[0]['session_ref'] == f'@session:{thread}'
+
+
+@pytest.mark.asyncio
 async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         home = (await _resume(env.viewer))['session_id']
@@ -147,7 +195,7 @@ async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, 
         facts = json.loads(update.payload['text'].partition('\n\n')[2])
         assert {fact['name'] for fact in facts} == {'Other', 'Another'}
         assert all(fact['kind'] == 'needs_you' for fact in facts)
-        assert len(env.store.admissions.list(session_id=home)) == 5  # four notes, one model turn
+        assert len(env.store.admissions.list(session_id=home)) == 6  # five notes, one model turn
 
         with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
             _card(db, env, other, 'New decision', 'needs_you')
@@ -168,10 +216,12 @@ async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, 
         assert len(ran) == 1
         notes = _home_notes(env, home)
         assert sorted((n['name'], n['kind']) for n in notes) == [
-            ('Another', 'needs_you'), ('Other', 'finished'), ('Other', 'needs_you'),
+            ('Another', 'needs_you'), ('Other', 'finished'), ('Other', 'finished'), ('Other', 'needs_you'),
             ('Other', 'needs_you'), ('Sample project', 'needs_you'),
         ]
-        assert sum('(+1 more)' in n['line'] for n in notes) == 2
+        assert sum('(+1 more)' in n['line'] for n in notes) == 1
+        # Each finished thread keeps its own card.
+        assert {n.get('session') for n in notes if n['kind'] == 'finished'} == {'finished-0', 'finished-1'}
         await supervisor._observe(env.authority)
         second, = _updates(env, home)
         assert 'New decision' in second.payload['text']

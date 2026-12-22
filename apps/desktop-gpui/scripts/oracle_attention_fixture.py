@@ -21,6 +21,7 @@ import json
 import os
 import time
 
+ORACLE_HOME = "fixture-shared-home"
 ATT_GIMME, ATT_FIN = "p_gimme", "p_fin"
 ATT_LONG = ("Investigate why the nightly export to the shared drive keeps timing out on large "
         "spreadsheets and propose a fix that does not need a bigger machine")
@@ -270,9 +271,38 @@ class OracleAttentionLane:
             "type": "session.latest", "session_id": sid,
             "payload": {"session_id": sid, "latest": line, "latest_kind": "action", "at": time.time()}}})
 
+    def say(self, *messages):
+        """Rows added to Oracle's conversation: (role, text, project note or None)."""
+        for role, text, note in messages:
+            meta = {"home_project": {"project": ATT_GIMME, "name": "Gimme", "manager_session": "pm-p_gimme",
+                                     "session": "att-settings", "title": "Polish the settings page", **note}} if note else {}
+            self.fixture.sessions[ORACLE_HOME]["messages"].append(self.fixture.oracle.row(role, text, **meta))
+        self.fixture.event(ORACLE_HOME, "session.updated", {"transcript_changed": True})
+
+    def card_tick(self):
+        """A handoff's live card: sent, a new step, then a question that repeats its note."""
+        settings = self.rows["att-settings"]
+        again = {"kind": "needs_you", "line": "Polish the settings page: Which accent should it use?"}
+        if self.flag("attention-card"):
+            self.say(("user", "Polish the settings page in Gimme.", None),
+                     ("assistant", "Gotcha, sent this to Gimme.", None),
+                     ("assistant", "Gimme: Started.", {"kind": "reply", "line": "Started @session:att-settings."}))
+        if self.flag("attention-card-step"):
+            settings["line"] = "Editing accent.rs"
+            self.latest("att-settings", settings["line"])
+        if self.flag("attention-card-asks"):
+            settings.update(state="needs_you", line="Which accent should it use, blue or green? Blue matches the rest of the app, and green stands out more on the dark theme.", line_kind="ask",
+                            since=time.time())
+            self.changed()
+            self.say(("assistant", "Gimme: " + again["line"], again),
+                     ("assistant", "@session:att-settings needs you: pick blue or green for the accent.", None))
+        if self.flag("attention-card-later"):
+            self.say(("user", "Blue, please. Anything else?", None), ("assistant", "Gimme: " + again["line"], again))
+
     def tick(self):
         if not self.on:
             return
+        self.card_tick()
         if self.flag("attention-latest"):
             # Three lines in a burst: the panel paints the last, at most a few times a second.
             for line in ATT_LATEST:

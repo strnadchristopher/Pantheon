@@ -599,7 +599,7 @@ impl Workspace {
         let running = shown.group == GroupKey::Running;
         let done = shown.group == GroupKey::Done;
         let elapsed = model::elapsed(row_data.since, now);
-        let line = self.attention_line(row_data);
+        let line = crate::workspace::session_links::plain(self.attention_line(row_data), cx);
         let confirm = self.home.attention.confirm_merge.as_deref() == Some(key.as_str());
         let open_key = key.clone();
         let fill = if needs {
