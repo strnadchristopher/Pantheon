@@ -44,9 +44,17 @@ def _finished_chat(authority, sid):
         return None
     live = authority.sessions.get(sid)
     if (sid in authority.executing or (live is not None and live.controls.waiting_kinds())
-            or any(a.status in {'queued', 'started'} for a in store.admissions.list(session_id=sid))):
+            or _work_waits(store.admissions.list(session_id=sid))):
         return None
     return record
+
+
+def _work_waits(pending):
+    """Whether a turn is running or waiting to run. Notices held behind a turn a restart cut off are
+    neither: they never run on their own, and the work was called done since."""
+    stopped = any(a.status == 'unknown' for a in pending)
+    return any(a.status == 'started' or (a.status == 'queued' and not (stopped and sessions._machinery(a)))
+               for a in pending)
 
 
 async def _set_archived(authority, row, archived):

@@ -552,6 +552,28 @@ def test_work_done_before_this_is_archived_once_and_pinned_or_busy_chats_are_not
     run(go(), env)
 
 
+def test_a_notice_held_behind_a_cut_off_turn_does_not_keep_done_work_listed(env):
+    async def go():
+        authority = env['authority']
+        ledger = authority_persistence(authority).admissions
+        pid, sid = await board_chat(env, repo='')
+        claimed = start(env, sid, 'Rename the variable')
+
+        def queue(text, **extra):
+            ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+                         request_id=f'held-{uuid.uuid4().hex}', payload={'text': text, **extra})
+        queue('Process finished', local_automation_v1={'display_kind': 'process_complete', 'display_text': 'Done'})
+        assert project_board_archive._finished_chat(authority, sid) is None, 'the turn is running'
+        ledger.mark_unknown(epoch=authority.epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+            project_board.update(db, project_board.get(db, pid, 'task'), status='done')
+        await project_board_archive.follow(authority, pid, 'task')
+        assert archived(env, sid)
+        queue('Also rename the test')
+        assert project_board_archive._finished_chat(authority, sid) is None, 'a message of theirs waits'
+    run(go(), env)
+
+
 def test_a_turn_ending_archives_done_work_with_no_board_open(env):
     async def go():
         pid, sid = await board_chat(env, repo='')

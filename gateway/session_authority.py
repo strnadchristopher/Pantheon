@@ -1961,6 +1961,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await recover_board_archive(authority)
     from gateway.session_restart_resume import start_watch
     start_watch(authority)  # continuations that wait for the backend to run turns again
+    from gateway.one_off_archive import start as start_one_off_archive
+    start_one_off_archive(authority)
     if register:
         runner.session_authority = authority
     from gateway.session_cron import bind_owner
