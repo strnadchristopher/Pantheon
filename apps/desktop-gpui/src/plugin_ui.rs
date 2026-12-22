@@ -1126,7 +1126,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let query = self.palette_input.read(cx).text.to_lowercase();
+        let query = self.palette.input.read(cx).text.to_lowercase();
         self.native
             .host
             .contributions(area)

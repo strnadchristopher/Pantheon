@@ -1,13 +1,40 @@
 use crate::{
+    editor::Editor,
     pages::Page,
     theme::Palette,
     ui::{column, list_row, muted},
-    workspace::{Overlay, Workspace},
+    workspace::{Overlay, PALETTE_SEARCH_LABEL, Workspace},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::native_plugins::{Area, Contribution};
 use hermes_desktop_gpui::tiling::{Direction, Layout};
 use hermes_desktop_gpui::ui_settings::TextSize;
+use std::cell::Cell;
+
+/// The command palette's field and highlighted row.
+pub(crate) struct PaletteState {
+    pub(crate) input: Entity<Editor>,
+    /// The highlighted row for the query it was moved under; a new query starts at 0.
+    pub(crate) cursor: (String, usize),
+    pub(crate) scroll: ScrollHandle,
+    /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
+    pub(crate) reveal: Cell<bool>,
+}
+
+impl PaletteState {
+    pub(crate) fn new(cx: &mut App) -> Self {
+        Self {
+            input: cx.new(|cx| {
+                let mut editor = Editor::new(cx, PALETTE_SEARCH_LABEL, true);
+                editor.list_navigation = true;
+                editor
+            }),
+            cursor: (String::new(), 0),
+            scroll: ScrollHandle::new(),
+            reveal: Cell::new(false),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Command {
@@ -286,7 +313,7 @@ impl Workspace {
     }
 
     fn palette_query(&self, cx: &App) -> String {
-        self.palette_input.read(cx).text.trim().to_lowercase()
+        self.palette.input.read(cx).text.trim().to_lowercase()
     }
 
     fn palette_sessions(
@@ -340,8 +367,8 @@ impl Workspace {
     }
 
     fn palette_index(&self, query: &str, count: usize) -> usize {
-        if self.palette_cursor.0 == query {
-            self.palette_cursor.1.min(count.saturating_sub(1))
+        if self.palette.cursor.0 == query {
+            self.palette.cursor.1.min(count.saturating_sub(1))
         } else {
             0
         }
@@ -355,17 +382,18 @@ impl Workspace {
             return;
         }
         let next = step_cursor(self.palette_index(&query, count), delta, count);
-        self.palette_cursor = (query, next);
-        self.palette_reveal.set(true);
+        self.palette.cursor = (query, next);
+        self.palette.reveal.set(true);
         cx.notify();
     }
 
     /// A fresh palette: empty query, first row highlighted, list at the top.
     pub(crate) fn reset_palette(&mut self, cx: &mut Context<Self>) {
-        self.palette_input
+        self.palette
+            .input
             .update(cx, |editor, cx| editor.set_text(String::new(), cx));
-        self.palette_cursor = (String::new(), 0);
-        self.palette_reveal.set(true);
+        self.palette.cursor = (String::new(), 0);
+        self.palette.reveal.set(true);
     }
 
     pub(super) fn palette_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -531,9 +559,10 @@ impl Workspace {
                 .into_any_element(),
             );
         }
-        if let Some(index) = reveal.filter(|_| self.palette_reveal.replace(false)) {
+        if let Some(index) = reveal.filter(|_| self.palette.reveal.replace(false)) {
             // Keep the group header visible above the first row of a group.
-            self.palette_scroll
+            self.palette
+                .scroll
                 .scroll_to_item(index.saturating_sub(usize::from(index == 1)));
         }
         if rows.is_empty() {
@@ -600,7 +629,7 @@ impl Workspace {
 
     /// Nothing matched a title: carry the typed words into full History search.
     fn palette_search_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.palette_input.read(cx).text.trim().to_owned();
+        let text = self.palette.input.read(cx).text.trim().to_owned();
         self.search
             .update(cx, |editor, cx| editor.set_text(text, cx));
         // Opening History runs its search with the text just placed there.

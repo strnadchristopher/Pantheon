@@ -648,13 +648,8 @@ pub struct Workspace {
     /// The query the sidebar's results answer ("" shows the ordinary list).
     pub(crate) sidebar_query: String,
     sidebar_search_token: u64,
-    pub palette_input: Entity<Editor>,
-    /// The palette's highlighted row for the query it was moved under; a new query starts at 0.
-    pub(crate) palette_cursor: (String, usize),
-    pub(crate) palette_scroll: ScrollHandle,
+    pub(crate) palette: crate::ui::PaletteState,
     pub(crate) error_scroll: ScrollHandle,
-    /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
-    pub(crate) palette_reveal: Cell<bool>,
     return_focus: Option<FocusHandle>,
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
@@ -828,15 +823,8 @@ impl Workspace {
             sidebar_search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
             sidebar_query: String::new(),
             sidebar_search_token: 0,
-            palette_cursor: (String::new(), 0),
-            palette_scroll: ScrollHandle::new(),
+            palette: crate::ui::PaletteState::new(cx),
             error_scroll: ScrollHandle::new(),
-            palette_reveal: Cell::new(false),
-            palette_input: cx.new(|cx| {
-                let mut editor = Editor::new(cx, PALETTE_SEARCH_LABEL, true);
-                editor.list_navigation = true;
-                editor
-            }),
             return_focus: None,
             state_dir,
             state_store: None,
@@ -928,12 +916,12 @@ The quick brown fox jumps over the lazy dog.
         let sidebar_search = app.sidebar_search.clone();
         cx.observe(&sidebar_search, |app, _, cx| app.sidebar_search_changed(cx))
             .detach();
-        let palette = app.palette_input.clone();
+        let palette = app.palette.input.clone();
         cx.observe(&palette, |app, editor, cx| {
             let query = editor.read(cx).text.trim().to_lowercase();
-            if app.palette_cursor.0 != query {
-                app.palette_cursor = (query, 0);
-                app.palette_reveal.set(true);
+            if app.palette.cursor.0 != query {
+                app.palette.cursor = (query, 0);
+                app.palette.reveal.set(true);
             }
             cx.notify()
         })
@@ -2927,7 +2915,7 @@ The quick brown fox jumps over the lazy dog.
             Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
             Overlay::Palette => {
                 self.reset_palette(cx);
-                self.palette_input.read(cx).focus.focus(window);
+                self.palette.input.read(cx).focus.focus(window);
             }
             Overlay::Page(page) => {
                 self.load_page(page, cx);

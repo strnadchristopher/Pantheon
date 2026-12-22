@@ -1,7 +1,7 @@
 use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 #[path = "palette_ui.rs"]
 mod palette_ui;
-pub(crate) use palette_ui::step_cursor;
+pub(crate) use palette_ui::{PaletteState, step_cursor};
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
 #[path = "settings_errors.rs"]
@@ -1721,8 +1721,8 @@ impl Workspace {
         state["subscriptionPinned"] = tile.subscription_pinned.into();
         state["routing"] = tile.routing.into();
         state["favorites"] = json!(self.models.favorites);
-        state["paletteFocused"] = self.palette_input.read(cx).focus.is_focused(window).into();
-        state["paletteIndex"] = json!(self.palette_cursor.1);
+        state["paletteFocused"] = self.palette.input.read(cx).focus.is_focused(window).into();
+        state["paletteIndex"] = json!(self.palette.cursor.1);
         state["acceptedSends"] = json!(tile.send_count);
         state["sendAgeMs"] = json!(
             tile.send_accepted
@@ -2001,7 +2001,7 @@ impl Workspace {
                     card.child(self.settings_body(palette, cx))
                 })
                 .when(mode == Overlay::Palette, |card| {
-                    card.child(search_strip(self.palette_input.clone(), palette))
+                    card.child(search_strip(self.palette.input.clone(), palette))
                 })
                 .when(mode == Overlay::History, |card| {
                     card.child(
@@ -2037,7 +2037,7 @@ impl Workspace {
                                     .px(px(6.))
                                     .pt(px(2.))
                                     .pb(px(6.))
-                                    .track_scroll(&self.palette_scroll)
+                                    .track_scroll(&self.palette.scroll)
                             })
                             .children(match mode {
                                 Overlay::NativePlugin => vec![self.native_page(palette, cx)],
@@ -3200,9 +3200,9 @@ impl Workspace {
             tint_editor(&editor, palette, cx);
         }
         if self.current_overlay() == Some(Overlay::Palette) {
-            tint_editor(&self.palette_input.clone(), palette, cx);
+            tint_editor(&self.palette.input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
-                self.palette_input.update(cx, |editor, cx| {
+                self.palette.input.update(cx, |editor, cx| {
                     if editor.observation.is_none() {
                         editor.observation = Some((
                             probe.clone(),
@@ -3334,7 +3334,7 @@ impl Workspace {
                 } else if a.current_overlay() == Some(Overlay::ModelPicker) {
                     a.choose_highlighted_model(w, cx);
                 } else if a.current_overlay() == Some(Overlay::Palette) {
-                    if !a.palette_input.read(cx).is_composing() {
+                    if !a.palette.input.read(cx).is_composing() {
                         a.select_palette(w, cx);
                     }
                 } else {
