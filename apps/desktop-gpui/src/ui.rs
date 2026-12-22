@@ -816,9 +816,9 @@ impl Workspace {
         let mut rows = Vec::new();
         let (sessions, loading, cursor) = if history {
             (
-                &self.history_rows,
-                self.history_loading,
-                &self.history_cursor,
+                &self.history.rows,
+                self.history.loading,
+                &self.history.cursor,
             )
         } else {
             (&self.rows, self.listing, &self.cursor)
@@ -1032,7 +1032,7 @@ impl Workspace {
                 cx,
             ));
         }
-        if history && let Some(error) = &self.history_error {
+        if history && let Some(error) = &self.history.error {
             rows.push(
                 muted(error.clone(), palette)
                     .flex_none()

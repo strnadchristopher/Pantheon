@@ -60,7 +60,7 @@ impl Workspace {
         self.models.reset();
         self.inbox_loading = false;
         self.listing = false;
-        self.history_loading = false;
+        self.history.loading = false;
         self.transition_boot(if self.opened_chat {
             Boot::Reconnecting
         } else {
@@ -169,7 +169,7 @@ impl Workspace {
         self.board_disconnected();
         self.inbox_loading = false;
         self.listing = false;
-        self.history_loading = false;
+        self.history.loading = false;
         self.transition_boot(Boot::Offline);
         self.report_error(reason);
         self.activity.clear();

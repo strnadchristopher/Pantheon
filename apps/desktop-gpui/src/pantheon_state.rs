@@ -976,7 +976,7 @@ impl Workspace {
     fn change_saved(&mut self, sid: &str, change: &RowChange, token: u64, cx: &mut Context<Self>) {
         match change {
             RowChange::Rename(title) => {
-                for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                     if super::shell_state::session_id(row) == sid || row.session_id == sid {
                         row.title = title.clone();
                     }
@@ -1003,7 +1003,8 @@ impl Workspace {
                 }
             }
             RowChange::Delete => {
-                self.history_rows
+                self.history
+                    .rows
                     .retain(|row| super::shell_state::session_id(row) != sid);
                 self.refresh_list(false, cx);
             }
@@ -1767,7 +1768,7 @@ impl Workspace {
                     Ok(_) => {
                         self.invalidate_projects(cx);
                         // Its chats stay, without a project.
-                        for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                        for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                             if row.project.as_ref().is_some_and(|p| p.id == project.id) {
                                 row.project = None;
                             }
@@ -1801,7 +1802,7 @@ impl Workspace {
                         .get(&sid)
                         .is_some_and(|edit| edit.project_token == token);
                     if current {
-                        for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+                        for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                             if super::shell_state::session_id(row) == sid || row.session_id == sid {
                                 row.project = answer.project.clone();
                             }

@@ -35,6 +35,8 @@ pub(crate) mod context_ui;
 mod dictation;
 #[path = "file_viewer.rs"]
 mod file_viewer;
+#[path = "workspace_history.rs"]
+pub(crate) mod history;
 #[path = "home.rs"]
 mod home;
 #[path = "home_ui.rs"]
@@ -704,14 +706,9 @@ pub struct Workspace {
     pub native_update: crate::release_status::NativeUpdate,
     pub landing_focus: bool,
     pub tight_composer: bool,
-    pub history_rows: Vec<SessionRow>,
+    pub(crate) history: history::History,
     /// The shared Active list and the pushed row lines (`workspace_active_chats`).
     pub(crate) active_chats: active_chats::Shared,
-    pub history_cursor: Option<String>,
-    pub history_loading: bool,
-    pub history_error: Option<String>,
-    history_query: String,
-    history_revision: u64,
     pub inbox: Vec<InboxItem>,
     pub unread: usize,
     pub inbox_error: Option<String>,
@@ -892,13 +889,8 @@ impl Workspace {
             native_update: crate::release_status::NativeUpdate::default(),
             landing_focus: false,
             tight_composer: false,
-            history_rows: Vec::new(),
+            history: Default::default(),
             active_chats: Default::default(),
-            history_cursor: None,
-            history_loading: false,
-            history_error: None,
-            history_query: String::new(),
-            history_revision: 0,
             inbox: Vec::new(),
             unread: 0,
             inbox_error: None,
@@ -1230,7 +1222,7 @@ The quick brown fox jumps over the lazy dog.
             if let Some(session) = &mut tile.session {
                 session.info.title = Some(title.to_owned());
             }
-            for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+            for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                 if row.session_id == stored || row.resolved_id.as_deref() == Some(&stored) {
                     row.title = title.to_owned();
                 }
@@ -1799,29 +1791,29 @@ The quick brown fox jumps over the lazy dog.
         }
         let query = match query {
             Some(query) if !append => query,
-            _ => self.history_query.clone(),
+            _ => self.history.query.clone(),
         };
-        if self.history_loading && query == self.history_query {
+        if self.history.loading && query == self.history.query {
             return;
         }
-        self.history_error = None;
-        self.history_query = query.clone();
-        self.history_revision += 1;
+        self.history.error = None;
+        self.history.query = query.clone();
+        self.history.revision += 1;
         if !append {
-            self.history_cursor = None;
-            self.history_rows.clear();
+            self.history.cursor = None;
+            self.history.rows.clear();
         }
-        self.history_loading = self.call(
+        self.history.loading = self.call(
             Operation::History {
                 append,
-                revision: self.history_revision,
+                revision: self.history.revision,
             },
             List {
                 scope: "stored",
                 picker: true,
                 chats_only: true,
                 limit: 80,
-                cursor: self.history_cursor.clone(),
+                cursor: self.history.cursor.clone(),
                 query: (!query.is_empty()).then_some(query),
                 compact: self.compact_wire_supported(),
                 if_none_match: None,

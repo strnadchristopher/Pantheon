@@ -131,14 +131,14 @@ impl Workspace {
                 .text_size(px(12.))
                 .into_any_element()
         };
-        let current = self.history_query == self.sidebar_query;
-        if !current || (self.history_loading && self.history_rows.is_empty()) {
+        let current = self.history.query == self.sidebar_query;
+        if !current || (self.history.loading && self.history.rows.is_empty()) {
             return vec![note("Searching…".into())];
         }
-        if let Some(error) = &self.history_error {
+        if let Some(error) = &self.history.error {
             return vec![note(format!("Search failed. {error}"))];
         }
-        if self.history_rows.is_empty() {
+        if self.history.rows.is_empty() {
             return vec![note(format!("No chats match “{}”.", self.sidebar_query))];
         }
         let mut rows = vec![
@@ -164,9 +164,9 @@ impl Workspace {
         serde_json::json!({
             "text": self.sidebar_search.read(cx).text,
             "query": self.sidebar_query,
-            "current": self.history_query == self.sidebar_query,
-            "loading": self.history_loading,
-            "results": self.history_rows.len(),
+            "current": self.history.query == self.sidebar_query,
+            "loading": self.history.loading,
+            "results": self.history.rows.len(),
             "focused": self.sidebar_search.read(cx).focus.is_focused(window),
         })
     }

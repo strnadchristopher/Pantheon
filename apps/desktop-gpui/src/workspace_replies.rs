@@ -358,26 +358,27 @@ impl Workspace {
                 }
             }
             Operation::History { append, revision } => {
-                if self.history_revision != revision {
+                if self.history.revision != revision {
                     return;
                 }
-                self.history_loading = false;
+                self.history.loading = false;
                 match reply.decode::<List>() {
                     Ok(mut page) => {
                         if !append {
-                            self.history_rows.clear();
+                            self.history.rows.clear();
                         }
                         page.sessions.retain(|row| {
                             self.listed_chat(row)
                                 && !self
-                                    .history_rows
+                                    .history
+                                    .rows
                                     .iter()
                                     .any(|existing| existing.session_id == row.session_id)
                         });
-                        self.history_rows.extend(page.sessions);
-                        self.history_cursor = page.next_cursor;
+                        self.history.rows.extend(page.sessions);
+                        self.history.cursor = page.next_cursor;
                     }
-                    Err(reason) => self.history_error = Some(reason),
+                    Err(reason) => self.history.error = Some(reason),
                 }
             }
             Operation::Create(key) => {
