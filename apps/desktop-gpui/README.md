@@ -7,9 +7,9 @@ Opt-in native client for local and remote canonical Hermes gateways, pinned to G
 Work in a fresh worktree cut from `origin/beta` and open the pull request against `beta`. Beta is the test channel: `beta-release.yml` builds and publishes after the merge, so a beta PR needs a quick check, not a release rehearsal. Stable is where the long checks gate (`fork-release.yml`).
 
 ```sh
-apps/desktop-gpui/scripts/where "the words of the request"  # find the code first
-scripts/quick-check                                          # only what the diff touches
-git push origin HEAD                                         # pre-push checks only the diff against its target
+scripts/where --in apps/desktop-gpui "the words of the request"  # find the code first
+scripts/quick-check                                              # only what the diff touches
+git push origin HEAD                                             # pre-push checks only the diff against its target
 gh pr create --base beta
 ```
 

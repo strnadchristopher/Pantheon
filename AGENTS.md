@@ -18,6 +18,8 @@
 
 ## Where to work
 
+Find the code first: `scripts/where --in <area> "the words of the request"`. Leave out `--in` if you don't know the area. Results are hints: read the source before editing.
+
 Read the nearest `AGENTS.md` before editing.
 
 | Entry point | Guidance |

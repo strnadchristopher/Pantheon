@@ -1,0 +1,367 @@
+#!/usr/bin/env python3
+"""Find the code behind a request, in the words the request used.
+
+    scripts/where --in gateway "the words of the request, as it was asked"
+    scripts/where "the words of the request, as it was asked"
+
+Prints the best-matching functions as `path:line  name  (matched words)`, best first.
+Naming the area (any directory of the repository) finds the right file far more often.
+Without one, the likeliest areas follow the results, each with the command that searches it.
+
+    --in DIR     search one directory of the repository
+    --top N      print N results (default 8)
+    --root DIR   search DIR, print paths relative to it and nothing else
+
+Every word of the request is matched against identifiers, string literals, comments and
+file names in Rust, Python, TypeScript and JavaScript; the words people say for a surface
+are mapped to the names the code uses by `where-words` beside this script (add a line there
+when a request used a word that missed). Parsed files are cached under
+~/.cache/pantheon-where, and a file that changed is read again. A new checkout starts from
+the cache of the one searched last.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import shutil
+import sys
+import tempfile
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+GPUI = "apps/desktop-gpui"
+CACHE_KEPT_S = 3 * 86400  # a checkout whose cache was not written for this long loses it
+STOP = set(
+    "a an and are as at be but by can do does for from go has have i if in into is it its just "
+    "like me my need needs no not now of on or our out right should so that the their them then "
+    "there these they this to up we what when where which will with you your because instead "
+    "also all any been being get got had here how lets make more most much one only over some "
+    "still such than those too very want was were while would".split()
+)
+RUST = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:const\s+)?(?:fn|struct|enum|trait|const|static|type|mod)\s+(\w+)"
+    r"|^\s*impl(?:<[^>]*>)?\s+(?:[\w:<>, ]+\s+for\s+)?(\w+)"
+)
+PYTHON = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+(\w+)|^([A-Z_][A-Z0-9_]+)\s*[:=]")
+SCRIPT = re.compile(
+    r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|class|interface|enum|type|const|let)\s+(\w+)()")
+ITEMS = {".rs": RUST, ".py": PYTHON, **dict.fromkeys((".ts", ".tsx", ".js", ".jsx", ".mjs"), SCRIPT)}
+SKIP_DIRS = {"target", "node_modules", "vendor", "dist", "build", "tests", "tests-js", "__tests__", "__pycache__"}
+SKIP_FILE = re.compile(r"^test_|_test\.|\.test\.|\.spec\.|generated")
+LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
+def words(text: str) -> list[str]:
+    out = []
+    for raw in re.findall(r"[A-Za-z][A-Za-z0-9]+", text):
+        for part in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", raw) or [raw]:
+            w = part.lower()
+            if len(w) > 1 and w not in STOP:
+                out.append(stem(w))
+    return out
+
+
+def stem(w: str) -> str:
+    for suffix in ("ing", "ed", "es", "s"):
+        if len(w) > len(suffix) + 3 and w.endswith(suffix):
+            return w[: -len(suffix)]
+    return w
+
+
+def glossary() -> dict[tuple[str, ...], list[str]]:
+    """What was said, as the whole phrase, to the code's words for it."""
+    table: dict[tuple[str, ...], list[str]] = {}
+    path = Path(__file__).with_name("where-words")
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip() and not line.startswith("#") and "=" in line:
+                said, means = line.split("=", 1)
+                table.setdefault(tuple(words(said)), []).extend(words(means))
+    return table
+
+
+def said(asked: list[str], phrase: tuple[str, ...]) -> bool:
+    """The request used the phrase's words together, in order: "settings page", not any "page"."""
+    return bool(phrase) and any(tuple(asked[i : i + len(phrase)]) == phrase for i in range(len(asked)))
+
+
+def area_of(path: str) -> str:
+    """The part of the repository a file belongs to: `gateway`, `apps/desktop-gpui`, `.` for the top level."""
+    parts = path.split("/")
+    deep = parts[0] in ("apps", "plugins", "optional-skills") and len(parts) > 2
+    return "/".join(parts[:2]) if deep else (parts[0] if len(parts) > 1 else ".")
+
+
+def sources(root: Path):
+    """Every source file under root, as a path relative to it."""
+    for folder, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and (d == ".github" or not d.startswith(".")))
+        base = Path(folder).relative_to(root).as_posix()
+        # The app's fixtures and drivers repeat its words and would push the real code down.
+        rust_only = f"{root.as_posix()}/{base}/".replace("/./", "/").find(f"/{GPUI}/") >= 0 or root.name == "desktop-gpui"
+        for name in sorted(names):
+            suffix = os.path.splitext(name)[1]
+            if suffix in ITEMS and not SKIP_FILE.search(name) and (suffix == ".rs" or not rust_only):
+                yield name if base == "." else f"{base}/{name}"
+
+
+def chunks(path: Path):
+    """(line, name, text) for every top-level-ish item of a source file."""
+    item = ITEMS[path.suffix]
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start, name = 0, path.stem
+    for i, line in enumerate(lines):
+        m = item.match(line)
+        if m and (len(line) - len(line.lstrip())) <= 4 and i > start:
+            while i > start + 1 and lines[i - 1].lstrip().startswith(("///", "#[", "@")):
+                i -= 1  # an item's doc comment and attributes describe it, not the item above
+            yield start + 1, name, "\n".join(lines[start:i])
+            start, name = i, m.group(1) or m.group(2)
+    yield start + 1, name, "\n".join(lines[start:])
+
+
+def parse(path: Path) -> list[list]:
+    """[line, name, how many words, " word:count word:count "] for every item of a file."""
+    out = []
+    try:
+        for line, name, text in chunks(path):
+            bag = Counter(words(text))
+            for literal in LITERAL.findall(text):
+                for w in words(literal):
+                    bag[w] += 2  # text on screen is what a request quotes
+            for w in words(name):
+                bag[w] += 4
+            out.append([line, name, sum(bag.values()), " " + "".join(f"{w}:{n} " for w, n in bag.items())])
+    except (OSError, UnicodeDecodeError):
+        return []
+    return out
+
+
+def _digest(path: Path) -> str:
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+class Cache:
+    """What `parse` made of each file of this checkout, one JSON file per area. Never the reason a search fails:
+    anything unreadable is parsed again, and anything unwritable is left unwritten."""
+
+    def __init__(self) -> None:
+        self.home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pantheon-where"
+        self.folder = self.home / hashlib.sha256(str(REPO).encode()).hexdigest()[:16]
+        self.version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+
+    def _file(self, area: str) -> Path:
+        return self.folder / f"{area.replace('/', '__')}.json"
+
+    def _load(self, area: str) -> dict[str, list]:
+        """This checkout's cache, or on its first search the one written last by any other."""
+        own = self._file(area)
+        try:
+            path = own if own.exists() else max(self.home.glob(f"*/{own.name}"), key=lambda p: p.stat().st_mtime)
+            held = json.loads(path.read_text(encoding="utf-8"))
+            if held["version"] == self.version and all(len(e) == 4 for e in held["files"].values()):
+                return held["files"]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return {}
+
+    def _save(self, area: str, files: dict[str, list]) -> None:
+        try:
+            new = not self.folder.is_dir()
+            self.folder.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.folder, suffix=".tmp")
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
+                    json.dump({"version": self.version, "files": files}, out, separators=(",", ":"))
+                os.replace(tmp, self._file(area))
+            except OSError:
+                os.unlink(tmp)
+                raise
+            if new:
+                self._forget_old_checkouts()
+        except OSError:
+            pass
+
+    def _forget_old_checkouts(self) -> None:
+        for folder in self.home.iterdir():
+            if folder.is_dir() and time.time() - folder.stat().st_mtime > CACHE_KEPT_S:
+                shutil.rmtree(folder, ignore_errors=True)
+
+    def read(self, root: Path):
+        """(path relative to root, its parsed items) for every source file under root."""
+        inside = "" if root == REPO else root.relative_to(REPO).as_posix() + "/"
+        by_area: dict[str, list[str]] = defaultdict(list)
+        for rel in sources(root):
+            by_area[area_of(inside + rel)].append(rel)
+        for area, rels in by_area.items():
+            held = self._load(area)
+            here = {inside + rel for rel in rels}
+            kept = {path: e for path, e in held.items() if path in here or not path.startswith(inside)}
+            changed = len(kept) != len(held)
+            for rel in rels:
+                path = inside + rel
+                try:
+                    stat = os.stat(root / rel)
+                except OSError:
+                    continue
+                entry = kept.get(path)
+                if entry is None or entry[0] != stat.st_size or entry[1] != stat.st_mtime_ns:
+                    digest = _digest(root / rel)
+                    same = entry is not None and entry[2] == digest  # touched, or written by another checkout
+                    entry = kept[path] = [stat.st_size, stat.st_mtime_ns, digest,
+                                          entry[3] if same else parse(root / rel)]
+                    changed = True
+                yield rel, entry[3]
+            if changed:
+                self._save(area, kept)
+
+
+def rank(query: str, root: Path, cache: Cache | None = None) -> list[tuple]:
+    """Every item that shares a word with the request, as (score, path, line, name, matched words), best first."""
+    asked = words(query)
+    terms = dict.fromkeys(asked, 1.0)  # saying a word five times does not make it five times as telling
+    for phrase, means in glossary().items():
+        if said(asked, phrase):
+            terms.update(dict.fromkeys(means, 2.0))  # the code's own name for what was said
+    marks = [(w, f" {w}:") for w in terms]
+    docs, files = [], {}
+    df: Counter[str] = Counter()
+    fdf: Counter[str] = Counter()
+    for rel, items in cache.read(root) if cache else ((rel, parse(root / rel)) for rel in sources(root)):
+        in_path = Counter(words(os.path.splitext(rel)[0]))
+        path_size = 3 * sum(in_path.values())
+        whole: Counter[str] = Counter()
+        whole_size = 0
+        for line, name, size, bag in items:
+            found = {}
+            for w, mark in marks:
+                at = bag.find(mark)
+                count = 3 * in_path[w]
+                if at >= 0:
+                    at += len(mark)
+                    count += int(bag[at : bag.index(" ", at)])
+                if count:
+                    found[w] = count
+            docs.append((rel, line, name, found, size + path_size))
+            df.update(found.keys())
+            whole.update(found)
+            whole_size += size + path_size
+        files[rel] = (whole, whole_size)
+        fdf.update(whole.keys())
+    n = len(docs) or 1
+    avg = sum(d[4] for d in docs) / n
+    favg = sum(size for _, size in files.values()) / (len(files) or 1)
+
+    def bm25(bag, size, count, freq, mean):
+        score, hit = 0.0, []
+        for w, weight in terms.items():
+            tf = bag.get(w, 0)
+            if tf:
+                idf = math.log(1 + (count - freq[w] + 0.5) / (freq[w] + 0.5))
+                score += weight * idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * size / mean))
+                hit.append(w)
+        return score * (1 + 0.15 * len(hit)), hit
+
+    # A request names a surface (the file) and a detail of it (the function): both must agree.
+    file_score = {rel: bm25(bag, size, len(files), fdf, favg)[0] for rel, (bag, size) in files.items()}
+    scored = []
+    for rel, line, name, bag, size in docs:
+        score, hit = bm25(bag, size, n, df, avg)
+        if score:
+            is_test = os.path.splitext(rel)[0].endswith("_tests") or name.count("_") >= 4
+            scored.append(((score + file_score[rel]) * (0.5 if is_test else 1.0), rel, line, name, hit))
+    scored.sort(key=lambda s: -s[0])
+    return scored
+
+
+def best(scored: list[tuple], top: int) -> list[tuple]:
+    seen, out = Counter(), []
+    for hit in scored:
+        if seen[hit[1]] >= 2:  # at most two functions per file, so three results span files
+            continue
+        seen[hit[1]] += 1
+        out.append(hit)
+        if len(out) == top:
+            break
+    return out
+
+
+def search(query: str, root: Path, top: int) -> list[tuple]:
+    return best(rank(query, root), top)
+
+
+def likeliest_areas(scored: list[tuple], top: int = 3) -> list[str]:
+    """Areas by their five best files, so one lucky match does not outrank a whole matching area."""
+    by_area: dict[str, dict[str, float]] = defaultdict(dict)
+    for score, rel, *_ in scored:
+        by_area[area_of(rel)].setdefault(rel, score)  # best first, so a file's first score is its best
+    total = {area: sum(sorted(files.values())[-5:]) for area, files in by_area.items() if area != "."}
+    return sorted(total, key=lambda area: -total[area])[:top]
+
+
+def nearest_guide(path: str) -> str:
+    for folder in Path(path).parents:
+        if (REPO / folder / "AGENTS.md").is_file():
+            return (folder / "AGENTS.md").as_posix()
+    return "AGENTS.md"
+
+
+def options(args: list[str]) -> tuple[int, Path | None, Path | None, str]:
+    top, root, area = 8, None, None
+    while args and args[0].startswith("--"):
+        flag = args.pop(0)
+        if flag not in ("--top", "--root", "--in") or not args:
+            raise ValueError(__doc__)
+        value = args.pop(0)
+        if flag == "--top":
+            top = int(value)
+        elif flag == "--root":
+            root = Path(value).resolve()
+        else:
+            area = (REPO / value).resolve()
+            if not area.is_dir() or not area.is_relative_to(REPO):
+                raise ValueError(f"where: --in takes a directory of this repository, and {value!r} is not one.")
+    if not args:
+        raise ValueError(__doc__)
+    return top, root, area, " ".join(args)
+
+
+def main(argv: list[str]) -> int:
+    if argv[1:2] in (["--help"], ["-h"]):
+        print(__doc__)
+        return 0
+    try:
+        top, root, area, query = options(argv[1:])
+    except ValueError as error:
+        print(error)
+        return 2
+    folder = root or area or REPO
+    scored = rank(query, folder, Cache() if folder.is_relative_to(REPO) else None)
+    if not scored:
+        print("where: no word of the request appears in the code. Add the request's word to scripts/where-words.")
+        return 1
+    prefix = "" if root or folder == REPO else folder.relative_to(REPO).as_posix() + "/"
+    results = best(scored, top)
+    for _score, rel, line, name, hit in results:
+        print(f"{prefix}{rel}:{line}  {name}  ({' '.join(hit)})")
+    if root:
+        return 0
+    if folder == REPO:
+        print("\nLikeliest areas. Search the right one for better results:")
+        for name in likeliest_areas(scored):
+            print(f"  scripts/where --in {name} {shlex.quote(query)}")
+    print(f"\nRead first: {nearest_guide(prefix + results[0][1])}\nCheck: scripts/quick-check")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
