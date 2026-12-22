@@ -7,9 +7,21 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+/// The shortest text worth saving, in visible characters. One or two are a stray key or a
+/// started word, quicker to retype than to find again; three is the shortest real prompt ("fix").
+pub const MIN_DRAFT_CHARS: usize = 3;
+
+/// Whether unsent composer text is worth saving or listing: the one rule every path asks.
+/// Files make any words worth keeping. Words alone need [`MIN_DRAFT_CHARS`].
+pub fn text_worth_saving(text: &str, attachments: bool) -> bool {
+    let needed = if attachments { 1 } else { MIN_DRAFT_CHARS };
+    text.trim().graphemes(true).take(needed).count() == needed
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TileDraft {
@@ -36,6 +48,24 @@ pub struct TileDraft {
     /// Parked by a project board's panel: kept for that chat, never listed in the sidebar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub board: bool,
+    /// The composer held files when this was saved, so its text is kept however short.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub attachments: bool,
+}
+
+impl TileDraft {
+    /// Text worth saving, or a send that has not settled.
+    pub fn worth_saving(&self) -> bool {
+        text_worth_saving(&self.text, self.attachments)
+            || self.unsettled.is_some()
+            || self.optimistic.is_some()
+            || !self.outbox.is_empty()
+    }
+
+    /// Shown under Drafts in the sidebar.
+    pub fn listed(&self) -> bool {
+        !self.board && self.worth_saving()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -205,6 +235,20 @@ pub struct State {
     pub board: crate::project_board::Memory,
 }
 
+impl State {
+    /// What reaches the disk and what comes back from it. An open tile keeps its place in the
+    /// layout and any send; only its trivial text is left out.
+    fn without_trivial_drafts(mut self) -> Self {
+        self.parked.retain(TileDraft::worth_saving);
+        for tile in &mut self.tiles {
+            if !text_worth_saving(&tile.text, tile.attachments) {
+                tile.text.clear();
+            }
+        }
+        self
+    }
+}
+
 fn ratio() -> f32 {
     0.55
 }
@@ -255,10 +299,12 @@ impl Store {
             return Err(io::Error::other("native workspace scope mismatch"));
         }
         self.last = Some(document.state.clone());
-        Ok(Some(document.state))
+        // `last` stays as read, so the next save rewrites a file that still held trivial drafts.
+        Ok(Some(document.state.without_trivial_drafts()))
     }
 
     pub fn save(&mut self, state: State) -> io::Result<()> {
+        let state = state.without_trivial_drafts();
         if self.last.as_ref() == Some(&state) {
             return Ok(());
         }
@@ -384,6 +430,126 @@ mod tests {
             OutboxDelivery::Sent.transition(OutboxDelivery::Sending),
             None
         );
+    }
+
+    fn scratch_store() -> Store {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!(
+                "hermes-gpui-short-drafts-{}-{}",
+                std::process::id(),
+                TEMP_ID.fetch_add(1, Ordering::Relaxed)
+            ));
+        Store::new(&dir, "short-drafts")
+    }
+
+    fn draft(key: u64, text: &str, attachments: bool) -> serde_json::Value {
+        serde_json::json!({
+            "key": key, "create_id": "", "title": "New chat", "text": text, "expanded": false,
+            "attachments": attachments,
+        })
+    }
+
+    fn state_with(tiles: Vec<serde_json::Value>, parked: Vec<serde_json::Value>) -> State {
+        serde_json::from_value(serde_json::json!({
+            "active": 1, "tiles": tiles, "parked": parked,
+            "layout": "grid", "flipped": false, "sidebar_width": 300.0,
+        }))
+        .unwrap()
+    }
+
+    /// The file itself, past any filtering `load` does.
+    fn on_disk(store: &Store) -> State {
+        let document: Document = serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
+        document.state
+    }
+
+    fn texts(drafts: &[TileDraft]) -> Vec<&str> {
+        drafts.iter().map(|draft| draft.text.as_str()).collect()
+    }
+
+    #[test]
+    fn text_under_the_threshold_is_not_saved() {
+        let mut store = scratch_store();
+        // Trimmed, and counted as seen: each flag is one character but eight bytes.
+        let short = ["h", " hi \n", "   ", "🇺🇸🇫🇷"];
+        let parked = (2..).zip(short).map(|(key, text)| draft(key, text, false));
+        store
+            .save(state_with(vec![draft(1, "h", false)], parked.collect()))
+            .unwrap();
+        let saved = on_disk(&store);
+        assert_eq!(texts(&saved.parked), Vec::<&str>::new());
+        assert_eq!(
+            texts(&saved.tiles),
+            [""],
+            "the open tile stays, without its text"
+        );
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn text_at_the_threshold_is_saved() {
+        let mut store = scratch_store();
+        store
+            .save(state_with(
+                vec![draft(1, "why", false)],
+                vec![
+                    draft(2, "hi", false),
+                    draft(3, " fix ", false),
+                    draft(4, "🇺🇸🇫🇷🇯🇵", false),
+                ],
+            ))
+            .unwrap();
+        let saved = on_disk(&store);
+        assert_eq!(texts(&saved.parked), [" fix ", "🇺🇸🇫🇷🇯🇵"]);
+        assert_eq!(texts(&saved.tiles), ["why"]);
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_short_draft_with_an_attachment_is_kept() {
+        let mut store = scratch_store();
+        store
+            .save(state_with(
+                vec![draft(1, "h", true)],
+                vec![draft(2, "x", false), draft(3, "x", true)],
+            ))
+            .unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        assert_eq!(loaded.parked.iter().map(|d| d.key).collect::<Vec<_>>(), [3]);
+        assert_eq!(texts(&loaded.tiles), ["h"]);
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_short_draft_already_on_disk_is_not_listed_and_the_next_save_removes_it() {
+        let mut store = scratch_store();
+        let mut unsent = draft(4, "", false);
+        unsent["unsettled"] = "ok".into();
+        let old = Document {
+            version: 1,
+            profile: store.profile.clone(),
+            state: state_with(
+                vec![draft(1, "", false)],
+                vec![
+                    draft(2, "h", false),
+                    draft(3, "a real draft", false),
+                    unsent,
+                ],
+            ),
+        };
+        fs::create_dir_all(store.path.parent().unwrap()).unwrap();
+        fs::write(&store.path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let loaded = store.load().unwrap().unwrap();
+        let keys = |state: &State| state.parked.iter().map(|d| d.key).collect::<Vec<_>>();
+        assert_eq!(
+            keys(&loaded),
+            [3, 4],
+            "a short send that never settled is not a draft"
+        );
+        store.save(loaded).unwrap();
+        assert_eq!(keys(&on_disk(&store)), [3, 4]);
+        fs::remove_dir_all(store.path.parent().unwrap()).unwrap();
     }
 
     #[test]

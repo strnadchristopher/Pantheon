@@ -2112,7 +2112,7 @@ The quick brown fox jumps over the lazy dog.
         // A send still on its way does not hold the tile open: the tile leaves
         // the layout now and finishes closing once the request settles.
         let in_flight = Self::in_flight(tile);
-        if !in_flight && Self::needs_parking(tile, cx) && self.parked_drafts.len() >= 32 {
+        if !in_flight && Self::needs_parking(tile, cx) && !self.make_parking_room() {
             self.tabs[index].notice =
                 Some("Open or clear a saved draft before closing this tile".into());
             cx.notify();
@@ -2222,7 +2222,7 @@ The quick brown fox jumps over the lazy dog.
     fn needs_parking(tile: &Tile, cx: &gpui::App) -> bool {
         tile.submission.recovery().is_some()
             || tile.optimistic.as_ref().is_some_and(|send| send.visible())
-            || !tile.draft.read(cx).text.is_empty()
+            || Self::draft_worth_saving(tile, cx)
             || !tile.outbox.is_empty()
     }
 

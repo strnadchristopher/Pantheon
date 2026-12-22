@@ -831,8 +831,8 @@ impl Workspace {
                 .parked_drafts
                 .iter()
                 .rev()
-                // A board chat's words wait for that chat, not in the list.
-                .filter(|draft| !draft.board)
+                // Not a board chat's words (they wait for that chat), nor a stray key or two.
+                .filter(|draft| draft.listed())
                 .filter(|draft| !self.home_draft(draft.key, draft.stored.as_deref()))
                 .filter(|draft| {
                     draft
