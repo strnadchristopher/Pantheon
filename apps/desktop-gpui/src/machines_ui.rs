@@ -267,7 +267,7 @@ impl Workspace {
         self.state_store = None;
         self.boards = super::board::Boards::new();
         self.pantheon.reset_profile();
-        self.fullscreen = None;
+        self.tiling.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
         self.results = Default::default();
         self.screen.disconnect(cx);
@@ -285,8 +285,8 @@ impl Workspace {
         self.next_tile = 1;
         self.parked_drafts.clear();
         self.closed_chats.clear();
-        self.workspaces.clear();
-        self.workspace_names.clear();
+        self.tiling.workspaces.clear();
+        self.tiling.workspace_names.clear();
         self.rows.clear();
         self.history.rows.clear();
         self.library = crate::library_ui::Library::new(cx);

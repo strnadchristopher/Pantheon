@@ -1647,8 +1647,8 @@ impl Workspace {
             "running": tile.running, "interrupting": tile.interrupting,
             "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "transcriptItems": tile.list.item_count(),
-            "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
-            "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
+            "stream": tile.stream, "layout": self.tiling.layout.label(), "flipped": self.tiling.flipped, "fullscreen": self.tiling.fullscreen,
+            "tabs": self.tabs.len(), "workspaceNames": self.tiling.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,
                 Some(Overlay::Page(Page::Library)) => matches!(self.page_data.0.get(&Page::Library), Some(Ok(content)) if content.warning.is_none()),
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
@@ -3140,9 +3140,9 @@ impl Workspace {
 
     /// Flip between landscape and portrait tiling when the window's shape calls for it.
     fn follow_orientation(&mut self, shell: &landing::ShellGeometry) {
-        self.portrait = self.tiling_preferences.follow_orientation
+        self.tiling.portrait = self.tiling.preferences.follow_orientation
             && tiling::portrait(
-                self.portrait,
+                self.tiling.portrait,
                 Area {
                     width: shell.stage_width,
                     height: shell.stage_height + landing::CHAT_BAR_HEIGHT,
@@ -3428,7 +3428,7 @@ impl Workspace {
             // A release outside the window never reaches on_mouse_up; the
             // first move back without the button down ends the drag there.
             if event.pressed_button != Some(MouseButton::Left) {
-                if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                if app.tiling.sash.take().is_some() | app.tiling.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }
@@ -3438,12 +3438,12 @@ impl Workspace {
             }
             app.drag_effort(event.position.x, cx);
             app.drag_sidebar(event.position.x, cx);
-            if let Some((axis, start, ratio, dimension)) = app.master_drag {
+            if let Some((axis, start, ratio, dimension)) = app.tiling.master_drag {
                 let position = match axis {
                     tiling::Axis::Row => event.position.x,
                     tiling::Axis::Column => event.position.y,
                 };
-                app.master_ratio =
+                app.tiling.master_ratio =
                     (ratio + f32::from(position - start) / dimension).clamp(0.15, 0.85);
                 cx.notify();
             }
@@ -3451,7 +3451,7 @@ impl Workspace {
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|app, _, window, cx| {
-                if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                if app.tiling.sash.take().is_some() | app.tiling.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }

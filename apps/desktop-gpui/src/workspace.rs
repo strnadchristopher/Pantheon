@@ -649,17 +649,8 @@ pub struct Workspace {
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
     save_task: Option<Task<()>>,
-    pub layout: hermes_desktop_gpui::tiling::Layout,
-    pub flipped: bool,
-    pub fullscreen: Option<u64>,
-    pub portrait: bool,
-    pub master_ratio: f32,
+    pub(crate) tiling: crate::tiling_ui::TilingState,
     pub sidebar_width: f32,
-    pub sash: Option<crate::tiling_ui::SidebarDrag>,
-    pub master_drag: Option<(hermes_desktop_gpui::tiling::Axis, Pixels, f32, f32)>,
-    pub workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
-    pub workspace_names: Vec<Entity<Editor>>,
-    pub tiling_preferences: hermes_desktop_gpui::drafts::TilingPreferences,
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
     routines: routine_hub::Hub,
@@ -822,17 +813,8 @@ impl Workspace {
             state_dir,
             state_store: None,
             save_task: None,
-            layout: Default::default(),
-            flipped: false,
-            fullscreen: None,
-            portrait: false,
-            master_ratio: 0.55,
+            tiling: Default::default(),
             sidebar_width: crate::theme::SIDEBAR,
-            sash: None,
-            master_drag: None,
-            workspaces: Vec::new(),
-            workspace_names: Vec::new(),
-            tiling_preferences: Default::default(),
             page_data: Default::default(),
             workflow_revision: 0,
             routines: routine_hub::Hub::new(cx),
@@ -1065,7 +1047,7 @@ The quick brown fox jumps over the lazy dog.
             }
             return;
         };
-        let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
+        let tile_hidden = self.tiling.fullscreen.is_some_and(|fs| fs != key);
         let voice_active = self.voice.has_call(key);
         let home = self.home.saved.owns(key);
         let manager = self.boards.open && self.is_manager_tile(key);
@@ -1643,7 +1625,7 @@ The quick brown fox jumps over the lazy dog.
             {
                 let mut git_paths = Vec::new();
                 for tile in &self.tabs {
-                    if self.fullscreen.is_some_and(|key| key != tile.key) {
+                    if self.tiling.fullscreen.is_some_and(|key| key != tile.key) {
                         continue;
                     }
                     if tile.session.is_some()
@@ -1675,7 +1657,7 @@ The quick brown fox jumps over the lazy dog.
         let visible_keys: Vec<_> = self
             .tabs
             .iter()
-            .filter(|tile| self.fullscreen.is_none_or(|key| key == tile.key))
+            .filter(|tile| self.tiling.fullscreen.is_none_or(|key| key == tile.key))
             .map(|tile| tile.key)
             .collect();
         for key in visible_keys {
@@ -1897,7 +1879,7 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
             let mut to_resume = Vec::new();
             for tile in &mut self.tabs {
-                if tile.key != key && self.fullscreen.is_some() {
+                if tile.key != key && self.tiling.fullscreen.is_some() {
                     tile.skip_reveal();
                     if tile.take_deferred_resume() {
                         to_resume.push(tile.key);
@@ -1910,8 +1892,8 @@ The quick brown fox jumps over the lazy dog.
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
-            if self.fullscreen.is_some() && !self.is_board_tile(key) {
-                self.fullscreen = Some(key);
+            if self.tiling.fullscreen.is_some() && !self.is_board_tile(key) {
+                self.tiling.fullscreen = Some(key);
             }
         }
         self.transition_overlay(OverlayAction::Reset);
@@ -2017,10 +1999,10 @@ The quick brown fox jumps over the lazy dog.
             // A panel can be showing the workspace placeholder. Close that view
             // before close_tile, otherwise it closes only the panel, not the tab.
             self.close_board(window, cx);
-            let fullscreen = self.fullscreen == Some(old);
+            let fullscreen = self.tiling.fullscreen == Some(old);
             self.close_tile(old, window, cx);
             if fullscreen {
-                self.fullscreen = Some(key);
+                self.tiling.fullscreen = Some(key);
             }
         }
         self.select(key, window, cx);
@@ -2157,8 +2139,8 @@ The quick brown fox jumps over the lazy dog.
         } else {
             self.retire_tile(tile, cx);
         }
-        if self.fullscreen == Some(key) {
-            self.fullscreen = None;
+        if self.tiling.fullscreen == Some(key) {
+            self.tiling.fullscreen = None;
         }
         self.schedule_save(cx);
         self.route_back.retain(|id| *id != key);

@@ -179,8 +179,8 @@ impl Workspace {
             self.active = existing;
             self.focus_on_landing = true;
         }
-        if self.fullscreen == Some(key) {
-            self.fullscreen = Some(existing);
+        if self.tiling.fullscreen == Some(key) {
+            self.tiling.fullscreen = Some(existing);
         }
         existing
     }

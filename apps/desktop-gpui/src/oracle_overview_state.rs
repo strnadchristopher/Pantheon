@@ -95,7 +95,7 @@ impl Workspace {
     /// for its pane. Tiled beside other chats, it is a conversation like any other.
     pub(crate) fn oracle_view(&self) -> bool {
         let home = self.home.saved.key;
-        let alone = match self.fullscreen {
+        let alone = match self.tiling.fullscreen {
             Some(key) => Some(key) == home,
             None => self.layout_count() == 1,
         };

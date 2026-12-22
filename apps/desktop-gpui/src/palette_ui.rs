@@ -651,8 +651,8 @@ impl Workspace {
             Flip => self.flip_tiles(cx),
             Fullscreen => self.fullscreen_tile(cx),
             Retile => {
-                self.master_ratio = 0.55;
-                self.set_tile_layout(self.layout, cx);
+                self.tiling.master_ratio = 0.55;
+                self.set_tile_layout(self.tiling.layout, cx);
             }
             Save => self.save_workspace(cx),
             Navigate(direction, swap) => self.navigate_tiles(direction, swap, window, cx),
@@ -664,9 +664,9 @@ impl Workspace {
                 cx.notify();
             }
             ResetLayout => {
-                self.flipped = false;
-                self.master_ratio = 0.55;
-                self.set_tile_layout(self.tiling_preferences.layouts[0], cx);
+                self.tiling.flipped = false;
+                self.tiling.master_ratio = 0.55;
+                self.set_tile_layout(self.tiling.preferences.layouts[0], cx);
             }
             PickLayout(layout) => self.set_tile_layout(layout, cx),
             SetTextSize(size) => self.set_text_size(size, window, cx),

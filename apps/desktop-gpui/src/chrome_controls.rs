@@ -273,7 +273,7 @@ impl Workspace {
                             app.show(Overlay::Workspaces, window, cx);
                             return;
                         }
-                        _ => app.set_tile_layout(app.layout, cx),
+                        _ => app.set_tile_layout(app.tiling.layout, cx),
                     }
                     app.dismiss(window, cx);
                 }))

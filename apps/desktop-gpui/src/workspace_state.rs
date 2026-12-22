@@ -117,20 +117,20 @@ impl Workspace {
         self.sidebar_width = state
             .sidebar_width
             .clamp(theme::SIDEBAR_MIN, theme::SIDEBAR_MAX);
-        self.tiling_preferences = state.tiling_preferences;
-        if self.tiling_preferences.layouts.is_empty() {
-            self.tiling_preferences.layouts = hermes_desktop_gpui::tiling::Layout::ALL.to_vec();
+        self.tiling.preferences = state.tiling_preferences;
+        if self.tiling.preferences.layouts.is_empty() {
+            self.tiling.preferences.layouts = hermes_desktop_gpui::tiling::Layout::ALL.to_vec();
         }
-        self.layout = if self.tiling_preferences.layouts.contains(&state.layout) {
+        self.tiling.layout = if self.tiling.preferences.layouts.contains(&state.layout) {
             state.layout
         } else {
-            self.tiling_preferences.layouts[0]
+            self.tiling.preferences.layouts[0]
         };
-        self.flipped = state.flipped;
+        self.tiling.flipped = state.flipped;
         self.sidebar = state.sidebar_open;
         self.shell.sidebar_motion = hermes_desktop_gpui::sidebar_motion::Motion::new(self.sidebar);
-        self.master_ratio = state.master_ratio.clamp(0.15, 0.85);
-        self.workspaces = state.workspaces;
+        self.tiling.master_ratio = state.master_ratio.clamp(0.15, 0.85);
+        self.tiling.workspaces = state.workspaces;
     }
 
     pub(super) fn restore_tile(saved: TileDraft, cx: &mut Context<Self>) -> Tile {
@@ -219,13 +219,13 @@ impl Workspace {
                 .cloned(),
             favorite_models: self.models.favorites.clone(),
             pinned_subscriptions: self.models.pins.clone(),
-            layout: self.layout,
-            flipped: self.flipped,
+            layout: self.tiling.layout,
+            flipped: self.tiling.flipped,
             sidebar_width: self.sidebar_width,
             sidebar_open: self.sidebar,
-            master_ratio: self.master_ratio,
-            tiling_preferences: self.tiling_preferences.clone(),
-            workspaces: self.workspaces.clone(),
+            master_ratio: self.tiling.master_ratio,
+            tiling_preferences: self.tiling.preferences.clone(),
+            workspaces: self.tiling.workspaces.clone(),
             welcome_seen: self.welcome_seen,
             usage_offer: self.chrome.usage_offer,
             tiles: self
@@ -292,7 +292,8 @@ impl Workspace {
     }
 
     pub(super) fn load_workspace_names(&mut self, cx: &mut Context<Self>) {
-        self.workspace_names = self
+        self.tiling.workspace_names = self
+            .tiling
             .workspaces
             .iter()
             .map(|saved| {
@@ -305,10 +306,11 @@ impl Workspace {
                     let name = input.read(cx).text.trim().to_owned();
                     if !name.is_empty()
                         && let Some(index) = app
+                            .tiling
                             .workspace_names
                             .iter()
                             .position(|editor| editor == &input)
-                        && let Some(saved) = app.workspaces.get_mut(index)
+                        && let Some(saved) = app.tiling.workspaces.get_mut(index)
                         && saved.name != name
                     {
                         saved.name = name;
@@ -324,12 +326,17 @@ impl Workspace {
     pub fn save_workspace(&mut self, cx: &mut Context<Self>) {
         let mut name = "Workspace".to_string();
         let mut suffix = 2;
-        while self.workspaces.iter().any(|saved| saved.name == name) {
+        while self
+            .tiling
+            .workspaces
+            .iter()
+            .any(|saved| saved.name == name)
+        {
             name = format!("Workspace {suffix}");
             suffix += 1;
         }
         if let Some(saved) = self.workspace_snapshot(name) {
-            self.workspaces.push(saved);
+            self.tiling.workspaces.push(saved);
             self.load_workspace_names(cx);
             self.schedule_save(cx);
             cx.notify();
@@ -337,19 +344,19 @@ impl Workspace {
     }
 
     pub fn update_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(saved) = self.workspaces.get(index)
+        if let Some(saved) = self.tiling.workspaces.get(index)
             && let Some(snapshot) = self.workspace_snapshot(saved.name.clone())
         {
-            self.workspaces[index] = snapshot;
+            self.tiling.workspaces[index] = snapshot;
             self.schedule_save(cx);
             cx.notify();
         }
     }
 
     pub fn delete_workspace(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index < self.workspaces.len() {
-            self.workspaces.remove(index);
-            self.workspace_names.remove(index);
+        if index < self.tiling.workspaces.len() {
+            self.tiling.workspaces.remove(index);
+            self.tiling.workspace_names.remove(index);
             self.schedule_save(cx);
             cx.notify();
         }
@@ -365,9 +372,9 @@ impl Workspace {
         (!sessions.is_empty()).then_some(SavedWorkspace {
             name,
             sessions,
-            layout: self.layout,
-            flipped: self.flipped,
-            master_ratio: self.master_ratio,
+            layout: self.tiling.layout,
+            flipped: self.tiling.flipped,
+            master_ratio: self.tiling.master_ratio,
         })
     }
 
@@ -377,15 +384,15 @@ impl Workspace {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(saved) = self.workspaces.get(index).cloned() else {
+        let Some(saved) = self.tiling.workspaces.get(index).cloned() else {
             return;
         };
         self.close_board(window, cx);
-        if self.tiling_preferences.layouts.contains(&saved.layout) {
-            self.layout = saved.layout;
+        if self.tiling.preferences.layouts.contains(&saved.layout) {
+            self.tiling.layout = saved.layout;
         }
-        self.flipped = saved.flipped;
-        self.master_ratio = saved.master_ratio;
+        self.tiling.flipped = saved.flipped;
+        self.tiling.master_ratio = saved.master_ratio;
         let mut front = Vec::new();
         for sid in saved.sessions {
             let already_in_layout = self
@@ -404,7 +411,7 @@ impl Workspace {
                 .position(|key| *key == tile.key)
                 .unwrap_or(usize::MAX)
         });
-        self.fullscreen = None;
+        self.tiling.fullscreen = None;
         if let Some(key) = front.first() {
             self.select(*key, window, cx);
         } else {

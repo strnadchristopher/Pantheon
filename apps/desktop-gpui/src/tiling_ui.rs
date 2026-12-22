@@ -1,4 +1,5 @@
 use crate::{
+    editor::Editor,
     probe,
     shell_widgets::tooltip_with,
     theme::{Palette, SIDEBAR_MAX, SIDEBAR_MIN},
@@ -112,6 +113,37 @@ mod tests {
     }
 }
 
+/// How the open tiles are arranged, the drag that is resizing them, and the saved workspaces.
+pub(crate) struct TilingState {
+    pub(crate) layout: Layout,
+    pub(crate) flipped: bool,
+    pub(crate) fullscreen: Option<u64>,
+    pub(crate) portrait: bool,
+    pub(crate) master_ratio: f32,
+    pub(crate) sash: Option<SidebarDrag>,
+    pub(crate) master_drag: Option<(tiling::Axis, Pixels, f32, f32)>,
+    pub(crate) workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
+    pub(crate) workspace_names: Vec<Entity<Editor>>,
+    pub(crate) preferences: hermes_desktop_gpui::drafts::TilingPreferences,
+}
+
+impl Default for TilingState {
+    fn default() -> Self {
+        Self {
+            layout: Default::default(),
+            flipped: false,
+            fullscreen: None,
+            portrait: false,
+            master_ratio: 0.55,
+            sash: None,
+            master_drag: None,
+            workspaces: Vec::new(),
+            workspace_names: Vec::new(),
+            preferences: Default::default(),
+        }
+    }
+}
+
 pub(super) struct SidebarDrag {
     start: Pixels,
     sidebar_width: f32,
@@ -120,10 +152,10 @@ pub(super) struct SidebarDrag {
 
 impl Workspace {
     pub(super) fn cycle_layout(&mut self, cx: &mut Context<Self>) {
-        let layouts = &self.tiling_preferences.layouts;
+        let layouts = &self.tiling.preferences.layouts;
         let index = layouts
             .iter()
-            .position(|layout| *layout == self.layout)
+            .position(|layout| *layout == self.tiling.layout)
             .unwrap_or(0);
         self.set_tile_layout(layouts[(index + 1) % layouts.len()], cx);
     }
@@ -141,16 +173,16 @@ impl Workspace {
                 })
             .max(1.),
         };
-        let node = if let Some(key) = self.fullscreen {
+        let node = if let Some(key) = self.tiling.fullscreen {
             tiling::fullscreen(&ids, key, area)
         } else {
             tiling::arrangement(
-                self.layout,
+                self.tiling.layout,
                 &ids,
                 area,
-                self.portrait,
-                self.flipped,
-                self.master_ratio,
+                self.tiling.portrait,
+                self.tiling.flipped,
+                self.tiling.master_ratio,
             )
         };
         (node, area)
@@ -182,9 +214,9 @@ impl Workspace {
         );
         self.shell.pane_layout = Some((node, area));
         let animate = !crate::shell_widgets::reduced_motion()
-            && self.fullscreen.is_none()
-            && self.sash.is_none()
-            && self.master_drag.is_none();
+            && self.tiling.fullscreen.is_none()
+            && self.tiling.sash.is_none()
+            && self.tiling.master_drag.is_none();
         self.shell.pane_reflow.update(target, now, animate);
         self.shell.pane_reflow.moving()
     }
@@ -232,8 +264,8 @@ impl Workspace {
             .into_iter()
             .map(|seam| seam.bg(palette.hairline))
             .collect::<Vec<_>>();
-        let master_sash = if self.fullscreen.is_none()
-            && self.layout == Layout::Master
+        let master_sash = if self.tiling.fullscreen.is_none()
+            && self.tiling.layout == Layout::Master
             && !self.shell.pane_reflow.moving()
         {
             if let tiling::Node::Split { axis, weights, .. } = node {
@@ -255,7 +287,8 @@ impl Workspace {
                     .enumerate()
                     .filter_map(|(index, (key, bounds))| {
                         let tile = self.tile_ref(key)?;
-                        let header_only = self.fullscreen.is_some_and(|focused| key != focused);
+                        let header_only =
+                            self.tiling.fullscreen.is_some_and(|focused| key != focused);
                         let header = if self.classic {
                             LOWER_HEADER
                         } else {
@@ -655,8 +688,8 @@ impl Workspace {
                             axis: tiling::Axis::Row,
                             weights,
                             ..
-                        } if app.layout == Layout::Master
-                            && app.fullscreen.is_none()
+                        } if app.tiling.layout == Layout::Master
+                            && app.tiling.fullscreen.is_none()
                             && weights.len() == 2 =>
                         {
                             Some((
@@ -666,7 +699,7 @@ impl Workspace {
                         }
                         _ => None,
                     };
-                    app.sash = Some(SidebarDrag {
+                    app.tiling.sash = Some(SidebarDrag {
                         start: event.position.x,
                         sidebar_width: app.sidebar_width,
                         master_width,
@@ -677,14 +710,16 @@ impl Workspace {
     }
 
     pub(super) fn drag_sidebar(&mut self, position: Pixels, cx: &mut Context<Self>) {
-        let Some(drag) = &self.sash else { return };
+        let Some(drag) = &self.tiling.sash else {
+            return;
+        };
         self.sidebar_width =
             (drag.sidebar_width + f32::from(position - drag.start)).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
         if let Some((width, master)) = drag.master_width {
             // The sidebar sash borrows from the adjacent master track.
             let delta = (self.sidebar_width - drag.sidebar_width).min((master - 320.).max(0.));
             self.sidebar_width = drag.sidebar_width + delta;
-            self.master_ratio = ((master - delta) / (width - delta)).clamp(0.15, 0.85);
+            self.tiling.master_ratio = ((master - delta) / (width - delta)).clamp(0.15, 0.85);
         }
         self.sidebar_width_dirty = true;
         cx.notify();
@@ -719,31 +754,31 @@ impl Workspace {
                     tiling::Axis::Row => (event.position.x, area.width),
                     tiling::Axis::Column => (event.position.y, area.height),
                 };
-                app.master_drag = Some((axis, position, ratio, dimension));
+                app.tiling.master_drag = Some((axis, position, ratio, dimension));
                 cx.stop_propagation();
             }),
         )
     }
 
     pub(crate) fn set_tile_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        if !self.tiling_preferences.layouts.contains(&layout) {
+        if !self.tiling.preferences.layouts.contains(&layout) {
             return;
         }
-        self.layout = layout;
-        self.fullscreen = None;
+        self.tiling.layout = layout;
+        self.tiling.fullscreen = None;
         self.schedule_save(cx);
         cx.notify();
     }
 
     pub(super) fn flip_tiles(&mut self, cx: &mut Context<Self>) {
-        self.flipped = !self.flipped;
-        self.fullscreen = None;
+        self.tiling.flipped = !self.tiling.flipped;
+        self.tiling.fullscreen = None;
         self.schedule_save(cx);
         cx.notify();
     }
 
     pub(super) fn fullscreen_tile(&mut self, cx: &mut Context<Self>) {
-        self.fullscreen = if self.fullscreen.is_some() {
+        self.tiling.fullscreen = if self.tiling.fullscreen.is_some() {
             None
         } else {
             Some(self.stage_key())
@@ -757,11 +792,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let mut rows = vec![muted("Saved workspaces", palette).into_any_element()];
-        rows.extend(self.workspaces.iter().enumerate().map(|(index, _)| {
+        rows.extend(self.tiling.workspaces.iter().enumerate().map(|(index, _)| {
             row()
                 .justify_between()
                 .gap(px(8.))
-                .when_some(self.workspace_names.get(index), |row, editor| {
+                .when_some(self.tiling.workspace_names.get(index), |row, editor| {
                     row.child(
                         div()
                             .flex_1()
@@ -810,7 +845,7 @@ impl Workspace {
         );
         rows.push(muted("Layouts", palette).py(px(8.)).into_any_element());
         rows.extend(Layout::ALL.map(|layout| {
-            let on = self.tiling_preferences.layouts.contains(&layout);
+            let on = self.tiling.preferences.layouts.contains(&layout);
             let name = match layout {
                 Layout::Grid => "Grid",
                 Layout::Master => "Master",
@@ -819,7 +854,7 @@ impl Workspace {
             };
             crate::shell_widgets::switch(("tiling-mode", layout as usize), name, on, palette)
                 .on_toggle(self.act(cx, move |app, _, cx| {
-                    let enabled = &app.tiling_preferences.layouts;
+                    let enabled = &app.tiling.preferences.layouts;
                     let choices: Vec<_> = Layout::ALL
                         .into_iter()
                         .filter(|candidate| {
@@ -831,8 +866,8 @@ impl Workspace {
                         })
                         .collect();
                     if let Some(first) = choices.first().copied() {
-                        app.tiling_preferences.layouts = choices;
-                        if !app.tiling_preferences.layouts.contains(&app.layout) {
+                        app.tiling.preferences.layouts = choices;
+                        if !app.tiling.preferences.layouts.contains(&app.tiling.layout) {
                             app.set_tile_layout(first, cx);
                         }
                         app.schedule_save(cx);
@@ -845,13 +880,13 @@ impl Workspace {
             crate::shell_widgets::switch(
                 "tiling-follow-orientation",
                 "Follow window orientation",
-                self.tiling_preferences.follow_orientation,
+                self.tiling.preferences.follow_orientation,
                 palette,
             )
             .description("Stack tiles vertically when the window is taller than wide.")
             .on_toggle(self.act(cx, |app, _, cx| {
-                app.tiling_preferences.follow_orientation =
-                    !app.tiling_preferences.follow_orientation;
+                app.tiling.preferences.follow_orientation =
+                    !app.tiling.preferences.follow_orientation;
                 app.schedule_save(cx);
                 cx.notify();
             }))
@@ -918,7 +953,7 @@ impl Workspace {
                 .position(|tile| tile.key == target)
                 .expect("neighbor tile");
             self.tabs.swap(from, to);
-            self.fullscreen = None;
+            self.tiling.fullscreen = None;
             self.schedule_save(cx);
             cx.notify();
         } else {
@@ -926,8 +961,8 @@ impl Workspace {
             // the keys: the next chat's composer takes focus (each tile keeps
             // its own draft).
             let typing = self.tile().draft.read(cx).focus.is_focused(window);
-            if self.fullscreen.is_some() {
-                self.fullscreen = Some(target);
+            if self.tiling.fullscreen.is_some() {
+                self.tiling.fullscreen = Some(target);
             }
             self.select(target, window, cx);
             if typing {
@@ -955,7 +990,7 @@ impl Workspace {
         let key = self.stage_key();
         if let Some(index) = self.tabs.iter().position(|tile| tile.key == key) {
             self.tabs[..=index].rotate_right(1);
-            self.fullscreen = None;
+            self.tiling.fullscreen = None;
             self.schedule_save(cx);
             cx.notify();
         }
