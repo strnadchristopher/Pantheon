@@ -242,7 +242,8 @@ registry.register(
             "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
             "list: all projects + which one this chat is in. configure: set repo/base_branch. "
             "link_pr: bind an opened pull request number to this chat. complete: this board task is "
-            "finished and verified with nothing left for the user to review."
+            "finished and verified and the user has nothing left to decide or review, including after "
+            "you carry out their closing instruction (file it, send it, drop it)."
         ),
         "parameters": {
             "type": "object",

@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import time
 
-from gateway import project_board_rpc as rpc, project_board_sessions as sessions
+from gateway import project_board_closeout, project_board_rpc as rpc, project_board_sessions as sessions
 from gateway import session_home_projects as home_projects
 from gateway.owner_identity import host_owner_subject
 from gateway.session_authorities import async_owner_scope
@@ -239,6 +239,7 @@ async def _observe(authority):
             if live:
                 live.event_stream.publish(sid, {'threads_changed': True}, event_type='session.updated')
             changed = [card for card in cards if current[card['id']] != old_cards.get(card['id'])]
+            project_board_closeout.consider(authority, changed)
             manager_changes = cards if sid != old_sid else changed
             if manager_changes and sid:
                 # A settled turn may already project past its durable Running revision.
