@@ -375,10 +375,15 @@ impl Workspace {
             return;
         }
         let keys = self.layout_keys();
+        // From Oracle, which is not among them, next is the first chat and previous the last.
         let index = keys
             .iter()
             .position(|key| *key == self.stage_key())
-            .unwrap_or(0);
+            .unwrap_or(if direction > 0 {
+                keys.len().max(1) - 1
+            } else {
+                0
+            });
         let next = (index as isize + direction).rem_euclid(keys.len().max(1) as isize) as usize;
         if let Some(key) = keys.get(next) {
             self.select(*key, window, cx);

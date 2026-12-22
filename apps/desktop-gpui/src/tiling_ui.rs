@@ -192,6 +192,7 @@ impl Workspace {
         if self.classic
             || !self.shows_session_stage()
             || self.board_covers()
+            || self.oracle_view()
             || self.screen.open
             || self.layout_count() == 0
         {
@@ -297,32 +298,6 @@ impl Workspace {
                         };
                         let caption_edge = header == landing::CHAT_BAR_HEIGHT
                             && bounds.x + bounds.area.width >= area.width - 0.5;
-                        if !header_only && self.is_home(tile) && self.oracle_view() {
-                            // Oracle alone on the stage: its header over its conversation and
-                            // the overview pane (`home-overview-v1`).
-                            return Some(
-                                column()
-                                    .absolute()
-                                    .left(px(bounds.x))
-                                    .top(px(bounds.y))
-                                    .w(px(bounds.area.width))
-                                    .h(px(bounds.area.height))
-                                    .child(self.chat_header(
-                                        tile,
-                                        header,
-                                        caption_edge,
-                                        palette,
-                                        cx,
-                                    ))
-                                    .child(self.oracle_body(tile, palette, bounds.area.width, cx))
-                                    .children(probe::region(
-                                        &self.probe,
-                                        format!("session-pane/{key}"),
-                                        None,
-                                    ))
-                                    .into_any_element(),
-                            );
-                        }
                         Some(
                             self.chat_surface(
                                 tile,
@@ -377,6 +352,8 @@ impl Workspace {
             });
         let project = self.tile_project(tile);
         let bot = tile.canonical_bot_chat || self.is_home(tile);
+        // Covering the stage, Oracle wears the project view's header: a plain bar over a hairline.
+        let covers = self.is_home(tile) && self.oracle_view();
         let active = key == self.stage_key() || self.layout_keys().len() == 1;
         let leading = !self.classic
             && !self.shell.sidebar_docked
@@ -454,15 +431,20 @@ impl Workspace {
             ))
             .gap(px(6.))
             .pl(px(if leading { 8. } else { 16. }))
+            .when(covers, |header| {
+                header.border_b_1().border_color(palette.hairline)
+            })
             .pr(px(8.))
             .when(bot, |header| {
+                header.children(probe::region(
+                    &self.probe,
+                    format!("bot-chat-header/{key}"),
+                    None,
+                ))
+            })
+            .when(bot && !covers, |header| {
                 let ink = palette.brand_ink;
                 header
-                    .children(probe::region(
-                        &self.probe,
-                        format!("bot-chat-header/{key}"),
-                        None,
-                    ))
                     .child(div().absolute().inset_0().bg(linear_gradient(
                         90.,
                         linear_color_stop(ink.opacity(if palette.dark { 0.12 } else { 0.09 }), 0.),
@@ -528,7 +510,10 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::brand::eye(palette.ink, 24.))
+                        .child(crate::brand::eye(
+                            palette.ink,
+                            if covers { 20. } else { 24. },
+                        ))
                         .child(
                             div()
                                 .text_size(crate::theme::scaled(15.))
@@ -536,11 +521,15 @@ impl Workspace {
                                 .text_color(palette.ink)
                                 .child(self.home_name().to_owned()),
                         )
-                        .child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(linear_gradient(
-                            90.,
-                            linear_color_stop(palette.ink.opacity(0.42), 0.),
-                            linear_color_stop(palette.ink.opacity(0.), 1.),
-                        ))),
+                        .when(!covers, |identity| {
+                            identity.child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(
+                                linear_gradient(
+                                    90.,
+                                    linear_color_stop(palette.ink.opacity(0.42), 0.),
+                                    linear_color_stop(palette.ink.opacity(0.), 1.),
+                                ),
+                            ))
+                        }),
                 )
             })
             .children(self.subagent_lineage(tile, palette, cx))
@@ -550,7 +539,7 @@ impl Workspace {
             })
             // Oracle's overview pane (`home-overview-v1`), with a dot while it is away and
             // something needs the person.
-            .when(self.is_home(tile) && self.oracle_view(), |header| {
+            .when(covers, |header| {
                 header.child(self.pane_toggle(
                     crate::workspace::manager::Pane::Oracle,
                     self.oracle_needs_you(),
@@ -566,12 +555,16 @@ impl Workspace {
                         format!("tile-close-{key}"),
                         Some(probe::Control {
                             role: "button",
-                            name: "Close chat".into(),
+                            name: if covers { "Close Oracle" } else { "Close chat" }.into(),
                             focus: tile.close_focus.clone(),
                             disabled: false,
                         }),
                     ))
-                    .tooltip(tooltip_with("Close chat", Some("Ctrl W"), palette))
+                    .tooltip(tooltip_with(
+                        if covers { "Close Oracle" } else { "Close chat" },
+                        Some("Ctrl W"),
+                        palette,
+                    ))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.close_tile(key, w, cx);
                         // The clicked button is gone; hand focus to the draft.
@@ -778,6 +771,9 @@ impl Workspace {
     }
 
     pub(super) fn fullscreen_tile(&mut self, cx: &mut Context<Self>) {
+        if self.oracle_view() {
+            return;
+        }
         self.tiling.fullscreen = if self.tiling.fullscreen.is_some() {
             None
         } else {
@@ -987,6 +983,9 @@ impl Workspace {
     }
 
     pub(super) fn promote_tile(&mut self, cx: &mut Context<Self>) {
+        if self.oracle_view() {
+            return;
+        }
         let key = self.stage_key();
         if let Some(index) = self.tabs.iter().position(|tile| tile.key == key) {
             self.tabs[..=index].rotate_right(1);

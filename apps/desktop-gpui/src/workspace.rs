@@ -1047,7 +1047,7 @@ The quick brown fox jumps over the lazy dog.
             }
             return;
         };
-        let tile_hidden = self.tiling.fullscreen.is_some_and(|fs| fs != key);
+        let tile_hidden = self.tile_hidden(key);
         let voice_active = self.voice.has_call(key);
         let home = self.home.saved.owns(key);
         let manager = self.boards.open && self.is_manager_tile(key);
@@ -1625,7 +1625,7 @@ The quick brown fox jumps over the lazy dog.
             {
                 let mut git_paths = Vec::new();
                 for tile in &self.tabs {
-                    if self.tiling.fullscreen.is_some_and(|key| key != tile.key) {
+                    if self.tile_hidden(tile.key) {
                         continue;
                     }
                     if tile.session.is_some()
@@ -1657,7 +1657,7 @@ The quick brown fox jumps over the lazy dog.
         let visible_keys: Vec<_> = self
             .tabs
             .iter()
-            .filter(|tile| self.tiling.fullscreen.is_none_or(|key| key == tile.key))
+            .filter(|tile| !self.tile_hidden(tile.key))
             .map(|tile| tile.key)
             .collect();
         for key in visible_keys {
@@ -1892,7 +1892,10 @@ The quick brown fox jumps over the lazy dog.
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
-            if self.tiling.fullscreen.is_some() && !self.is_board_tile(key) {
+            if self.tiling.fullscreen.is_some()
+                && !self.is_board_tile(key)
+                && self.oracle_key() != Some(key)
+            {
                 self.tiling.fullscreen = Some(key);
             }
         }
@@ -1929,13 +1932,16 @@ The quick brown fox jumps over the lazy dog.
         }
     }
 
+    /// Another chat has the fullscreen. Oracle is outside the layout, so none hides it.
+    pub(super) fn tile_hidden(&self, key: u64) -> bool {
+        self.tiling.fullscreen.is_some_and(|focused| focused != key)
+            && self.oracle_key() != Some(key)
+    }
+
     /// Only discard a sole, fully known empty layout session. A stored id without
     /// a hydrated snapshot is unknown history, even when its current view is empty.
     pub(super) fn navigation_replacement(&self, cx: &App) -> Option<u64> {
-        let tile = self
-            .tabs
-            .iter()
-            .find(|tile| !self.is_board_tile(tile.key))?;
+        let tile = self.layout_tiles().next()?;
         (self.layout_count() == 1 && self.is_blank_tile(tile, cx)).then_some(tile.key)
     }
 
@@ -2121,6 +2127,7 @@ The quick brown fox jumps over the lazy dog.
         if self.voice.has_call(key) {
             self.end_voice(None);
         }
+        let covers = self.oracle_key() == Some(key);
         let tile = self.tabs.remove(index);
         self.remember_closed(&tile, in_flight, cx);
         // Closed here is closed on every client (the shared Active list).
@@ -2146,12 +2153,23 @@ The quick brown fox jumps over the lazy dog.
         self.route_back.retain(|id| *id != key);
         self.route_forward.retain(|id| *id != key);
         if key == self.active {
-            self.active = self.tabs[..index]
-                .iter()
-                .rev()
-                .chain(&self.tabs[index..])
-                .find(|tile| !self.is_board_tile(tile.key))
-                .map(|tile| tile.key)
+            let keys = self.layout_keys();
+            // Oracle uncovers the chat it was opened over; any other chat gives way to its
+            // neighbour in the layout, and the last one to Oracle.
+            let under = covers
+                .then(|| self.route_back.iter().rev().find(|id| keys.contains(id)))
+                .flatten()
+                .copied();
+            self.active = under
+                .or_else(|| {
+                    self.tabs[..index]
+                        .iter()
+                        .rev()
+                        .chain(&self.tabs[index..])
+                        .map(|tile| tile.key)
+                        .find(|id| keys.contains(id))
+                })
+                .or_else(|| self.oracle_key())
                 .unwrap_or_else(|| self.blank_tile(cx));
             self.resume_active(cx);
             self.focus.focus(window);

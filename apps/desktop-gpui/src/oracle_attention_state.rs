@@ -88,7 +88,11 @@ fn now_secs() -> f64 {
 impl Workspace {
     /// Oracle's pane shows the attention panel: the gateway announces the feed.
     pub(crate) fn attention_supported(&self) -> bool {
-        self.overview_supported() && self.gateway_features.contains(model::FEATURE)
+        self.overview_supported()
+            && match self.runtime {
+                Some(_) => self.gateway_features.contains(model::FEATURE),
+                None => self.home.offered.attention,
+            }
     }
 
     pub(crate) fn attention_now(&self) -> f64 {
@@ -537,7 +541,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The row's chat in Oracle's pane, the panel kept underneath.
+    /// Open the row's chat: a project's in its project view, any other in Oracle's pane.
     pub(crate) fn attention_open(
         &mut self,
         key: String,
@@ -547,11 +551,33 @@ impl Workspace {
         let Some(row) = self.home.attention.row(&key) else {
             return;
         };
-        let Some(session) = row.session_id.clone() else {
-            // A board task with no chat yet: its project.
-            if let Some(card) = row.card {
-                self.open_oracle_project(card.project_id, window, cx);
+        let project = row
+            .card
+            .as_ref()
+            .map(|card| card.project_id.clone())
+            .or_else(|| row.project_id.clone());
+        if let Some(project) = project {
+            self.home.attention.selected = Some(key.clone());
+            // The project view's own conversation is its Project Manager's.
+            let chat = (row.kind != "manager").then(|| super::board::ChatToOpen {
+                project: project.clone(),
+                card: row.card.map(|card| card.id),
+                session: row.session_id,
+                title: row.title,
+            });
+            if self.open_project_chat(project, chat, window, cx) {
+                return;
             }
+        }
+        self.attention_open_here(key, window, cx);
+    }
+
+    /// The row's chat in Oracle's pane, the panel kept underneath.
+    fn attention_open_here(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.home.attention.row(&key) else {
+            return;
+        };
+        let Some(session) = row.session_id.clone() else {
             return;
         };
         self.home.attention.selected = Some(key.clone());
@@ -574,7 +600,7 @@ impl Workspace {
             self.home.attention.reviewed = Some(review.target);
             return;
         }
-        self.attention_open(key, window, cx);
+        self.attention_open_here(key, window, cx);
         if self.home.overview.thread.is_some()
             && let Some(tile) = self.boards.shown
         {

@@ -676,8 +676,7 @@ impl Workspace {
                 if self.board_open() {
                     self.boards.shown == Some(tile.key)
                 } else {
-                    !self.is_board_tile(tile.key)
-                        && self.tiling.fullscreen.is_none_or(|key| key == tile.key)
+                    !self.is_board_tile(tile.key) && !self.tile_hidden(tile.key)
                 }
             })
             .filter_map(|tile| tile.stored.clone())

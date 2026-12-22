@@ -222,9 +222,19 @@ class OracleAttentionLane:
         return {"card": {**card, "title": row["title"], "body": row["title"], "status": "done",
                          "session_id": row["session_id"], "created_at": row["since"], "moved_at": row["since"]}}
 
+    def cards(self, pid):
+        """The project's board: the card behind each of its attention rows."""
+        return [{"id": row["card"]["id"], "project_id": pid, "session_id": row["session_id"], "title": row["title"],
+                 "body": row["title"], "status": row["card"]["status"], "revision": row["card"]["revision"],
+                 "detail": row["line"], "model": None, "pr": None, "created_at": int(row["since"]),
+                 "moved_at": int(row["since"]), "dismissed_at": None, "attachments": []}
+                for row in self.rows.values() if (row.get("card") or {}).get("project_id") == pid]
+
     def request(self, method, p):
         if not self.on:
             return None
+        if method == "projects.board.list" and p.get("project_id") in (ATT_GIMME, ATT_FIN):
+            return {"cards": self.cards(p["project_id"])}
         if method == "home.attention":
             if set(p) - {"if_none_match", "profile"}:
                 raise ValueError("invalid_params")

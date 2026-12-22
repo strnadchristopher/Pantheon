@@ -19,6 +19,7 @@ impl Workspace {
         self.system.disconnect();
         self.home_disconnected();
         self.gateway = None;
+        self.hold_oracle();
         self.runtime = None;
         self.gateway_features.clear();
         self.active_chats = Default::default();
@@ -141,6 +142,7 @@ impl Workspace {
         }
         self.connection += 1;
         self.gateway = None;
+        self.hold_oracle();
         self.runtime = None;
         self.gateway_features.clear();
         self.active_chats = Default::default();

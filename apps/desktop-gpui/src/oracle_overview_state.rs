@@ -83,24 +83,45 @@ impl Workspace {
     pub(crate) fn overview_supported(&self) -> bool {
         self.home_enabled()
             && !self.classic
-            && self.runtime.as_ref().is_some_and(|runtime| {
-                runtime
+            && match &self.runtime {
+                Some(runtime) => runtime
                     .capabilities
                     .iter()
-                    .any(|cap| cap == model::CAPABILITY)
-            })
+                    .any(|cap| cap == model::CAPABILITY),
+                None => self.home.offered.overview,
+            }
     }
 
-    /// Oracle has the stage to itself (the only tile, or the one in fullscreen), so it has room
-    /// for its pane. Tiled beside other chats, it is a conversation like any other.
+    /// Before the connection's runtime and features are cleared: Oracle's view stays as it is
+    /// until the next gateway answers.
+    pub(super) fn hold_oracle(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            self.home.offered = crate::workspace::home::Offered {
+                overview: runtime
+                    .capabilities
+                    .iter()
+                    .any(|cap| cap == model::CAPABILITY),
+                attention: self
+                    .gateway_features
+                    .contains(hermes_desktop_gpui::oracle_attention::FEATURE),
+            };
+        }
+    }
+
+    /// Oracle's own tile, where it covers the chats instead of being tiled among them. Like the
+    /// project view's chats, it is in `tabs` and never in the layout.
+    pub(crate) fn oracle_key(&self) -> Option<u64> {
+        self.home
+            .saved
+            .key
+            .filter(|_| self.overview_supported())
+            .filter(|key| self.tabs.iter().any(|tile| tile.key == *key))
+    }
+
+    /// Oracle covers the stage whenever its chat is the active one. The chats underneath keep
+    /// their tiles, streams and drafts, and show again when another chat is picked.
     pub(crate) fn oracle_view(&self) -> bool {
-        let home = self.home.saved.key;
-        let alone = match self.tiling.fullscreen {
-            Some(key) => Some(key) == home,
-            None => self.layout_count() == 1,
-        };
         self.overview_supported()
-            && alone
             && self.opened_chat
             && matches!(self.boot, Boot::Ready | Boot::Reconnecting | Boot::Offline)
             && self.is_home(self.stage_tile())

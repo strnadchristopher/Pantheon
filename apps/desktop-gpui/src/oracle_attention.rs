@@ -1015,6 +1015,18 @@ mod tests {
                "dismissible": state == "done"})
     }
 
+    /// The gateway hides a Done row only if the time sent back is not below the one it gave.
+    #[test]
+    fn a_dismissed_row_sends_back_the_exact_time_it_showed() {
+        let shown = "1798000003.4567897";
+        let row = DismissRow {
+            key: "a".into(),
+            since: serde_json::from_str(shown).unwrap(),
+        };
+        let sent = serde_json::to_string(&row).unwrap();
+        assert!(sent.contains(shown), "{sent}");
+    }
+
     fn sample() -> Feed {
         feed(json!({"revision": "r1", "groups": [
             {"key": "done", "label": "Done", "projects": [

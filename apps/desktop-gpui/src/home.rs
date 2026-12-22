@@ -2,11 +2,20 @@ use super::{Boot, Tile, Workspace};
 use gpui::{Context, Window};
 use hermes_desktop_gpui::drafts::Home as SavedHome;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct Offered {
+    pub(super) overview: bool,
+    pub(super) attention: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Home {
     pub(super) saved: SavedHome,
     pub(super) restored: bool,
     pub(super) resolved: bool,
+    /// What the last connection offered, kept while the next one is dialled, so a dropped
+    /// socket does not put Oracle back among the tiles.
+    pub(super) offered: Offered,
     /// Oracle's overview pane (`home-overview-v1`).
     pub(super) overview: super::oracle::Overview,
     /// Oracle's attention panel in that pane (`home_attention`).
@@ -83,7 +92,9 @@ impl Workspace {
             || !matches!(self.boot, Boot::Ready | Boot::Offline | Boot::Reconnecting)
         {
             return;
-        } else if self.layout_count() >= 8 {
+        } else if !self.overview_supported() && self.layout_count() >= 8 {
+            // Oracle covers the chats and takes no place among them. Only where it is an ordinary
+            // tile (Classic, a gateway without its overview) does the limit apply.
             if let Some(tile) = self.tile_mut(self.active) {
                 tile.notice = Some("Close a tile to open Oracle.".into());
             }
