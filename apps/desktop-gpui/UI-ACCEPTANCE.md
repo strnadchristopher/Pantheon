@@ -135,8 +135,9 @@ quota log report a model with no known window (`context-unknown`) or pick the
 quota reply (`fork-quota-stage`).
 
 The journey checks, through real controls: the composer's **context ring** popup
-(used / total, then one row per quota window; a failed quota read keeps the last
-rows and says so in one line, an unknown window stays unknown) and the opt-in
+(a bar of used / total, then Provider Usage: a 5h and a weekly ring per subscription, each
+the share left; a failed quota read keeps the last figures and says so in one line, a
+missing window is an empty ring, 0% and 100% fit theirs) and the opt-in
 status-bar chip that opens the same popup; **recovery checkpoints** (a chat whose last
 message has no reply, a draft hides the offer, Resume sends one visible message,
 an interruption and a stall offer Resume or Stop and Leave, and the person's own

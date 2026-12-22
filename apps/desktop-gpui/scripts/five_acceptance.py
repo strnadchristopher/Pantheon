@@ -10,9 +10,9 @@ import time
 from parity_driver import apply_rect, require
 
 # What `fork_quota_stage` answers, as the popup words it.
-QUOTA = [["Claude Max · 5h", "62% left", "Resets in 2h 14m"], ["Claude Max · Week", "41% left", "Resets in 2d 3h"],
-         ["OpenAI · Week", "18% left", "Resets in 4d 6h"], ["Claude 2 · 5h", "35% left", "Stale"],
-         ["Claude 2 · Week", "Unknown", ""]]
+QUOTA = [["Claude Max · 5h", "62%", "Resets in 2h 14m"], ["Claude Max · Week", "41%", "Resets in 2d 3h"],
+         ["OpenAI · 5h", "—", "Not available"], ["OpenAI · Week", "18%", "Resets in 4d 6h"],
+         ["Claude 2 · 5h", "35%", "Stale"], ["Claude 2 · Week", "?", "Unknown"]]
 
 
 def journey(window, out, log):
@@ -106,9 +106,25 @@ def journey(window, out, log):
         require(context(frame)["error"] is None and "context-error" not in frame["anchors"],
                 f"unexpected error {context(frame)}")
         inside(frame, "context-popover")
+        rings = [f"quota-ring-{index}-{span}" for index in range(3) for span in ("5h", "week")]
+        for name in ("context-bar", *rings):
+            inside(frame, name, "context-popover")
         shot("context-popover")
         window.click("composer-context")
         need(lambda f: "context-popover" not in f["anchors"], "a second click did not close the popup")
+        # 0% and 100% fit their rings.
+        stage.write_text("limits")
+        window.click("composer-context")
+        need(lambda f: [row[1] for row in context(f).get("quota") or []] == ["100%", "0%", "—", "4%"],
+             "the limit figures did not show")
+        shot("context-limits")
+        window.click("composer-context")
+        need(lambda f: "context-popover" not in f["anchors"], "the popup did not close")
+        stage.write_text("accounts")
+        window.click("composer-context")
+        need(lambda f: context(f).get("quota") == QUOTA, "the figures did not come back")
+        window.click("composer-context")
+        need(lambda f: "context-popover" not in f["anchors"], "the popup did not close")
         # Adversarial: a failed read keeps the last figures and says so in one line.
         stage.write_text("fail")
         window.click("composer-context")
@@ -121,6 +137,7 @@ def journey(window, out, log):
         # Adversarial: a model whose window size is unknown stays unknown, and quota still shows.
         stage.write_text("accounts")
         (flags / "context-unknown").write_text("1")
+        time.sleep(0.6)  # past the half second in which the closing press may not reopen the popup
         window.click("composer-context")
         frame = need(lambda f: context(f).get("chip") == "Context —" and not context(f).get("loading")
                      and context(f).get("error") is None, "an unknown window was shown as a number")

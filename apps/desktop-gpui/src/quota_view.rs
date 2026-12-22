@@ -1,5 +1,5 @@
-//! The context popup's quota rows: one per `fork.subscriptions` window, worded like
-//! Archie's Waybar usage card.
+//! The context popup's Provider Usage: each `fork.subscriptions` account's 5h and weekly
+//! rings, worded like Archie's Waybar usage card. Every figure is the share *left*.
 use crate::model_catalog::{QuotaAccount, QuotaStatus, QuotaWindow};
 
 /// Each window warns near its limit (Waybar's `level`).
@@ -11,14 +11,24 @@ pub enum Level {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Row {
-    /// "Claude Max · 5h"
-    pub label: String,
-    /// "62% left", or "Unknown" when there is no figure.
+pub struct Gauge {
+    /// "5h" or "Week"
+    pub caption: &'static str,
+    /// Share left (0..=1); `None` draws only the track.
+    pub fill: Option<f32>,
+    /// Inside the ring: "62%", "?" with no figure, "—" for a window the provider lacks.
     pub value: String,
-    /// "Resets in 2h 14m", "Stale", or nothing.
+    /// Under the ring: "Resets in 2h 14m", "Stale", "Unknown", "Not available", or nothing.
     pub note: String,
+    pub stale: bool,
     pub level: Level,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub label: String,
+    /// The 5-hour window, then the weekly one.
+    pub gauges: [Gauge; 2],
 }
 
 fn level(remaining_pct: f64) -> Level {
@@ -48,22 +58,29 @@ fn reset_text(resets_at: f64, now: f64) -> String {
     format!("Resets in {text}")
 }
 
-/// `None` for a window the provider does not have (OpenAI's 5h).
-fn window_row(account: &str, caption: &str, window: &QuotaWindow, now: f64) -> Option<Row> {
-    if window.status == QuotaStatus::Unsupported {
-        return None;
-    }
+fn gauge(caption: &'static str, window: &QuotaWindow, now: f64) -> Gauge {
     let known = window
         .remaining_pct
-        .filter(|pct| pct.is_finite() && window.status != QuotaStatus::Unknown);
+        .filter(|pct| {
+            pct.is_finite() && matches!(window.status, QuotaStatus::Known | QuotaStatus::Stale)
+        })
+        .map(|pct| pct.clamp(0., 100.));
     let stale = window.status == QuotaStatus::Stale;
-    Some(Row {
-        label: format!("{account} · {caption}"),
-        value: known.map_or("Unknown".into(), |pct| {
-            format!("{}% left", pct.clamp(0., 100.).round())
-        }),
-        note: if stale {
+    let missing = window.status == QuotaStatus::Unsupported;
+    Gauge {
+        caption,
+        fill: known.map(|pct| (pct / 100.) as f32),
+        value: match known {
+            Some(pct) => format!("{}%", pct.round()),
+            None if missing => "—".into(),
+            None => "?".into(),
+        },
+        note: if missing {
+            "Not available".into()
+        } else if stale {
             "Stale".into()
+        } else if known.is_none() {
+            "Unknown".into()
         } else {
             window
                 .resets_at
@@ -71,18 +88,21 @@ fn window_row(account: &str, caption: &str, window: &QuotaWindow, now: f64) -> O
                 .map(|at| reset_text(at, now))
                 .unwrap_or_default()
         },
+        stale,
         level: known.filter(|_| !stale).map_or(Level::Normal, level),
-    })
+    }
 }
 
-/// Every account's 5-hour then weekly window; `now` is epoch seconds.
-pub fn rows(accounts: &[QuotaAccount], now: f64) -> Vec<Row> {
+/// Every account's two rings; `now` is epoch seconds.
+pub fn accounts(accounts: &[QuotaAccount], now: f64) -> Vec<Account> {
     accounts
         .iter()
-        .flat_map(|account| {
-            [("5h", &account.five_hour), ("Week", &account.weekly)]
-                .into_iter()
-                .filter_map(|(caption, window)| window_row(&account.label, caption, window, now))
+        .map(|account| Account {
+            label: account.label.clone(),
+            gauges: [
+                gauge("5h", &account.five_hour, now),
+                gauge("Week", &account.weekly, now),
+            ],
         })
         .collect()
 }
@@ -93,13 +113,8 @@ mod tests {
 
     const NOW: f64 = 1_765_540_000.;
 
-    fn row(label: &str, value: &str, note: &str, level: Level) -> Row {
-        Row {
-            label: label.into(),
-            value: value.into(),
-            note: note.into(),
-            level,
-        }
+    fn window(value: serde_json::Value) -> Gauge {
+        gauge("5h", &serde_json::from_value(value).unwrap(), NOW)
     }
 
     #[test]
@@ -114,40 +129,75 @@ mod tests {
     }
 
     #[test]
-    fn each_window_is_one_row_and_never_invents_a_percent() {
-        let accounts: Vec<QuotaAccount> = serde_json::from_value(serde_json::json!([
+    fn a_ring_is_the_share_left_and_stays_on_the_circle() {
+        for (pct, fill, value, level) in [
+            (100., 1., "100%", Level::Normal),
+            (62.4, 0.624, "62%", Level::Normal),
+            (20., 0.2, "20%", Level::Warning),
+            (5., 0.05, "5%", Level::Critical),
+            (0., 0., "0%", Level::Critical),
+            (140., 1., "100%", Level::Normal),
+            (-5., 0., "0%", Level::Critical),
+        ] {
+            let ring = window(serde_json::json!({"status": "known", "remaining_pct": pct}));
+            assert_eq!(
+                (ring.fill, ring.value.as_str(), ring.level),
+                (Some(fill), value, level)
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_without_a_figure_never_invents_a_percent() {
+        for (window_json, value, note) in [
+            (
+                serde_json::json!({"status": "unsupported"}),
+                "—",
+                "Not available",
+            ),
+            (serde_json::json!({"status": "unknown"}), "?", "Unknown"),
+            (
+                serde_json::json!({"status": "unknown", "remaining_pct": 50}),
+                "?",
+                "Unknown",
+            ),
+            (
+                serde_json::json!({"status": "known", "resets_at": NOW + 60.}),
+                "?",
+                "Unknown",
+            ),
+            (serde_json::json!({"status": "stale"}), "?", "Stale"),
+        ] {
+            let ring = window(window_json);
+            assert_eq!(
+                (ring.fill, ring.value.as_str(), ring.note.as_str()),
+                (None, value, note)
+            );
+        }
+        // An old figure is still a figure, but never an alarm.
+        let old = window(serde_json::json!({"status": "stale", "remaining_pct": 3}));
+        assert_eq!(
+            (old.value.as_str(), old.note.as_str(), old.level),
+            ("3%", "Stale", Level::Normal)
+        );
+    }
+
+    #[test]
+    fn an_account_keeps_both_columns_when_it_has_one_window() {
+        let openai: Vec<QuotaAccount> = serde_json::from_value(serde_json::json!([
             {"label": "OpenAI",
              "five_hour": {"status": "unsupported"},
              "weekly": {"status": "known", "remaining_pct": 14, "resets_at": NOW + 3. * 86400.}},
-            {"label": "Claude Max",
-             "five_hour": {"status": "known", "remaining_pct": 62.4,
-                           "resets_at": NOW + 2. * 3600. + 14. * 60.},
-             "weekly": {"status": "known"}},
-            {"label": "Spare",
-             "five_hour": {"status": "stale", "remaining_pct": 3, "resets_at": NOW - 60.},
-             "weekly": {"status": "unknown"}},
         ]))
         .unwrap();
+        let [account] = &accounts(&openai, NOW)[..] else {
+            panic!("one account")
+        };
+        let [short, week] = &account.gauges;
+        assert_eq!((short.caption, short.fill), ("5h", None));
         assert_eq!(
-            rows(&accounts, NOW),
-            [
-                row(
-                    "OpenAI · Week",
-                    "14% left",
-                    "Resets in 3d 0h",
-                    Level::Warning
-                ),
-                row(
-                    "Claude Max · 5h",
-                    "62% left",
-                    "Resets in 2h 14m",
-                    Level::Normal
-                ),
-                row("Claude Max · Week", "Unknown", "", Level::Normal),
-                row("Spare · 5h", "3% left", "Stale", Level::Normal),
-                row("Spare · Week", "Unknown", "", Level::Normal),
-            ]
+            (week.caption, week.value.as_str(), week.note.as_str()),
+            ("Week", "14%", "Resets in 3d 0h")
         );
-        assert_eq!(level(5.), Level::Critical);
     }
 }

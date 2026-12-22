@@ -1,5 +1,5 @@
 //! The context ring in the message box, the optional status-bar chip, and the popup both open:
-//! this chat's context use, then one row per subscription quota window.
+//! this chat's context use as a bar, then each subscription's 5h and weekly rings.
 use super::{Operation, Workspace, quota_ring};
 use crate::{
     probe,
@@ -10,10 +10,17 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     context_usage::{ReadContext, Reading},
     gateway::Reply,
-    quota_view::{self, Level},
+    quota_view::{self, Account, Gauge, Level},
     workspace_lifecycle::Boot,
 };
 use std::{collections::HashMap, time::Instant};
+
+/// The popup's bar height, and the ring box: radius 23, stroke 4.5, a pixel to spare.
+const BAR: f32 = 10.;
+const RING: f32 = 52.;
+/// Ink shares of the bar's and rings' track and calm fill.
+const TRACK: f32 = 0.10;
+const FILL: f32 = 0.80;
 
 #[derive(Default)]
 struct Entry {
@@ -277,8 +284,8 @@ impl Workspace {
         )
     }
 
-    fn quota_rows(&self) -> Vec<quota_view::Row> {
-        quota_view::rows(&self.models.quotas, crate::status_stack_ui::epoch_seconds())
+    fn quota_accounts(&self) -> Vec<Account> {
+        quota_view::accounts(&self.models.quotas, crate::status_stack_ui::epoch_seconds())
     }
 
     /// The popup's one line for a read that failed.
@@ -295,24 +302,17 @@ impl Workspace {
     }
 
     fn context_body(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let amount = self
-            .context_entry()
-            .and_then(|e| e.reading)
-            .map_or_else(|| "—".into(), |reading| reading.amount());
-        let line = |label: SharedString| {
-            row()
-                .gap(px(10.))
-                .text_size(px(12.))
-                .child(div().flex_1().min_w_0().truncate().child(label))
-        };
+        let reading = self.context_entry().and_then(|e| e.reading);
+        let amount = reading.map_or_else(|| "—".into(), |reading| reading.amount());
+        let accounts = self.quota_accounts();
         column()
             .id("context-popover")
             .occlude()
-            .w(px(320.))
+            .w(px(340.))
             .max_h(px(560.))
             .overflow_y_scroll()
-            .p(px(12.))
-            .gap(px(8.))
+            .p(px(16.))
+            .gap(px(18.))
             .rounded(px(10.))
             .bg(palette.elevated)
             .border_1()
@@ -328,24 +328,128 @@ impl Workspace {
                 app.context_use.in_composer = None;
                 cx.notify();
             }))
-            .child(line("Context".into()).child(amount))
-            .children(self.quota_rows().into_iter().map(|quota| {
-                let ink = match quota.level {
-                    Level::Normal => palette.ink,
-                    Level::Warning => palette.brand_ink,
-                    Level::Critical => palette.error,
-                };
-                line(quota.label.into())
-                    .child(div().flex_none().text_color(ink).child(quota.value))
-                    .when(!quota.note.is_empty(), |r| {
-                        r.child(muted(quota.note, palette).flex_none().text_size(px(12.)))
-                    })
-            }))
+            .child(
+                column()
+                    .flex_none()
+                    .gap(px(10.))
+                    .child(section("Context", amount, palette))
+                    .child(self.context_bar(reading.and_then(|r| r.percent()), palette)),
+            )
+            .when(!accounts.is_empty(), |body| {
+                body.child(section("Provider Usage", "% left".into(), palette))
+                    .children(
+                        accounts
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, account)| self.quota_account(index, account, palette)),
+                    )
+            })
             .children(self.context_error().map(|error| {
                 muted(error, palette)
+                    .flex_none()
                     .text_size(px(12.))
                     .children(probe::region(&self.probe, "context-error", None))
             }))
+    }
+
+    /// How full the context window is. Unknown stays an empty track; like the composer's
+    /// meter, 80% and over turns the accent.
+    fn context_bar(&self, percent: Option<u64>, palette: Palette) -> Div {
+        div()
+            .relative()
+            .w_full()
+            .h(px(BAR))
+            .rounded_full()
+            .bg(palette.ink.opacity(TRACK))
+            .children(probe::region(&self.probe, "context-bar", None))
+            .children(percent.filter(|p| *p > 0).map(|percent| {
+                div()
+                    .h_full()
+                    .min_w(px(BAR))
+                    .w(relative(percent as f32 / 100.))
+                    .rounded_full()
+                    .bg(if percent >= 80 {
+                        palette.brand_ink
+                    } else {
+                        palette.ink.opacity(FILL)
+                    })
+            }))
+    }
+
+    /// One subscription: its name, then the 5h and weekly rings in fixed columns.
+    fn quota_account(&self, index: usize, account: Account, palette: Palette) -> Div {
+        row()
+            .flex_none()
+            .w_full()
+            .items_start()
+            .child(
+                row().flex_1().min_w_0().h(px(RING)).pr(px(8.)).child(
+                    div()
+                        .min_w_0()
+                        .line_clamp(2)
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(account.label),
+                ),
+            )
+            .children(
+                account
+                    .gauges
+                    .into_iter()
+                    .map(|gauge| self.quota_gauge(index, gauge, palette)),
+            )
+    }
+
+    fn quota_gauge(&self, index: usize, gauge: Gauge, palette: Palette) -> Div {
+        let (fill, ink) = match gauge.level {
+            _ if gauge.stale || gauge.fill.is_none() => {
+                (palette.muted.opacity(0.45), palette.muted)
+            }
+            Level::Normal => (palette.ink.opacity(FILL), palette.ink),
+            Level::Warning => (palette.brand_ink, palette.brand_ink),
+            Level::Critical => (palette.error, palette.error),
+        };
+        let key = format!("quota-ring-{index}-{}", gauge.caption.to_lowercase());
+        column()
+            .flex_none()
+            .w(px(100.))
+            .items_center()
+            .child(
+                row()
+                    .relative()
+                    .size(px(RING))
+                    .justify_center()
+                    .children(probe::region(&self.probe, key, None))
+                    .child(quota_ring::ring(
+                        gauge.fill,
+                        fill,
+                        palette.ink.opacity(TRACK),
+                        23.,
+                        4.5,
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(ink)
+                            .child(gauge.value),
+                    ),
+            )
+            .child(
+                div()
+                    .mt(px(6.))
+                    .text_size(px(12.))
+                    .line_height(px(16.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(gauge.caption),
+            )
+            .child(
+                muted(gauge.note, palette)
+                    .text_size(px(11.))
+                    .line_height(px(15.))
+                    .h(px(15.))
+                    .whitespace_nowrap(),
+            )
     }
 
     pub(crate) fn context_observation(&self) -> serde_json::Value {
@@ -358,10 +462,23 @@ impl Workspace {
             "open": self.context_use.open,
             "chip": reading.map(|r| r.chip()),
             "amount": reading.map(|r| r.amount()),
-            "quota": self.quota_rows().into_iter()
-                .map(|row| [row.label, row.value, row.note]).collect::<Vec<_>>(),
+            "quota": self.quota_accounts().into_iter()
+                .flat_map(|account| account.gauges.map(|gauge| {
+                    [format!("{} · {}", account.label, gauge.caption), gauge.value, gauge.note]
+                })).collect::<Vec<_>>(),
             "loading": entry.is_some_and(|e| e.loading),
             "error": self.context_error(),
         })
     }
+}
+
+/// A section's heading, with its figure or unit at the right.
+fn section(label: &'static str, figure: String, palette: Palette) -> Div {
+    row()
+        .flex_none()
+        .w_full()
+        .justify_between()
+        .text_size(px(13.))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(muted(figure, palette).text_size(px(12.)))
 }
