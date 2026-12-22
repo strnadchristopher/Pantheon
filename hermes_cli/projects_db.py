@@ -52,6 +52,22 @@ CREATE TABLE IF NOT EXISTS project_folders (
 CREATE INDEX IF NOT EXISTS idx_project_folders_path
     ON project_folders(path);
 
+-- What else a project is called, and where it lives on each machine (hermes_cli/project_places.py).
+-- A location's path belongs to its host; only project_folders holds paths on this one.
+CREATE TABLE IF NOT EXISTS project_aliases (
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    alias       TEXT PRIMARY KEY COLLATE NOCASE
+);
+
+CREATE TABLE IF NOT EXISTS project_locations (
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    host         TEXT NOT NULL,
+    path         TEXT NOT NULL,
+    remote       TEXT,
+    verified_at  INTEGER NOT NULL,
+    PRIMARY KEY (project_id, host, path)
+);
+
 CREATE TABLE IF NOT EXISTS project_meta (
     key    TEXT PRIMARY KEY,
     value  TEXT

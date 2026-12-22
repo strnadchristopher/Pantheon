@@ -939,7 +939,7 @@ Common failure modes + recovery are covered in [Egress proxy → Troubleshooting
 ## `hermes project`
 
 ```bash
-hermes project <create|list|show|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board>
+hermes project <create|list|show|find|alias|locate|add-folder|remove-folder|rename|set-primary|use|archive|restore|bind-board>
 ```
 
 Projects are human-named workspaces that can span multiple folders / repos. They anchor desktop session grouping, and a kanban task linked to a project (`hermes kanban create --project <slug>`, or a board bound to the project in the kanban dashboard) gets a deterministic worktree + branch under the project's primary folder by default (when the project has one). State is per-agent.
@@ -949,6 +949,9 @@ Projects are human-named workspaces that can span multiple folders / repos. They
 | `create` | Create a new project. |
 | `list` (alias `ls`) | List projects. |
 | `show` | Show a project's details. |
+| `find <words>` | Find a project by name, slug, alias or description. Prints each match with its `host:path`, git remote and the date last verified. With no match, prints the closest few and exits 1. |
+| `alias <project> <name>` | Add another name for a project (`--remove` removes it). A name can belong to only one project. |
+| `locate <project> <host> <path>` | Record where a project lives on a machine, with `--remote URL` for its git remote (credentials are not saved). `--remove` removes the entry. |
 | `add-folder` | Add a folder / repo to a project. |
 | `remove-folder` | Remove a folder from a project. |
 | `rename` | Rename a project. |
