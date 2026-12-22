@@ -151,6 +151,7 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
 
 /// One icon, tinted `color`, `size` px square. Unknown names draw nothing
 /// rather than a font glyph (`scripts/test_bundled_icons.py` catches them).
+#[track_caller]
 pub(crate) fn icon(name: &str, color: Hsla, size: f32) -> Svg {
     svg()
         .path(format!("{}.svg", canonical(name).unwrap_or(name)))

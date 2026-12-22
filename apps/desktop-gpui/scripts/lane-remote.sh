@@ -3,6 +3,7 @@
 #   args: <lane> <mvp> <profile> __prepare | <step> [<step> ...]
 #   step: "check" | "test [filter ...]" | "build" | "fullshell" | "pytest <paths>"
 #         | "accept [PARITY_*=v ...]" | "perf [PARITY_*=v ...]"
+#   any cargo step also takes --features=NAME
 #
 # The whole script is read before any of it runs (`main` below), so editing it never breaks a run in flight.
 main() {
@@ -74,8 +75,10 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
   local bin flags=() kv
   bin="$dir/target/release/hermes-desktop-gpui"
   if [ "$profile" = release ]; then flags=(--release); else flags=("${driven[@]}"); fi
+  # Published builds leave the element picker out, so its own journey asks for it.
+  case " $* " in *" PARITY_CLICK_TO_SOURCE="*) features=(--features click-to-source) ;; esac
   [ "$cmd" = perf ] && { flags=(--release); bin="$dir/target/release/hermes-desktop-gpui"; }
-  in_build cargo build "${flags[@]}" --manifest-path "$manifest" 2>&1 | grep -E '^(error|warning: unused)|^\s+--> |Finished' | tail -40
+  in_build cargo build "${flags[@]}" ${features[@]+"${features[@]}"} --manifest-path "$manifest" 2>&1 | grep -E '^(error|warning: unused)|^\s+--> |Finished' | tail -40
   [ "${PIPESTATUS[0]}" = 0 ] || return 1
   warm
   (
@@ -142,17 +145,21 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
 
 step() {
   local cmd="$1" label="$1${2:+ ${*:2}}"; shift
-  local t0=$EPOCHREALTIME rc=0
+  local t0=$EPOCHREALTIME rc=0 features=() words=() word
+  for word in "$@"; do
+    case "$word" in --features=*) features=(--features "${word#*=}") ;; *) words+=("$word") ;; esac
+  done
+  set -- ${words[@]+"${words[@]}"}
   case "$cmd" in
     check)
-      in_build cargo check "${quick[@]}" --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
+      in_build cargo check "${quick[@]}" ${features[@]+"${features[@]}"} --manifest-path "$manifest" --all-targets 2>&1 | grep -E '^(error|warning)|^\s+--> |Finished' | tail -60
       rc="${PIPESTATUS[0]}" ;;
     test)
       # remote_gateway integration tests need a provisioned Hermes runtime; they run in integration only.
-      in_build cargo test "${quick[@]}" --manifest-path "$manifest" --lib --bins -- "$@" 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
+      in_build cargo test "${quick[@]}" ${features[@]+"${features[@]}"} --manifest-path "$manifest" --lib --bins -- "$@" 2>&1 | grep -E '^error|^test result|^failures:|^---- |panicked|FAILED' | tail -60
       rc="${PIPESTATUS[0]}" ;;
     build)
-      in_build cargo build --release --manifest-path "$manifest" 2>&1 | tail -5
+      in_build cargo build --release ${features[@]+"${features[@]}"} --manifest-path "$manifest" 2>&1 | tail -5
       rc="${PIPESTATUS[0]}" ;;
     fullshell)
       in_build cargo check "${quick[@]}" --manifest-path "$manifest" --features full-shell 2>&1 | grep -E '^error|Finished' | tail -20

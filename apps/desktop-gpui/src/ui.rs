@@ -159,13 +159,16 @@ pub fn bind(cx: &mut App, primary: &str) {
     ]);
 }
 
+#[track_caller]
 pub(crate) fn column() -> Div {
     div().flex().flex_col()
 }
+#[track_caller]
 pub(crate) fn row() -> Div {
     div().flex().items_center()
 }
 
+#[track_caller]
 fn heading(label: impl Into<SharedString>, size: f32) -> Div {
     div()
         .font_family("Oswald")
@@ -187,6 +190,7 @@ pub(crate) fn set_keyboard_focus(keyboard: bool) {
     KEYBOARD_FOCUS.with(|cell| cell.set(keyboard));
 }
 
+#[track_caller]
 pub(crate) fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -249,6 +253,7 @@ fn session_group(session: &SessionRow, pinned: bool, open: bool, now: f64) -> &'
     }
 }
 
+#[track_caller]
 pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
     // GPUI's nowrap measurement can reuse the unconstrained text layout after
     // the flex row gets its final width. A one-line clamp measures at that width.
@@ -260,6 +265,7 @@ pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
         .child(row_fade::Leaf(StyledText::new(title.into())))
 }
 
+#[track_caller]
 pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_color(palette.muted)
@@ -267,6 +273,7 @@ pub(crate) fn muted(text: impl Into<SharedString>, palette: Palette) -> Div {
         .child(text.into())
 }
 
+#[track_caller]
 pub(crate) fn search_strip(input: Entity<crate::editor::Editor>, p: Palette) -> Div {
     row()
         .flex_none()
@@ -4552,6 +4559,8 @@ impl Render for Workspace {
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
+        #[cfg(any(feature = "click-to-source", debug_assertions))]
+        crate::click_to_source::make_room(&mut size, window, cx);
         let top_inset = px(window_chrome::titlebar_inset(
             cfg!(target_os = "macos"),
             window.is_fullscreen(),

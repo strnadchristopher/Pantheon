@@ -53,6 +53,7 @@ pub(super) fn column_fill(palette: Palette) -> Hsla {
     palette.ink.opacity(if palette.dark { 0.03 } else { 0.04 })
 }
 
+#[track_caller]
 pub(super) fn icon_button(
     id: impl Into<ElementId>,
     icon: &'static str,

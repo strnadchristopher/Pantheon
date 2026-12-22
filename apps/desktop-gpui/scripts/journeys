@@ -27,6 +27,7 @@ src/child_session.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/chrome_controls.rs PARITY_ERROR_TRAY_ONLY=settings
 src/classic.rs full
 src/cleanup_settings.rs full
+src/click_to_source.rs PARITY_CLICK_TO_SOURCE=1
 src/closed_chats.rs logic
 src/composer_effort.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_STUDIO_ONLY=1
 src/composer_ui.rs PARITY_SEND_ONLY=1,PARITY_PRAXIS_VOICE=1

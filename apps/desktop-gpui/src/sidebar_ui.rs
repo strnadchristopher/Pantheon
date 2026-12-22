@@ -280,6 +280,7 @@ impl Workspace {
         )
     }
 
+    #[track_caller]
     fn sidebar_icon_button(
         &self,
         id: &'static str,

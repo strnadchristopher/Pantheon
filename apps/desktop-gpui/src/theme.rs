@@ -423,6 +423,7 @@ pub fn portal_paint(paint: hermes_desktop_gpui::landing::Paint) -> Hsla {
 /// A Pantheon icon (see `icons.rs`). The text `fallback` and `has_icons` are
 /// kept for existing callers but ignored: icons are always bundled SVGs, never
 /// font glyphs. New code should call `crate::icons::icon`.
+#[track_caller]
 pub fn icon(
     name: &str,
     _fallback: &'static str,
