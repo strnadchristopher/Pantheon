@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from gateway.response_filters import is_intentional_silence_response
+from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
@@ -320,6 +321,23 @@ def _substantive(store, sid, latest):
     return None
 
 
+def reported_turn(store, sid, latest, *, asked=False):
+    """The turn a notice about *latest* is about, so a wake that says nothing reports nothing again:
+    the last one that said something or, with *asked*, the last one the user started."""
+    if asked:
+        return next((a for a in reversed(store.admissions.list(session_id=sid, pending_only=False))
+                     if 'text' in a.payload and not _machinery(a)), latest)
+    judged = _substantive(store, sid, latest) if latest.status == 'terminal' else None
+    return judged[0] if judged else latest
+
+
+def restated(authority, sid):
+    """Whether the chat's latest turn ended silently, leaving its card on what it said before."""
+    store = authority_persistence(authority)
+    latest = store.admissions.latest_admission(session_id=sid, payload_marker='text') if sid else None
+    return bool(latest and latest.status == 'terminal' and _silent(latest, _settled(store, latest)))
+
+
 def _declared(store, sid, row, latest):
     """Whether a declared completion still holds: no user turn was admitted after it."""
     if not row['completed_by']:
@@ -384,9 +402,10 @@ def _unanswered(name, arguments, content):
     return None
 
 
-def _waiting_question(authority, sid, seq):
+def _waiting_question(authority, sid, seq, reply=None):
     """What the last substantive turn ended waiting on: its final tool batch was a clarify or an
-    approval the user never answered, or the thread ended with a question in prose."""
+    approval the user never answered, or the thread ended with a question in prose. *reply* names
+    that turn's answer when a later turn may already be writing to the transcript."""
     memo = getattr(authority, '_board_questions', None)
     if memo is None:
         memo = authority._board_questions = {}
@@ -407,6 +426,8 @@ def _waiting_question(authority, sid, seq):
         final = _text(replies[-1].content) if replies else ''
         if not final.strip() or is_intentional_silence_response(final):
             continue  # a silent turn: the one before it is what the card shows
+        if reply is not None and final.strip() != reply.strip():
+            continue  # the turn running now
         batches = [index for index, m in enumerate(turn) if m.role == 'assistant' and m.tool_calls]
         if batches:
             calls = _calls(turn[batches[-1]].tool_calls)
@@ -449,11 +470,24 @@ _UNFINISHED = {
 }
 
 
+def _open_question(authority, store, sid):
+    """The question the last settled turn left with the user, read while a later turn runs."""
+    for admission in reversed(store.admissions.list(session_id=sid, pending_only=False)):
+        if admission.status != 'terminal' or 'text' not in admission.payload:
+            continue
+        result = _settled(store, admission)
+        if not _silent(admission, result):
+            return _waiting_question(authority, sid, admission.seq, result.get('final_response') or '')
+    return None
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
     A finished turn is Done only when completion was declared (by the agent or the user) or a
-    linked pull request says so. Otherwise its result waits for the user in Needs You."""
+    linked pull request says so. Until then a session that is running, or that background work will
+    wake (``will_wake``), is In Progress unless it left the user a question; an open pull request
+    does not change that. Otherwise its result waits for the user in Needs You."""
     sid = row['session_id']
     store = authority_persistence(authority)
     if sid is None or row['status'] in {'triage', 'todo'}:
@@ -475,12 +509,18 @@ def session_projection(authority, row, link=None):
                         or prompt.get('command') or 'Approval required')[:240])
     declared = _declared(store, sid, row, latest)
     cleared = {} if declared or not row['completed_by'] else dict(completed_by=None, completed_seq=None)
+    unmerged = bool(link) and project_pull_request.stored_state(link) not in {'MERGED', 'CLOSED'}
+    finished = row['status'] == 'done' or (declared and not unmerged)
     if admission.status in {'started', 'queued'}:
-        # A background notification usually ends silently: the card waits for what it says.
-        return {} if _machinery(admission) else dict(status='running', detail=None, **cleared)
+        # A background notification reopens neither finished work nor a question the user still owes.
+        if _machinery(admission) and (finished or _open_question(authority, store, sid)):
+            return {}
+        return dict(status='running', detail=None, **cleared)
     judged = _substantive(store, sid, admission)
     if judged is None:
-        return cleared  # nothing but silent turns since the card last moved
+        # Nothing but silent turns: they leave the card where it was, and never In Progress for good.
+        stopped = row['status'] == 'running' and not finished and not will_wake(authority, sid)
+        return dict(status='needs_you', **cleared) if stopped else cleared
     admission, result = judged
     if row['attempt'] and admission.seq <= row['prior_seq']:
         return cleared
@@ -491,6 +531,9 @@ def session_projection(authority, row, link=None):
     # failed, interrupted or restart-stopped turn done has read it. A later turn decides afresh.
     if not successful and not (declared and admission.seq <= (row['completed_seq'] or 0)):
         return dict(status='needs_you', detail=summary, **cleared)
+    if (successful and not finished and will_wake(authority, sid)
+            and not _waiting_question(authority, sid, admission.seq)):
+        return dict(status='running', detail=None, **cleared)
     if declared:
         return dict(status='done', detail=summary)
     if link and project_pull_request.stored_state(link) != 'CLOSED':

@@ -3,16 +3,20 @@ turn that decides (silent background turns never do). Real ledger admissions and
 through the authenticated ``projects.board.*`` RPCs; GitHub is a synthetic ``inspect``."""
 import json
 import time
+from types import SimpleNamespace
 import uuid
 
 import pytest
 
-from gateway import project_board_archive, project_board_sessions
+from agent.subagents import background as async_delegation
+from gateway import project_board_archive, project_board_sessions, session_home_attention, session_home_projects
+from gateway import session_project_manager_supervisor as supervisor
 from gateway.session_authority import admission_row
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
+from terminal_backends.process_registry import ProcessSession, process_registry
 from persistence.conversation.messages import NewMessage
 from tests.gateway import test_project_board as board_tests
 from tests.gateway.test_session_assist import create, rpc, run, submit
@@ -683,3 +687,183 @@ def test_an_in_progress_step_reads_as_one_short_line():
     assert step('clarify', 'not json') == 'clarify'
     long = step('terminal', json.dumps({'command': 'x' * 500}))
     assert len(long) == project_board_sessions._ACTIVITY_CHARS and long.endswith('…')
+
+
+@pytest.fixture
+def background(env):
+    """Background work of a chat, as its terminal and delegate tools leave it: ``begin(sid)`` returns
+    the call that ends it."""
+    runner = env['authority'].runner
+    started = []
+
+    def begin(sid, kind='process', notify=True):
+        ident = f'{kind}-{uuid.uuid4().hex[:8]}'
+        if kind == 'subagent':
+            async_delegation._records[ident] = {'delegation_id': ident, 'status': 'running', 'goal': 'Check it',
+                                                'parent_session_id': sid, 'dispatched_at': time.time()}
+
+            def end():
+                async_delegation._records.pop(ident, None)
+        else:
+            process = ProcessSession(id=ident, command='make release', task_id=sid, parent_session_id=sid,
+                                     started_at=time.time(), notify_on_complete=notify)
+            process_registry._running[ident] = process
+            watchers = runner.__dict__.setdefault('_live_process_watchers', set())
+            watchers.add(ident)
+
+            def end():
+                process_registry._running.pop(ident, None)
+                watchers.discard(ident)
+        started.append(end)
+        return end
+    yield begin
+    for end in started:
+        end()
+
+
+def oracle(env, sid):
+    """The group and line Oracle's attention list (also iOS's) shows for the chat."""
+    for group in session_home_attention.snapshot(env['authority'], env['owner'].actor.subject)['groups']:
+        for project in group['projects']:
+            for row in project['rows']:
+                if row['session_id'] == sid:
+                    return group['key'], row['line']
+    return None
+
+
+@pytest.mark.parametrize('kind', ['process', 'subagent'])
+def test_a_turn_that_ends_with_background_work_out_is_in_progress(env, background, kind):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        end = background(sid, kind)
+        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 tests. The build is still compiling; I will message you.')
+        assert (await listed(env, pid))['status'] == 'running'
+        assert oracle(env, sid) == ('running', 'Waiting on background work')
+        # Nothing left running: the result waits for the user.
+        end()
+        card = await listed(env, pid)
+        assert card['status'] == 'needs_you' and card['detail'].startswith('Plain 0.9.0'), card
+        assert oracle(env, sid)[0] == 'needs_you'
+    run(go(), env)
+
+
+def test_background_work_that_wakes_nobody_does_not_hold_a_result(env, background):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        background(sid, notify=False)
+        background('another-chat')
+        turn(env, sid, 'Start the dev server', 'The server is up. Please review the page.')
+        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert oracle(env, sid)[0] == 'needs_you'
+    run(go(), env)
+
+
+@pytest.mark.parametrize('declared', [False, True])
+def test_a_ready_pull_request_waits_until_the_session_stops_working(env, github, background, declared):
+    """The chat opened a pull request it will merge itself once its checks finish."""
+    async def go():
+        pid, sid = await board_chat(env)
+        end = background(sid)
+        claimed = start(env, sid, 'Merge it when its done')
+        if declared:
+            project_board_sessions.complete_from_agent(env['authority'], sid)
+        reply = 'Will do. The PR is open, and I will merge it once the UI journeys finish.'
+        write(env, sid, {'role': 'user', 'content': 'Merge it when its done'},
+              *opened('create', 'gh pr create --fill', f'https://github.com/{REPO}/pull/9\n'),
+              {'role': 'assistant', 'content': reply})
+        finish(env, claimed, reply)
+        card = await listed(env, pid)
+        assert (card['status'], card['pr']['number']) == ('running', 9), card
+        assert oracle(env, sid)[0] == 'running'
+        # The finished run wakes it: still working.
+        waking = start(env, sid, 'Background process proc_1 finished', automation=True)
+        end()
+        assert (await listed(env, pid))['status'] == 'running'
+        finish(env, waking, 'The journeys passed. PR #9 is yours to merge.')
+        assert (await listed(env, pid))['status'] == 'pr_open'
+        assert oracle(env, sid) == ('needs_you', 'PR #9 is ready to merge')
+    run(go(), env)
+
+
+def test_a_question_reaches_the_user_while_background_work_runs(env, background):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        background(sid)
+        turn(env, sid, 'Ship it', 'The build is running.\nShould I publish it to beta or main?')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Should I publish it to beta or main?')
+        # A wake turn that is already writing does not answer it, even with nothing memoized.
+        waking = start(env, sid, 'Background process proc_1 finished', automation=True)
+        write(env, sid, {'role': 'user', 'content': 'Background process proc_1 finished',
+                         'display_kind': 'process_complete'}, {'role': 'assistant', 'content': 'Reading the log.'})
+        env['authority'].__dict__.pop('_board_questions', None)
+        assert (await listed(env, pid))['detail'] == 'Should I publish it to beta or main?'
+        assert oracle(env, sid) == ('needs_you', 'Should I publish it to beta or main?')
+        finish(env, waking, '[SILENT]')
+    run(go(), env)
+
+
+def test_a_failed_turn_needs_the_user_even_with_background_work_out(env, background):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        background(sid)
+        claimed = start(env, sid, 'Ship it')
+        finish(env, claimed, 'The provider refused the request', outcome='failed')
+        assert (await listed(env, pid))['status'] == 'needs_you'
+    run(go(), env)
+
+
+def test_a_waiting_session_that_a_notification_resumes_leaves_needs_you(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 of its own tests.')
+        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert oracle(env, sid) == ('needs_you', 'Plain 0.9.0 fails 20 of its own tests.')
+        waking = start(env, sid, 'Background process proc_1 finished', automation=True)
+        assert (await listed(env, pid))['status'] == 'running'
+        assert oracle(env, sid)[0] == 'running'
+        finish(env, waking, 'The build passed. Please review it.')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'The build passed. Please review it.')
+    run(go(), env)
+
+
+def test_a_chat_outside_projects_waiting_on_background_work_is_not_done(env, background):
+    async def go():
+        sid = await create(env, 'loose')
+        end = background(sid)
+        turn(env, sid, 'Build it', 'Building; I will report back.')
+        assert oracle(env, sid) == ('running', 'Waiting on background work')
+        end()
+        assert oracle(env, sid) == ('done', 'Building; I will report back.')
+    run(go(), env)
+
+
+def test_a_silent_notification_puts_a_waiting_card_back_and_tells_home_once(env, monkeypatch):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 of its own tests.')
+
+        def report(card):
+            project = SimpleNamespace(id=pid)
+            with projects_db.connect_closing() as db:
+                quiet = {'task'} if project_board_sessions.restated(env['authority'], sid) else set()
+                session_home_projects.record_board(db, project, [card], home_started=0, viewing_manager=False,
+                                                   quiet=quiet)
+                return db.execute("SELECT COUNT(*) FROM project_manager_notices WHERE home_kind='needs_you'").fetchone()[0]
+        def turns(card):
+            return [turn for _, _, turn in supervisor._card_transitions(env['authority'], stored(env, pid), card)]
+        card = await listed(env, pid)
+        assert report(card) == 1
+        told = turns(card)
+        waking = start(env, sid, 'Background process proc_1 finished', automation=True)
+        assert (await listed(env, pid))['status'] == 'running'
+        monkeypatch.setattr(project_board, 'now', lambda: int(time.time()) + 60)  # moved_at has whole seconds
+        finish(env, waking, '[SILENT]')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Plain 0.9.0 fails 20 of its own tests.')
+        assert report(card) == 1 and turns(card) == told
+        # A new result is news.
+        turn(env, sid, 'Try again', 'Only 3 tests fail now.')
+        assert report(await listed(env, pid)) == 2
+    run(go(), env)

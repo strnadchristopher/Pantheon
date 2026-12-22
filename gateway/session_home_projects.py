@@ -31,7 +31,15 @@ def _offer(db, pid, identity, kind, facts, *, announce):
                (pid, identity, json.dumps(facts), time.time(), announce, kind))
 
 
-def record_board(db, project, cards, *, home_started, viewing_manager):
+def _last_line(db, pid, card_id):
+    prefix = json.dumps(['home-board', card_id], separators=(',', ':'))[:-1] + ','
+    row = db.execute("""SELECT facts FROM project_manager_notices WHERE project_id=? AND substr(id,1,?)=?
+                        ORDER BY rowid DESC LIMIT 1""", (pid, len(prefix), prefix)).fetchone()
+    return json.loads(row['facts']).get('line') if row else None
+
+
+def record_board(db, project, cards, *, home_started, viewing_manager, quiet=()):
+    """Offer each card's outcome once. *quiet* cards are back where they were after a silent wake."""
     reports = [card for card in cards if card['status'] in _STATES
                and (card['status'] == 'needs_you' or card['session_id'])]
     if not reports:
@@ -45,7 +53,10 @@ def record_board(db, project, cards, *, home_started, viewing_manager):
             kind = _STATES[status]
             identity = json.dumps(['home-board', card['id'], status, at], separators=(',', ':'))
             line = short_line(card['detail'], 160) or _DEFAULT_LINE[status]
-            _offer(db, project.id, identity, kind, {'line': f"{short_line(card['title'], 80)}: {line}"},
+            line = f"{short_line(card['title'], 80)}: {line}"
+            if (card['id'] in quiet or status == 'pr_open') and _last_line(db, project.id, card['id']) == line:
+                continue
+            _offer(db, project.id, identity, kind, {'line': line},
                    announce=kind == 'needs_you' and not viewing_manager)
 
 
