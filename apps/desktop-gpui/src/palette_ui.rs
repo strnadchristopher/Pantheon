@@ -692,7 +692,7 @@ impl Workspace {
                 if !self.sidebar_docked(window.viewport_size().width) {
                     self.toggle_sidebar(window, cx);
                 }
-                self.sidebar_search.read(cx).focus.focus(window);
+                self.sidebar_search.input.read(cx).focus.focus(window);
             }
             Open(_) => unreachable!(),
         }

@@ -3249,7 +3249,7 @@ impl Workspace {
                 if !a.sidebar && !a.sidebar_sheet_open() {
                     a.toggle_sidebar(w, cx);
                 }
-                a.sidebar_search.read(cx).focus.focus(w);
+                a.sidebar_search.input.read(cx).focus.focus(w);
                 cx.notify();
             }))
             .on_action(
@@ -3263,7 +3263,7 @@ impl Workspace {
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
                 // Escape in the sidebar's search field clears it first.
-                if a.sidebar_searching() && a.sidebar_search.read(cx).focus.is_focused(w) {
+                if a.sidebar_searching() && a.sidebar_search.input.read(cx).focus.is_focused(w) {
                     a.clear_sidebar_search(w, cx);
                     return;
                 }

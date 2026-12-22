@@ -642,12 +642,7 @@ pub struct Workspace {
     pub activity_open: Option<crate::activity_ui::ActivityPanel>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
-    /// The sidebar's own search field: typing searches every stored chat on the gateway and
-    /// the list shows the results in place (see `sidebar_search.rs`).
-    pub sidebar_search: Entity<Editor>,
-    /// The query the sidebar's results answer ("" shows the ordinary list).
-    pub(crate) sidebar_query: String,
-    sidebar_search_token: u64,
+    pub(crate) sidebar_search: sidebar_search::SidebarSearch,
     pub(crate) palette: crate::ui::PaletteState,
     pub(crate) error_scroll: ScrollHandle,
     return_focus: Option<FocusHandle>,
@@ -820,9 +815,7 @@ impl Workspace {
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
-            sidebar_search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
-            sidebar_query: String::new(),
-            sidebar_search_token: 0,
+            sidebar_search: sidebar_search::SidebarSearch::new(cx),
             palette: crate::ui::PaletteState::new(cx),
             error_scroll: ScrollHandle::new(),
             return_focus: None,
@@ -913,7 +906,7 @@ The quick brown fox jumps over the lazy dog.
                 )
             });
         }
-        let sidebar_search = app.sidebar_search.clone();
+        let sidebar_search = app.sidebar_search.input.clone();
         cx.observe(&sidebar_search, |app, _, cx| app.sidebar_search_changed(cx))
             .detach();
         let palette = app.palette.input.clone();
