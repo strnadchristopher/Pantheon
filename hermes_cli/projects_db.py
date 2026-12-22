@@ -152,6 +152,18 @@ CREATE TABLE IF NOT EXISTS project_decisions (
     PRIMARY KEY(project_id, id)
 );
 
+-- What a day's finished work amounted to (gateway/daily_results.py), written by a small model from the
+-- candidates behind ``fingerprint``. ``judged`` maps a session to its outcome line, or null for noise.
+CREATE TABLE IF NOT EXISTS daily_results (
+    owner TEXT NOT NULL,
+    day TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    judged TEXT NOT NULL,
+    generated_at INTEGER NOT NULL,
+    PRIMARY KEY(owner, day)
+);
+
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.

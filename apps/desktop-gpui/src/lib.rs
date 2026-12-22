@@ -63,5 +63,6 @@ pub mod stt_settings;
 pub mod user_echo;
 
 pub mod context_usage;
+pub mod daily_results;
 pub mod next_prompt;
 pub mod recovery;

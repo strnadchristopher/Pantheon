@@ -18702,6 +18702,113 @@
         "title": "CronSubmitResult",
         "type": "object"
       },
+      "DailyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "outcome": {
+            "title": "Outcome",
+            "type": "string"
+          },
+          "pr": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pr"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "outcome"
+        ],
+        "title": "DailyResult",
+        "type": "object"
+      },
+      "DailyResultDay": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "title": "Day",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "pending": {
+            "title": "Pending",
+            "type": "boolean"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResultProject"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "day",
+          "label",
+          "summary",
+          "pending",
+          "projects"
+        ],
+        "title": "DailyResultDay",
+        "type": "object"
+      },
+      "DailyResultProject": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Id"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResult"
+            },
+            "title": "Results",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "results"
+        ],
+        "title": "DailyResultProject",
+        "type": "object"
+      },
       "DecisionActParams": {
         "additionalProperties": false,
         "properties": {
@@ -39402,6 +39509,66 @@
         "title": "RequestCancelPayload",
         "type": "object"
       },
+      "ResultsDaysParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Before"
+          }
+        },
+        "title": "ResultsDaysParams",
+        "type": "object"
+      },
+      "ResultsDaysResult": {
+        "additionalProperties": false,
+        "properties": {
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailyResultDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next"
+          }
+        },
+        "required": [
+          "days"
+        ],
+        "title": "ResultsDaysResult",
+        "type": "object"
+      },
       "ResumePhaseStatus": {
         "enum": [
           "loading",
@@ -57061,6 +57228,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PushRegisterResult"
+        }
+      }
+    },
+    {
+      "name": "results.days",
+      "summary": "Finished work grouped by local day and project, newest first, archived chats included.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ResultsDaysParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ResultsDaysResult"
         }
       }
     },

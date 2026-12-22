@@ -79,6 +79,8 @@ mod prompt_cap;
 mod quota_ring;
 #[path = "recovery_ui.rs"]
 pub(crate) mod recovery_ui;
+#[path = "results_ui.rs"]
+mod results_ui;
 #[path = "routine_ask_ui.rs"]
 mod routine_ask_ui;
 #[path = "routine_detail_ui.rs"]
@@ -1131,6 +1133,7 @@ enum Operation {
     Manage(u64, management::Request),
     Workflow(u64, WorkflowRead),
     Routines(routine_hub::Request),
+    Results,
     Describe,
     Setup,
     LandingProfile,
@@ -1360,6 +1363,7 @@ pub struct Workspace {
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
     routines: routine_hub::Hub,
+    results: results_ui::ResultsPage,
     home: home::Home,
     pub probe: Option<crate::probe::Probe>,
     /// Bundled SVG icons are always available; kept for callers that still
@@ -1549,6 +1553,7 @@ impl Workspace {
             page_data: Default::default(),
             workflow_revision: 0,
             routines: routine_hub::Hub::new(cx),
+            results: Default::default(),
             home: home::Home::default(),
             probe,
             portal_icons: true,
@@ -1692,6 +1697,7 @@ The quick brown fox jumps over the lazy dog.
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
+        self.results.disconnect();
         self.screen.disconnect(cx);
         self.system.disconnect();
         self.home_disconnected();
@@ -1831,6 +1837,7 @@ The quick brown fox jumps over the lazy dog.
         self.screen.disconnect(cx);
         self.system.disconnect();
         self.routines.disconnect();
+        self.results.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
         self.cleanup.reset();
@@ -2082,6 +2089,7 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Manage(..)
                     | Operation::Workflow(..)
                     | Operation::Routines(_)
+                    | Operation::Results
                     | Operation::Describe
                     | Operation::Setup
                     | Operation::LandingProfile
@@ -2244,6 +2252,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Workflow(..)
                         | Operation::Routines(..)
                         | Operation::Files(..)
+                        | Operation::Results
                         | Operation::TranscriptImage { .. }
                         | Operation::Manage(..)
                         | Operation::Activity(_)
@@ -2443,6 +2452,7 @@ The quick brown fox jumps over the lazy dog.
                 self.finish_management(revision, request, reply, cx)
             }
             Operation::Routines(request) => self.routine_response(request, reply, cx),
+            Operation::Results => self.results_response(reply, cx),
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
             Operation::ReadUpstream => self.finish_upstream_read(reply),
@@ -2880,6 +2890,9 @@ The quick brown fox jumps over the lazy dog.
         // `profiles.list`, `plugins.manage`).
         self.refresh_list(false, cx);
         self.reconnect_routines(cx);
+        if self.visible_page() == Some(crate::pages::Page::Results) {
+            self.open_results(cx);
+        }
         self.pantheon_connected(cx);
         self.refresh_upstream(cx);
         self.call(
@@ -3776,6 +3789,7 @@ The quick brown fox jumps over the lazy dog.
                             app.refresh_home_roster(cx);
                         }
                         app.routine_poll(cx);
+                        app.results_poll(cx);
                         app.board_poll(cx);
                         if !matches!(app.launch.mode, Mode::Fixture { .. }) {
                             app.check_backend_update(false, cx);

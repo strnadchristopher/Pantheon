@@ -269,6 +269,7 @@ impl Workspace {
         self.pantheon.reset_profile();
         self.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
+        self.results = Default::default();
         self.screen.disconnect(cx);
         self.screen = Default::default();
         self.system = Default::default();
