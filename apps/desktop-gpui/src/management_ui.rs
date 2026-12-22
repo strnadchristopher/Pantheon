@@ -1077,7 +1077,7 @@ impl Workspace {
             ),
             Form::RemoveConnection(_) => ("Remove MCP server", Vec::new()),
             Form::Routine => (
-                "New routine",
+                "New job",
                 vec![
                     field("Name", "management-name", &state.name),
                     field("Schedule", "management-detail", &state.detail),

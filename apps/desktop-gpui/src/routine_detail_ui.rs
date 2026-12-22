@@ -25,7 +25,7 @@ impl Workspace {
             _ => None,
         };
         let source = match job.source {
-            Source::Cron => "Scheduled routine",
+            Source::Cron => "Scheduled job",
             Source::Webhook => "Webhook",
         };
         let state = match job.state {
@@ -57,7 +57,7 @@ impl Workspace {
             .children(probe::region(&self.probe, "routine-detail", None))
             .child(self.hub_button(
                 "routine-back",
-                "‹ All routines",
+                "‹ All jobs",
                 true,
                 palette,
                 |app, _, cx| {
@@ -251,9 +251,9 @@ impl Workspace {
             .child(self.hub_button(
                 "routine-controls",
                 if self.routines.controls {
-                    "Hide routine controls"
+                    "Hide job controls"
                 } else {
-                    "Routine controls"
+                    "Job controls"
                 },
                 true,
                 palette,

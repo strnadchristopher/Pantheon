@@ -177,7 +177,7 @@ impl Workspace {
                         "--app-name=Pantheon",
                         "--icon=ai.nous.hermes.gpui",
                         "--expire-time=15000",
-                        "--action=default=Open routine",
+                        "--action=default=Open job",
                         "--",
                     ])
                     .arg(title)
@@ -264,7 +264,7 @@ impl Workspace {
             self.routines.dirty = false;
             self.routines.pending = Some(request);
         } else {
-            self.routines.error = Some("Could not load routines. Retry when connected.");
+            self.routines.error = Some("Could not load jobs. Retry when connected.");
         }
         cx.notify();
     }
@@ -350,7 +350,7 @@ impl Workspace {
                             Some("Could not load the cron inventory. Retry when connected.");
                     }
                 }
-                Err(_) => self.routines.error = Some("Could not load routines. Retry to refresh."),
+                Err(_) => self.routines.error = Some("Could not load jobs. Retry to refresh."),
             },
             Request::Legacy => match reply.decode::<Routines>() {
                 Ok(rows) => {
@@ -393,13 +393,13 @@ impl Workspace {
                     self.refresh_routines(true, cx);
                 }
                 Err(reason) => {
-                    self.routines.error = Some("Refresh to check whether the routine was created.");
+                    self.routines.error = Some("Refresh to check whether the job was created.");
                     self.management.error = Some(
                         if reason.contains("timed out") || reason.contains("did not answer") {
                             "Creation was not confirmed. Refresh the inventory before trying again."
                                 .into()
                         } else {
-                            "Could not create the routine. Check the schedule and script, then refresh before retrying.".into()
+                            "Could not create the job. Check the schedule and script, then refresh before retrying.".into()
                         },
                     );
                 }

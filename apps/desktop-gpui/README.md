@@ -133,7 +133,7 @@ For the drafted conversation, the producer verifies the dark Portal fixture, the
 | Stream and complete | Compact input, held reply chunk, Stop and completed text/code. |
 | Focused, blurred, refocused draft and palette | Real input, expanded-by-content editor, measured blur geometry, append-at-end refocus and keyboard palette focus. Includes a separate restart exercise for the draft store. |
 | Capabilities, Connections, Agents, and return | The page covers the existing chat frame, with a reserved close row and focus restoration. Page bodies are limited to scoped plugin inventory, selected local owner readiness, or scoped profile projections. |
-| Library and Routines | Closeable native frames signal unavailable page data. The driver leaves these scenes incomplete. |
+| Library and Jobs | Closeable native frames signal unavailable page data. The driver leaves these scenes incomplete. |
 | Tile layouts, portrait, flip, fullscreen, sidebar drag, saved workspaces | Fork geometry algorithms, live GPUI boxes and real controls. The native driver opens two new tiles from one settled chat. The Electron case reaches three visible chats with one action. Saved workspaces restore session order and layout parameters while retaining existing tabs. |
 | Compact window resize and Portal light/dark | Actual X11 client resize and shaped reply line counts. Appearance selection drives the light/dark frames. |
 | Tray restore | Optional Linux helper plus private watcher, a real X11 close request and StatusNotifierItem activation. |

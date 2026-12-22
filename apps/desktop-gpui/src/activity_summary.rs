@@ -284,9 +284,9 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         "focus_pane" => Summary::new("Switching", "panes"),
         "read_window_below" => Summary::new("Reading", "the window below"),
         "cronjob" | "cronjob_manage" | "schedule" | "routine" => match action {
-            "list" | "get" | "status" => Summary::new("Checking", "routines"),
-            "remove" | "delete" => Summary::new("Removing", "a routine"),
-            _ => Summary::new("Scheduling", "a routine"),
+            "list" | "get" | "status" => Summary::new("Checking", "jobs"),
+            "remove" | "delete" => Summary::new("Removing", "a job"),
+            _ => Summary::new("Scheduling", "a job"),
         },
         "mixture_of_agents" | "moa" => Summary::new("Asking", "other models"),
         "set_theme" => Summary::new("Updating", "the theme"),
@@ -1322,13 +1322,9 @@ mod tests {
             (
                 "cronjob_manage",
                 json!({"action": "create", "prompt": "x"}),
-                "Scheduling a routine",
+                "Scheduling a job",
             ),
-            (
-                "cronjob_manage",
-                json!({"action": "list"}),
-                "Checking routines",
-            ),
+            ("cronjob_manage", json!({"action": "list"}), "Checking jobs"),
             (
                 "skill_view",
                 json!({"name": "github-pr"}),

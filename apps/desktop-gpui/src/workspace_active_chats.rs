@@ -185,6 +185,8 @@ impl Workspace {
                         cx.notify();
                     }
                 }
+                // Also pushed when finished board work moves to the Archive, or back.
+                self.chats_moved(cx);
                 true
             }
             "session.latest" => {
@@ -201,6 +203,15 @@ impl Workspace {
                 false
             }
             _ => false,
+        }
+    }
+
+    /// Read the sidebar's chats again, and the Archive while it is on screen.
+    fn chats_moved(&mut self, cx: &mut Context<Self>) {
+        self.relist = self.listing;
+        self.refresh_list(false, cx);
+        if self.shell.archived.open {
+            self.list_archived(false, cx);
         }
     }
 
