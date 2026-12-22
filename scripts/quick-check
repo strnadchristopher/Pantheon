@@ -22,6 +22,8 @@ Python suite, the UI journeys) belongs to promotion into main: see ``scripts/pro
 from __future__ import annotations
 
 import argparse
+import importlib.machinery
+import importlib.util
 import os
 import re
 import shutil
@@ -182,6 +184,17 @@ def run(check: Check) -> tuple[int, str]:
     return proc.returncode, proc.stdout + proc.stderr
 
 
+def note_where_miss(changed: list[str], base: str) -> None:
+    """Let `scripts/where` learn whether its last search found what this diff changed. Never this check's result."""
+    try:
+        loader = importlib.machinery.SourceFileLoader("where", str(REPO / "scripts" / "where"))
+        where = importlib.util.module_from_spec(importlib.util.spec_from_loader("where", loader))
+        loader.exec_module(where)
+        where.note_miss(changed, base)
+    except Exception:  # health: allow BLE001 -- a side log must not change what the check prints or returns
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--base", help="measure the diff from this revision instead of the PR's base")
@@ -194,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
               file=sys.stderr)
         return 2
     changed = changed_files(REPO, base)
+    if not args.plan:
+        note_where_miss(changed, base)
     checks, notes = plan(REPO, changed, base)
     for note in notes:
         print(f"quick-check: {note}", file=sys.stderr)

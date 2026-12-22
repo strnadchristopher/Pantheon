@@ -1,5 +1,6 @@
 # Words people use for a surface = the names the code uses for it. Read by `where`.
 # Add a line whenever a request's word found nothing: said = code words
+# `scripts/where --misses` suggests lines from past requests that missed.
 kanban = project board
 generative ui = genui plugin render
 gen ui = genui plugin render
