@@ -309,8 +309,8 @@ _CLI_FAMILIES: dict[str, tuple[_CliSurface, str]] = {
     "cron": (_sub("cron", "build_cron_parser", "cmd_cron"), "*create, *edit, *remove, *tick"),
     "project": (
         _CliSurface("builder", "hermes_cli.projects_cmd", "build_parser", "cmd_project"),
-        "list, show, *create, *add-folder, *remove-folder, *rename, *set-primary, *use, "
-        "*archive, *restore, *bind-board"),
+        "list, show, find, *create, *alias, *locate, *add-folder, *remove-folder, *rename, "
+        "*set-primary, *use, *archive, *restore, *bind-board"),
     "kanban": (
         _CliSurface("builder", "hermes_cli.kanban", "build_parser", "cmd_kanban"),
         "*init, boards list, *boards create, *boards rm, *boards switch, boards current, "

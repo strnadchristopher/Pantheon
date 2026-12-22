@@ -19,6 +19,9 @@ profile's projects.
 | `create <name> [folders...]` | New project. First folder becomes the primary; `--slug`, `--primary PATH`, `--description`, `--icon`, `--color`, `--board SLUG`, `--use` (make it active). |
 | `list` (alias `ls`) | Projects, oldest first; `*` marks the active one; `--all` includes archived. |
 | `show <project>` | Slug, id, name, about/board/primary, folder list (`*` = primary). |
+| `find <words>` | Match name, slug, alias or description; prints each project's `host:path`, git remote and date last verified. No match prints the closest few and exits 1. |
+| `alias <project> <name>` | Another name for the project; `--remove` drops it. One name belongs to one project. |
+| `locate <project> <host> <path>` | Record where it lives on a machine; `--remote URL` (saved without credentials), `--remove`. |
 | `add-folder <project> <path>` | Add a folder; `--label`, `--primary` (make it primary). |
 | `remove-folder <project> <path>` | Drop a folder (repoints primary if it was primary). |
 | `rename <project> <name>` | Change the display name. The slug does **not** change. |
@@ -28,7 +31,7 @@ profile's projects.
 | `bind-board <project> [<board>]` | Record a kanban board on the project; omit the board to unbind (see Kanban below). |
 
 `<project>` is an id (`p_1a2b3c4d`, exact) or a slug (any case). The CLI does **not**
-accept the display name; get the slug from `hermes project list`.
+accept the display name or an alias; get the slug from `hermes project find <words>`.
 
 ## Semantics worth knowing
 
@@ -40,6 +43,8 @@ accept the display name; get the slug from `hermes project list`.
   normalized on every command. Paths are not checked or created. The primary is the first
   folder given, or `--primary`; it anchors kanban worktrees and the folder a desktop chat
   moves to.
+- **Locations** — where a project lives on each machine. The path belongs to that host: it is never
+  expanded, checked or matched against folders here, so it does not affect which project a chat is in.
 - **One project per primary folder** — `create` refuses a primary path that is already the
   primary of another (non-archived) project (`folder already belongs to project '<slug>'
   …`). Two projects owning one path produce duplicate sidebar subtrees.

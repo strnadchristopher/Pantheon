@@ -14,7 +14,7 @@ from typing import Callable, Optional
 
 from gateway import project_board_sessions
 from gateway.local_desktop_ui import project_session, project_turn
-from hermes_cli import project_board as board, projects_db as pdb
+from hermes_cli import project_board as board, project_places as places, projects_db as pdb
 from tools.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -80,7 +80,7 @@ def _resolve(conn, token: str):
     for proj in projects:
         if proj.slug.lower() == low or proj.name.lower() == low:
             return proj
-    return None
+    return places.by_alias(conn, token)
 
 
 def _activated(proj, task_id: Optional[str]) -> str:
@@ -132,12 +132,14 @@ def project_list(task_id: Optional[str] = None) -> str:
         if not scoped:
             active = pdb.get_active_id(conn)
         projects = pdb.list_projects(conn)
+        aliases, locations = places.aliases(conn), places.locations(conn)
     return json.dumps({
         "active_id": active,
         "projects": [
             {
                 "id": p.id, "slug": p.slug, "name": p.name,
-                "primary_path": _primary_path(p), "active": p.id == active}
+                "primary_path": _primary_path(p), "active": p.id == active,
+                "aliases": aliases.get(p.id, []), "locations": [loc.to_dict() for loc in locations.get(p.id, [])]}
             for p in projects]})
 
 
