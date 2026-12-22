@@ -21,16 +21,16 @@ pub struct Binding {
     pub hovered_link: Option<Range<usize>>,
 }
 
-/// Open the chat's Artifacts panel on the item with this id (a file's path), or just the panel.
-pub struct OpenArtifacts(pub Option<String>);
-impl EventEmitter<OpenArtifacts> for Selection {}
+/// Open the chat's file or output with this id (a file's path) in the file viewer.
+pub struct OpenArtifact(pub String);
+impl EventEmitter<OpenArtifact> for Selection {}
 
 /// What a delivered file's card asks of the workspace (see `file_actions_ui`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FileVerb {
-    /// The plain click: read it in the sidebar, or open it with its app when the sidebar cannot.
+    /// The plain click: read it in the viewer, or open it with its app when the viewer cannot.
     Read,
-    /// Read it in the sidebar, even a kind it may only describe.
+    /// Read it in the viewer.
     Preview,
     OpenWithApp,
     SaveAs,

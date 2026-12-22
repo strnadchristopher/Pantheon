@@ -144,9 +144,8 @@ per profile, not per chat.
 
 ### Issue drafts (for Noah to file)
 
-**Terminal pane in the right sidebar.** Add a third right-sidebar tab next to Artifacts and
-Changes. It runs a shell in the project's working directory and follows the active chat's
-project. It stays alive while hidden (switching tabs or closing the sidebar never kills it). It
+**Terminal pane.** It runs a shell in the project's working directory and follows the active chat's
+project. It stays alive while hidden (closing the pane never kills it). It
 is opened from the palette's "Toggle terminal". Open questions: which PTY crate (none is in
 `Cargo.lock`), and whether remote machines use the gateway's terminal backend.
 

@@ -163,7 +163,7 @@ def editor_vertical(window, out):
 
 
 def editor_journey(window, out):
-    from shell_acceptance import rightbar_theme, reset_journey_chat
+    from shell_acceptance import reset_journey_chat, walglass_theme
     measurements = []
     window.resize('wide')
     draft(window, '')
@@ -251,7 +251,7 @@ def editor_journey(window, out):
               '| --- | --- |\n'
               '| Archive | Ready |')
     for glass in (True, False):
-        rightbar_theme(window, out, glass)
+        walglass_theme(window, out, glass)
         suffix = '-glass' if glass else '-dark'
         draft(window, sample)
         # Blur leaves every markdown span in preview; scroll back to the top.

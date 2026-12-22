@@ -213,7 +213,7 @@ class Fixture:
                 seed_transcript_paragraphs(self)
             if os.environ.get("PARITY_PROCESS_SPILL"):
                 self.seed_process_spill()
-        self.seed_rightbar()
+        self.seed_release_assets()
         self.session_canvas = bool(self.native_fixtures and self.quota_log_path
                                    and os.environ.get("PARITY_SESSION_CANVAS") == "1")
         self.canvas_pending = None
@@ -715,12 +715,7 @@ class Fixture:
                 {"role": "assistant", "content": f"Synthetic reply {index}"}],
                 "running": False, "seq": 0, "generation": 0, "prompts": []}
 
-    # Rightbar lane fixtures: independent from plugin and transcript fixtures.
-    def seed_rightbar(self):
-        self.rightbar_staged = False
-        self.rightbar_committed = False
-        self.rightbar_fail_once = True
-        self.rightbar_diff_fail_once = True
+    def seed_release_assets(self):
         if "synthetic-096" not in self.sessions:
             return
         session = cast(dict[str, Any], self.sessions["synthetic-096"])
@@ -737,27 +732,15 @@ class Fixture:
                 {"role": "assistant", "content": "MEDIA:/synthetic/home/Pantheon.mp4"},
             ])
 
-    def rightbar_get(self, route, params):
+    def workspace_get(self, route, params):
         if route == "/api/git/status":
-            return {"branch": "polish/right-sidebar", "defaultBranch": "main",
-                    "changed": 0 if self.rightbar_committed else 3,
-                    "added": 0 if self.rightbar_committed else 123,
-                    "removed": 0 if self.rightbar_committed else 16, "detached": False}
+            return {"branch": "polish/release", "defaultBranch": "main", "changed": 3, "added": 123,
+                    "removed": 16, "detached": False}
         if route == "/api/git/review/list":
-            if self.rightbar_fail_once:
-                self.rightbar_fail_once = False
-                raise ValueError("synthetic_temporarily_unavailable")
-            files = [] if self.rightbar_committed else [
-                {"path": "src/right_sidebar.rs", "added": 84, "removed": 12, "status": "M", "staged": self.rightbar_staged},
+            return {"files": [
+                {"path": "src/ui.rs", "added": 84, "removed": 12, "status": "M", "staged": False},
                 {"path": "src/theme.rs", "added": 7, "removed": 4, "status": "M", "staged": False},
-                {"path": "tests/sidebar.rs", "added": 32, "removed": 0, "status": "?", "staged": False}]
-            return {"files": files, "base": None}
-        if route == "/api/git/file-diff":
-            file = params["file"]
-            if file == "tests/sidebar.rs" and self.rightbar_diff_fail_once:
-                self.rightbar_diff_fail_once = False
-                raise ValueError("synthetic_diff_unavailable")
-            return {"diff": f"diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -12,5 +12,8 @@ impl Workspace {{\n-    show_placeholder();\n+    let outputs = chat.artifacts();\n+    render_artifacts(outputs);\n+    refresh_changes();\n }}\n"}
+                {"path": "tests/sidebar.rs", "added": 32, "removed": 0, "status": "?", "staged": False}], "base": None}
         if route == "/api/fs/read-data-url":
             if self.native_fixtures is None:
                 raise ValueError("image_fixture_unavailable")
@@ -768,19 +751,8 @@ class Fixture:
             photo = self.native_fixtures / "photo.png"
             return {"dataUrl": "data:image/png;base64," + base64.b64encode(photo.read_bytes()).decode()}
         if route == "/api/fs/read-text":
-            return {"text": "# Release notes\n\nArtifacts and changes now follow your active chat.\n", "language": "markdown", "binary": False, "byteSize": 72, "truncated": False}
-        raise ValueError("unsupported_rightbar_route")
-
-    def rightbar_post(self, route, params):
-        if route == "/api/git/review/stage":
-            self.rightbar_staged = True
-        elif route == "/api/git/review/commit":
-            if not params["message"].strip() or params.get("push"):
-                raise ValueError("invalid_commit")
-            self.rightbar_committed = True
-        elif route != "/api/git/review/revert":
-            raise ValueError("unsupported_rightbar_route")
-        return {"ok": True}
+            return {"text": "# Release notes\n\nFiles open over the chat that delivered them.\n", "language": "markdown", "binary": False, "byteSize": 62, "truncated": False}
+        raise ValueError("unsupported_request")
 
     def seed_session_canvas(self):
         def seed(sid, title, user, assistant, canonical=False):
@@ -1185,7 +1157,7 @@ class Fixture:
         return {"enabled": enabled, "accounts": accounts}
 
     def fork_quota_stage(self):
-        """Quota-tab lane: `fork-quota-stage` beside the quota log picks the reply."""
+        """Context popup's quota rows: `fork-quota-stage` beside the quota log picks the reply."""
         stage = self.quota_log_path.with_name("fork-quota-stage") if self.quota_log_path else None
         if not stage or not stage.is_file():
             return None
@@ -1541,7 +1513,7 @@ class Fixture:
                 {"path": "src/activity_rows.rs", "added": 21, "removed": 12, "status": "M", "staged": False},
                 {"path": "tests/activity.rs", "added": 5, "removed": 0, "status": "A", "staged": False}], "base": None}
         if route.startswith(("/api/git/", "/api/fs/")):
-            return self.rightbar_get(route, params)
+            return self.workspace_get(route, params)
         if route == "/api/profiles/sessions":
             sessions = [{"id": sid, "title": row["title"]}
                         for sid, row in reversed(self.sessions.items()) if row["messages"]]
@@ -1619,8 +1591,6 @@ class Fixture:
             if self.quota_log_path and self.quota_log_path.with_name("transcribe-refuse").exists():
                 raise TranscriptionRefused(TRANSCRIPTION_REFUSAL)
             return {"ok": True, "transcript": "Synthetic dictated text"}
-        if route.startswith("/api/git/"):
-            return self.rightbar_post(route, params)
         if route == "/api/hermes/fork-runtime/stage":
             build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
             if params["build"] != build:

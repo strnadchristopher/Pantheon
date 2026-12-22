@@ -25,7 +25,6 @@ enum Command {
     Navigate(Direction, bool),
     Promote,
     ToggleSidebar,
-    ToggleRightSidebar,
     ToggleStatus,
     ResetLayout,
     ArchiveCurrent,
@@ -78,7 +77,6 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Reload desktop plugins", None),
             ("Reset layout", Some(ResetLayout)),
             ("Toggle status bar", Some(ToggleStatus)),
-            ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Simple mode", None),
             ("Toggle tabs", None),
             ("Keyboard shortcuts", Some(WORKSPACES)),
@@ -219,7 +217,6 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         "Window",
         &[
             ("Toggle sidebar", Some(ToggleSidebar)),
-            ("Toggle right sidebar", Some(ToggleRightSidebar)),
             ("Toggle status bar", Some(ToggleStatus)),
             ("Text size: Small", Some(SetTextSize(TextSize::Small))),
             ("Text size: Default", Some(SetTextSize(TextSize::Default))),
@@ -249,7 +246,6 @@ fn shortcut_hint(label: &str) -> Option<String> {
         "New chat" => format!("{primary} N"),
         "Settings" => format!("{primary} ,"),
         "Toggle sidebar" => format!("{primary} D"),
-        "Toggle right sidebar" => format!("{primary} Shift D"),
         "Close focused tile" | "Tiles: Close focused tile" => format!("{primary} W"),
         "Reopen closed chat" | "Tiles: Reopen closed chat" => format!("{primary} Shift T"),
         "New chat in a new tile" | "Tiles: New chat in a new tile" => "Ctrl Alt Enter".into(),
@@ -633,7 +629,6 @@ impl Workspace {
             Navigate(direction, swap) => self.navigate_tiles(direction, swap, window, cx),
             Promote => self.promote_tile(cx),
             ToggleSidebar => self.toggle_sidebar(window, cx),
-            ToggleRightSidebar => self.toggle_right_sidebar(cx),
             ToggleStatus => {
                 self.status_open = !self.status_open;
                 self.save_ui_settings(cx);
@@ -689,14 +684,9 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_hints_match_the_new_bindings() {
+    fn the_sidebar_hint_matches_its_binding() {
         let hint = shortcut_hint("Toggle sidebar").unwrap();
         assert!(hint.ends_with(" D") && !hint.contains("Shift"));
-        assert!(
-            shortcut_hint("Toggle right sidebar")
-                .unwrap()
-                .ends_with("Shift D")
-        );
         assert!(groups().iter().all(|(_, rows)| {
             rows.iter()
                 .all(|(label, _)| shortcut_hint(label).is_none_or(|keys| !keys.contains(" B")))

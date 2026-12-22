@@ -31,6 +31,8 @@ mod composer_effort;
 pub(crate) mod context_ui;
 #[path = "workspace_dictation.rs"]
 mod dictation;
+#[path = "file_viewer.rs"]
+mod file_viewer;
 #[path = "home.rs"]
 mod home;
 #[path = "home_ui.rs"]
@@ -73,10 +75,10 @@ pub(crate) mod praxis_ui;
 mod project_picker;
 #[path = "prompt_cap_settings.rs"]
 mod prompt_cap;
+#[path = "quota_ring.rs"]
+mod quota_ring;
 #[path = "recovery_ui.rs"]
 pub(crate) mod recovery_ui;
-#[path = "right_sidebar_ui.rs"]
-pub(crate) mod right_sidebar;
 #[path = "routine_ask_ui.rs"]
 mod routine_ask_ui;
 #[path = "routine_detail_ui.rs"]
@@ -127,8 +129,8 @@ use crate::{
     transcript_selection::{CopySelection, FetchMedia, Media, ViewImage},
 };
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::chat_files::ReadImage;
 use hermes_desktop_gpui::drafts::{OutboxDelivery, OutboxPrompt};
-use hermes_desktop_gpui::right_sidebar::ReadImage;
 use hermes_desktop_gpui::wire::List;
 pub use hermes_desktop_gpui::workspace_lifecycle::Boot;
 use hermes_desktop_gpui::workspace_lifecycle::{
@@ -262,7 +264,7 @@ struct ClosedTranscript {
     stored: String,
     messages: Vec<Message>,
     parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
-    artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
+    artifacts: Vec<hermes_desktop_gpui::chat_files::Artifact>,
     transcript_etag: Option<String>,
     prefix_etag: Option<String>,
     stored_message_count: usize,
@@ -284,7 +286,7 @@ pub(crate) enum ThreadItem {
 }
 
 pub struct Tile {
-    pub artifacts: Vec<hermes_desktop_gpui::right_sidebar::Artifact>,
+    pub artifacts: Vec<hermes_desktop_gpui::chat_files::Artifact>,
     pub key: u64,
     /// `messages` are a closed chat's last transcript shown while its resume runs.
     pub(crate) preview: bool,
@@ -463,14 +465,8 @@ impl Tile {
         let selection = cx.new(crate::transcript_selection::Selection::new);
         let subscription = cx.subscribe(
             &selection,
-            move |app, _, request: &crate::transcript_selection::OpenArtifacts, cx| match &request.0
-            {
-                Some(id) => app.open_artifact(key, id.as_str(), cx),
-                None if app.tile_mut(key).is_some() => {
-                    app.activate_tile(key, cx);
-                    app.open_right_sidebar(right_sidebar::RightTab::Artifacts, cx);
-                }
-                None => {}
+            move |app, _, request: &crate::transcript_selection::OpenArtifact, cx| {
+                app.open_artifact(key, request.0.as_str(), cx)
             },
         );
         let media = cx.subscribe(&selection, move |app, _, request: &FetchMedia, cx| {
@@ -654,7 +650,7 @@ impl Tile {
             self.parsed_messages.truncate(base);
             retain_elapsed(&live_tail, &mut messages);
             busy_input::retain_busy_inputs(&live_tail, &mut messages);
-            hermes_desktop_gpui::right_sidebar::merge_artifacts(&mut self.artifacts, artifacts);
+            hermes_desktop_gpui::chat_files::merge_artifacts(&mut self.artifacts, artifacts);
             let new_start = self.messages.len();
             let added = messages.len();
             self.messages.extend(messages);
@@ -931,7 +927,7 @@ impl Tile {
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden")
             || transcript_live::has_reasoning(&message);
-        hermes_desktop_gpui::right_sidebar::merge_live_artifacts(&mut self.artifacts, &message);
+        hermes_desktop_gpui::chat_files::merge_live_artifacts(&mut self.artifacts, &message);
         self.messages.push(message);
         self.parsed_messages.push(OnceCell::new());
         if visible {
@@ -1122,7 +1118,7 @@ enum Operation {
     /// Resolves one session id behind `@session:` transcript references to a title.
     SessionLink(String),
     ChildSession(child_session::Request),
-    RightSidebar(right_sidebar::Pending),
+    Files(file_viewer::Read),
     TranscriptImage {
         key: u64,
         session: String,
@@ -1235,8 +1231,6 @@ enum Operation {
     Board(board::BoardOp),
     /// Oracle's attention panel (`home_attention`).
     Attention(attention::Op),
-    /// `projects.decisions.*` for the right sidebar's ledger.
-    Decisions(right_sidebar::DecisionOp),
     /// `session.context_breakdown` for this tile's session id.
     ContextUse(String),
     /// `session.suggest_next` for the reply `after` in `session`.
@@ -1259,7 +1253,7 @@ pub struct Workspace {
     stt: hermes_desktop_gpui::stt_settings::SttSettings,
     /// The machine and profile `stt` was read for.
     stt_scope: Option<String>,
-    pub right_sidebar: right_sidebar::State,
+    file_viewer: file_viewer::State,
     /// Lowercase skill names `complete.slash` has offered; `/name` sends expand through them.
     pub(super) known_skills: BTreeSet<String>,
     /// Built-in and plugin slash commands `complete.slash` has named (not skills).
@@ -1322,9 +1316,8 @@ pub struct Workspace {
     pub notifications_focus: FocusHandle,
     pub tiling_menu_focus: FocusHandle,
     pub close_focus: FocusHandle,
-    /// The chat header's Show sidebar and right-sidebar buttons.
+    /// The chat header's Show sidebar button.
     pub(crate) show_sidebar_focus: FocusHandle,
-    pub(crate) rightbar_toggle_focus: FocusHandle,
     pub page_nav_focus: [FocusHandle; crate::pages::Page::ALL.len()],
     pub rows: Vec<SessionRow>,
     /// The last full page-1 `session.list` reply and its etag.
@@ -1488,7 +1481,7 @@ impl Workspace {
             closing: Vec::new(),
             active: 1,
             sidebar: true,
-            right_sidebar: right_sidebar::State::default(),
+            file_viewer: file_viewer::State::new(cx),
             known_skills: BTreeSet::new(),
             known_commands: BTreeSet::new(),
             slash_gate: slash::Gate::default(),
@@ -1514,7 +1507,6 @@ impl Workspace {
             tiling_menu_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
             show_sidebar_focus: cx.focus_handle(),
-            rightbar_toggle_focus: cx.focus_handle(),
             page_nav_focus: std::array::from_fn(|_| cx.focus_handle()),
             rows: Vec::new(),
             rows_etag: None,
@@ -1830,7 +1822,7 @@ The quick brown fox jumps over the lazy dog.
         self.disconnect_transcript_media(cx);
         self.requests.clear();
         self.pantheon.disconnect_projects();
-        self.right_sidebar.disconnect();
+        self.file_viewer.disconnect();
         self.context_use.disconnect();
         self.next_prompts.disconnect();
         self.screen.disconnect(cx);
@@ -2079,7 +2071,7 @@ The quick brown fox jumps over the lazy dog.
                     Operation::StatusStack(_)
                     | Operation::SessionLink(_)
                     | Operation::ChildSession(_)
-                    | Operation::RightSidebar(_)
+                    | Operation::Files(_)
                     | Operation::TranscriptImage { .. }
                     | Operation::NativeInventory
                     | Operation::NativeToggle
@@ -2150,7 +2142,6 @@ The quick brown fox jumps over the lazy dog.
                     | Operation::Pantheon(_)
                     | Operation::Board(_)
                     | Operation::Attention(_)
-                    | Operation::Decisions(_)
                     | Operation::ContextUse(_)
                     | Operation::SuggestNext { .. }
                     | Operation::ActiveChats(_)
@@ -2249,7 +2240,7 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::PluginInstallSubmit(_)
                         | Operation::Workflow(..)
                         | Operation::Routines(..)
-                        | Operation::RightSidebar(..)
+                        | Operation::Files(..)
                         | Operation::TranscriptImage { .. }
                         | Operation::Manage(..)
                         | Operation::Activity(_)
@@ -2274,9 +2265,9 @@ The quick brown fox jumps over the lazy dog.
                         | Operation::Board(..)
                         // The attention panel shows its own refusals on the row.
                         | Operation::Attention(..)
-                        // The ledger and the context view show theirs in place.
-                        | Operation::Decisions(..)
+                        // The context view shows its own in place.
                         | Operation::ContextUse(..)
+                        | Operation::ReadForkQuotas
                         | Operation::SuggestNext { .. }
                         | Operation::Command { .. }
                         | Operation::RestartHermes
@@ -2358,7 +2349,7 @@ The quick brown fox jumps over the lazy dog.
             Operation::StatusStack(request) => self.finish_status_stack(request, reply, cx),
             Operation::ChildSession(request) => self.finish_child_session(request, reply, cx),
             Operation::SessionLink(id) => self.finish_session_link(id, reply, cx),
-            Operation::RightSidebar(pending) => self.right_sidebar_response(pending, reply, cx),
+            Operation::Files(read) => self.file_response(read, reply, cx),
             Operation::TranscriptImage { key, session, path } => {
                 if matches!(&reply, Reply::Refused(reason) if reason == "http 403") {
                     self.finish_transcript_media(
@@ -2412,7 +2403,6 @@ The quick brown fox jumps over the lazy dog.
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
             Operation::Board(op) => self.finish_board(op, reply, cx),
             Operation::Attention(op) => self.finish_attention(op, reply, cx),
-            Operation::Decisions(op) => self.finish_decisions(op, reply, cx),
             Operation::ContextUse(session) => self.finish_context_use(session, reply, cx),
             Operation::SuggestNext { session, after } => {
                 self.finish_next_prompt(session, after, reply, cx)
@@ -2535,12 +2525,16 @@ The quick brown fox jumps over the lazy dog.
             }
             Operation::ReadModelCatalog => self.catalog_received(reply, cx),
             Operation::ReadForkQuotas => {
-                self.models.quotas = reply
-                    .decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>()
-                    .ok()
-                    .filter(|quota| quota.enabled)
-                    .map(|quota| quota.accounts)
-                    .unwrap_or_default();
+                // A failed read keeps the last figures; the context popup says it failed.
+                let quota = reply.decode::<hermes_desktop_gpui::model_catalog::ReadForkQuotas>();
+                self.models.quota_failed = quota.is_err();
+                if let Ok(quota) = quota {
+                    self.models.quotas = if quota.enabled {
+                        quota.accounts
+                    } else {
+                        Vec::new()
+                    };
+                }
             }
             Operation::RouteQuotas(key) => self.routed(key, reply, cx),
             Operation::Activity(session_id) => {
@@ -3646,12 +3640,7 @@ The quick brown fox jumps over the lazy dog.
                     .or_else(|| event.text("name"))
                     .map(str::to_owned);
             }
-            "tool.complete" => {
-                tile.tool = None;
-                if key == self.active {
-                    self.refresh_right_sidebar(cx);
-                }
-            }
+            "tool.complete" => tile.tool = None,
             "approval.request" | "clarify.request" => {
                 if let Ok(prompt) = serde_json::from_value::<PendingPrompt>(event.payload) {
                     tile.prompts
@@ -4109,7 +4098,6 @@ The quick brown fox jumps over the lazy dog.
         self.return_focus = None;
         self.schedule_save(cx);
         self.resume_active(cx);
-        self.refresh_right_sidebar(cx);
         cx.notify();
     }
 

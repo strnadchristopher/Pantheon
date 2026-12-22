@@ -1,13 +1,18 @@
-"""PARITY_FIVE_ONLY=1: proof of work, project decisions, recovery checkpoints, context use and the
-upstream review, against the synthetic `five_fixture.py` lane. Every step drives real GPUI controls
+"""PARITY_FIVE_ONLY=1: context use and quota, recovery checkpoints and the upstream review, against
+the synthetic `five_fixture.py` lane. Every step drives real GPUI controls
 through XTest and checks the probe state; each `five-*.png` pairs with `five-*.json` (the frame's
-observation) in the output directory. Adversarial steps (stale proof, a lost correction race,
+observation) in the output directory. Adversarial steps (a failed quota read,
 newer intent hiding an offer, an unknown context window, a moved checkout) run beside the happy path.
 """
 import json
 import time
 
 from parity_driver import apply_rect, require
+
+# What `fork_quota_stage` answers, as the popup words it.
+QUOTA = [["Claude Max · 5h", "62% left", "Resets in 2h 14m"], ["Claude Max · Week", "41% left", "Resets in 2d 3h"],
+         ["OpenAI · Week", "18% left", "Resets in 4d 6h"], ["Claude 2 · 5h", "35% left", "Stale"],
+         ["Claude 2 · Week", "Unknown", ""]]
 
 
 def journey(window, out, log):
@@ -20,7 +25,7 @@ def journey(window, out, log):
             return wait_for(condition, reason)
         except Exception as error:
             state = window.read()["state"]
-            seen = {key: state.get(key) for key in ("evidence", "checkpoint", "contextUse", "upstream", "session",
+            seen = {key: state.get(key) for key in ("checkpoint", "contextUse", "upstream", "session",
                                                     "running", "draft", "overlay")}
             raise AssertionError(f"{reason}; observed {json.dumps(seen)[:6000]}") from error
 
@@ -30,7 +35,7 @@ def journey(window, out, log):
         frame = window.read()
         window.png(out / f"five-{name}.png")
         (out / f"five-{name}.json").write_text(json.dumps(
-            {key: frame["state"].get(key) for key in ("evidence", "checkpoint", "contextUse", "upstream", "session")},
+            {key: frame["state"].get(key) for key in ("checkpoint", "contextUse", "upstream", "session")},
             indent=2, sort_keys=True))
         return frame
 
@@ -39,9 +44,6 @@ def journey(window, out, log):
         window.ids.type_ascii(text)
         window.state(draft=text)
         window.ids.key("Return")
-
-    def evidence(frame):
-        return frame["state"].get("evidence") or {}
 
     def inside(frame, inner, outer=None, vertical=True, slack=1.0):
         """`inner` is painted inside `outer` (the window when None): nothing overflows sideways,
@@ -88,170 +90,63 @@ def journey(window, out, log):
             time.sleep(0.25)
         raise AssertionError(f"{name} never scrolled into the sidebar")
 
-    # ── 1. Proof of work ──────────────────────────────────────────────────────────────────────
+    # ── 1. Context use and quota ──────────────────────────────────────────────────────────────
     open_row("stored:synthetic-096")
-    need(lambda f: f["state"].get("session") == "synthetic-096", "proof chat not open")
-    send("fixture proof")
-    frame = need(lambda f: len(evidence(f).get("checks", [])) == 2 and not f["state"]["running"],
-                        "the proof turn's checks were not read from the transcript")
-    if "rightbar-panel" not in frame["anchors"]:
-        window.click("rightbar-toggle")
-    frame = need(lambda f: "proof-toggle" in f["anchors"], "proof drawer missing")
-    checks = evidence(frame)["checks"]
-    require(checks[0]["command"] == "cargo test -p release_notes" and checks[0]["status"] == "Tests passed"
-            and checks[0]["runs"] == 2 and checks[0]["editedAfter"], f"cargo check observed as {checks[0]}")
-    require(checks[1]["status"] == "Tests · no recorded result",
-            f"a check without an exit code must not pass: {checks[1]}")
-    require(any("hasn't run since" in line for line in evidence(frame)["uncertain"]),
-            "a pass before later edits was not flagged")
-    shot("proof-collapsed")
-    window.click("proof-toggle")
-    frame = need(lambda f: "proof-body" in f["anchors"] and "proof-check-1" in f["anchors"], "proof drawer did not open")
-    lines = [f"proof-uncertain-{i}" for i in range(len(evidence(frame)["uncertain"]))]
-    require(lines and all(line in frame["anchors"] for line in lines), "the To verify lines were not painted")
-    # Each line wraps inside the drawer; none runs past the panel's edge.
-    for anchor in ("proof-toggle", "proof-body", "proof-check-0", "proof-check-1", "proof-uncertain", "proof-review", *lines):
-        inside(frame, anchor, "rightbar-panel", vertical=False)
-    shot("proof-open")
-    window.click("proof-check-0")
-    need(lambda f: "rightbar-preview" in f["anchors"], "a check's output did not open")
-    shot("proof-check-output")
-    # Back to the list: leaving the tab drops the preview; fold the drawer to make room.
-    window.click("rightbar-changes")
-    window.click("rightbar-artifacts")
-    need(lambda f: "rightbar-preview" not in f["anchors"], "the preview did not close")
-    window.click("proof-toggle")
-    need(lambda f: "proof-body" not in f["anchors"], "the drawer did not fold")
-
-    # ── 2. Project decisions (synthetic Gimme project) ────────────────────────────────────────
-    frame = need(lambda f: "decisions" in f["anchors"] and evidence(f).get("decisionsProject") == "p_gimme"
-                        and not evidence(f).get("decisionsLoading"), "project decisions did not load")
-    require(evidence(frame)["decisions"] == [], "the synthetic ledger starts empty")
-    shot("decisions-empty")
-    window.click("decision-new")
-    need(lambda f: "decision-text" in f["anchors"], "record form missing")
-    # Adversarial: an empty decision cannot be saved.
-    window.click("decision-save")
-    time.sleep(0.3)
-    require(evidence(window.read())["decisions"] == [], "an empty decision was saved")
-    window.click("decision-text")
-    window.ids.type_ascii("Keep release notes beside the code")
-    window.click("decision-why")
-    window.ids.type_ascii("Reviewers read them with the diff")
-
-    def save_while_typing(field, suffix, typed):
-        gate = flags / "decision-save-hold"
-        gate.touch()
-        try:
-            window.click("decision-save")
-            window.click(field)
-            window.ids.key("End")
-            window.ids.type_ascii(suffix)
-            need(lambda f: evidence(f).get("decisionTyped") == typed, "typing during save was lost")
-        finally:
-            gate.unlink()
-
-    original = ["Keep release notes beside the code", "Reviewers read them with the diff"]
-    edited_text = [original[0] + " in docs", original[1]]
-    edited_both = [edited_text[0], original[1] + " before merge"]
-    save_while_typing("decision-text", " in docs", edited_text)
-    frame = need(lambda f: len(evidence(f).get("decisions", [])) == 1, "the first save did not complete")
-    saved = evidence(frame)["decisions"][0]
-    require([saved["decision"], saved["rationale"]] == original and saved["revision"] == 1,
-            f"the first request saved {saved}")
-    require(evidence(frame)["decisionTyped"] == edited_text, "the first reply discarded the later decision text")
-
-    save_while_typing("decision-why", " before merge", edited_both)
-    frame = need(lambda f: evidence(f)["decisions"][0]["revision"] == 2, "the second save did not complete")
-    corrected = evidence(frame)["decisions"][0]
-    require(corrected["id"] == saved["id"] and [corrected["decision"], corrected["rationale"]] == edited_text,
-            f"the second request saved {corrected}")
-    require(evidence(frame)["decisionTyped"] == edited_both, "the second reply discarded the later rationale")
-
-    window.click("decision-save")
-    frame = need(lambda f: evidence(f)["decisionTyped"] is None and evidence(f)["decisions"][0]["revision"] == 3,
-                 "the final correction did not save and close")
-    rows = evidence(frame)["decisions"]
-    require(len(rows) == 1 and rows[0]["id"] == saved["id"]
-            and [rows[0]["decision"], rows[0]["rationale"]] == edited_both, f"the final request saved {rows}")
-    for anchor in ("decisions", "decision-0", "decision-correct-0", "decision-dismiss-0", "decision-new"):
-        inside(frame, anchor, "rightbar-panel", vertical=False)
-    shot("decisions-recorded")
-    # Adversarial: someone else corrects it first. The refusal says so, the text stays, the list reloads.
-    (flags / "decision-conflict").write_text("1")
-    window.click("decision-correct-0")
-    need(lambda f: "decision-text" in f["anchors"], "correct form missing")
-    window.click("decision-text")
-    window.ids.key("End")
-    window.ids.type_ascii(" now")
-    window.click("decision-save")
-    frame = need(lambda f: "changed elsewhere" in (evidence(f).get("decisionNotice") or "")
-                        and "(edited elsewhere)" in (evidence(f).get("decisions") or [{}])[0].get("decision", ""),
-                        "a lost race did not explain itself and reload")
-    require(evidence(frame)["decisionForm"] is not None, "the person's text was dropped on a refusal")
-    shot("decisions-conflict")
-    window.click("decision-cancel")
-    window.click("decision-dismiss-0")
-    frame = need(lambda f: evidence(f).get("decisionDismissed") and not evidence(f).get("decisions"),
-                        "dismiss did not hide the decision")
-    shot("decisions-dismissed")
-    window.click("decision-restore")
-    need(lambda f: len(evidence(f).get("decisions", [])) == 1 and not evidence(f).get("decisionDismissed"),
-                "restore did not bring the decision back")
-    shot("decisions-restored")
-    # Adversarial: a long decision wraps inside the panel instead of widening it.
-    long_text = ("Ship the synthetic release notes only after the ordering tests, the docs build and the "
-                 "changelog review have all run against the same commit, and record any skipped step here")
-    window.click("decision-new")
-    need(lambda f: "decision-text" in f["anchors"], "record form missing")
-    window.ids.type_ascii(long_text)
-    window.click("decision-save")
-    frame = need(lambda f: len(evidence(f).get("decisions", [])) == 2 and evidence(f)["decisionForm"] is None,
-                 "the long decision was not recorded")
-    require(evidence(frame)["decisions"][0]["decision"] == long_text, "the newest decision is not listed first")
-    inside(frame, "decision-0", "rightbar-panel", vertical=False)
-    _, top, _, bottom = apply_rect(frame["anchors"]["decision-0"])
-    require(bottom - top > 60, "a long decision did not wrap onto more lines")
-    shot("decisions-long")
-
-    # ── 3. Context use (opt-in) ───────────────────────────────────────────────────────────────
+    need(lambda f: f["state"].get("session") == "synthetic-096", "release chat not open")
+    send("fixture usage")
+    need(lambda f: context(f).get("chip") == "Context 75%" and not f["state"]["running"],
+         "the turn did not update this chat's reading")
+    stage = log.with_name("fork-quota-stage")
+    try:
+        stage.write_text("accounts")
+        window.click("composer-context")
+        frame = need(lambda f: "context-popover" in f["anchors"] and not context(f).get("loading")
+                     and context(f).get("quota") == QUOTA, "the ring's popup did not show the quota rows")
+        require(context(frame)["amount"] == "150,000 / 200,000", f"amount observed as {context(frame)}")
+        require(context(frame)["error"] is None and "context-error" not in frame["anchors"],
+                f"unexpected error {context(frame)}")
+        inside(frame, "context-popover")
+        shot("context-popover")
+        window.click("composer-context")
+        need(lambda f: "context-popover" not in f["anchors"], "a second click did not close the popup")
+        # Adversarial: a failed read keeps the last figures and says so in one line.
+        stage.write_text("fail")
+        window.click("composer-context")
+        frame = need(lambda f: context(f).get("error") == "Quota unavailable" and "context-error" in f["anchors"],
+                     "a failed quota read showed nothing")
+        require(context(frame)["quota"] == QUOTA, "a failed read dropped the last figures")
+        shot("context-quota-failed")
+        window.click("draft")
+        need(lambda f: "context-popover" not in f["anchors"], "a click outside did not close the popup")
+        # Adversarial: a model whose window size is unknown stays unknown, and quota still shows.
+        stage.write_text("accounts")
+        (flags / "context-unknown").write_text("1")
+        window.click("composer-context")
+        frame = need(lambda f: context(f).get("chip") == "Context —" and not context(f).get("loading")
+                     and context(f).get("error") is None, "an unknown window was shown as a number")
+        require(context(frame)["amount"] == "—" and context(frame)["quota"] == QUOTA,
+                f"unknown observed as {context(frame)}")
+        shot("context-unknown")
+        window.click("draft")
+    finally:
+        stage.unlink(missing_ok=True)
+    # The status-bar chip is off until chosen, and opens the same popup.
     require(not context(window.read()).get("enabled") and "context-chip" not in window.read()["anchors"],
             "context use must be off until chosen")
     window.right_click("status-bar")
     window.click("Context use")
-    frame = need(lambda f: context(f).get("chip") == "Context 75%" and not context(f).get("loading"),
-                        "the chip did not show this chat's reading")
+    need(lambda f: "context-chip" in f["anchors"], "the chip did not appear")
     window.ids.key("Escape")
     window.click("context-chip")
-    frame = need(lambda f: "context-popover" in f["anchors"] and context(f).get("split") == 4
-                        and not context(f).get("loading"), "the context popover did not read its breakdown")
-    require(context(frame)["source"] == "Measured by the provider", f"source observed as {context(frame)}")
-    require(context(frame)["amount"] == "150,000 of 200,000 tokens", f"amount observed as {context(frame)}")
-    inside(frame, "context-popover")
-    shot("context-popover")
-    send("fixture proof")
-    frame = need(lambda f: context(f).get("chip") == "Context 80%" and context(f).get("olderSplit"),
-                        "a later turn did not update the total and mark the split older")
-    shot("context-after-turn")
-    require("context-popover" not in window.read()["anchors"], "typing elsewhere must close the popover")
-    window.click("context-chip")
-    need(lambda f: "context-popover" in f["anchors"] and not context(f).get("olderSplit")
-         and not context(f).get("loading"), "reopening did not read a fresh split")
-    # Adversarial: a model whose window size is unknown stays unknown.
-    (flags / "context-unknown").write_text("1")
-    window.click("context-refresh")
-    frame = need(lambda f: context(f).get("chip") == "Context —" and not context(f).get("loading"),
-                        "an unknown window was shown as a number")
-    require("No reading yet" in context(frame)["amount"], f"unknown observed as {context(frame)}")
-    shot("context-unknown")
-    window.click("context-close")
+    need(lambda f: "context-popover" in f["anchors"], "the chip did not open the popup")
+    window.click("draft")
     window.right_click("status-bar")
     window.click("Context use")
     need(lambda f: "context-chip" not in f["anchors"] and not context(f).get("enabled"),
-                "turning context use off left the chip")
+         "turning context use off left the chip")
     window.ids.key("Escape")
 
-    # ── 4. Recovery checkpoints ───────────────────────────────────────────────────────────────
+    # ── 2. Recovery checkpoints ───────────────────────────────────────────────────────────────
     open_row("stored:five-unanswered")
     need(lambda f: f["state"].get("session") == "five-unanswered", "unanswered chat not open")
     frame = need(lambda f: checkpoint(f).get("shown") == "Your last message has no reply",
@@ -300,7 +195,7 @@ def journey(window, out, log):
     require(checkpoint(window.read()).get("shown") is None, "the person's own Stop raised an offer")
     shot("checkpoint-own-stop")
 
-    # ── 5. Upstream review ────────────────────────────────────────────────────────────────────
+    # ── 3. Upstream review ────────────────────────────────────────────────────────────────────
     # The sidebar's update key appears while undecided upstream groups wait.
     anchors = need(lambda f: "rail-updates" in f["anchors"] or "sidebar-update" in f["anchors"],
                    "no Updates entry point")["anchors"]
@@ -319,8 +214,6 @@ def journey(window, out, log):
     shot("upstream-briefing")
     # The briefing is taller than the default window: give it the whole output to reach Take.
     take = "upstream-take-a1b2c3d4e5f6"
-    if "rightbar-close" in window.read()["anchors"]:
-        window.click("rightbar-close")
     window.ids.resize(window.window, 1560, 1160)
     need(lambda f: apply_rect(f["anchors"][take])[3] < 1100, "Take did not come into view")
     time.sleep(0.3)
@@ -334,5 +227,5 @@ def journey(window, out, log):
     window.ids.resize(window.window, *window.viewport)
     need(lambda f: tuple(f["viewport"]) == tuple(window.viewport), "the viewport did not come back")
     shot("upstream-taken")
-    print("GPUI five features: proof, decisions, context use, recovery checkpoints and upstream evidence verified",
+    print("GPUI five features: context use, quota, recovery checkpoints and upstream evidence verified",
           flush=True)

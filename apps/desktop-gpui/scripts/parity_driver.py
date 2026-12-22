@@ -29,7 +29,7 @@ USAGE_OFFER_ANCHORS = frozenset(("usage-offer", "usage-details", "usage-share", 
 
 
 def at_rest(frame):
-    """Panes, the right sidebar and the plugin dock have stopped sliding, so a painted rect is where a
+    """Panes and the plugin dock have stopped sliding, so a painted rect is where a
     click lands. Builds without workspace motion report no "motion" field and are always settled."""
     return not any(frame.get("state", {}).get("motion", {}).values())
 

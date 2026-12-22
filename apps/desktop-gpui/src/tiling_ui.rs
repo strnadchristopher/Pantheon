@@ -184,8 +184,7 @@ impl Workspace {
         let animate = !crate::shell_widgets::reduced_motion()
             && self.fullscreen.is_none()
             && self.sash.is_none()
-            && self.master_drag.is_none()
-            && self.right_sidebar.drag.is_none();
+            && self.master_drag.is_none();
         self.shell.pane_reflow.update(target, now, animate);
         self.shell.pane_reflow.moving()
     }
@@ -546,42 +545,6 @@ impl Workspace {
                         app.focus_draft(w, cx);
                     })),
             )
-            // The right sidebar has no closed rail; the top-right header opens
-            // it. Rightmost, where the panel's own close button was, so a
-            // second click after closing reopens it instead of closing the chat.
-            .when(
-                caption_edge && !self.classic && !self.right_sidebar.prefs.open,
-                |header| {
-                    header.child(
-                        icon_button("rightbar-toggle".into(), "layout-sidebar-right")
-                            .track_focus(&self.rightbar_toggle_focus)
-                            .children(probe::region(
-                                &self.probe,
-                                "rightbar-toggle",
-                                Some(probe::Control {
-                                    role: "button",
-                                    name: "Show right sidebar".into(),
-                                    focus: self.rightbar_toggle_focus.clone(),
-                                    disabled: false,
-                                }),
-                            ))
-                            .tooltip(tooltip_with(
-                                "Artifacts, changes and routines",
-                                Some(if cfg!(target_os = "macos") {
-                                    "⌘ Shift D"
-                                } else {
-                                    "Ctrl Shift D"
-                                }),
-                                palette,
-                            ))
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.toggle_right_sidebar(cx);
-                                // The opener goes away with the click; keep typing.
-                                app.focus_draft(window, cx);
-                            })),
-                    )
-                },
-            )
             .when(caption_edge && cfg!(target_os = "macos"), |header| {
                 header.child(div().w(px(8.)).flex_none())
             })
@@ -902,7 +865,6 @@ impl Workspace {
         rows.extend(
             [
                 ("Toggle sidebar", "Ctrl+D"),
-                ("Toggle right sidebar", "Ctrl+Shift+D"),
                 ("New chat in a new tile", "Ctrl+Alt+Enter"),
                 ("Reopen closed chat", "Ctrl+Shift+T"),
                 ("Next layout", "Ctrl+Alt+Space"),

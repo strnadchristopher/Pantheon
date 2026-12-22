@@ -256,13 +256,13 @@ def check_answers(window, out, log):
 
 def check_review(window, out):
     tap(window, "attention-review:att-q3")
-    frame = window.wait(lambda f: thread_open(f, "att-q3") and "rightbar-panel" in f["anchors"]
+    frame = window.wait(lambda f: thread_open(f, "att-q3") and "file-viewer" in f["anchors"]
                         and (f["state"]["files"]["selected"] or "").endswith("q3-summary.md"),
-                        "Review did not open the chat with q3-summary.md selected in its artifacts")
+                        "Review did not open the chat with q3-summary.md in the viewer")
     require(feed(frame)["reviewed"] == "/synthetic/finances/reports/q3-summary.md", f"Review opened {feed(frame)['reviewed']}")
     shot(window, out, "attention-review")
-    window.click("rightbar-close")
-    window.wait(lambda f: "rightbar-panel" not in f["anchors"], "the artifacts panel did not close")
+    window.click("file-viewer-close")
+    window.wait(lambda f: "file-viewer" not in f["anchors"], "the viewer did not close")
     window.click("oracle-thread-back")
     window.wait(back_on_oracle, "Back did not return to the panel")
     tap(window, "attention-done:att-q3")

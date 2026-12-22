@@ -1,15 +1,15 @@
 //! A delivered `MEDIA:<path>` file in its authored place in a reply.
 //!
 //! Images load through the gateway's authenticated file route for the tile's
-//! stored session (the same route and guards as the Artifacts preview), so a
+//! stored session (the same route and guards as the file viewer), so a
 //! gateway reads from the session's configured file backend. Only absolute or
 //! home-relative image paths are requested; everything else, and any refusal, is a
 //! quiet file card.
 //!
-//! A plain click on a picture opens it at once in the window-wide viewer, never the sidebar.
-//! On any other file it reads the file in the right sidebar (its Artifacts row selected), or
-//! opens it with the computer's app when the sidebar cannot show it. Hover shows the other
-//! actions; a right click lists them all (`file_actions_ui`).
+//! A plain click on a picture opens it at once in the window-wide image viewer. On any other
+//! file it reads the file in the file viewer, or opens it with the computer's app when the
+//! viewer cannot show it. Hover shows the other actions; a right click lists them all
+//! (`file_actions_ui`).
 use crate::{
     probe::Probe,
     theme::Palette,
@@ -18,7 +18,7 @@ use crate::{
 };
 use base64::Engine as _;
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::right_sidebar::{self, FileView};
+use hermes_desktop_gpui::chat_files::{self, FileView};
 use std::sync::Arc;
 
 /// The formats the transcript can decode from the route's data URL.
@@ -257,13 +257,6 @@ impl RenderOnce for MediaBlock {
                                         .invisible()
                                         .group_hover(group.clone(), |s| s.visible())
                                         .child(action(
-                                            "media-preview",
-                                            "sidebar-right",
-                                            "Open in sidebar",
-                                            FileVerb::Preview,
-                                            "preview",
-                                        ))
-                                        .child(action(
                                             "media-save",
                                             "download",
                                             "Save as…",
@@ -317,8 +310,8 @@ impl RenderOnce for MediaBlock {
                 .into_any_element(),
             other => {
                 let failed = matches!(other, Some(Media::Failed(_)));
-                let kind = right_sidebar::file_kind(&self.path);
-                let external = right_sidebar::file_view(&self.path) == FileView::External;
+                let kind = chat_files::file_kind(&self.path);
+                let external = chat_files::file_view(&self.path) == FileView::External;
                 let note: SharedString = match other {
                     Some(Media::Failed(reason)) => reason,
                     _ if !self.settled => "Receiving…".into(),
@@ -327,7 +320,7 @@ impl RenderOnce for MediaBlock {
                         None => kind.into(),
                     },
                 };
-                let icon = match right_sidebar::file_view(&self.path) {
+                let icon = match chat_files::file_view(&self.path) {
                     FileView::Image => "image",
                     FileView::Markdown => "book",
                     FileView::External if kind == "Archive" => "archive",
@@ -396,15 +389,8 @@ impl RenderOnce for MediaBlock {
                                 .flex_none()
                                 .invisible()
                                 .group_hover(group.clone(), |s| s.visible())
-                                .child(if external {
-                                    action(
-                                        "media-preview",
-                                        "sidebar-right",
-                                        "Open in sidebar",
-                                        FileVerb::Preview,
-                                        "preview",
-                                    )
-                                } else {
+                                // A kind only its own app can show opens there on a plain click.
+                                .children((!external).then(|| {
                                     action(
                                         "media-open",
                                         "arrow-right",
@@ -412,7 +398,7 @@ impl RenderOnce for MediaBlock {
                                         FileVerb::OpenWithApp,
                                         "open",
                                     )
-                                })
+                                }))
                                 .child(action(
                                     "media-save",
                                     "download",
