@@ -201,6 +201,7 @@ src/workspace_dictation.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_VOICEUX_ONLY=1
 src/workspace_lifecycle.rs logic
 src/workspace_next_prompt.rs logic
 src/workspace_outbox.rs logic
+src/workspace_replies.rs full
 src/workspace_state.rs logic
 src/workspace_suggest.rs logic
 src/workspace_voice.rs PARITY_PRAXIS_VOICE=1
