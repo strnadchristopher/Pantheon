@@ -1172,6 +1172,13 @@ class Fixture:
             # +30s keeps the shown minute steady while the lane captures.
             return {"status": status, "remaining_pct": remaining, "resets_at": now + reset + 30}
 
+        if mode == "limits":  # the widest and emptiest rings
+            return {"enabled": True, "accounts": [
+                {"id": "claude-max", "label": "Claude Max", "observed_at": now,
+                 "five_hour": window(100, 5 * 3600), "weekly": window(0, 6 * 86400 + 23 * 3600)},
+                {"id": "openai-codex", "label": "OpenAI", "observed_at": now,
+                 "five_hour": {"status": "unsupported"}, "weekly": window(4, 23 * 3600 + 59 * 60)},
+            ]}
         return {"enabled": True, "accounts": [
             {"id": "claude-max", "label": "Claude Max", "observed_at": now,
              "five_hour": window(62, 2 * 3600 + 14 * 60), "weekly": window(41, 2 * 86400 + 3 * 3600)},
