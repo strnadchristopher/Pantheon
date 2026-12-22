@@ -420,7 +420,7 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
         marks.paint_after(time.time_ns() - int(5e8), lambda s: s.get("draft") == "0", timeout=5, what="empty draft")
         marks.idle(0.4)
 
-        # Sidebar, right sidebar and the command palette popover.
+        # Sidebar and the command palette popover.
         def toggle(key, mods, field, label):
             before = marks.state().get(field)
             t0 = drive.key(key, *mods)
@@ -431,8 +431,6 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
 
         r["sidebar_close"] = toggle("d", ("Control_L",), "sidebar", "sidebar")
         r["sidebar_open"] = toggle("d", ("Control_L",), "sidebar", "sidebar")
-        r["right_sidebar_open"] = toggle("d", ("Control_L", "Shift_L"), "right", "right sidebar")
-        r["right_sidebar_close"] = toggle("d", ("Control_L", "Shift_L"), "right", "right sidebar")
         r["palette_open"] = toggle("k", ("Control_L",), "overlay", "palette")
         r["palette_close"] = toggle("Escape", (), "overlay", "palette")
         r["ok"] = True
@@ -446,14 +444,14 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
     return r
 
 
-SHOTS = ["01-start", "02-transcript", "03-transcript-scrolled", "04-right-sidebar", "05-composer",
-         "06-palette", "07-sidebar-closed"]
+SHOTS = ["01-start", "02-transcript", "03-transcript-scrolled", "04-composer", "05-palette",
+         "06-sidebar-closed"]
 
 
 def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) -> list[str]:
     """The main surfaces of one client, captured from Gamescope at the same states for every label:
     the sidebar and landing, the very large transcript (markdown, tables, code) at its end and scrolled,
-    the right sidebar, a typed composer, the command palette popover and the closed sidebar."""
+    a typed composer, the command palette popover and the closed sidebar."""
     directory = out / "shots" / label
     directory.mkdir(parents=True, exist_ok=True)
     proc, window, marks, t_launch = launch(binary, out, f"shots-{label}", x11)
@@ -484,20 +482,17 @@ def shots(binary: Path, out: Path, label: str, x11, sids: dict, points: dict) ->
         drive.wheel(points["transcript"], 25, 4, 0.02)
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
         shot("03-transcript-scrolled", settle=2.5)
-        drive.key("d", "Control_L", "Shift_L")
-        shot("04-right-sidebar")
-        drive.key("d", "Control_L", "Shift_L")
         drive.click(points["draft"])
         x11.type_ascii("A draft typed for the capture")
         drive.point([VIEWPORT[0] - 5, VIEWPORT[1] - 5])
-        shot("05-composer")
+        shot("04-composer")
         x11.key("a", "Control_L")
         x11.key("BackSpace")
         drive.key("k", "Control_L")
-        shot("06-palette")
+        shot("05-palette")
         drive.key("Escape")
         drive.key("d", "Control_L")
-        shot("07-sidebar-closed")
+        shot("06-sidebar-closed")
     except Exception as exc:  # health: allow BLE001 -- the captures taken so far still compare
         print(f"SHOTS {label} stopped: {type(exc).__name__}: {exc}", flush=True)
     finally:

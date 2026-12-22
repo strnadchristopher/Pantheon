@@ -410,10 +410,11 @@ impl Workspace {
                         self.ui_settings.composer_context_meter,
                         palette,
                     )
-                    .description("A small ring beside Live voice showing how full this chat's context window is.")
+                    .description("A small ring beside Live voice showing context use and quota.")
                     .probe(probe::region(&self.probe, "setting-composer-context", None))
                     .on_toggle(self.act(cx, |app, _, cx| {
-                        app.ui_settings.composer_context_meter = !app.ui_settings.composer_context_meter;
+                        app.ui_settings.composer_context_meter =
+                            !app.ui_settings.composer_context_meter;
                         app.save_ui_settings(cx);
                         cx.notify();
                     }))
@@ -487,17 +488,6 @@ impl Workspace {
                         app.save_ui_settings(cx);
                         cx.notify();
                     }))
-                    .into_any_element(),
-                );
-                rows.push(
-                    muted(
-                        "Shows how full this chat's context window is, and what compacting keeps. \
-                         It is not your plan's usage quota.",
-                        palette,
-                    )
-                    .px(px(10.))
-                    .pb(px(6.))
-                    .text_size(px(12.))
                     .into_any_element(),
                 );
             }

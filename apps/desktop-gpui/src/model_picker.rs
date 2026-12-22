@@ -21,6 +21,8 @@ pub struct Picker {
     pub catalog: Option<Result<ModelCatalog, String>>,
     pub catalog_etag: Option<String>,
     pub quotas: Vec<QuotaAccount>,
+    /// The last quota read failed; `quotas` still holds the one before it.
+    pub(super) quota_failed: bool,
     pub(super) requested: Option<std::time::Instant>,
 
     scope: Option<String>,
@@ -57,6 +59,7 @@ impl Picker {
             catalog: None,
             catalog_etag: None,
             quotas: Vec::new(),
+            quota_failed: false,
             requested: None,
             scope: None,
             refresh_error: None,
@@ -79,6 +82,7 @@ impl Picker {
             self.favorites.clear();
             self.pins.clear();
             self.quotas.clear();
+            self.quota_failed = false;
             self.scope = Some(scope);
         }
     }
@@ -88,6 +92,7 @@ impl Picker {
         self.requested = None;
         self.refresh_error = None;
         self.quotas.clear();
+        self.quota_failed = false;
     }
 }
 
@@ -287,7 +292,7 @@ impl Workspace {
     }
 
     pub(super) fn read_fork_quotas(&mut self, cx: &mut Context<Self>) {
-        self.call(Operation::ReadForkQuotas, ReadForkQuotas {}, cx);
+        self.models.quota_failed = !self.call(Operation::ReadForkQuotas, ReadForkQuotas {}, cx);
     }
 
     pub(super) fn model_choice_supported(&self) -> bool {

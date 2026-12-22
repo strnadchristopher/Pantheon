@@ -392,34 +392,6 @@ def check_narrow(window, out):
     window.wait(lambda f: manager(f)["beside"] and manager(f)["paneProgress"] == 1, "the wide split did not return")
 
 
-def check_right_sidebar(window, out):
-    """The right sidebar opened over the project view sits beside it and nothing reads through it (D3).
-
-    The board's surface is clear in a glass theme, so a board layered over the sidebar let the
-    sidebar's rows show through the project view. Walglass is the look where that showed."""
-    from shell_acceptance import rightbar_theme, set_appearance
-    rightbar_theme(window, out, True)
-    window.ids.key("d", "Control_L", "Shift_L")
-    # The sash is drawn once the sidebar has finished sliding open.
-    frame = window.wait(lambda f: "rightbar-sash" in f["anchors"] and board(f)["open"],
-                        "Ctrl+Shift+D did not open the right sidebar over the project view")
-    view, side = rect(frame, "project-board"), rect(frame, "rightbar-panel")
-    require(view[2] <= side[0] + 1, f"the project view runs under the right sidebar: {view} {side}")
-    require(side[2] - side[0] >= 270, f"the right sidebar is squeezed: {side}")
-    shot(window, out, "pm-right-sidebar-glass")
-    from PIL import Image
-    with Image.open(out / "pm-right-sidebar-glass.png") as rendered:
-        x = round(side[2] - 20)
-        pixels = [rendered.getpixel((x, round(side[1] + fraction * (side[3] - side[1]))))
-                  for fraction in (0.5, 0.7, 0.9)]
-        require(pixels.count(pixels[0]) == len(pixels), f"Wallpaper reads through the sidebar: {pixels}")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-panel" not in f["anchors"]
-                and abs(rect(f, "project-board")[2] - side[2]) <= 2,
-                "closing the right sidebar did not give the project view its width back")
-    set_appearance(window)
-
-
 def journey(window, out, log):
     baseline = open_project(window, out)
     # This fixture omits the stored-row marker to emulate a gateway predating the fix.
@@ -438,7 +410,6 @@ def journey(window, out, log):
     check_reaction(window, out, log)
     check_states(window, out, log)
     check_narrow(window, out)
-    check_right_sidebar(window, out)
     # Escape leaves the project view; the workspace is as it was.
     window.ids.key("Escape")
     frame = window.wait(lambda f: not board(f)["open"] and board(f)["progress"] == 0

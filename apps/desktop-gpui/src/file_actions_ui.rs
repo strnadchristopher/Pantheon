@@ -1,6 +1,6 @@
-//! A delivered file's actions, the same wherever it shows (its chat card, its Artifacts
-//! preview): read it in the sidebar, open it with the computer's own app, save a copy, show
-//! it in its folder, copy its path. A file on the connected machine (the gateway's host, when
+//! A delivered file's actions, the same wherever it shows (its chat card, the file viewer):
+//! read it here, open it with the computer's own app, save a copy, show it in its folder,
+//! copy its path. A file on the connected machine (the gateway's host, when
 //! this window runs elsewhere) is fetched through the gateway's authenticated file route
 //! (`/api/fs/read-data-url`, the route previews already use) before it opens or saves here.
 use super::*;
@@ -12,8 +12,8 @@ pub(crate) struct FileMenu {
     tile: u64,
     path: String,
     at: Point<Pixels>,
-    /// Opened from the file's own preview, which needs no "Open in sidebar".
-    in_sidebar: bool,
+    /// Opened from the file viewer, which needs no "View".
+    in_viewer: bool,
 }
 
 /// A short line about a file action ("Saved to Downloads", "This file is no longer there").
@@ -26,7 +26,7 @@ const NOTICE_FOR: Duration = Duration::from_secs(4);
 
 /// What a fetched copy is for.
 #[derive(Clone, Debug)]
-pub(super) enum Fetched {
+pub(crate) enum Fetched {
     Open,
     Save,
 }
@@ -35,16 +35,11 @@ pub(super) enum Fetched {
 fn menu_rows(
     local: bool,
     view: FileView,
-    in_sidebar: bool,
+    in_viewer: bool,
 ) -> Vec<(FileVerb, &'static str, &'static str, &'static str)> {
     let mut rows = Vec::new();
-    if view != FileView::External && !in_sidebar {
-        rows.push((
-            FileVerb::Preview,
-            "Open in sidebar",
-            "sidebar-right",
-            "file-menu-preview",
-        ));
+    if view != FileView::External && !in_viewer {
+        rows.push((FileVerb::Preview, "View", "eye", "file-menu-preview"));
     }
     rows.push((
         FileVerb::OpenWithApp,
@@ -95,7 +90,7 @@ impl Workspace {
     /// Hands a file on this computer to the system: its app, or its folder.
     fn system_open(&mut self, path: &Path, reveal: bool, cx: &mut Context<Self>) {
         if std::env::var("HERMES_GPUI_PARITY_FIXTURE").as_deref() == Ok("1") {
-            self.right_sidebar.file_opened = Some((path.display().to_string(), reveal));
+            self.file_viewer.file_opened = Some((path.display().to_string(), reveal));
         } else if reveal {
             cx.reveal_path(path);
         } else {
@@ -125,7 +120,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let at = Instant::now();
-        self.right_sidebar.file_notice = Some(FileNotice {
+        self.file_viewer.file_notice = Some(FileNotice {
             text: text.into(),
             error,
             at,
@@ -134,12 +129,12 @@ impl Workspace {
             cx.background_executor().timer(NOTICE_FOR).await;
             let _ = app.update(cx, |app, cx| {
                 if app
-                    .right_sidebar
+                    .file_viewer
                     .file_notice
                     .as_ref()
                     .is_some_and(|n| n.at == at)
                 {
-                    app.right_sidebar.file_notice = None;
+                    app.file_viewer.file_notice = None;
                     cx.notify();
                 }
             });
@@ -157,7 +152,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if !matches!(verb, FileVerb::Menu(_)) {
-            self.right_sidebar.file_menu = None;
+            self.file_viewer.file_menu = None;
         }
         let web = path.starts_with("https://") || path.starts_with("http://");
         let target = self.file_target(tile, &path);
@@ -232,14 +227,14 @@ impl Workspace {
         tile: u64,
         path: String,
         at: Point<Pixels>,
-        in_sidebar: bool,
+        in_viewer: bool,
         cx: &mut Context<Self>,
     ) {
-        self.right_sidebar.file_menu = Some(FileMenu {
+        self.file_viewer.file_menu = Some(FileMenu {
             tile,
             path,
             at,
-            in_sidebar,
+            in_viewer,
         });
         cx.notify();
     }
@@ -275,13 +270,8 @@ impl Workspace {
             .tile_ref(tile)
             .and_then(|t| t.session.as_ref().map(|s| s.session_id.clone()))
             .unwrap_or_default();
-        let pending = Pending {
-            key: tile,
-            revision: 0,
-            read: Read::Fetch { why, dest },
-        };
         if self.call(
-            Operation::RightSidebar(pending),
+            Operation::Files(Read::Fetch { why, dest }),
             ReadImage { path, session_id },
             cx,
         ) {
@@ -291,7 +281,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn right_fetch_response(
+    pub(super) fn file_fetched(
         &mut self,
         why: Fetched,
         dest: PathBuf,
@@ -316,7 +306,7 @@ impl Workspace {
                 cx,
             ),
             (Ok(()), Fetched::Open) => {
-                self.right_sidebar.file_notice = None;
+                self.file_viewer.file_notice = None;
                 self.system_open(&dest, false, cx);
                 cx.notify();
             }
@@ -329,14 +319,15 @@ impl Workspace {
     /// The file card menu and the action notice, above everything else.
     pub(crate) fn file_layer(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut layer = Vec::new();
-        if let Some(menu) = &self.right_sidebar.file_menu {
+        if let Some(menu) = &self.file_viewer.file_menu {
             let (tile, path) = (menu.tile, menu.path.clone());
             let web = path.starts_with("https://") || path.starts_with("http://");
             let rows = menu_rows(
                 self.files_are_local() && !web,
                 file_view(&path),
-                menu.in_sidebar,
+                menu.in_viewer,
             );
+            let in_viewer = menu.in_viewer;
             layer.push(
                 anchored()
                     .position(menu.at)
@@ -353,12 +344,17 @@ impl Workspace {
                             .border_1()
                             .border_color(palette.line)
                             .rounded(px(8.))
+                            .font_family("Geist")
                             .text_size(crate::theme::scaled(13.))
                             .text_color(palette.ink)
                             .children(probe::region(&self.probe, "file-menu", None))
-                            .on_mouse_down_out(cx.listener(|app, _, _, cx| {
-                                if app.right_sidebar.file_menu.take().is_some() {
+                            .on_mouse_down_out(cx.listener(move |app, _, _, cx| {
+                                if app.file_viewer.file_menu.take().is_some() {
                                     cx.notify();
+                                    // Over the viewer this press only puts the menu away.
+                                    if in_viewer {
+                                        cx.stop_propagation();
+                                    }
                                 }
                             }))
                             .child(
@@ -393,7 +389,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        if let Some(notice) = &self.right_sidebar.file_notice {
+        if let Some(notice) = &self.file_viewer.file_notice {
             layer.push(
                 // Bottom right, above the status bar: clear of the composer and its controls.
                 div()
@@ -413,6 +409,7 @@ impl Workspace {
                             .bg(palette.elevated)
                             .border_1()
                             .border_color(palette.line)
+                            .font_family("Geist")
                             .text_size(crate::theme::scaled(12.5))
                             .text_color(palette.ink)
                             .children(probe::region(&self.probe, "file-notice", None))
@@ -431,31 +428,29 @@ impl Workspace {
         layer
     }
 
-    /// For journeys: the file menu, the notice, and what the Artifacts panel has open.
-    pub(crate) fn file_observation(&self) -> Value {
-        let state = &self.right_sidebar;
-        let panel = state.panels.get(&self.active);
-        let selected = panel.and_then(|p| p.selected.clone());
-        let preview = panel
-            .and_then(|p| p.preview.as_ref())
+    /// For journeys: the file menu, the notice, and what the viewer has open.
+    pub(crate) fn file_observation(&self, window: &Window) -> Value {
+        let state = &self.file_viewer;
+        let open = state.open.as_ref();
+        let preview = open
+            .and_then(|open| open.preview.as_ref())
             .map(|preview| match preview {
                 Preview::Text { language, .. } => language.as_str(),
                 Preview::Markdown { .. } => "markdown",
-                Preview::Image { .. } => "image",
-                Preview::Metric { .. } => "metric",
-                Preview::File { .. } => "file",
-                Preview::Video { .. } => "video",
+                Preview::Image(_) => "image",
+                Preview::Metric(_) => "metric",
+                Preview::File(_) => "file",
+                Preview::Video => "video",
             });
         serde_json::json!({
             "menu": state.file_menu.as_ref().map(|m| &m.path),
             "notice": state.file_notice.as_ref().map(|n| (&n.text, n.error)),
-            "artifacts": state.prefs.open && state.prefs.tab == RightTab::Artifacts,
-            "selected": selected,
-            "selectedIndex": selected.as_ref().and_then(|id| self.tile().artifacts.iter().position(|a| &a.id == id)),
+            "viewer": open.is_some(),
+            "focused": state.focus.is_focused(window),
+            "selected": open.map(|open| &open.id),
             "preview": preview,
-            "previewLoading": panel.is_some_and(|p| p.preview_loading),
-            "previewError": panel.and_then(|p| p.preview_error.clone()),
-            "revealPending": state.reveal.get() > 0,
+            "previewLoading": open.is_some_and(|open| open.loading),
+            "previewError": open.and_then(|open| open.error.as_ref()),
             "opened": state.file_opened,
         })
     }
@@ -488,7 +483,7 @@ mod tests {
         assert_eq!(
             labels(true, FileView::Markdown),
             [
-                "Open in sidebar",
+                "View",
                 "Open with default app",
                 "Save as…",
                 "Show in folder",
@@ -497,13 +492,13 @@ mod tests {
         );
         // A file on the connected machine has no folder here.
         assert!(!labels(false, FileView::Text).contains(&"Show in folder"));
-        // A PDF opens with its app; the sidebar could only describe it.
-        assert!(!labels(true, FileView::External).contains(&"Open in sidebar"));
-        // From the file's own preview there is no sidebar to open it in.
+        // A PDF opens with its app; the viewer could only describe it.
+        assert!(!labels(true, FileView::External).contains(&"View"));
+        // The viewer already shows it.
         assert!(
             !menu_rows(true, FileView::Text, true)
                 .iter()
-                .any(|r| r.1 == "Open in sidebar")
+                .any(|r| r.1 == "View")
         );
         assert_eq!(
             saved_where(Path::new("/home/u/Downloads/a b.md")),

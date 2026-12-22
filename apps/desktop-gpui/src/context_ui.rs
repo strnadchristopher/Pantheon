@@ -1,5 +1,6 @@
-//! The optional context-use view: a status-bar chip (off by default) and its popover.
-use super::{Operation, Workspace};
+//! The context ring in the message box, the optional status-bar chip, and the popup both open:
+//! this chat's context use, then one row per subscription quota window.
+use super::{Operation, Workspace, quota_ring};
 use crate::{
     probe,
     theme::Palette,
@@ -7,8 +8,9 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
-    context_usage::{self, ReadContext, Reading},
+    context_usage::{ReadContext, Reading},
     gateway::Reply,
+    quota_view::{self, Level},
     workspace_lifecycle::Boot,
 };
 use std::{collections::HashMap, time::Instant};
@@ -16,11 +18,8 @@ use std::{collections::HashMap, time::Instant};
 #[derive(Default)]
 struct Entry {
     reading: Option<Reading>,
-    /// When the category split was read; a later turn makes it older than the totals.
-    split_at: Option<Instant>,
-    turn_after_split: bool,
     loading: bool,
-    error: Option<String>,
+    failed: bool,
     requested: bool,
 }
 
@@ -45,15 +44,10 @@ impl ContextUse {
         });
         !(self.open && self.in_composer == from) && !pressed_shut
     }
-}
 
-impl ContextUse {
     pub(crate) fn disconnect(&mut self) {
         for entry in self.entries.values_mut() {
-            if entry.loading {
-                entry.loading = false;
-                entry.error = Some("Connection lost.".into());
-            }
+            entry.failed |= std::mem::take(&mut entry.loading);
         }
     }
 }
@@ -67,6 +61,10 @@ impl Workspace {
         tile.session
             .as_ref()
             .map(|session| session.session_id.clone())
+    }
+
+    fn context_entry(&self) -> Option<&Entry> {
+        self.context_use.entries.get(&self.context_session()?)
     }
 
     fn context_wanted(&self) -> bool {
@@ -96,14 +94,14 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn read_context_use(&mut self, session: String, cx: &mut Context<Self>) {
+    fn read_context_use(&mut self, session: String, cx: &mut Context<Self>) {
         let entry = self.context_use.entries.entry(session.clone()).or_default();
         if entry.loading {
             return;
         }
         entry.requested = true;
         entry.loading = true;
-        entry.error = None;
+        entry.failed = false;
         if !self.call(
             Operation::ContextUse(session.clone()),
             ReadContext {
@@ -113,7 +111,7 @@ impl Workspace {
         ) {
             let entry = self.context_use.entries.entry(session).or_default();
             entry.loading = false;
-            entry.error = Some("Reconnect to read context use.".into());
+            entry.failed = true;
         }
         cx.notify();
     }
@@ -127,35 +125,32 @@ impl Workspace {
         let entry = self.context_use.entries.entry(session).or_default();
         entry.loading = false;
         match reply.decode::<ReadContext>() {
-            Ok(breakdown) => {
-                entry.reading = Some(Reading::from_breakdown(breakdown));
-                entry.split_at = Some(Instant::now());
-                entry.turn_after_split = false;
-            }
-            Err(reason) => {
-                let line = reason.lines().next().unwrap_or(&reason).to_owned();
-                entry.error = Some(if line.contains("unknown method") {
-                    "This gateway doesn't report context use.".into()
-                } else {
-                    format!("Context use couldn't be read: {line}")
-                });
-            }
+            Ok(breakdown) => entry.reading = Some(Reading::from_breakdown(breakdown)),
+            Err(_) => entry.failed = true,
         }
         cx.notify();
     }
 
     /// A settled turn's own figures (`message.complete.usage`).
     pub(super) fn context_turn(&mut self, session: &str, turn: Reading) {
-        let entry = self
-            .context_use
+        self.context_use
             .entries
             .entry(session.to_owned())
-            .or_default();
-        entry.reading = Some(match &entry.reading {
-            Some(known) => known.with_turn(turn),
-            None => turn,
-        });
-        entry.turn_after_split = entry.split_at.is_some();
+            .or_default()
+            .reading = Some(turn);
+    }
+
+    /// The popup's opener: the composer meter of tile `from`, or the status-bar chip.
+    fn toggle_context_popup(&mut self, from: Option<u64>, cx: &mut Context<Self>) {
+        self.context_use.open = self.context_use.toggle_opens(from);
+        self.context_use.in_composer = from.filter(|_| self.context_use.open);
+        if self.context_use.open {
+            if let Some(session) = self.context_session() {
+                self.read_context_use(session, cx);
+            }
+            self.read_fork_quotas(cx);
+        }
+        cx.notify();
     }
 
     /// The status-bar chip, when the person turned it on.
@@ -167,15 +162,11 @@ impl Workspace {
         if !self.context_wanted() {
             return None;
         }
-        let session = self.context_session()?;
-        let entry = self.context_use.entries.get(&session);
-        let label = match entry.and_then(|e| e.reading.as_ref()) {
-            Some(reading) => reading.chip(),
-            None => "Context —".into(),
-        };
-        let tight = entry
-            .and_then(|e| e.reading.as_ref())
-            .and_then(Reading::percent)
+        self.context_session()?;
+        let reading = self.context_entry().and_then(|e| e.reading);
+        let label = reading.map_or_else(|| "Context —".into(), |reading| reading.chip());
+        let tight = reading
+            .and_then(|r| r.percent())
             .is_some_and(|percent| percent >= 80);
         Some(
             button("context-chip", label, palette)
@@ -187,18 +178,8 @@ impl Workspace {
                 .bg(palette.chip())
                 .when(tight, |b| b.text_color(palette.brand_ink))
                 .children(probe::region(&self.probe, "context-chip", None))
-                .tooltip(crate::shell_widgets::tooltip(
-                    "This chat's context window",
-                    palette,
-                ))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.context_use.open = app.context_use.toggle_opens(None);
-                    app.context_use.in_composer = None;
-                    if app.context_use.open {
-                        app.read_context_use(session.clone(), cx);
-                    }
-                    cx.notify();
-                })),
+                .tooltip(crate::shell_widgets::tooltip("Context and quota", palette))
+                .on_click(cx.listener(|app, _, _, cx| app.toggle_context_popup(None, cx))),
         )
     }
 
@@ -213,20 +194,15 @@ impl Workspace {
         if !self.composer_meter_wanted() || self.is_home(tile) {
             return None;
         }
-        let session = tile.session.as_ref()?.session_id.clone();
         let key = tile.key;
-        let reading = self
-            .context_use
-            .entries
-            .get(&session)
-            .and_then(|e| e.reading.clone());
-        let percent = reading.as_ref().and_then(Reading::percent);
+        let reading = tile
+            .session
+            .as_ref()
+            .and_then(|session| self.context_use.entries.get(&session.session_id))
+            .and_then(|e| e.reading);
+        let percent = reading.and_then(|r| r.percent());
         let tight = percent.is_some_and(|p| p >= 80);
-        let label = match (&reading, percent) {
-            (Some(reading), Some(p)) => format!("Context {p}% · {}", reading.amount()),
-            (Some(reading), None) => format!("Context {} · window size unknown", reading.amount()),
-            (None, _) => "Context use".to_owned(),
-        };
+        let label = reading.map_or_else(|| "Context and quota".into(), |reading| reading.chip());
         let open = self.context_use.open && self.context_use.in_composer == Some(key);
         // The detail opens above the meter it belongs to, kept inside the window.
         let popover = (open && key == self.active).then(|| {
@@ -249,32 +225,24 @@ impl Workspace {
         .px(px(0.))
         .justify_center()
         .when(open, |b| b.bg(palette.selected))
-        .child(div().relative().size(px(16.)).child(
-            crate::workspace::right_sidebar::quota_ring::ring_sized(
-                percent.map(|p| p as f32 / 100.),
-                if tight {
-                    palette.brand_ink
-                } else {
-                    palette.muted
-                },
-                palette.ink.opacity(0.12),
-                6.,
-                2.,
-            ),
-        ))
+        .child(div().relative().size(px(16.)).child(quota_ring::ring(
+            percent.map(|p| p as f32 / 100.),
+            if tight {
+                palette.brand_ink
+            } else {
+                palette.muted
+            },
+            palette.ink.opacity(0.12),
+            6.,
+            2.,
+        )))
         .when(key == self.active, |b| {
             b.children(probe::region(&self.probe, "composer-context", None))
         })
         .tooltip(crate::shell_widgets::tooltip(label, palette))
         .on_click(cx.listener(move |app, _, _, cx| {
             app.activate_tile(key, cx);
-            let reopen = app.context_use.toggle_opens(Some(key));
-            app.context_use.open = reopen;
-            app.context_use.in_composer = reopen.then_some(key);
-            if reopen {
-                app.read_context_use(session.clone(), cx);
-            }
-            cx.notify();
+            app.toggle_context_popup(Some(key), cx);
         }));
         Some(
             div()
@@ -286,8 +254,7 @@ impl Workspace {
         )
     }
 
-    /// What fills this chat's window, where the figure comes from, and what compacting or a
-    /// new chat keeps.
+    /// The popup when the status-bar chip opened it.
     pub(crate) fn context_popover(
         &self,
         palette: Palette,
@@ -310,20 +277,42 @@ impl Workspace {
         )
     }
 
+    fn quota_rows(&self) -> Vec<quota_view::Row> {
+        quota_view::rows(&self.models.quotas, crate::status_stack_ui::epoch_seconds())
+    }
+
+    /// The popup's one line for a read that failed.
+    fn context_error(&self) -> Option<&'static str> {
+        match (
+            self.context_entry().is_some_and(|e| e.failed),
+            self.models.quota_failed,
+        ) {
+            (false, false) => None,
+            (true, false) => Some("Context unavailable"),
+            (false, true) => Some("Quota unavailable"),
+            (true, true) => Some("Context and quota unavailable"),
+        }
+    }
+
     fn context_body(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let session = self.context_session();
-        let entry = session
-            .as_ref()
-            .and_then(|s| self.context_use.entries.get(s));
-        let reading = entry.and_then(|e| e.reading.clone());
-        let mut body = column()
+        let amount = self
+            .context_entry()
+            .and_then(|e| e.reading)
+            .map_or_else(|| "—".into(), |reading| reading.amount());
+        let line = |label: SharedString| {
+            row()
+                .gap(px(10.))
+                .text_size(px(12.))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+        };
+        column()
             .id("context-popover")
             .occlude()
-            .w(px(380.))
+            .w(px(320.))
             .max_h(px(560.))
             .overflow_y_scroll()
-            .p(px(14.))
-            .gap(px(10.))
+            .p(px(12.))
+            .gap(px(8.))
             .rounded(px(10.))
             .bg(palette.elevated)
             .border_1()
@@ -339,200 +328,40 @@ impl Workspace {
                 app.context_use.in_composer = None;
                 cx.notify();
             }))
-            .child(
-                row()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Context use"),
-                    )
-                    .child(
-                        row()
-                            .gap(px(4.))
-                            .when_some(session.clone(), |r, session| {
-                                let loading = entry.is_some_and(|e| e.loading);
-                                r.child(
-                                    button(
-                                        "context-refresh",
-                                        if loading { "Reading…" } else { "Refresh" },
-                                        palette,
-                                    )
-                                    .h(px(26.))
-                                    .text_size(px(12.))
-                                    .children(probe::region(&self.probe, "context-refresh", None))
-                                    .when(
-                                        !loading && self.boot == Boot::Ready,
-                                        |b| {
-                                            b.on_click(cx.listener(move |app, _, _, cx| {
-                                                app.read_context_use(session.clone(), cx)
-                                            }))
-                                        },
-                                    ),
-                                )
-                            })
-                            .child(
-                                button("context-close", "", palette)
-                                    .px_0()
-                                    .w(px(26.))
-                                    .h(px(26.))
-                                    .justify_center()
-                                    .child(crate::icons::icon("close", palette.muted, 14.))
-                                    .children(probe::region(&self.probe, "context-close", None))
-                                    .tooltip(crate::shell_widgets::tooltip("Close", palette))
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.context_use.open = false;
-                                        app.focus_draft(window, cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-            .child(small(context_usage::WHAT, palette));
-
-        match (&session, &reading, entry) {
-            (None, _, _) => {
-                body = body.child(small("Start this chat to see its context use.", palette));
-            }
-            (Some(_), None, Some(e)) if e.loading => {
-                body = body.child(small("Reading context use…", palette));
-            }
-            (Some(_), None, _) => {
-                if entry.and_then(|e| e.error.as_ref()).is_none() {
-                    body = body.child(small("No reading yet.", palette));
-                }
-            }
-            (Some(_), Some(reading), _) => {
-                let percent = reading.percent();
-                body = body.child(
-                    column()
-                        .gap(px(6.))
-                        .children(probe::region(&self.probe, "context-reading", None))
-                        .child(
-                            row()
-                                .justify_between()
-                                .child(div().text_size(px(13.)).child(reading.amount()))
-                                .when_some(percent, |r, p| {
-                                    r.child(
-                                        div()
-                                            .text_size(px(13.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("{p}%")),
-                                    )
-                                }),
-                        )
-                        .when_some(percent, |c, p| {
-                            c.child(
-                                div()
-                                    .w_full()
-                                    .h(px(4.))
-                                    .rounded(px(2.))
-                                    .bg(palette.ink.opacity(0.08))
-                                    .child(
-                                        div()
-                                            .h_full()
-                                            .rounded(px(2.))
-                                            .w(relative(p as f32 / 100.))
-                                            .bg(if p >= 80 {
-                                                palette.brand_ink
-                                            } else {
-                                                palette.online
-                                            }),
-                                    ),
-                            )
-                        })
-                        .child(small(reading.source.label(), palette))
-                        .when(!reading.model.is_empty(), |c| {
-                            c.child(small(format!("Model {}", reading.model), palette))
-                        }),
-                );
-                let split = reading.split();
-                if !split.is_empty() {
-                    let older = entry.is_some_and(|e| e.turn_after_split);
-                    body = body.child(
-                        column()
-                            .gap(px(4.))
-                            .children(probe::region(&self.probe, "context-split", None))
-                            .child(small(
-                                if older {
-                                    "Estimated split, from before the last turn. Refresh to update."
-                                } else {
-                                    "Estimated split"
-                                },
-                                palette,
-                            ))
-                            .children(split.into_iter().map(|(label, tokens, share)| {
-                                row()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .child(label),
-                                    )
-                                    .child(
-                                        muted(context_usage::thousands(tokens), palette)
-                                            .text_size(px(12.)),
-                                    )
-                                    .child(
-                                        muted(format!("{share}%"), palette)
-                                            .text_size(px(12.))
-                                            .w(px(36.)),
-                                    )
-                            })),
-                    );
-                }
-            }
-        }
-        if let Some(error) = entry.and_then(|e| e.error.clone()) {
-            body = body.child(
-                small(error, palette)
-                    .text_color(palette.error)
-                    .children(probe::region(&self.probe, "context-error", None)),
-            );
-        }
-        body = body
-            .child(div().h(px(1.)).bg(palette.line))
-            .child(heading("When it fills up", palette))
-            .child(small(context_usage::COMPACTION, palette))
-            .child(heading("A new chat", palette))
-            .child(small(context_usage::NEW_CHAT, palette))
-            .child(small(context_usage::NOT_QUOTA, palette).text_color(palette.ink.opacity(0.7)));
-        body
+            .child(line("Context".into()).child(amount))
+            .children(self.quota_rows().into_iter().map(|quota| {
+                let ink = match quota.level {
+                    Level::Normal => palette.ink,
+                    Level::Warning => palette.brand_ink,
+                    Level::Critical => palette.error,
+                };
+                line(quota.label.into())
+                    .child(div().flex_none().text_color(ink).child(quota.value))
+                    .when(!quota.note.is_empty(), |r| {
+                        r.child(muted(quota.note, palette).flex_none().text_size(px(12.)))
+                    })
+            }))
+            .children(self.context_error().map(|error| {
+                muted(error, palette)
+                    .text_size(px(12.))
+                    .children(probe::region(&self.probe, "context-error", None))
+            }))
     }
 
     pub(crate) fn context_observation(&self) -> serde_json::Value {
-        let session = self.context_session();
-        let entry = session
-            .as_ref()
-            .and_then(|s| self.context_use.entries.get(s));
+        let entry = self.context_entry();
+        let reading = entry.and_then(|e| e.reading);
         serde_json::json!({
             "enabled": self.ui_settings.context_meter,
             "composerMeter": self.composer_meter_wanted(),
             "inComposer": self.context_use.in_composer,
             "open": self.context_use.open,
-            "chip": entry.and_then(|e| e.reading.as_ref()).map(Reading::chip),
-            "amount": entry.and_then(|e| e.reading.as_ref()).map(Reading::amount),
-            "source": entry.and_then(|e| e.reading.as_ref()).map(|r| r.source.label()),
-            "split": entry.and_then(|e| e.reading.as_ref()).map(|r| r.split().len()),
-            "olderSplit": entry.is_some_and(|e| e.turn_after_split),
+            "chip": reading.map(|r| r.chip()),
+            "amount": reading.map(|r| r.amount()),
+            "quota": self.quota_rows().into_iter()
+                .map(|row| [row.label, row.value, row.note]).collect::<Vec<_>>(),
             "loading": entry.is_some_and(|e| e.loading),
-            "error": entry.and_then(|e| e.error.clone()),
+            "error": self.context_error(),
         })
     }
-}
-
-fn small(text: impl Into<SharedString>, palette: Palette) -> Div {
-    muted(text, palette).text_size(px(12.))
-}
-
-fn heading(text: &'static str, palette: Palette) -> Div {
-    div()
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(palette.ink.opacity(0.85))
-        .child(text)
 }

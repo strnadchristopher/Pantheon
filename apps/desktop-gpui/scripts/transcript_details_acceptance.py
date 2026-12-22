@@ -44,7 +44,6 @@ def open_tool(window, message, name):
     """A tool's explanation line unfolds its details inline, right under it."""
     window.click(f'tool-line/{message}')
     window.wait(lambda f: f'transcript-tool-body/{name}' in f['anchors'], 'tool line did not unfold its details')
-    require('rightbar-panel' not in window.read()['anchors'], 'a tool line opened a sidebar')
     time.sleep(.35)
 
 
@@ -88,7 +87,7 @@ def process_spill_journey(window, out):
         require(reply[3] <= report[1], f'report overlaps reply: {reply} / {report}')
         require((report[3] - report[1] > 100) == expanded, 'report disclosure did not settle')
         require(report[3] <= thinking[1] and thinking[3] <= followup[1], 'the thinking row overlaps adjacent rows')
-        require('praxis-dock' not in anchors and 'rightbar-praxis' not in anchors, 'the removed dock or tab came back')
+        require('praxis-dock' not in anchors, 'the removed dock came back')
         require(followup[3] <= rect('composer')[1], 'composer covers reply')
         require([k for k in anchors if k.startswith('queued-preview/')] == ['queued-preview/0'],
                 'expected only the human queue preview')

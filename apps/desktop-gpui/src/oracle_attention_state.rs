@@ -46,8 +46,6 @@ pub(crate) struct Attention {
     pub confirm_merge: Option<String>,
     /// What Review last opened (for the probe).
     pub reviewed: Option<String>,
-    /// Review slid the pane over a view the sidebar made narrow; closing the chat undoes it.
-    pub slid_for_review: bool,
     pub scroll: ScrollHandle,
 }
 
@@ -561,8 +559,7 @@ impl Workspace {
         self.open_oracle_thread(session, row.title, context, window, cx);
     }
 
-    /// Review: a pull request opens in the browser; a file opens the chat with its artifacts
-    /// beside it.
+    /// Review: a pull request opens in the browser; a file opens in the viewer over its chat.
     pub(crate) fn attention_review(
         &mut self,
         key: String,
@@ -578,16 +575,10 @@ impl Workspace {
             return;
         }
         self.attention_open(key, window, cx);
-        // The chat's artifacts panel opens on that very file, selected and previewed.
         if self.home.overview.thread.is_some()
             && let Some(tile) = self.boards.shown
         {
             self.open_artifact(tile, review.target.clone(), cx);
-            // The sidebar can leave Oracle's view too narrow to share: the chat under review then
-            // slides over the conversation instead of leaving with the pane.
-            let split = &mut self.home.overview.split;
-            self.home.attention.slid_for_review |= !split.narrow;
-            split.narrow = true;
             self.home.attention.reviewed = Some(review.target);
         }
     }

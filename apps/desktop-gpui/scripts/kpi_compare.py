@@ -36,7 +36,6 @@ HEADLINE = [
     ("sidebar close latency (ms)", "sidebar_close.latency_ms"),
     ("sidebar open latency (ms)", "sidebar_open.latency_ms"),
     ("sidebar animation frame CPU p95 (ms)", "sidebar_open.animation_frame_cpu_ms.p95"),
-    ("right sidebar open latency (ms)", "right_sidebar_open.latency_ms"),
     ("command palette open latency (ms)", "palette_open.latency_ms"),
     ("gateway session.list p50 (ms)", "gateway.session_list.ms.p50"),
     ("gateway session.resume very large p50 (ms)", "gateway.resume_xlarge.ms.p50"),

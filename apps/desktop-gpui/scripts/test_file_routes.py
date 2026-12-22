@@ -1,4 +1,4 @@
-"""The native pipe only exposes reviewed, profile-bound sidebar endpoints."""
+"""The native pipe only exposes reviewed, profile-bound file and git endpoints."""
 import json
 import unittest
 from urllib.parse import parse_qs, urlsplit
@@ -6,8 +6,8 @@ from urllib.parse import parse_qs, urlsplit
 from workflow_routes import workflow_request
 
 
-class RightSidebarRoutes(unittest.TestCase):
-    def test_sidebar_reads_keep_profile_session_and_escaped_paths(self):
+class FileRoutes(unittest.TestCase):
+    def test_reads_keep_profile_session_and_escaped_paths(self):
         for route in ("/api/git/status", "/api/git/review/list", "/api/git/file-diff",
                       "/api/fs/read-text", "/api/fs/read-data-url"):
             method, path, body = workflow_request({"http_get": route, "params": {

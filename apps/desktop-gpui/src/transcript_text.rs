@@ -562,10 +562,8 @@ impl Element for TranscriptText {
                     {
                         if let Some(id) = url.strip_prefix(hermes_desktop_gpui::session_ref::OPEN) {
                             return Some(id.to_owned());
-                        } else if hermes_desktop_gpui::right_sidebar::is_artifact_link(url) {
-                            cx.emit(crate::transcript_selection::OpenArtifacts(Some(
-                                url.clone(),
-                            )));
+                        } else if hermes_desktop_gpui::chat_files::is_artifact_link(url) {
+                            cx.emit(crate::transcript_selection::OpenArtifact(url.clone()));
                         } else if url.starts_with("https://")
                             || url.starts_with("http://")
                             || url.starts_with("mailto:")

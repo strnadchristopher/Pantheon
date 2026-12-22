@@ -1,6 +1,6 @@
 use crate::{
+    chat_files::{Artifact, collect_artifacts_with_display},
     markdown::{self, MdBlock},
-    right_sidebar::{Artifact, collect_artifacts_with_display},
     wire::{Event, Identity, Message, Method, Snapshot},
 };
 use async_channel::{Receiver, Sender};
@@ -142,7 +142,7 @@ impl HydratedSnapshot {
             rows.retain(|row| !is_digest(row));
         }
         let digests_removed = stored_count - snapshot.messages.len();
-        // The right sidebar's outputs come from the stored rows (`messages`), the transcript from
+        // The chat's files and outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
         let index_offset = if snapshot.delta == Some(true) {
             snapshot.base_message_count.unwrap_or(0)

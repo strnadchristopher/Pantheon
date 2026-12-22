@@ -79,10 +79,6 @@ def exercise(window, trace, reduced, max_gap):
     check(lambda: window.click(close), "panes", survivor, lambda f: f["state"]["tabs"] == 1)
     require(added not in window.read()["anchors"], "closed session still has a painted pane")
 
-    for opener, expected in (("rightbar-toggle", True), ("rightbar-close", False)):
-        check(lambda: window.click(opener), "rightbar", "rightbar-panel",
-              lambda f: ("rightbar-panel" in f["anchors"]) == expected)
-
     window.ids.key("k", "Control_L")
     window.state(overlay="palette")
     window.ids.type_ascii("Probe: open workspace")

@@ -203,13 +203,13 @@ def check_glass_cover(window, out, shot):
     sits over the chat's composer: one fill colour, or it leaks."""
     from PIL import Image
     from parity_driver import apply_rect
-    from shell_acceptance import reveal_row, rightbar_theme, set_appearance
+    from shell_acceptance import reveal_row, set_appearance, walglass_theme
     reveal_row(window, "stored:synthetic-096")
     window.click("stored:synthetic-096")
     window.wait(lambda f: f["state"].get("session") == "synthetic-096", "busy chat did not open")
     for look in ("dark", "light"):
         if look == "dark":
-            rightbar_theme(window, out, True)
+            walglass_theme(window, out, True)
         else:
             set_appearance(window, "Light", True)
         window.click("sidebar-routines")
@@ -252,7 +252,6 @@ def journey(window, out, log):
         set_appearance(window)
         window.click("sidebar-routines")
         window.wait(lambda f: "routine-row" in f["anchors"], "No routine inventory")
-        require("rightbar-routines" not in window.read()["anchors"], "Routines also appears in the right sidebar")
         shot("home")
         check_glass_cover(window, out, shot)
         window.click("routine-row")

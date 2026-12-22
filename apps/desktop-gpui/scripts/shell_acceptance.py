@@ -178,7 +178,7 @@ def activity_journey(window, out, log):
         return rect[3] - rect[1]
 
     def stack_toggle(anchor, key, wanted):
-        # The composer resizes and the right sidebar slides; click the row once it rests.
+        # The composer resizes; click the row once it rests.
         rest = []
         window.wait(lambda f: rest.append(f["anchors"].get(anchor)) or (rest[-1] is not None and rest[-3:] == [rest[-1]] * 3),
                     f"{anchor} did not settle")
@@ -236,12 +236,8 @@ def activity_journey(window, out, log):
     window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
     window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
     time.sleep(0.2)
-    stack_toggle("activity-made-changes", "review", True)
-    window.wait(lambda f: "rightbar-file-2" in f["anchors"], "Made changes did not open the right sidebar")
-    # Keep the compact activity stack while the complete file list is docked.
-    stack_toggle("activity-made-changes", "review", False)
-    require(all(name in window.read()["anchors"] for name in ("code", "draft", "composer-activity-pill", "rightbar-file-0")),
-            "combined chat is missing transcript, composer, activity, or Changes")
+    require(all(name in window.read()["anchors"] for name in ("code", "draft", "composer-activity-pill")),
+            "combined chat is missing transcript, composer or activity")
     capture("integration-combined-dark.png")
     theme(True)
     open_tracker()
@@ -250,8 +246,6 @@ def activity_journey(window, out, log):
     capture("session-cards-two-glass.png")
     capture("integration-combined-glass.png")
     close_tracker()
-    require("rightbar-file-0" in window.read()["anchors"], "combined glass capture lost Changes")
-    window.click("rightbar-close")
     theme(False)
     window.click("draft")
     window.ids.key("a", "Control_L")
@@ -276,11 +270,10 @@ def activity_journey(window, out, log):
     time.sleep(0.3)
     capture("activity-made-changes.png")
     stack_toggle("activity-made-changes", "review", False)
-    window.click("rightbar-close")
 
     stage.write_text("three")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 3, "third child did not start")
-    time.sleep(0.35)  # Let the review sidebar finish closing before clicking the moving tracker.
+    time.sleep(0.35)  # Let the review list finish closing before clicking the moving tracker.
     open_tracker()
     window.wait(lambda f: "session-card/reviewer" in f["anchors"], "a third worker did not add a card")
     time.sleep(0.25)
@@ -355,7 +348,6 @@ def activity_journey(window, out, log):
     window.click(line)
     window.wait(lambda f: any(k.startswith("transcript-tool-body/") for k in f["anchors"]),
                 "the tool line did not unfold its details")
-    require("rightbar-panel" not in window.read()["anchors"], "a tool line opened a sidebar")
     time.sleep(0.3)
     capture("activity-tools-grouped.png")
     window.click(line)
@@ -380,8 +372,9 @@ def reset_journey_chat(window):
         window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
     window.ids.key("w", "Control_L", "Alt_L")
     window.state(session=None, draft="", fullscreen=None)
-# Rightbar lane: each capture exercises a real GPUI control against the scoped fixture.
-def rightbar_theme(window, out, glass):
+
+
+def walglass_theme(window, out, glass):
     palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
     require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
     palette.parent.mkdir(parents=True, exist_ok=True)
@@ -389,239 +382,6 @@ def rightbar_theme(window, out, glass):
     set_appearance(window, "Walglass" if glass else "Dark", glass)
 
 
-def rightbar_journey(window, out):
-    set_appearance(window)
-    reveal_row(window, "stored:synthetic-096")
-    window.click("stored:synthetic-096")
-    window.wait(lambda f: f["state"].get("session") == "synthetic-096", "rightbar chat not open")
-    window.click("rightbar-toggle")
-    window.wait(lambda f: "rightbar-item-3" in f["anchors"], "artifact rows missing")
-    time.sleep(0.3)
-    window.png(out / "rightbar-artifacts.png")
-    rightbar_theme(window, out, True)
-    window.png(out / "rightbar-artifacts-glass.png")
-    window.click("rightbar-item-3")
-    window.wait(lambda f: "rightbar-image" in f["anchors"], "inline image preview missing")
-    time.sleep(0.3)
-    window.png(out / "rightbar-image-glass.png")
-    rightbar_theme(window, out, False)
-    window.png(out / "rightbar-image.png")
-    window.click("rightbar-item-1")
-    window.wait(lambda f: "rightbar-preview" in f["anchors"] and "rightbar-image" not in f["anchors"], "code preview missing")
-    window.png(out / "rightbar-code.png")
-    window.click("rightbar-changes")
-    window.wait(lambda f: "rightbar-error" in f["anchors"], "changes error did not render")
-    window.png(out / "rightbar-error.png")
-    window.click("rightbar-refresh")
-    window.wait(lambda f: "rightbar-file-2" in f["anchors"], "changed file tree missing")
-    window.png(out / "rightbar-changes.png")
-    window.click("rightbar-file-0")
-    window.wait(lambda f: "rightbar-preview" in f["anchors"], "diff missing")
-    window.png(out / "rightbar-diff.png")
-    rightbar_theme(window, out, True)
-    window.png(out / "rightbar-diff-glass.png")
-    rightbar_theme(window, out, False)
-    window.click("rightbar-revert")
-    window.wait(lambda f: "rightbar-confirm-revert" in f["anchors"], "revert confirmation missing")
-    window.png(out / "rightbar-confirm.png")
-    window.click("rightbar-cancel-revert")
-    window.wait(lambda f: "rightbar-confirm-revert" not in f["anchors"], "revert confirmation did not cancel")
-    window.click("rightbar-stage")
-    window.wait(lambda f: "rightbar-commit-open" in f["anchors"], "stage did not update repository state")
-    window.click("rightbar-file-0")
-    window.wait(lambda f: "rightbar-preview" in f["anchors"], "staged file diff unavailable")
-    window.png(out / "rightbar-staged-diff.png")
-    window.click("rightbar-file-2")
-    window.wait(lambda f: "rightbar-preview-error" in f["anchors"], "diff error did not render")
-    window.click("rightbar-file-2")
-    window.wait(lambda f: "rightbar-preview-error" not in f["anchors"] and "rightbar-preview" in f["anchors"], "diff retry did not recover")
-    if window.read()["state"]["tabs"] == 1:
-        window.ids.key("Return", "Control_L", "Alt_L")
-        window.wait(lambda f: f["state"]["tabs"] == 2, "two-tile layout missing")
-        window.ids.key("Tab", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-file-0" in f["anchors"], "changes did not follow focused tile")
-    time.sleep(0.3)
-    window.png(out / "rightbar-two-tiles.png")
-    window.ids.key("Tab", "Control_L")
-    window.wait(lambda f: f["state"].get("session") != "synthetic-096" and "rightbar-file-0" not in f["anchors"], "panel retained the other tile’s changes")
-    window.png(out / "rightbar-other-tile.png")
-    window.ids.key("Tab", "Control_L", "Shift_L")
-    window.wait(lambda f: f["state"].get("session") == "synthetic-096" and "rightbar-file-0" in f["anchors"], "panel did not restore the focused tile’s changes")
-    window.click("activity-made-changes")
-    window.wait(lambda f: f["state"]["activityStack"].get("reviewFiles") == 3, "activity review did not open before commit")
-    messages_before_commit = window.read()["state"]["messages"]
-    window.click("rightbar-commit-open")
-    window.click("rightbar-commit-editor")
-    window.ids.type_ascii("Polish release panel")
-    window.ids.key("Return")
-    window.wait(lambda f: "rightbar-file-0" not in f["anchors"] and "rightbar-commit-editor" not in f["anchors"], "commit did not finish")
-    require(window.read()["state"]["messages"] == messages_before_commit, "commit message leaked into the chat")
-    window.wait(lambda f: f["state"]["activityStack"].get("changedFiles") == 0 and f["state"]["activityStack"].get("reviewFiles") == 0, "activity summary or expanded review stayed stale after committing in Changes")
-    window.png(out / "rightbar-committed.png")
-    window.click("rightbar-artifacts")
-    window.wait(lambda f: "rightbar-item-0" in f["anchors"], "panel did not follow active tile")
-    frame = window.read()
-    width_before = apply_rect(frame["anchors"]["rightbar-panel"])[2] - apply_rect(frame["anchors"]["rightbar-panel"])[0]
-    left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-sash"])
-    x, y = round((left + right) / 2), round((top + bottom) / 2)
-    window.ids.move_in_client(window.window, x, y)
-    window.ids.button(True)
-    window.ids.move_in_client(window.window, x - 40, y)
-    window.ids.button(False)
-    window.wait(lambda f: apply_rect(f["anchors"]["rightbar-panel"])[2] - apply_rect(f["anchors"]["rightbar-panel"])[0] > width_before + 30, "rightbar sash did not resize")
-    prefs = list((window.private / "state").glob("right-sidebar-*.json"))
-    window.wait(lambda _f: len(prefs) == 1 and json.loads(prefs[0].read_text())["width"] > width_before + 30,
-                "rightbar width was not saved")
-    window.click("rightbar-close")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "panel did not collapse")
-    time.sleep(0.3)
-    window.png(out / "rightbar-collapsed.png")
-    require(json.loads(prefs[0].read_text())["open"] is False, "collapsed preference was not saved")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-artifacts" in f["anchors"], "rightbar keyboard shortcut did not open")
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "rightbar keyboard shortcut did not close")
-    # Return to one tile so the shell journey keeps its original geometry assertions.
-    window.ids.key("Tab", "Control_L")
-    window.ids.key("w", "Control_L", "Alt_L")
-    window.wait(lambda f: f["state"]["tabs"] == 1, "temporary tile did not close")
-
-
-QUOTA_RINGS = ("rightbar-quota-ring-0-5h", "rightbar-quota-ring-0-week", "rightbar-quota-ring-1-week",
-               "rightbar-quota-ring-2-5h", "rightbar-quota-ring-2-week")
-RIGHTBAR_TABS = ("rightbar-artifacts", "rightbar-changes", "rightbar-quota")
-
-
-def rightbar_width(frame):
-    left, _, right, _ = apply_rect(frame["anchors"]["rightbar-panel"])
-    return right - left
-
-
-def set_rightbar_width(window, target):
-    """Drag the sash; the panel clamps to 280-640px and to the window. A drag starts
-    from the saved width, which can exceed the shown one, so correct until it lands."""
-    frame = window.read()
-    for _ in range(4):
-        delta = round(rightbar_width(frame) - target)
-        if abs(delta) <= 1:
-            break
-        left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-sash"])
-        x, y = round((left + right) / 2), round((top + bottom) / 2)
-        window.ids.move_in_client(window.window, x, y)
-        window.ids.button(True)
-        window.ids.move_in_client(window.window, x + delta, y)
-        window.ids.button(False)
-        window.ids.move(0, 0)
-        time.sleep(0.4)
-        before, frame = frame, window.read()
-        if rightbar_width(frame) == rightbar_width(before):
-            break  # clamped
-    return frame
-
-
-def check_rightbar_header(frame, where):
-    """Every tab is inside the panel, in order and clear of Refresh and Close.
-    Returns the width the header's controls need (tabs + controls + both paddings)."""
-    anchors = frame["anchors"]
-    missing = [name for name in RIGHTBAR_TABS + ("rightbar-close",) if name not in anchors]
-    require(not missing, f"{where}: header controls missing: {missing}")
-    require("rightbar-praxis" not in anchors and "rightbar-routines" not in anchors,
-            f"{where}: an obsolete tab returned")
-    panel = apply_rect(anchors["rightbar-panel"])
-    tabs = [apply_rect(anchors[name]) for name in RIGHTBAR_TABS]
-    controls = [apply_rect(anchors[name]) for name in ("rightbar-refresh", "rightbar-quota-refresh", "rightbar-close")
-                if name in anchors]
-    for name, rect in zip(RIGHTBAR_TABS + ("controls",) * len(controls), tabs + controls):
-        require(panel[0] - 1 <= rect[0] and rect[2] <= panel[2] + 1, f"{where}: {name} {rect} escapes the panel {panel}")
-        require(rect[2] - rect[0] >= 20, f"{where}: {name} is squeezed to {rect[2] - rect[0]:.0f}px")
-    for (a, b) in pairwise(tabs + sorted(controls)):
-        require(a[2] <= b[0] + 1, f"{where}: header controls overlap: {a} {b}")
-    return (tabs[-1][2] - panel[0]) + (panel[2] - min(c[0] for c in controls))
-
-
-def quota_header_journey(window, out):
-    """The three-tab header at the widest, default and floor widths, for the Quota
-    tab (icon Refresh) and the Changes tab (text Refresh where it fits)."""
-    original = rightbar_width(window.read())
-    needs = {}
-    # Each HeaderFit step at its own lower edge (least room), plus default and floor.
-    for name, target in (("wide", 640), ("labels-edge", 492), ("normal", 354), ("tight-edge", 352),
-                         ("narrow", 280)):
-        frame = set_rightbar_width(window, target)
-        width = rightbar_width(frame)
-        require(abs(width - target) <= 2 or target == 640, f"rightbar did not reach {target}px: {width}")
-        needs[name] = {"width": width, "quota": check_rightbar_header(frame, f"{name} Quota")}
-        window.png(out / f"rightbar-header-{name}.png")
-        window.click("rightbar-changes")
-        window.wait(lambda f: "rightbar-refresh" in f["anchors"], "Changes header did not paint")
-        time.sleep(0.2)
-        needs[name]["changes"] = check_rightbar_header(window.read(), f"{name} Changes")
-        if name == "narrow":
-            shell_hover(window, "rightbar-quota", settle=1.2)
-            window.png(out / "rightbar-header-narrow-tooltip.png")
-            window.ids.move(0, 0)
-        window.click("rightbar-quota")
-        window.wait(lambda f: "rightbar-quota-body" in f["anchors"], "Quota did not return")
-    (out / "rightbar-header-fit.json").write_text(json.dumps(needs, indent=1), encoding="utf-8")
-    set_rightbar_width(window, original)
-
-
-def quota_tab_journey(window, out, log):
-    """Quota tab: fork.subscriptions failure, disabled and synthetic accounts (Claude with
-    both windows, OpenAI weekly-only, one stale), a ring tooltip, and the saved tab."""
-    stage = log.with_name("fork-quota-stage")
-    try:
-        stage.write_text("fail")
-        window.click("rightbar-toggle")
-        window.wait(lambda f: "rightbar-quota" in f["anchors"], "right sidebar has no Quota tab")
-        time.sleep(0.4)  # let the 180ms open animation settle before aiming at the tab
-        window.click("rightbar-quota")
-        window.wait(lambda f: "rightbar-quota-error" in f["anchors"], "a failed quota read showed no error")
-        window.png(out / "rightbar-quota-error.png")
-        stage.write_text("off")
-        window.click("rightbar-quota-refresh")
-        window.wait(lambda f: "rightbar-quota-empty" in f["anchors"] and "rightbar-quota-error" not in f["anchors"],
-                    "disabled quota did not show its empty state")
-        stage.write_text("accounts")
-        window.click("rightbar-quota-refresh")
-        frame = window.wait(lambda f: all(name in f["anchors"] for name in QUOTA_RINGS), "quota rings did not paint")
-        require("rightbar-quota-ring-1-5h" not in frame["anchors"], "OpenAI shows a 5h ring it does not have")
-        for name in QUOTA_RINGS:
-            left, top, right, bottom = apply_rect(frame["anchors"][name])
-            require(abs((right - left) - (bottom - top)) <= 1, f"{name} is not round")
-        prefs = list((window.private / "state").glob("right-sidebar-*.json"))
-        require(len(prefs) == 1 and json.loads(prefs[0].read_text())["tab"] == "Quota", "Quota tab was not saved")
-        quota_header_journey(window, out)
-        window.ids.move(0, 0)
-        time.sleep(0.4)
-        window.png(out / "shell-quota-tab.png")
-        (out / "shell-quota-tab.json").write_text(json.dumps(window.read()), encoding="utf-8")
-        shell_hover(window, "rightbar-quota-ring-0-5h", settle=1.2)
-        window.png(out / "shell-quota-tab-hover.png")
-        window.ids.move(0, 0)
-        # At the 1024px floor the panel narrows: the header must keep Close inside it.
-        window.resize("narrow")
-        frame = window.wait(lambda f: f["viewport"][0] == viewports()["narrow"][0] and "rightbar-close" in f["anchors"],
-                            "narrow quota tab did not repaint")
-        time.sleep(0.3)
-        frame = window.read()
-        check_rightbar_header(frame, "1024px window")
-        require(apply_rect(frame["anchors"]["rightbar-close"])[2] <= frame["viewport"][0], "Close is outside the window")
-        window.png(out / "shell-quota-tab-narrow.png")
-        window.resize("wide")
-        window.wait(lambda f: f["viewport"][0] == viewports()["wide"][0], "wide viewport did not return")
-        # Closing and reopening returns to the saved Quota tab.
-        window.click("rightbar-close")
-        window.wait(lambda f: "rightbar-toggle" in f["anchors"], "right sidebar did not close")
-        window.ids.key("d", "Control_L", "Shift_L")
-        window.wait(lambda f: "rightbar-quota-ring-0-5h" in f["anchors"], "reopening did not restore the Quota tab")
-        time.sleep(0.4)  # Let the reopen animation settle before targeting the tab.
-        window.click("rightbar-artifacts")
-        window.wait(lambda f: "rightbar-quota-body" not in f["anchors"], "Artifacts did not replace Quota")
-        window.click("rightbar-close")
-        window.wait(lambda f: "rightbar-toggle" in f["anchors"], "right sidebar did not close after Quota")
-    finally:
-        stage.unlink(missing_ok=True)
 # --- shell lane ---------------------------------------------------------------
 # A valid Walglass palette (contrast fields as wal-glass writes them).
 SHELL_WALGLASS = {"background": "#1b1f2a", "surface": "#262b38", "foreground": "#e8e6e3",
@@ -1102,9 +862,8 @@ def check_session_cards(frame, ids):
 
 
 def ux_journey(window, out):
-    """Usability pass: the Settings sheet scrolls to its end, the closed right
-    sidebar leaves no rail, and chat rows reveal their actions on hover.
-    Kept short: the whole run must finish inside the runner's 240s timeout."""
+    """Usability pass: the Settings sheet scrolls to its end, and chat rows reveal
+    their actions on hover. Kept short: the whole run must finish inside the runner's 240s timeout."""
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     window.click("settings-tab-3")
@@ -1121,36 +880,6 @@ def ux_journey(window, out):
     window.png(out / "ux-settings-scrolled.png")
     window.ids.key("Escape")
     window.ready()
-
-    frame = window.read()
-    require("rightbar-panel" not in frame["anchors"], "the closed right sidebar still paints a rail")
-    toggle = apply_rect(frame["anchors"]["rightbar-toggle"])
-    # A lone chat's header is the top 48px band; the opener sits at its right end.
-    require(toggle[3] <= 52 and toggle[2] >= frame["viewport"][0] - 80,
-            f"the right sidebar opener is not at the header's right end: {toggle}")
-    shell_hover(window, "rightbar-toggle", settle=0.8)
-    window.png(out / "ux-rightbar-closed.png")
-    window.click("rightbar-toggle")
-    window.wait(lambda f: "rightbar-artifacts" in f["anchors"] and "rightbar-toggle" not in f["anchors"],
-                "the header opener did not open the right sidebar")
-    # The opener vanished under the pointer: the keyboard must still work.
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-toggle" in f["anchors"], "focus was stranded after opening the right sidebar")
-    # A second click where the panel's close button was must not close the chat.
-    window.ids.key("d", "Control_L", "Shift_L")
-    window.wait(lambda f: "rightbar-close" in f["anchors"], "the right sidebar did not reopen")
-    time.sleep(0.4)  # let the 180ms open animation settle
-    frame = window.read()
-    left, top, right, bottom = apply_rect(frame["anchors"]["rightbar-close"])
-    spot = ((left + right) / 2, (top + bottom) / 2)
-    window.click("rightbar-close")
-    frame = window.wait(lambda f: "rightbar-toggle" in f["anchors"], "the right sidebar did not close")
-    under = [name for name, rect in frame["anchors"].items()
-             if name.startswith(("tile-close-", "rightbar-toggle"))
-             and apply_rect(rect)[0] <= spot[0] <= apply_rect(rect)[2]
-             and apply_rect(rect)[1] <= spot[1] <= apply_rect(rect)[3]]
-    require(not any(name.startswith("tile-close-") for name in under),
-            f"closing the right sidebar leaves the pointer on Close chat: {under}")
 
     # Any chat row will do: the transcript fixtures sit above the synthetic ones by now.
     victim = shell_visible_rows(window.read(), prefix="stored:")[0]
@@ -1469,26 +1198,18 @@ def journey(window, out, log):
         set_appearance(window)
         window.click("stored:synthetic-096")
         window.wait(lambda f: f["state"].get("session") == "synthetic-096", "chat not open")
-        window.click("rightbar-toggle")
-        window.wait(lambda f: "rightbar-item-1" in f["anchors"], "media rows missing")
-        time.sleep(0.6)
-        window.png(out / "media-list.png")
-        window.click("rightbar-item-0")
-        window.click("rightbar-video-play")
-        window.wait(lambda f: "rightbar-video-pause" in f["anchors"], "video not playing")
-        window.wait(lambda f: "rightbar-video-advanced" in f["anchors"], "video never advanced past one second")
+
+        def video(frame):
+            return next((n for n in frame["anchors"] if n.startswith("media-fallback/")), None)
+        window.click(video(window.wait(video, "the video's card did not paint")))
+        window.click("file-viewer-video-play")
+        window.wait(lambda f: "file-viewer-video-pause" in f["anchors"], "video not playing")
+        window.wait(lambda f: "file-viewer-video-advanced" in f["anchors"], "video never advanced past one second")
         window.png(out / "media.png")
-        window.click("rightbar-video-pause")
-        window.wait(lambda f: "rightbar-video-play" in f["anchors"], "video not paused")
-        window.click("rightbar-item-1")
-        window.wait(lambda f: "rightbar-image" in f["anchors"], "photo missing")
-        return
-    if os.environ.get("PARITY_RIGHTBAR_ONLY") == "1":
-        # The right sidebar alone: its panel, then the tab strip at every header fit.
-        reset_journey_chat(window)
-        rightbar_journey(window, out)
-        reset_journey_chat(window)
-        quota_tab_journey(window, out, log)
+        window.click("file-viewer-video-pause")
+        window.wait(lambda f: "file-viewer-video-play" in f["anchors"], "video not paused")
+        window.ids.key("Escape")
+        window.wait(lambda f: "file-viewer" not in f["anchors"], "Escape did not close the video")
         return
     if mode := os.environ.get("PARITY_PRAXIS_ONLY"):
         turn_activity_focus(window, out, log, mode)
@@ -1561,10 +1282,6 @@ def journey(window, out, log):
     shell_r3_journey(window, out)
     reset_journey_chat(window)
     ux_journey(window, out)
-    reset_journey_chat(window)
-    rightbar_journey(window, out)
-    reset_journey_chat(window)
-    quota_tab_journey(window, out, log)
     reset_journey_chat(window)
     composer_journey(window, out, log)
     from composer_round3_acceptance import journey as composer_round3

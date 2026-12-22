@@ -131,6 +131,7 @@ impl Workspace {
         let switch = choice.provider != seat;
         let live = tile.session.is_some();
         self.models.quotas = quota.accounts;
+        self.models.quota_failed = false;
         if switch {
             choice.provider = seat;
             if live {

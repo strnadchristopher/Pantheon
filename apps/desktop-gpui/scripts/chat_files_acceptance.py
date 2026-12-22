@@ -1,5 +1,5 @@
-"""Chat files lane: a file delivered in a chat opens where it can be read, and the Artifacts
-panel opens on the item clicked. Synthetic files only (`chat_files_fixture`).
+"""Chat files lane: a file delivered in a chat opens in the file viewer, over the chat, and
+goes away again. Synthetic files only (`chat_files_fixture`).
 
 Order of the chat's cards (MEDIA lines): notes.md, report_parser.py, chart.png, server.log
 (large: loads for a moment), deleted-results.csv (missing), firmware.dat (binary),
@@ -85,9 +85,18 @@ def card(window, index):
     raise AssertionError(f"card {CARDS[index]} never came into view")
 
 
+def dismiss(window):
+    """Closes the file viewer, when one is open."""
+    if files(window.read())["viewer"]:
+        window.ids.key("Escape")
+        window.wait(lambda f: not files(f)["viewer"] and "file-viewer" not in f["anchors"],
+                    "Escape did not close the file viewer")
+
+
 def opened(window, index, preview=None, error=None, reason=""):
-    """Opens card `index`; the sidebar shows Artifacts with that very file selected.
-    A plain click does it, except on a picture, whose click opens the viewer instead."""
+    """Opens card `index` in the file viewer.
+    A plain click does it, except on a picture, whose click opens the image viewer instead."""
+    dismiss(window)
     if preview == "image":
         menu(window, index)
         window.click("file-menu-preview")
@@ -97,29 +106,16 @@ def opened(window, index, preview=None, error=None, reason=""):
 
     def shown(f):
         state = files(f)
-        if not (state["artifacts"] and (state["selected"] or "").endswith(name)):
+        if not (state["viewer"] and (state["selected"] or "").endswith(name)):
             return False
         if error:
             return error in (state["previewError"] or "")
         return state["preview"] == preview and not state["previewLoading"]
-    frame = window.wait(shown, reason or f"clicking {name} did not open it in the sidebar")
-    state = files(frame)
-    row = f"rightbar-item-{state['selectedIndex']}"
-    require(state["selectedIndex"] is not None, f"{name} is not selected in the Artifacts list")
-
-    def in_view(f):
-        if row not in f["anchors"] or files(f)["revealPending"]:
-            return False
-        _, top, _, bottom = rect(f, row)
-        _, panel_top, _, panel_bottom = rect(f, "rightbar-panel")
-        return panel_top <= top and bottom <= panel_bottom
-    try:
-        return window.wait(in_view, f"{name}'s row is not scrolled into view")
-    except Exception:
-        frame = window.read()
-        window.png(OUT[0] / "chat-files-row-not-in-view.png")
-        print("row", frame["anchors"].get(row), "panel", frame["anchors"].get("rightbar-panel"), files(frame))
-        raise
+    frame = window.wait(shown, reason or f"clicking {name} did not open it in the viewer")
+    left, top, right, bottom = rect(frame, "file-viewer-card")
+    width, height = frame["viewport"]
+    require(0 <= left < right <= width and 0 <= top < bottom <= height, f"the viewer leaves the window for {name}")
+    return frame
 
 
 def shot(window, out, size, label):
@@ -140,15 +136,12 @@ def menu(window, index):
 
 
 def picture_pass(window, out, size):
-    """A plain click on a picture opens it over the window and leaves the sidebar alone."""
-    before = files(window.read())
+    """A plain click on a picture opens the image viewer, not the file viewer."""
     window.click(card(window, 2))
     frame = window.wait(lambda f: (f["state"].get("imageViewer") or {}).get("ready")
                         and f["state"]["imageViewer"]["name"] == CARDS[2],
                         "clicking the picture did not open it in the viewer")
-    after = files(frame)
-    require((after["artifacts"], after["selected"]) == (before["artifacts"], before["selected"]),
-            "clicking the picture touched the sidebar")
+    require(not files(frame)["viewer"], "clicking the picture also opened the file viewer")
     shot(window, out, size, "picture")
     window.ids.key("Escape")
     window.wait(lambda f: f["state"].get("imageViewer") is None, "Escape did not close the viewer")
@@ -157,12 +150,13 @@ def picture_pass(window, out, size):
 def local_pass(window, out, size):
     picture_pass(window, out, size)
     frame = opened(window, 0, preview="markdown")
-    require("rightbar-markdown" in frame["anchors"], "Markdown is not rendered")
+    require("file-viewer-markdown" in frame["anchors"], "Markdown is not rendered")
     shot(window, out, size, "markdown")
     opened(window, 1, preview="python")
     shot(window, out, size, "code")
     opened(window, 2, preview="image")
     shot(window, out, size, "image")
+    dismiss(window)
     window.click(card(window, 3))
     window.wait(lambda f: files(f)["previewLoading"] and (files(f)["selected"] or "").endswith("server.log"),
                 "the large file shows no loading state")
@@ -175,15 +169,16 @@ def local_pass(window, out, size):
     shot(window, out, size, "binary")
     opened(window, 7, error="too large")
     shot(window, out, size, "too-large")
-    # A kind the sidebar cannot show opens with its app, at once.
-    before = files(window.read())["selected"]
+    # A kind the viewer cannot show opens with its app, at once.
+    dismiss(window)
     window.click(card(window, 6))
     frame = window.wait(lambda f: (files(f)["opened"] or [""])[0].endswith("release-bundle.zip"),
                         "the archive did not open with its app")
-    require(files(frame)["selected"] == before, "opening with the app changed the sidebar")
+    require(not files(frame)["viewer"], "opening with the app also opened the viewer")
 
 
 def actions_pass(window, out, size):
+    dismiss(window)
     anchor = card(window, 0)
     hover(window, anchor)
     window.wait(lambda f: any(n.startswith("media-more/") for n in f["anchors"]), "hover actions did not appear")
@@ -212,14 +207,21 @@ def actions_pass(window, out, size):
 
 
 def adversarial_pass(window, out, size):
-    # Double click: the file is read once.
-    opened(window, 1, preview="python")
+    # Double click: the file opens once, is read once and stays open.
+    target = card(window, 1)
     count = len(reads())
-    window.click(card(window, 1))
-    window.click(card(window, 1))
-    time.sleep(.6)
-    require(len(reads()) == count, "a second click on the open file read it again")
-    # A click while another preview loads: the last click wins, the slow reply is dropped.
+    hover(window, target)
+    for _ in range(2):
+        window.ids.button(True)
+        window.ids.button(False)
+        time.sleep(.07)
+    window.wait(lambda f: files(f)["preview"] == "python" and not files(f)["previewLoading"],
+                "a double click did not open the file")
+    time.sleep(.4)
+    require(files(window.read())["viewer"] and len(reads()) == count + 1,
+            "a double click closed the file or read it twice")
+    # Closed while it loads, then another file: the slow reply is dropped.
+    dismiss(window)
     window.click(card(window, 3))
     window.wait(lambda f: files(f)["previewLoading"], "the large file did not start loading")
     opened(window, 0, preview="markdown", reason="a click during a load did not win")
@@ -227,14 +229,12 @@ def adversarial_pass(window, out, size):
     state = files(window.read())
     require(state["selected"].endswith("notes.md") and state["preview"] == "markdown",
             "the slow reply replaced the file clicked after it")
-    # The sidebar already on another tab: a click brings Artifacts back with the file selected.
-    window.click("rightbar-changes")
-    window.wait(lambda f: not files(f)["artifacts"], "Changes tab did not open")
-    opened(window, 2, preview="image", reason="a click from the Changes tab did not open Artifacts on the file")
-    # The closed sidebar opens on the file.
-    window.click("rightbar-close")
-    window.wait(lambda f: not files(f)["artifacts"], "the sidebar did not close")
-    opened(window, 0, preview="markdown", reason="a closed sidebar did not open on the file")
+    # The close button and a click outside both put it away.
+    window.click("file-viewer-close")
+    window.wait(lambda f: "file-viewer" not in f["anchors"], "the close button did not close the viewer")
+    opened(window, 0, preview="markdown")
+    window.click("file-viewer", from_edge=(8, 8))
+    window.wait(lambda f: "file-viewer" not in f["anchors"], "a click outside did not close the viewer")
     # A path with spaces and ünïcode, linked in the reply's prose.
     def plan(f):
         return next((n for n, a in f["anchors"].items()
@@ -255,29 +255,33 @@ def adversarial_pass(window, out, size):
     window.ids.button(False)
     window.wait(lambda f: (files(f)["selected"] or "").endswith("ünïcode notes.md") and files(f)["preview"] == "markdown",
                 "the unicode path did not open")
-    # The code block's own button selects that snippet.
+    # The code block's own button opens that snippet.
+    dismiss(window)
     for _ in range(40):
-        code = next((n for n in window.read()["anchors"] if n.startswith("code-artifacts/")), "")
+        code = next((n for n in window.read()["anchors"] if n.startswith("code-view/")), "")
         if visible(window.read(), code):
             break
         wheel(window, up=False)
     window.click(code)
     window.wait(lambda f: (files(f)["selected"] or "").startswith("code:") and files(f)["preview"] == "python",
-                "the code block's button did not select its snippet")
-    # Another chat opens beside this one, with its own (empty) panel; closed again, a click
-    # opens this chat's file.
+                "the code block's button did not open its snippet")
+    # Another chat opens beside this one with no file over it; closed again, a click opens
+    # this chat's file.
+    dismiss(window)
     window.click(f"stored:{OTHER}")
-    window.wait(lambda f: f["state"].get("session") == OTHER and files(f)["selected"] is None,
-                "another chat's panel kept this chat's selection")
+    window.wait(lambda f: f["state"].get("session") == OTHER and not files(f)["viewer"],
+                "another chat opened with this chat's file over it")
     window.ids.key("w", "Control_L", "Alt_L")
     window.wait(lambda f: f["state"]["tabs"] == 1 and f["state"].get("session") == SESSION,
                 "the second chat did not close")
     opened(window, 1, preview="python", reason="a file did not open after another chat was open")
+    dismiss(window)
 
 
 def remote_pass(window, out, size):
     """Every file lives on the connected machine: opening and saving go through the gateway."""
     opened(window, 0, preview="markdown")
+    dismiss(window)
     count = len(reads())
     menu(window, 0)
     window.click("file-menu-open")
@@ -300,20 +304,23 @@ def remote_pass(window, out, size):
 
 def themes_pass(window, out, size):
     """Light, and glass over a transparent window: the card, its menu and the preview stay legible."""
-    from shell_acceptance import rightbar_theme, set_appearance
+    from shell_acceptance import set_appearance, walglass_theme
     for label, apply in (("light", lambda: set_appearance(window, "Light", False)),
-                         ("glass", lambda: rightbar_theme(window, out, True))):
+                         ("glass", lambda: walglass_theme(window, out, True))):
         apply()
         window.click(f"stored:{SESSION}")
         window.wait(lambda f: f["state"].get("session") == SESSION and len(cards(f)) == len(CARDS),
                     "the files chat did not paint its cards")
         opened(window, 0, preview="markdown")
-        hover(window, card(window, 0))
         shot(window, out, size, f"{label}-markdown")
+        dismiss(window)
         menu(window, 1)
         shot(window, out, size, f"{label}-menu")
+        window.ids.key("Escape")
+        window.wait(lambda f: files(f)["menu"] is None, "Escape did not close the file menu")
         opened(window, 4, error="no longer there")
         shot(window, out, size, f"{label}-missing")
+        dismiss(window)
     set_appearance(window)
 
 

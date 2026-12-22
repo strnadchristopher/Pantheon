@@ -24,7 +24,7 @@ CHAT_FILES_NOTES = """# Release notes
 The desktop now opens files where you can read them.
 
 ## What changed
-- A plain click on a delivered file opens it in the sidebar.
+- A plain click on a delivered file opens it over the chat.
 - **Save as…**, *Show in folder* and Copy path are one step away.
 
 ```python
@@ -127,7 +127,7 @@ class ChatFilesLane:
             mime = CHAT_FILES_MIME.get(path.suffix, "application/octet-stream")
             return {"dataUrl": f"data:{mime};base64," + base64.b64encode(data).decode()}
         if path.name == "server.log":
-            time.sleep(1.2)  # a large file reads for a moment: the sidebar shows it loading
+            time.sleep(1.2)  # a large file reads for a moment: the viewer shows it loading
         binary = b"\x00" in data[:4096]
         return {"text": data[:CHAT_FILES_PREVIEW_BYTES].decode("utf-8", errors="replace"), "binary": binary,
                 "language": CHAT_FILES_LANGUAGES.get(path.suffix, "text"), "byteSize": len(data),
