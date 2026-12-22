@@ -1279,12 +1279,10 @@ class Fixture:
                         "native-live-voice-accounts-v1", "native-live-voice-nous-v1"] if self.voice else []),
                     "session_create": {"sources": ["gui"], "parameters": [
                         "source", "request_id", "client", "reasoning", "model", "provider"]}}
-        if method == "fork.subscriptions":
-            return self.subscription_summary()
-        if method == "results.days":
-            return self.results_days()
-        if method == "model.options":
-            return self.composer_catalog()
+        plain = {"fork.subscriptions": self.subscription_summary, "results.days": self.results_days,
+                 "model.options": self.composer_catalog}.get(method)
+        if plain:
+            return plain()
         if method == "setup.status":
             return {"provider_configured": True}
         if method in {"config.get", "config.set"} and self.desktop:
