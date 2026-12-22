@@ -49,6 +49,9 @@ CURATOR_DEFAULTS = {
 MAINTENANCE_DEFAULTS = {
     "cleanup": CLEANUP_DEFAULTS,
     "curator": CURATOR_DEFAULTS,
+    # Results page: first local day (YYYY-MM-DD, in ``timezone``) whose summary a model may write.
+    # Earlier days still list their chats. Empty = every day someone scrolls to.
+    "results": {"summaries_since": ""},
     "upstream": {
         "checkout": "",
         "url": "https://github.com/NousResearch/hermes-agent",

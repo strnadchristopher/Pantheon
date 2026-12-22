@@ -3,7 +3,9 @@
 Done project cards (dismissed ones and archived chats included) are results. Any other chat is only a
 candidate until the day's one small-model call (``agent/day_summary.py``) says something came of it. That
 call runs in the background after a read asked for the day; the read never waits for it. What it wrote is
-kept in the profile's ``projects.db`` with a fingerprint of the candidates it saw."""
+kept in the profile's ``projects.db`` with a fingerprint of the candidates it saw.
+
+Days before the profile's ``results.summaries_since`` never cost a model call. They still list their chats."""
 import asyncio
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -21,6 +23,8 @@ from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
 from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
+from hermes_cli.config import load_config_readonly
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sqlite_util import write_txn
 from hermes_time import get_timezone
 from persistence.authority.vocabulary import HOME_SESSION_KEY
@@ -54,6 +58,7 @@ class Day:
     items: list[dict] = field(default_factory=list)
     fingerprint: str = ''
     stored: dict | None = None
+    closed: bool = False  # before ``results.summaries_since``: never written (again)
 
 
 def handlers(connection):
@@ -79,6 +84,22 @@ async def _days(connection, params):
     shown = [_shown(day, today, _refresh(authority, actor.subject, day, today)) for day in days]
     return {'days': [day for day in shown if day['projects'] or day['pending']],
             'next': days[-1].day.isoformat() if more else None}
+
+
+def _summaries_since():
+    """The first local day the model may write. A value nobody can read allows none: it was set to save calls."""
+    try:
+        results = load_config_readonly().get('results')
+    except ConfigBackendUnavailable:
+        return date.max
+    value = results.get('summaries_since') if isinstance(results, dict) else None
+    if value is None or value == '':
+        return date.min
+    try:
+        return date.fromisoformat(str(value).strip())  # unquoted YAML dates arrive as ``date``
+    except ValueError:
+        logger.warning('results.summaries_since is not a YYYY-MM-DD date: %r. No daily summaries are written.', value)
+        return date.max
 
 
 # ── candidates ────────────────────────────────────────────────────────────────
@@ -154,7 +175,9 @@ def _page(authority, actor, before):
             break
         found.setdefault(day, []).append(chat)
     newest = sorted(found, reverse=True)
-    days = [Day(day, sorted(found[day], key=lambda c: c.at, reverse=True)) for day in newest[:_PAGE_DAYS]]
+    since = _summaries_since()
+    days = [Day(day, sorted(found[day], key=lambda c: c.at, reverse=True), closed=day < since)
+            for day in newest[:_PAGE_DAYS]]
     _fill(authority, actor, days)
     return days, len(newest) > _PAGE_DAYS
 
@@ -207,6 +230,8 @@ def _fill(authority, actor, days):
 
 def _refresh(authority, owner, day, today):
     """Have *day* written in the background when it changed: ``(pending, stored summary still holds)``."""
+    if day.closed:
+        return False, True
     if not day.items:
         return False, False
     if day.stored and day.stored['fingerprint'] == day.fingerprint:
@@ -263,7 +288,8 @@ def _shown(day, today, state):
     groups = {}
     for candidate in day.candidates:
         outcome = judged.get(candidate.session_id)
-        if outcome is None and not candidate.done:
+        unjudged = candidate.session_id not in judged
+        if outcome is None and not candidate.done and not (day.closed and unjudged):
             continue  # noise, or not judged yet
         groups.setdefault(candidate.project, []).append({
             'session_id': candidate.session_id, 'title': candidate.title or 'Untitled',

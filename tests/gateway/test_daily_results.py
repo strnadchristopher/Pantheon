@@ -11,6 +11,8 @@ from agent import day_summary
 from gateway import daily_results
 from hermes_cli import projects_db
 from hermes_cli.sqlite_util import write_txn
+import hermes_time
+import hermes_yaml as yaml
 from tests.gateway import test_project_board as board_tests
 from tests.gateway.test_session_assist import create, persist_turn, rpc, run
 
@@ -174,6 +176,57 @@ def test_older_days_page_and_bad_cursors_are_refused(env, model, monkeypatch):
         assert seen == [['Day 0', 'Day 1'], ['Day 2', 'Day 3'], ['Day 4']]
         refused = await env['owner'].dispatch({'id': 2, 'method': 'results.days', 'params': {'before': 'soon'}})
         assert refused['error']['data']['reason'] == 'invalid_params'
+    run(go(), env)
+
+
+def configure(env, monkeypatch, since):
+    """The profile's own config.yaml, read by the real loaders, in Central time."""
+    monkeypatch.setattr(daily_results, 'get_timezone', hermes_time.get_timezone)
+    monkeypatch.delenv('HERMES_TIMEZONE', raising=False)
+    path = env['home'] / 'config.yaml'
+    config = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+    config.pop('results', None)
+    path.write_text(yaml.safe_dump({**config, 'timezone': 'America/Chicago'})
+                    + f'\nresults:\n  summaries_since: {since}\n')
+    hermes_time.reset_cache()
+
+
+def central(day, hour, minute):
+    return datetime(2026, 12, day, hour, minute, tzinfo=ZoneInfo('America/Chicago')).timestamp()
+
+
+@pytest.mark.parametrize('since', ['"2026-12-20"', '2026-12-20'])
+def test_days_before_the_start_date_list_their_chats_without_a_model_call(env, model, monkeypatch, since):
+    async def go():
+        configure(env, monkeypatch, '""')
+        await chat(env, 'Written before', central(18, 12, 0))
+        await chat(env, 'Noise fan', central(18, 12, 5))
+        await settled(env)
+        assert len(model.asked) == 1, 'without a start date every day is written'
+
+        configure(env, monkeypatch, since)
+        await chat(env, 'New on a written day', central(18, 13, 0))
+        await chat(env, 'Late on the 19th', central(19, 23, 30))  # already the 20th in UTC
+        await chat(env, 'Early on the 20th', central(20, 0, 30))
+        page = await settled(env)
+        assert [[item['title'] for item in items] for items in model.asked[1:]] == [['Early on the 20th']]
+        days = {day['day']: day for day in page['days']}
+        assert not any(day['pending'] for day in page['days'])
+        assert days['2026-12-20']['summary'] == 'Summary 2.'
+        assert days['2026-12-19']['summary'] == ''
+        assert days['2026-12-18']['summary'] == 'Summary 1.', 'a summary already written stays'
+        titles = {key: [r['title'] for p in day['projects'] for r in p['results']] for key, day in days.items()}
+        assert titles == {'2026-12-20': ['Early on the 20th'], '2026-12-19': ['Late on the 19th'],
+                          '2026-12-18': ['New on a written day', 'Written before']}
+    run(go(), env)
+
+
+def test_an_unreadable_start_date_writes_nothing(env, model, monkeypatch):
+    async def go():
+        configure(env, monkeypatch, 'Dec 20')
+        await chat(env, 'Trip plan', central(21, 12, 0))
+        day, = (await settled(env))['days']
+        assert model.asked == [] and day['projects'][0]['results'][0]['title'] == 'Trip plan'
     run(go(), env)
 
 
