@@ -1414,6 +1414,8 @@ pub struct Workspace {
     pub inbox_error: Option<String>,
     pub inbox_loading: bool,
     pub listing: bool,
+    /// The chats changed while a page was being read: read them once more.
+    relist: bool,
     pub configured: bool,
     /// `setup.status` answered before `runtime.describe` was accepted (the pipelined handshake).
     pending_setup: Option<Readiness>,
@@ -1599,6 +1601,7 @@ impl Workspace {
             inbox_error: None,
             inbox_loading: false,
             listing: false,
+            relist: false,
             configured: false,
             pending_setup: None,
             identity: None,
@@ -2685,6 +2688,9 @@ The quick brown fox jumps over the lazy dog.
                         }
                     }
                     Err(reason) => self.report_error(reason),
+                }
+                if std::mem::take(&mut self.relist) {
+                    self.refresh_list(false, cx);
                 }
             }
             Operation::History { append, revision } => {

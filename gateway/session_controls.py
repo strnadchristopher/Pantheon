@@ -1218,6 +1218,8 @@ class AuthorityConnection:
                                               resumes_hold=True, typed_style=self._operator is True and params.get("typed_style") is True,
                                               resume_interrupted=not params.get('outbox_replay', False),
                                               home_dispatch=True, _retry_rewrite=_retry_rewrite)
+        from gateway.project_board_archive import reopen
+        await reopen(self.authority, ref.session_id)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
         # A chat the person just wrote to is one they have open, on every device (G2), and its row

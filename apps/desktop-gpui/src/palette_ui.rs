@@ -60,7 +60,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Capabilities", page(Page::Capabilities)),
             ("Messaging", page(Page::Connections)),
             ("Library", page(Page::Library)),
-            ("Routines", page(Page::Routines)),
+            ("Jobs", page(Page::Routines)),
             ("Agents", page(Page::Agents)),
             ("Spawn tree", None),
             ("Memory Graph", None),
@@ -188,7 +188,7 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
         &[
             ("New chat", Some(New)),
             ("Settings", Some(APPEARANCE)),
-            ("Routines", Some(Open(Overlay::Page(Page::Routines)))),
+            ("Jobs", Some(Open(Overlay::Page(Page::Routines)))),
             ("Inbox", Some(Open(Overlay::Tray))),
             ("Check for updates", Some(UpdateSettings)),
             ("Archived chats", Some(ShowArchived)),

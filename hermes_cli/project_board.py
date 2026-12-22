@@ -151,7 +151,8 @@ def name_todo(db, pid, cid, body, name):
 
 def card(row):
     values = dict(row)
-    for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark'):
+    for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark',
+                'chat_archived'):
         values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
     if values['status'] == 'needs_you' and values['detail']:

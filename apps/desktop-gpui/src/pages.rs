@@ -42,7 +42,7 @@ impl Page {
             Self::Connections => "Connections",
             Self::Machines => "Machines",
             Self::Library => "Library",
-            Self::Routines => "Routines",
+            Self::Routines => "Jobs",
             Self::Agents => "Agents",
         }
     }

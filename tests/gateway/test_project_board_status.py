@@ -7,14 +7,16 @@ import uuid
 
 import pytest
 
-from gateway import project_board_sessions
+from gateway import project_board_archive, project_board_sessions
 from gateway.session_authority import admission_row
+from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.conversation.messages import NewMessage
 from tests.gateway import test_project_board as board_tests
-from tests.gateway.test_session_assist import create, rpc, run
+from tests.gateway.test_session_assist import create, rpc, run, submit
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 assist_environment = board_tests.assist_environment
@@ -463,6 +465,102 @@ def test_mark_done_is_done_until_the_user_writes_again(env):
         turn(env, sid, 'Now compare option C', 'Option C costs more.')
         card = await listed(env, pid)
         assert (card['status'], card['detail']) == ('needs_you', 'Option C costs more.')
+    run(go(), env)
+
+
+def archived(env, sid):
+    return authority_persistence(env['authority']).sessions.get(sid).archived
+
+
+async def finished(env):
+    """A board chat whose agent called complete, and whose turn has ended."""
+    pid, sid = await board_chat(env, repo='')
+    await rpc(env, 'session.set_project', session_id=sid, project_id=pid)
+    claimed = start(env, sid, 'Rename the variable')
+    project_board_sessions.complete_from_agent(env['authority'], sid)
+    assert (await listed(env, pid))['status'] == 'running' and not archived(env, sid), 'its reply is still coming'
+    write(env, sid, {'role': 'user', 'content': 'Rename the variable'}, {'role': 'assistant', 'content': 'Renamed.'})
+    finish(env, claimed, 'Renamed.')
+    assert (await listed(env, pid))['status'] == 'done'
+    return pid, sid
+
+
+def test_done_work_moves_to_the_archive_after_its_turn_and_its_card_stays(env):
+    async def go():
+        pushed = []
+        env['authority'].events['client'] = type('Client', (), {'write': lambda self, frame: pushed.append(
+            frame['params']['type'])})()
+        pid, sid = await finished(env)
+        assert archived(env, sid) and 'active_chats.changed' in pushed, 'every client hears it'
+        for which, shown in (('only', [sid]), ('exclude', [])):
+            page = await rpc(env, 'session.list', archived=which)
+            assert [row['session_id'] for row in page['sessions']] == shown
+        card = await listed(env, pid)
+        assert (card['status'], card['session_id'], card['dismissed_at']) == ('done', sid, None)
+        assert (await rpc(env, 'session.resume', session_id=sid))['session_id'] == sid
+        # Mark done takes the same path.
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Research the options', 'Report: option B is cheapest.')
+        card = await listed(env, pid)
+        assert not archived(env, sid)
+        await rpc(env, 'projects.board.act', project_id=pid, id='task', action='complete', revision=card['revision'])
+        assert archived(env, sid)
+    run(go(), env)
+
+
+def test_a_new_message_brings_a_done_chat_back(env):
+    async def go():
+        pid, sid = await finished(env)
+        assert archived(env, sid)
+        turn(env, sid, 'Background process proc_1 finished', '[SILENT]', automation=True)
+        await listed(env, pid)
+        assert archived(env, sid), 'a notification is not new work'
+        await submit(env, sid, 'Also rename the test', 'again')
+        assert not archived(env, sid)
+        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert not archived(env, sid)
+    run(go(), env)
+
+
+def test_a_restored_done_chat_stays_restored(env):
+    async def go():
+        pid, sid = await finished(env)
+        await rpc(env, 'session.archive', session_id=sid, archived=False)
+        for _ in range(2):
+            assert (await listed(env, pid))['status'] == 'done'
+        await project_board_archive.recover(env['authority'])
+        assert not hasattr(env['authority'], '_board_archive_backlog') and not archived(env, sid)
+    run(go(), env)
+
+
+def test_work_done_before_this_is_archived_once_and_pinned_or_busy_chats_are_not(env):
+    async def go():
+        authority, chats = env['authority'], {}
+        for kind in ('plain', 'dismissed', 'pinned', 'running'):
+            pid, sid = await board_chat(env, repo='')
+            with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
+                project_board.update(db, project_board.get(db, pid, 'task'), status='done')
+                if kind == 'dismissed':
+                    project_board.update(db, project_board.get(db, pid, 'task'), dismissed_at=1)
+            chats[kind] = sid
+        authority_persistence(authority).sessions.set_pinned(chats['pinned'], True)
+        start(env, chats['running'], 'Still going', automation=True)
+        await project_board_archive.recover(authority)
+        await authority._board_archive_backlog
+        assert {kind: archived(env, sid) for kind, sid in chats.items()} == {
+            'plain': True, 'dismissed': True, 'pinned': False, 'running': False}
+    run(go(), env)
+
+
+def test_a_turn_ending_archives_done_work_with_no_board_open(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        claimed = start(env, sid, 'Rename the variable')
+        project_board_sessions.complete_from_agent(env['authority'], sid)
+        finish(env, claimed, 'Renamed.')
+        env['authority']._schedule(SessionRef(env['authority'].profile_id, sid))
+        await async_wait_until(lambda: archived(env, sid), what='the chat reached the Archive')
+        assert stored(env, pid)['status'] == 'done'
     run(go(), env)
 
 

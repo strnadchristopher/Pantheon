@@ -129,6 +129,17 @@ async def drop_quietly(authority, session_id):
         logger.debug('active chats: drop failed for %s', session_id, exc_info=True)
 
 
+async def archived_quietly(authority, session_id, archived):
+    """The gateway itself archived or restored a chat: push the list even when it did not change, so
+    every client reads its chats again."""
+    try:
+        if archived:
+            await tracked_write(authority, partial(_remove, authority_persistence(authority), session_id))
+        await publish(authority)
+    except Exception:  # health: allow BLE001 -- the archive already succeeded; rows() drops it anyway
+        logger.debug('active chats: archive push failed for %s', session_id, exc_info=True)
+
+
 def rows(authority):
     """The Active list as ``session.list`` picker rows, newest first; gone or archived chats drop out."""
     store = authority_persistence(authority)

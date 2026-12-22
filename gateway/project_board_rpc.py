@@ -11,7 +11,8 @@ from weakref import WeakValueDictionary
 from pydantic import ValidationError
 
 from agent import title_generator
-from gateway import project_board_files as files, project_board_inspections, project_board_sessions as sessions
+from gateway import (project_board_archive, project_board_files as files, project_board_inspections,
+                     project_board_sessions as sessions)
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -27,6 +28,7 @@ from tui_gateway.contracts.project_board import (BoardActParams, BoardAttachPara
 from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 logger = logging.getLogger(__name__)
+_SETTLE_WAIT = 2
 _ACTION_STATES = {
     'triage': {'todo'}, 'shelve': {'triage', 'running', 'needs_you', 'done', 'pr_open'},
     'retry': {'needs_you'}, 'reopen': {'done'}, 'merge': {'pr_open'}, 'dismiss': {'done'},
@@ -168,12 +170,13 @@ async def _title_todo(authority, card):
 async def _locked_act(connection, request):
     async with _lock(connection.authority, (request.project_id, request.id)):
         card = await _act(connection, request)
+        await project_board_archive.follow(connection.authority, request.project_id, request.id)
         return {'card': await asyncio.to_thread(sessions.named_card, connection.authority, card)}
 
 
 def _rows(db, pid, actor):
     config = board.settings(db, pid)
-    # Dismissed Done cards leave the board; their chats stay in the sidebar.
+    # Dismissed Done cards leave the board; their chats stay in the Archive.
     return config, [r for r in db.execute('SELECT * FROM project_cards WHERE project_id=? AND dismissed_at IS NULL '
                                           'ORDER BY rowid', (pid,))
                     if _own(actor, r)]
@@ -201,20 +204,29 @@ async def _list(connection, pid):
 async def _listed_card(authority, row, config):
     lock = _lock(authority, (row['project_id'], row['id']))
     try:
-        # Even a queued merge that is next to acquire this lock must not hold up a poll.
-        async with asyncio.timeout(0):
+        # Even a queued merge that is next to acquire this lock must not hold up a poll. A turn that
+        # just ended is settling the card (``project_board_archive``): a moment later it is current.
+        async with asyncio.timeout(_SETTLE_WAIT if project_board_archive.settling(authority, row) else 0):
             await lock.acquire()
     except TimeoutError:
         return board.card(row)
     try:
-        observation = None
-        if row['pr'] and row['status'] not in {'todo', 'triage'}:
-            link = json.loads(row['pr'])
-            if project_pull_request.stored_state(link) != 'MERGED':
-                observation = project_board_inspections.observe(authority, link, config['base_branch'])
-        return await asyncio.to_thread(sessions.refresh, authority, row, config, observation)
+        return await _refresh(authority, row, config)
     finally:
         lock.release()
+
+
+async def _refresh(authority, row, config):
+    """The card as its chat and pull request stand now. The caller holds the card's lock."""
+    observation = None
+    if row['pr'] and row['status'] not in {'todo', 'triage'}:
+        link = json.loads(row['pr'])
+        if project_pull_request.stored_state(link) != 'MERGED':
+            observation = project_board_inspections.observe(authority, link, config['base_branch'])
+    card = await asyncio.to_thread(sessions.refresh, authority, row, config, observation)
+    if card is not None and project_board_archive.due(card, row):
+        await project_board_archive.follow(authority, row['project_id'], row['id'])
+    return card
 
 
 def _model_pick(request):

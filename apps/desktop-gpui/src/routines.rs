@@ -454,7 +454,7 @@ pub fn display_time(iso: &str) -> String {
 
 pub fn discussion(item: &Item) -> String {
     format!(
-        "Help me review this routine update.\n\n{}",
+        "Help me review this job update.\n\n{}",
         quote(
             &format!(
                 "{}\n{}",

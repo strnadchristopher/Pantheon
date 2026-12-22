@@ -22,7 +22,7 @@ impl Workspace {
             .px(px(12.))
             .children(probe::region(&self.probe, "sidebar-routines", None))
             .child(icons::icon("clock", palette.muted, 16.))
-            .child(div().flex_1().child("Routines"))
+            .child(div().flex_1().child("Jobs"))
             .when(count > 0, |row| {
                 row.child(
                     div()
@@ -112,14 +112,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let message = if !self.routines.online {
-            Some("Routine updates are offline.")
+            Some("Job updates are offline.")
         } else if let Some(error) = self.routines.error {
             Some(error)
         } else if self.routines.unsupported {
             Some(if home {
-                "Update the gateway to see routine updates here."
+                "Update the gateway to see job updates here."
             } else {
-                "Update the gateway to manage routines here."
+                "Update the gateway to manage jobs here."
             })
         } else {
             None
@@ -193,13 +193,13 @@ impl Workspace {
                         )
                 }))
                 .when(legacy.is_empty(), |body| {
-                    body.child(muted("No routines yet", palette))
+                    body.child(muted("No jobs yet", palette))
                 })
         } else if let Some(snapshot) = &hub.snapshot {
             self.routine_groups(&snapshot.routines, palette, cx)
         } else {
             column().when(hub.busy(), |body| {
-                body.child(muted("Loading routines…", palette).text_size(crate::theme::scaled(12.)))
+                body.child(muted("Loading jobs…", palette).text_size(crate::theme::scaled(12.)))
             })
         };
         column()
@@ -219,7 +219,7 @@ impl Workspace {
                             div()
                                 .text_size(crate::theme::scaled(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Routines"),
+                                .child("Jobs"),
                         )
                     })
                     .when(!page || detail.is_none(), |body| {
@@ -231,7 +231,7 @@ impl Workspace {
                                 .child(
                                     self.hub_button(
                                         "routine-new",
-                                        "New routine",
+                                        "New job",
                                         ready && hub.can_create(),
                                         palette,
                                         move |app, window, cx| {
@@ -260,7 +260,7 @@ impl Workspace {
                                     .justify_center()
                                     .child(icons::icon("retry", palette.muted, 16.))
                                     .tooltip(
-                                        crate::shell_widgets::tooltip("Refresh routines", palette),
+                                        crate::shell_widgets::tooltip("Refresh jobs", palette),
                                     ),
                                 ),
                         )
@@ -328,8 +328,8 @@ impl Workspace {
         }
         body.when(jobs.is_empty(), |body| {
             body.child(column().gap(px(6.)).py(px(22.))
-                .child(div().font_weight(FontWeight::MEDIUM).child("No routines yet"))
-                .child(muted("Create a routine for a recurring task, such as checking a build every morning.", palette)))
+                .child(div().font_weight(FontWeight::MEDIUM).child("No jobs yet"))
+                .child(muted("Create a job for a recurring task, such as checking a build every morning.", palette)))
         })
     }
 
