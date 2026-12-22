@@ -165,6 +165,7 @@ src/system_ui.rs PARITY_REVIVE_ONLY=1
 src/task_notice_ui.rs PARITY_PRAXIS_VOICE=1,PARITY_HOME_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 src/theme.rs full
 src/thralls_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
+src/thread_ui.rs full
 src/tiling.rs logic
 src/tiling_ui.rs PARITY_R5_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 src/transcript.rs logic
@@ -196,12 +197,15 @@ src/workflow_reads.rs logic
 src/workspace.rs full
 src/workspace_attachments.rs PARITY_PANE_PASTE=1,PARITY_SESSION_AGENT_TRACKER_ONLY=1,PARITY_MEDIA_ONLY=1
 src/workspace_busy_input.rs logic
+src/workspace_connection.rs full
 src/workspace_dictation.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_VOICEUX_ONLY=1
 src/workspace_lifecycle.rs logic
 src/workspace_next_prompt.rs logic
 src/workspace_outbox.rs logic
+src/workspace_replies.rs full
 src/workspace_state.rs logic
 src/workspace_suggest.rs logic
+src/workspace_tile.rs full
 src/workspace_voice.rs PARITY_PRAXIS_VOICE=1
 src/workspace_voice_settings.rs PARITY_VOICEUX_ONLY=1
 # Journey scripts, fixtures and plugins: the journey that runs them.
