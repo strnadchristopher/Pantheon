@@ -479,7 +479,8 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         if problem := client_problem(params['client']):
             _refuse('client', problem)
     launch_skills(params)
-    config = present_sections(json.loads(json.dumps(config)))
+    # ``default``: an unquoted date in config.yaml loads as ``date``, and must not stop new chats.
+    config = present_sections(json.loads(json.dumps(config, default=str)))
     picked_route = {'model', 'provider', 'base_url'} & set(_without_auto_pick(params))
     if params.get('follow_profile_config') is True and picked_route:
         # Any explicit route pick (a model, a provider, an endpoint) records its provenance before the
