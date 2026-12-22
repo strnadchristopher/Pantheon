@@ -56,6 +56,9 @@ def _card_transitions(authority, row, card):
         return
     store = authority_persistence(authority)
     admission = store.admissions.latest_admission(session_id=sid, payload_marker='text')
+    if admission and status in {'needs_you', 'done', 'pr_open'}:
+        # Wake turns pass through In Progress; the pull request they find still open is not news.
+        admission = sessions.reported_turn(store, sid, admission, asked=status == 'pr_open')
     turn = admission.admission_id if admission else None
     if status == 'running':
         # The manager already has the tool receipt for work it launched or sent, and links it itself.
@@ -249,7 +252,9 @@ async def _observe(authority):
             if home is not None and changed:
                 record_board = partial(home_projects.record_board, home_started=home.started_at or 0,
                                        viewing_manager=bool(live and live.subscribers))
-                await tracked_write(authority, partial(read, record_board, project, changed))
+                quiet = await asyncio.to_thread(
+                    lambda: {card['id'] for card in changed if sessions.restated(authority, card['session_id'])})
+                await tracked_write(authority, partial(read, partial(record_board, quiet=quiet), project, changed))
             previous[pid] = (config, current, version, sid)
         if sid:
             await _flush(authority, pid, sid)

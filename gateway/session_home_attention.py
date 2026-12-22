@@ -29,6 +29,7 @@ from pathlib import Path
 
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import require_serving
+from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
@@ -303,6 +304,8 @@ def _running_row(reader, key, sid, title, kind, since, *, fallback=None, project
         line, line_kind = 'No progress for a while', 'stalled'
     elif action:
         line, line_kind = action, 'action'
+    elif sid and sid not in reader.authority.executing and will_wake(reader.authority, sid):
+        line, line_kind = 'Waiting on background work', 'status'
     elif fallback:
         line, line_kind = fallback, 'action'
     else:
@@ -390,6 +393,9 @@ def _recent_rows(reader):
         if role != 'assistant' or not (text or '').strip():
             continue
         project = project if project in reader.projects else None
+        if will_wake(reader.authority, sid):
+            reader.add(_running_row(reader, sid, sid, reader.title(sid), kind, at, project=project))
+            continue
         reader.add(_row(sid, sid, reader.title(sid), kind, 'done', text, at, project=project,
                         line_kind='summary', review=None))
 
