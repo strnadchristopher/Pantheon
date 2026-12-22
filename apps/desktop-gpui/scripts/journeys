@@ -13,6 +13,7 @@
 #
 # src/ rows are exact paths, sorted, so a new file is never classified by accident of its name.
 # `lane journeys` prints the table as verify reads it and fails on any unclassified source file.
+Cargo.toml full
 src/activity_rows.rs PARITY_PRAXIS_ONLY=1
 src/activity_state.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_summary.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1

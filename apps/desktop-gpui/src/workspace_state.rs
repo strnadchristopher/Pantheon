@@ -1,7 +1,7 @@
 use super::{Recovery, Tile, Workspace};
 use crate::{editor::Editor, theme};
 use gpui::{AppContext, Context, Entity};
-use hermes_desktop_gpui::drafts::{SavedWorkspace, State, Store, TileDraft};
+use hermes_desktop_gpui::drafts::{SavedWorkspace, State, Store, TileDraft, text_worth_saving};
 use hermes_desktop_gpui::workspace_lifecycle::Submission;
 use std::{collections::BTreeSet, time::Duration};
 
@@ -184,7 +184,7 @@ impl Workspace {
     pub(crate) fn save_workspace_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
         self.capture_board_body(cx);
         if self.state_store.is_none()
-            && (!self.parked_drafts.is_empty()
+            && (self.parked_drafts.iter().any(TileDraft::worth_saving)
                 || !self.boards.memory().drafts.is_empty()
                 || self
                     .tabs
@@ -246,6 +246,15 @@ impl Workspace {
         true
     }
 
+    fn holds_attachments(tile: &Tile) -> bool {
+        !tile.images.is_empty() || tile.staging || tile.picking_attachments
+    }
+
+    /// The composer's text is worth saving once the tile is gone (`drafts::text_worth_saving`).
+    pub(super) fn draft_worth_saving(tile: &Tile, cx: &gpui::App) -> bool {
+        text_worth_saving(&tile.draft.read(cx).text, Self::holds_attachments(tile))
+    }
+
     pub(super) fn draft_values(tile: &Tile, cx: &gpui::App) -> TileDraft {
         let editor = tile.draft.read(cx);
         let unsettled = tile
@@ -288,6 +297,7 @@ impl Workspace {
                 .cloned(),
             outbox: tile.outbox.clone(),
             board: false,
+            attachments: Self::holds_attachments(tile),
         }
     }
 

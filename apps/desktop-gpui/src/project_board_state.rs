@@ -1210,6 +1210,8 @@ impl Workspace {
                 || tile.outbox.first().is_some_and(|entry| {
                     entry.delivery == hermes_desktop_gpui::drafts::OutboxDelivery::Sending
                 });
+            // Any text at all: moving between cards must not lose a word just begun. Text not
+            // worth saving waits in memory only; it is never listed or written to disk.
             let keep = tile.submission.recovery().is_some()
                 || tile.optimistic.as_ref().is_some_and(|send| send.visible())
                 || !tile.draft.read(cx).text.is_empty()
@@ -1265,18 +1267,16 @@ impl Workspace {
         }
     }
 
-    /// Room for one more parked draft: the oldest board-parked one gives way.
-    fn make_parking_room(&mut self) -> bool {
+    /// Room for one more parked draft: the oldest one not worth saving gives way.
+    pub(super) fn make_parking_room(&mut self) -> bool {
         if self.parked_drafts.len() < 32 {
             return true;
         }
-        if let Some(index) = self.parked_drafts.iter().position(|draft| {
-            draft.board
-                && draft.text.is_empty()
-                && draft.unsettled.is_none()
-                && draft.optimistic.is_none()
-                && draft.outbox.is_empty()
-        }) {
+        if let Some(index) = self
+            .parked_drafts
+            .iter()
+            .position(|draft| !draft.worth_saving())
+        {
             self.parked_drafts.remove(index);
             return true;
         }

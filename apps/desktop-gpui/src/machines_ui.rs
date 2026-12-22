@@ -239,7 +239,7 @@ impl Workspace {
                 || self
                     .tabs
                     .iter()
-                    .any(|tile| !tile.draft.read(cx).text.is_empty() || !tile.outbox.is_empty()))
+                    .any(|tile| Self::draft_worth_saving(tile, cx) || !tile.outbox.is_empty()))
         {
             self.machines.error =
                 Some("Reconnect this machine to save its drafts before switching.".into());

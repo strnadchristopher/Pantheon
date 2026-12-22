@@ -130,7 +130,7 @@ impl Workspace {
             .count();
         let no_chats = !self.listing
             && visible_rows == 0
-            && self.parked_drafts.iter().all(|draft| draft.board);
+            && !self.parked_drafts.iter().any(|draft| draft.listed());
         // Glass and Walglass: a veil of the backdrop's hue, deeper than the
         // stage (the window blur softens what is under it). Portal keeps its
         // painted veil.
