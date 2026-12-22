@@ -1837,6 +1837,9 @@ class SessionAuthority:
                 await settle_viewer_close(self, ref.session_id)  # a close that arrived mid-turn
                 if live.rescan:
                     continue
+                if live.source is not None and live.source.platform == Platform.LOCAL:
+                    from gateway.project_board_archive import turn_ended
+                    turn_ended(self, ref.session_id)
                 from gateway.session_retirement import retire_at_idle
                 retire_at_idle(self, ref, live)
                 return
@@ -1954,6 +1957,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await recover_supervision(authority)
     from gateway.session_project_manager_supervisor import recover_supervision as recover_project_managers
     await recover_project_managers(authority)
+    from gateway.project_board_archive import recover as recover_board_archive
+    await recover_board_archive(authority)
     from gateway.session_restart_resume import start_watch
     start_watch(authority)  # continuations that wait for the backend to run turns again
     if register:

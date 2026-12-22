@@ -158,7 +158,7 @@ pub const PLACES: [PlaceCopy; 4] = [
     },
     PlaceCopy {
         place: Place::Routines,
-        label: "Routines",
+        label: "Jobs",
         description: "Set it once. Hermes keeps checking. e.g. a table for 2 opening up, a sold-out item back in stock",
         icon: "clock",
         fallback: "",
