@@ -11,6 +11,10 @@ Pantheon is an independent fork of Hermes Agent. It brings the agent, its projec
 
 **[Install Pantheon](#install-pantheon)** · [Develop Pantheon](#develop-pantheon) · [Benchmarks](#a-faster-lighter-desktop)
 
+## Our mission: simplicity
+
+Simplicity is Pantheon's north star. We trim the fat, silence the noise, and let the models handle the annoying state problems for you. The frontend runs lean. Most of all, the agent gets the job done and never leaves you hanging.
+
 ## Work from a project
 
 Give a project its folders and instructions. Its **Project Manager** keeps a continuing conversation about what you're building. Open the project to see that conversation beside its board. The board shows queued tasks, what is in progress, what needs you, and pull requests ready to review. Open a card to read the underlying conversation and steer the work.
