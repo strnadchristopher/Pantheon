@@ -295,11 +295,11 @@ impl Workspace {
         self.newcomer = false;
         self.cursor = None;
         self.history.error = None;
-        self.inbox_error = None;
+        self.inbox.error = None;
         self.history.cursor = None;
         self.history.query.clear();
-        self.inbox.clear();
-        self.unread = 0;
+        self.inbox.items.clear();
+        self.inbox.unread = 0;
         self.page_data = Default::default();
         self.management = super::management::Management::new(cx);
         self.route_back.clear();

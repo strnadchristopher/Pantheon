@@ -43,6 +43,8 @@ mod home;
 mod home_ui;
 #[path = "image_viewer.rs"]
 mod image_viewer;
+#[path = "workspace_inbox.rs"]
+pub(crate) mod inbox;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]
@@ -709,10 +711,7 @@ pub struct Workspace {
     pub(crate) history: history::History,
     /// The shared Active list and the pushed row lines (`workspace_active_chats`).
     pub(crate) active_chats: active_chats::Shared,
-    pub inbox: Vec<InboxItem>,
-    pub unread: usize,
-    pub inbox_error: Option<String>,
-    pub inbox_loading: bool,
+    pub(crate) inbox: inbox::Inbox,
     pub listing: bool,
     /// The chats changed while a page was being read: read them once more.
     relist: bool,
@@ -891,10 +890,7 @@ impl Workspace {
             tight_composer: false,
             history: Default::default(),
             active_chats: Default::default(),
-            inbox: Vec::new(),
-            unread: 0,
-            inbox_error: None,
-            inbox_loading: false,
+            inbox: Default::default(),
             listing: false,
             relist: false,
             configured: false,
@@ -1824,11 +1820,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn refresh_inbox(&mut self, cx: &mut Context<Self>) {
-        if self.inbox_loading || self.runtime.is_none() {
+        if self.inbox.loading || self.runtime.is_none() {
             return;
         }
-        self.inbox_error = None;
-        self.inbox_loading = self.call(Operation::Inbox, Inbox { limit: 30 }, cx);
+        self.inbox.error = None;
+        self.inbox.loading = self.call(Operation::Inbox, Inbox { limit: 30 }, cx);
     }
 
     pub fn read_inbox(&mut self, session_id: String, cx: &mut Context<Self>) {

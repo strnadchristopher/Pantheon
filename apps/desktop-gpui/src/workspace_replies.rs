@@ -465,30 +465,31 @@ impl Workspace {
                 }
             }
             Operation::Inbox => {
-                self.inbox_loading = false;
+                self.inbox.loading = false;
                 match reply.decode::<Inbox>() {
                     Ok(page) => {
-                        self.inbox = page.items;
-                        self.unread = page.unread_count;
-                        self.inbox_error = None;
+                        self.inbox.items = page.items;
+                        self.inbox.unread = page.unread_count;
+                        self.inbox.error = None;
                     }
-                    Err(reason) => self.inbox_error = Some(reason),
+                    Err(reason) => self.inbox.error = Some(reason),
                 }
             }
             Operation::Read => match reply.decode::<ReadInbox>() {
                 Ok(ack) => {
                     if let Some(item) = self
                         .inbox
+                        .items
                         .iter_mut()
                         .find(|item| item.session_id == ack.session_id)
                     {
                         if item.unread && !ack.unread {
-                            self.unread = self.unread.saturating_sub(1);
+                            self.inbox.unread = self.inbox.unread.saturating_sub(1);
                         }
                         item.unread = ack.unread;
                     }
                 }
-                Err(reason) => self.inbox_error = Some(reason),
+                Err(reason) => self.inbox.error = Some(reason),
             },
             Operation::Detach => {}
         }

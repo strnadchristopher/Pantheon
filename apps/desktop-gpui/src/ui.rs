@@ -753,7 +753,7 @@ impl Workspace {
                         disabled: false,
                     }),
                 ))
-                .when(self.unread > 0, |bell| {
+                .when(self.inbox.unread > 0, |bell| {
                     bell.child(
                         div()
                             .absolute()
@@ -2116,20 +2116,20 @@ impl Workspace {
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items = Vec::new();
-        if self.inbox_loading {
+        if self.inbox.loading {
             items.push(muted("Loading notifications…", palette).into_any_element());
         }
-        if let Some(reason) = &self.inbox_error {
+        if let Some(reason) = &self.inbox.error {
             items.push(muted(reason.clone(), palette).into_any_element());
             items.push(
                 button("refresh-tray", "Retry", palette)
                     .on_click(cx.listener(|app, _, _, cx| app.refresh_inbox(cx)))
                     .into_any_element(),
             );
-        } else if self.inbox.is_empty() && !self.inbox_loading && items.is_empty() {
+        } else if self.inbox.items.is_empty() && !self.inbox.loading && items.is_empty() {
             items.push(muted("No notifications", palette).into_any_element());
         }
-        for item in &self.inbox {
+        for item in &self.inbox.items {
             let sid = item.session_id.clone();
             let title = item.job_name.clone();
             items.push(
