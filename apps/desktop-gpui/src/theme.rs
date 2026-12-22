@@ -71,14 +71,14 @@ impl Palette {
         let canvas = discovery_color(surfaces.canvas);
         Self {
             canvas,
-            panel: color(0xfcfcfc, 0x0d0d24),
+            panel: color(0xfcfcfc, 0x111111),
             stage: discovery_color(surfaces.conversation),
             landing: discovery_color(surfaces.landing),
-            elevated: color(0xffffff, 0x0d0d1e),
+            elevated: color(0xffffff, 0x1a1a1a),
             composer: discovery_color(surfaces.composer),
             bubble: ink.opacity(if dark { 0.05 } else { 0.02 }),
             ink,
-            muted: color(0x62626b, 0xa1a1ab),
+            muted: color(0x62626b, 0xa1a1a1),
             hover: ink.opacity(0.07),
             selected: ink.opacity(0.10),
             line: ink.opacity(0.10),
@@ -168,13 +168,13 @@ impl Palette {
     pub fn classic(mut self) -> Self {
         let color = |light, dark| rgb(if self.dark { dark } else { light }).into();
         self.classic = true;
-        self.canvas = color(0xffffff, 0x05080d);
+        self.canvas = color(0xffffff, 0x080808);
         self.panel = self.canvas;
-        self.stage = color(0xf8f9fc, 0x0d1117);
+        self.stage = color(0xf8f9fc, 0x101010);
         self.landing = self.stage;
-        self.elevated = color(0xffffff, 0x151b24);
+        self.elevated = color(0xffffff, 0x1a1a1a);
         self.composer = self.stage;
-        self.bubble = color(0xe8eef7, 0x111b2a);
+        self.bubble = color(0xe8eef7, 0x1c1c1c);
         self.brand = color(0x153a74, 0x8ab4fa);
         self.brand_ink = self.brand;
         self.on_brand = color(0xffffff, 0x0d1117);
@@ -375,6 +375,41 @@ mod tests {
             assert_eq!(clear.elevated, base.elevated);
             assert_eq!(dense.sidebar, clear.sidebar);
         }
+    }
+
+    #[test]
+    fn dark_surfaces_are_neutral_layered_and_readable() {
+        let hex = |color: Hsla| {
+            let c = gpui::Rgba::from(color);
+            [c.r, c.g, c.b]
+                .into_iter()
+                .fold(0, |hex, v| (hex << 8) | (v * 255.).round() as u32)
+        };
+        let base = Palette::new(Theme::Dark, WindowAppearance::Dark);
+        for p in [base, base.classic()] {
+            let surfaces = [
+                p.canvas, p.panel, p.stage, p.landing, p.elevated, p.composer, p.bubble, p.backdrop,
+            ];
+            for color in surfaces
+                .into_iter()
+                .chain([p.ink, p.muted, p.line, p.hairline])
+            {
+                let [_, r, g, b] = hex(color).to_be_bytes();
+                assert!(r == g && g == b, "{:06x} has a cast", hex(color));
+            }
+            for surface in [
+                p.canvas, p.panel, p.stage, p.landing, p.elevated, p.composer,
+            ] {
+                for text in [p.ink, p.muted] {
+                    assert!(contrast(hex(surface), hex(text)) >= 4.5);
+                }
+            }
+            assert!(p.canvas.l < p.elevated.l && p.stage.l < p.elevated.l);
+        }
+        assert!(base.canvas.l < base.panel.l && base.panel.l < base.composer.l);
+        assert!(base.composer.l < base.elevated.l);
+        // Neutral surfaces leave the accent alone.
+        assert_eq!([hex(base.brand), hex(base.brand_ink)], [0x0000f2, 0x8585ff]);
     }
 
     #[test]

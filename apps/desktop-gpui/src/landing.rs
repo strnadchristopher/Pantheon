@@ -265,14 +265,10 @@ impl Paint {
 
 const WHITE: [f32; 3] = [1.; 3];
 const BLACK: [f32; 3] = [0.; 3];
-const BLUE: [f32; 3] = [0., 0., 242. / 255.];
 
 pub fn welcome_card(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.20)
-            .mix(BLACK, 0.60)
-            .mix(WHITE, 0.02)
+        Paint::TRANSPARENT.mix(BLACK, 0.68).mix(WHITE, 0.02)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.85)
     }
@@ -280,10 +276,7 @@ pub fn welcome_card(dark: bool) -> Paint {
 
 pub fn sidebar_veil(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.70)
-            .mix(BLACK, 0.85)
-            .mix(WHITE, 0.02)
+        Paint::TRANSPARENT.mix(BLACK, 0.955).mix(WHITE, 0.02)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.98)
     }
@@ -291,10 +284,7 @@ pub fn sidebar_veil(dark: bool) -> Paint {
 
 pub fn stage_veil(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.40)
-            .mix(BLACK, 0.80)
-            .mix(WHITE, 0.05)
+        Paint::TRANSPARENT.mix(BLACK, 0.88).mix(WHITE, 0.05)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.80)
     }
@@ -302,10 +292,7 @@ pub fn stage_veil(dark: bool) -> Paint {
 
 fn conversation_veil(dark: bool) -> Paint {
     if dark {
-        Paint::TRANSPARENT
-            .mix(BLUE, 0.60)
-            .mix(BLACK, 0.85)
-            .mix(WHITE, 0.05)
+        Paint::TRANSPARENT.mix(BLACK, 0.94).mix(WHITE, 0.05)
     } else {
         Paint::TRANSPARENT.mix(WHITE, 0.96).mix(BLACK, 0.02)
     }
@@ -316,6 +303,8 @@ fn veil(base: [f32; 3], color: [f32; 3], alpha: f32) -> [f32; 3] {
 }
 
 /// Premultiplied CSS color-mix layers evaluated bottom-up over the no-artwork canvas.
+/// Dark is a neutral black: the reference mixes its accent blue into these layers, and
+/// Pantheon keeps their opacity and lightness steps without the hue.
 pub fn surfaces(dark: bool) -> SurfaceColors {
     if !dark {
         // The explicit "none" artwork still uses Portal's light artwork ground.
@@ -328,14 +317,10 @@ pub fn surfaces(dark: bool) -> SurfaceColors {
             composer: WHITE,
         };
     }
-    let canvas = veil(veil(BLUE, BLACK, 0.94), WHITE, 0.05);
+    let canvas = veil(BLACK, WHITE, 0.05);
     let landing = stage_veil(true).over(canvas);
     let conversation = conversation_veil(true).over(canvas);
-    let composer = veil(
-        veil(veil(conversation, BLACK, 0.80), BLUE, 0.10),
-        WHITE,
-        0.08,
-    );
+    let composer = veil(veil(conversation, BLACK, 0.82), WHITE, 0.08);
     SurfaceColors {
         canvas,
         landing,
@@ -498,12 +483,12 @@ mod tests {
             rgb.map(|c| (c * 255.).round() as u8)
         }
         let dark = surfaces(true);
-        assert_eq!(bytes(dark.canvas), [13, 13, 27]);
-        assert_eq!(bytes(dark.landing), [14, 14, 34]);
-        assert_eq!(bytes(dark.conversation), [13, 13, 35]);
-        assert_eq!(bytes(dark.composer), [23, 23, 48]);
-        assert_eq!(bytes(welcome_card(true).over(dark.landing)), [10, 10, 35]);
-        assert_eq!(bytes(sidebar_veil(true).over(dark.canvas)), [6, 6, 31]);
+        assert_eq!(bytes(dark.canvas), [13; 3]);
+        assert_eq!(bytes(dark.landing), [14; 3]);
+        assert_eq!(bytes(dark.conversation), [13; 3]);
+        assert_eq!(bytes(dark.composer), [23; 3]);
+        assert_eq!(bytes(welcome_card(true).over(dark.landing)), [10; 3]);
+        assert_eq!(bytes(sidebar_veil(true).over(dark.canvas)), [6; 3]);
         assert_eq!(bytes(surfaces(false).composer), [255; 3]);
     }
 
