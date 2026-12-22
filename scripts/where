@@ -11,6 +11,8 @@ Without one, the likeliest areas follow the results, each with the command that 
     --in DIR     search one directory of the repository
     --top N      print N results (default 8)
     --root DIR   search DIR, print paths relative to it and nothing else
+    --misses     requests whose code turned out to be elsewhere, by word, with the
+                 `where-words` line each one suggests
 
 Every word of the request is matched against identifiers, string literals, comments and
 file names in Rust, Python, TypeScript and JavaScript; the words people say for a surface
@@ -18,6 +20,10 @@ are mapped to the names the code uses by `where-words` beside this script (add a
 when a request used a word that missed). Parsed files are cached under
 ~/.cache/pantheon-where, and a file that changed is read again. A new checkout starts from
 the cache of the one searched last.
+
+A search is remembered in the checkout's git directory. When `scripts/quick-check` finds that
+the work changed none of the files it returned, the request joins misses.jsonl in that cache
+folder. The log never leaves this machine, and nothing edits `where-words` from it.
 """
 from __future__ import annotations
 
@@ -28,6 +34,7 @@ import os
 import re
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -36,6 +43,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 GPUI = "apps/desktop-gpui"
+MISSES_KEPT = 500
 CACHE_KEPT_S = 3 * 86400  # a checkout whose cache was not written for this long loses it
 STOP = set(
     "a an and are as at be but by can do does for from go has have i if in into is it its just "
@@ -150,12 +158,16 @@ def _digest(path: Path) -> str:
         return ""
 
 
+def cache_home() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pantheon-where"
+
+
 class Cache:
     """What `parse` made of each file of this checkout, one JSON file per area. Never the reason a search fails:
     anything unreadable is parsed again, and anything unwritable is left unwritten."""
 
     def __init__(self) -> None:
-        self.home = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "pantheon-where"
+        self.home = cache_home()
         self.folder = self.home / hashlib.sha256(str(REPO).encode()).hexdigest()[:16]
         self.version = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
 
@@ -308,6 +320,103 @@ def likeliest_areas(scored: list[tuple], top: int = 3) -> list[str]:
     return sorted(total, key=lambda area: -total[area])[:top]
 
 
+def _git(*args: str) -> str:
+    return subprocess.run(["git", *args], cwd=REPO, check=True, capture_output=True, text=True, encoding="utf-8",
+                          stdin=subprocess.DEVNULL, timeout=10).stdout
+
+
+def last_search() -> Path:
+    """Where this checkout keeps its last search. A linked worktree has a git directory of its own."""
+    return Path(_git("rev-parse", "--absolute-git-dir").strip()) / "where-last.json"
+
+
+def remember(query: str, folder: Path, results: list[tuple]) -> None:
+    inside = "" if folder == REPO else folder.relative_to(REPO).as_posix() + "/"
+    ran = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "request": query, "area": inside.rstrip("/"),
+           "results": [[inside + rel, line, name] for _score, rel, line, name, _hit in results]}
+    try:
+        last_search().write_text(json.dumps(ran), encoding="utf-8")
+    except (OSError, subprocess.SubprocessError):
+        pass  # no git here, or a read-only checkout: the search itself still worked
+
+
+def searchable(path: str) -> bool:
+    """`sources` would read this file of the repository, so a search could have returned it."""
+    *folders, name = path.split("/")
+    suffix = os.path.splitext(name)[1]
+    return (suffix in ITEMS and not SKIP_FILE.search(name) and not SKIP_DIRS & set(folders)
+            and (suffix == ".rs" or not path.startswith(GPUI + "/")))
+
+
+def note_miss(changed: list[str], base: str) -> None:
+    """Log the last search if it returned none of the code this work went on to change since `base`.
+
+    Files the work created are left out: no search could have found them. A logged search is
+    forgotten, so checking the same work again does not log it twice. May raise."""
+    last = last_search()
+    code = [path for path in changed if searchable(path)]
+    if not code or not last.is_file():
+        return
+    ran = json.loads(last.read_text(encoding="utf-8"))
+    existed = set(_git("ls-tree", "-r", "--name-only", "-z", base, "--", *code).split("\0"))
+    code = [path for path in code if path in existed]
+    if not code or {result[0] for result in ran["results"]} & set(code):
+        return
+    miss = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "request": ran["request"], "area": ran["area"], "files": code}
+    log = cache_home() / "misses.jsonl"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    with log.open("a", encoding="utf-8") as out:
+        out.write(json.dumps(miss) + "\n")
+    last.unlink()
+    lines = log.read_text(encoding="utf-8").splitlines(keepends=True)
+    if len(lines) > MISSES_KEPT:
+        fd, tmp = tempfile.mkstemp(dir=log.parent, suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.writelines(lines[-MISSES_KEPT:])
+        os.replace(tmp, log)
+
+
+def misses() -> list[dict]:
+    """The logged misses, newest first. A line that cannot be read is skipped."""
+    out = []
+    try:
+        lines = (cache_home() / "misses.jsonl").read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    for line in reversed(lines):
+        try:
+            miss = json.loads(line)
+            out.append({"time": str(miss["time"]), "request": str(miss["request"]), "files": list(miss["files"])})
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def show_misses(top: int = 20) -> int:
+    """Each word of the missed requests, with the name of the file most often changed instead."""
+    known = glossary()
+    by_word: dict[str, list[dict]] = defaultdict(list)
+    for miss in misses():
+        for word in dict.fromkeys(re.findall(r"[a-z][a-z0-9]+", miss["request"].lower())):
+            if words(word):
+                by_word[word].append(miss)
+    shown = 0
+    for word, found in sorted(by_word.items(), key=lambda kv: -len(kv[1])):
+        file = Counter(path for miss in found for path in miss["files"]).most_common(1)[0][0]
+        stem_of = Path(file).parent.name if Path(file).stem in ("mod", "__init__", "index", "main") else Path(file).stem
+        means = " ".join(re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+", stem_of)).lower()
+        if not words(means) or set(words(means)) <= {*words(word), *known.get(tuple(words(word)), [])}:
+            continue  # the code already says this word, or `where-words` already maps it
+        print(f"{word}  ({len(found)} missed, last {found[0]['time'][:10]}: {found[0]['request']!r} -> {file})")
+        print(f"  {word} = {means}")
+        shown += 1
+        if shown == top:
+            break
+    print("\nAdd a line to scripts/where-words only where the word really means that code." if shown
+          else "where: no misses to learn from.")
+    return 0
+
+
 def nearest_guide(path: str) -> str:
     for folder in Path(path).parents:
         if (REPO / folder / "AGENTS.md").is_file():
@@ -339,18 +448,23 @@ def main(argv: list[str]) -> int:
     if argv[1:2] in (["--help"], ["-h"]):
         print(__doc__)
         return 0
+    if argv[1:] == ["--misses"]:
+        return show_misses()
     try:
         top, root, area, query = options(argv[1:])
     except ValueError as error:
         print(error)
         return 2
     folder = root or area or REPO
-    scored = rank(query, folder, Cache() if folder.is_relative_to(REPO) else None)
+    ours = folder.is_relative_to(REPO)
+    scored = rank(query, folder, Cache() if ours else None)
+    results = best(scored, top)
+    if ours:
+        remember(query, folder, results)
     if not scored:
         print("where: no word of the request appears in the code. Add the request's word to scripts/where-words.")
         return 1
     prefix = "" if root or folder == REPO else folder.relative_to(REPO).as_posix() + "/"
-    results = best(scored, top)
     for _score, rel, line, name, hit in results:
         print(f"{prefix}{rel}:{line}  {name}  ({' '.join(hit)})")
     if root:

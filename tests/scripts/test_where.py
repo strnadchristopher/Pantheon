@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -33,9 +36,19 @@ def repo(tmp_path: Path) -> Path:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text, encoding="utf-8")
     (root / "scripts").mkdir()
-    for name in ("where", "where-words"):
+    for name in ("where", "where-words", "quick-check", "push_base.py"):
         shutil.copy(REPO / "scripts" / name, root / "scripts" / name)
+    _git(root, "init", "-q", "-b", "beta")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
     return root
+
+
+def _git(repo: Path, *args: str) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", *args],
+                   cwd=repo, check=True, capture_output=True, timeout=30,
+                   env={**env, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"})
 
 
 def _where(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -101,3 +114,80 @@ def test_a_cache_that_cannot_be_written_does_not_stop_the_search(repo: Path):
     run = _where(repo, "pairing code")
     assert (run.returncode, run.stderr) == (0, "")
     assert run.stdout.startswith("gateway/pairing.py:")
+
+
+def _quick_check(repo: Path, monkeypatch, capsys) -> tuple[int, str, str]:
+    """This repository's quick-check, judging the fixture's diff with a Python lint that always passes."""
+    loader = importlib.machinery.SourceFileLoader("quick_check_for_where", str(REPO / "scripts" / "quick-check"))
+    qc = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    monkeypatch.setitem(sys.modules, loader.name, qc)
+    loader.exec_module(qc)
+    monkeypatch.setattr(qc, "REPO", repo)
+    monkeypatch.setattr(qc, "plan", lambda *_: ([qc.Check("ruff", (sys.executable, "-c", ""), repo)], []))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(repo.parent / "cache"))
+    code = qc.main(["--base", "HEAD"])
+    return (code, *capsys.readouterr())
+
+
+def _misses(repo: Path) -> list[dict]:
+    log = repo.parent / "cache" / "pantheon-where" / "misses.jsonl"
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+OK = (0, "quick-check: ok (ruff)\n", "")
+
+
+def test_work_outside_the_results_is_logged_once_and_suggests_a_word(repo: Path, monkeypatch, capsys):
+    _where(repo, "--in", "gateway", "handshake pairing")
+    (repo / "gateway/other.py").write_text("def unrelated():\n    return 2\n", encoding="utf-8")
+    (repo / "gateway/pairing_new.py").write_text("x = 1\n", encoding="utf-8")  # new: no search could return it
+
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+
+    (miss,) = _misses(repo)
+    assert (miss["request"], miss["area"], miss["files"]) == ("handshake pairing", "gateway", ["gateway/other.py"])
+    words_before = (repo / "scripts/where-words").read_bytes()
+    out = _where(repo, "--misses").stdout
+    assert "\n  handshake = other\n" in out
+    assert (repo / "scripts/where-words").read_bytes() == words_before
+    with (repo / "scripts/where-words").open("a", encoding="utf-8") as table:
+        table.write("handshake = other\n")
+    assert "handshake = other" not in _where(repo, "--misses").stdout
+
+
+def test_a_request_with_no_result_at_all_is_a_miss(repo: Path, monkeypatch, capsys):
+    assert _where(repo, "zeppelin").returncode == 1
+    (repo / "gateway/other.py").write_text("x = 2\n", encoding="utf-8")
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+    assert [miss["request"] for miss in _misses(repo)] == ["zeppelin"]
+
+
+def test_changing_a_returned_file_or_only_tests_is_not_a_miss(repo: Path, monkeypatch, capsys):
+    _where(repo, "--in", "gateway", "pairing code")
+    (repo / "tests/test_pairing.py").write_text("x = 1\n", encoding="utf-8")
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+    (repo / "gateway/other.py").write_text("x = 2\n", encoding="utf-8")
+    (repo / "gateway/pairing.py").write_text("x = 3\n", encoding="utf-8")
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+    assert _misses(repo) == []
+
+
+def test_quick_check_is_unchanged_without_a_search_or_a_writable_cache(repo: Path, monkeypatch, capsys):
+    (repo / "gateway/other.py").write_text("x = 2\n", encoding="utf-8")
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+    assert _misses(repo) == []
+    (repo.parent / "cache").write_text("a file where the folder should be", encoding="utf-8")
+    _where(repo, "pairing code")
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+
+
+def test_only_the_newest_500_misses_are_kept(repo: Path, monkeypatch, capsys):
+    log = repo.parent / "cache" / "pantheon-where" / "misses.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("".join(f'{{"n": {n}}}\n' for n in range(500)), encoding="utf-8")
+    _where(repo, "zeppelin")
+    (repo / "gateway/other.py").write_text("x = 2\n", encoding="utf-8")
+    assert _quick_check(repo, monkeypatch, capsys) == OK
+    kept = _misses(repo)
+    assert (len(kept), kept[0], kept[-1]["request"]) == (500, {"n": 1}, "zeppelin")
