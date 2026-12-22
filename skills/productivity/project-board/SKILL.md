@@ -48,8 +48,8 @@ Use `project_notes read` and `write` for standing preferences such as thread lim
 
 ## Oracle
 
-Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Include the returned manager `@session:` link when you confirm the handoff.
+Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Confirm the handoff in one short line that names the project. The app adds a live card for the thread, so leave status out.
 
 Use `home_dispatch` for an independent assignment outside projects. Handle tiny requests in Oracle. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
 
-When answering an Oracle handoff as a Project Manager, give the outcome in one short line and include any decision the user needs to make or a relevant thread link. Keep later board updates in the board workflow so the gateway can relay them once.
+When answering an Oracle handoff as a Project Manager, give the outcome in one short line with the `@session:` link of the thread doing the work and any decision the user needs to make. Oracle shows that thread as a live card. Keep later board updates in the board workflow so the gateway can relay them once.

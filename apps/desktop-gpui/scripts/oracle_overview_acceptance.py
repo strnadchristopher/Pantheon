@@ -26,7 +26,7 @@ VENUE = "Book the offsite venue"
 NEWSLETTER = "Draft the March newsletter"
 STEP = "web search · community highlights"
 NEXT_STEP = "edit file · newsletter/march.md"
-NOTE = "oracle-note/p_gimme/needs_you"
+NOTE = "oracle-card/pm-p_gimme/3"  # the fourth seeded row
 HANDOFF = "Keep the release to Friday. Anything that slips moves to the next one."
 
 
@@ -135,9 +135,7 @@ def check_note(window, out):
     from shared_home_acceptance import reveal_in_transcript
     reveal_in_transcript(window, NOTE)
     frame = window.read()
-    for name in ("oracle-note-kind/p_gimme/needs_you", "oracle-note-line/p_gimme/needs_you",
-                 "oracle-note-open/p_gimme/needs_you"):
-        require(name in frame["anchors"], f"{name} did not paint on the project note")
+    require(frame["anchors"][NOTE]["text"]["status"] == "Needs you", "the project note does not say it needs you")
     note, stage = rect(frame, NOTE), rect(frame, "oracle-stage")
     require(note[2] <= stage[2] + 1, "the project note spills out of the conversation")
     shot(window, out, "oracle-project-note")

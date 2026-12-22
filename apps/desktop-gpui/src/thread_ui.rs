@@ -181,13 +181,34 @@ impl Workspace {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
-                // Oracle's note about a project (`home-overview-v1`): opens the project.
+                // Oracle's live card for a thread. One stays on screen and updates itself, so a
+                // repeat shows only its words.
                 if self.is_home(tile)
                     && let Some(note) =
                         hermes_desktop_gpui::oracle_overview::ProjectNote::from_message(item)
                 {
-                    let card = self.project_note_card(msg_ix, note, palette, cx);
-                    return self.thread_row(card);
+                    if !note.repeats(&tile.messages[..msg_ix]) {
+                        let card = self.project_note_card(msg_ix, note, palette, cx);
+                        return self.thread_row(card);
+                    }
+                    let Some(text) = note.update() else {
+                        return div().into_any_element();
+                    };
+                    let mut shown = item.clone();
+                    shown.text = Some(text);
+                    shown.content = None;
+                    shown.original_text = None;
+                    let words = render_message(
+                        &shown,
+                        None,
+                        palette,
+                        probe,
+                        self.highlighting.as_ref().map(|model| (model, &**cx)),
+                        tile.running,
+                        None,
+                        Default::default(),
+                    );
+                    return self.thread_row(words.into_any_element());
                 }
                 // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
                 if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {

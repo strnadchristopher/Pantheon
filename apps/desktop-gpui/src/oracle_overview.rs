@@ -423,16 +423,6 @@ pub enum NoteKind {
     Finished,
 }
 
-impl NoteKind {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Reply => "Reply",
-            Self::NeedsYou => "Needs you",
-            Self::Finished => "Finished",
-        }
-    }
-}
-
 /// A note in Oracle's conversation about a project (contract item 4): an assistant row with
 /// `display_metadata.home_project`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -442,9 +432,55 @@ pub struct ProjectNote {
     pub manager_session: Option<String>,
     pub kind: NoteKind,
     pub line: String,
+    /// The thread the note is about; none when it is about the project itself.
+    pub session: Option<String>,
+    pub title: Option<String>,
 }
 
 impl ProjectNote {
+    /// The session the note's card follows: its thread, else the Project Manager.
+    pub fn target(&self) -> Option<&str> {
+        self.session.as_deref().or(self.manager_session.as_deref())
+    }
+
+    /// The card for this session already shows and nobody has spoken since: it updates in
+    /// place, so a second one would only repeat it.
+    pub fn repeats(&self, earlier: &[Message]) -> bool {
+        let Some(target) = self.target() else {
+            return false;
+        };
+        earlier
+            .iter()
+            .rev()
+            .take_while(|message| message.role != "user" || message.display_kind.is_some())
+            .any(|message| {
+                Self::from_message(message).is_some_and(|note| note.target() == Some(target))
+            })
+    }
+
+    /// The note's line without the thread's name, which its card already shows.
+    pub fn detail(&self) -> &str {
+        self.title
+            .as_deref()
+            .and_then(|title| {
+                // The gateway leads with at most 80 characters of the name.
+                let end = title
+                    .char_indices()
+                    .nth(80)
+                    .map_or(title.len(), |(at, _)| at);
+                self.line.strip_prefix(&title[..end])?.strip_prefix(": ")
+            })
+            .unwrap_or(&self.line)
+    }
+
+    /// What a repeated note still says as text. Oracle writes its own message about replies
+    /// and questions; finished work has only this one.
+    pub fn update(&self) -> Option<String> {
+        let session = self.session.as_deref()?;
+        (self.kind == NoteKind::Finished)
+            .then(|| format!("{}{session}: {}", crate::session_ref::PREFIX, self.detail()))
+    }
+
     pub fn from_message(message: &Message) -> Option<Self> {
         if message.role != "assistant" {
             return None;
@@ -474,16 +510,21 @@ impl ProjectNote {
             .map(|name| clip(name, TITLE_MAX))
             .filter(|name| !name.is_empty())
             .unwrap_or_else(|| "Project".into());
+        let text = |key: &str| {
+            meta[key]
+                .as_str()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        };
         Some(Self {
             project,
             name,
-            manager_session: meta["manager_session"]
-                .as_str()
-                .map(str::trim)
-                .filter(|sid| !sid.is_empty())
-                .map(str::to_owned),
+            manager_session: text("manager_session"),
             kind,
             line,
+            session: text("session"),
+            title: text("title"),
         })
     }
 }
@@ -768,6 +809,31 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_shows_one_card_until_the_person_speaks_again() {
+        let note = |session: &str, kind: &str| {
+            message(
+                json!({"role": "assistant", "text": "x", "display_metadata": {"home_project": {
+                "project": "p", "manager_session": "pm", "kind": kind, "session": session,
+                "title": "Fix login", "line": "Fix login: PR opened."}}}),
+            )
+        };
+        let parsed = |message: &Message| ProjectNote::from_message(message).unwrap();
+        let said = message(json!({"role": "assistant", "text": "Fix login needs you."}));
+        let hidden = message(json!({"role": "user", "text": "facts", "display_kind": "hidden"}));
+        let person = message(json!({"role": "user", "text": "Thanks"}));
+        let first = note("a", "reply");
+        let next = parsed(&note("a", "finished"));
+        assert!(!next.repeats(&[]));
+        // Oracle's own words, its hidden update turn and another thread's card are not a reply.
+        assert!(next.repeats(&[first.clone(), hidden, said, note("b", "reply")]));
+        assert!(!next.repeats(&[first, person]));
+        assert!(!next.repeats(&[note("b", "reply")]));
+        assert_eq!(next.update().as_deref(), Some("@session:a: PR opened."));
+        assert_eq!(parsed(&note("a", "needs_you")).update(), None);
+        assert_eq!(next.detail(), "PR opened.");
+    }
+
+    #[test]
     fn project_notes_parse_from_their_row() {
         let note = ProjectNote::from_message(&message(json!({
             "role": "assistant", "text": "Gimme: the icon set needs your choice.",
@@ -783,6 +849,8 @@ mod tests {
                 manager_session: Some("pm-gimme".into()),
                 kind: NoteKind::NeedsYou,
                 line: "The icon set needs your choice: Outline or Filled.".into(),
+                session: None,
+                title: None,
             }
         );
         let finished = ProjectNote::from_message(&message(json!({
@@ -800,7 +868,6 @@ mod tests {
         .unwrap();
         assert_eq!(reply.kind, NoteKind::Reply);
         assert_eq!(reply.line, "The PM says the cache work lands today.");
-        assert_eq!(NoteKind::NeedsYou.label(), "Needs you");
         // Not a note: no project, or not the assistant's.
         for value in [
             json!({"role": "assistant", "text": "Hello"}),

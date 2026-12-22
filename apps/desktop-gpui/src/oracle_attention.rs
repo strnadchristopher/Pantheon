@@ -389,6 +389,15 @@ impl Feed {
         self.groups.iter().find(|group| group.key == key.id())
     }
 
+    /// The row about a session, whatever its key.
+    pub fn session(&self, id: &str) -> Option<&Row> {
+        self.groups
+            .iter()
+            .flat_map(|group| &group.projects)
+            .flat_map(|project| &project.rows)
+            .find(|row| row.session_id.as_deref() == Some(id))
+    }
+
     pub fn row(&self, key: &str) -> Option<(GroupKey, &ProjectGroup, &Row)> {
         self.groups.iter().find_map(|group| {
             group.projects.iter().find_map(|project| {

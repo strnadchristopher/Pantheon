@@ -671,7 +671,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         descriptor['home_result'] = True
         if identity.startswith(f'["{PROJECT_NOTE_PRODUCER}",'):
             from tui_gateway.contracts.project_board import HomeProjectNote
-            descriptor['home_project'] = HomeProjectNote.model_validate(event.metadata.get('home_project')).model_dump()
+            descriptor['home_project'] = HomeProjectNote.model_validate(
+                event.metadata.get('home_project')).model_dump(exclude_none=True)
         if isinstance(task := event.metadata.get('home_task'), dict):
             descriptor['home_task'] = {key: task[key] for key in ('session', 'title', 'phase', 'outcome',
                                                                   'recap', 'pr')

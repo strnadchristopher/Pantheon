@@ -22,8 +22,6 @@ use hermes_desktop_gpui::{
 
 const PANE_PAD: f32 = 12.;
 const SECTION_GAP: f32 = 22.;
-/// A project note reads as a notice, not a reply: no wider than a task notice.
-const NOTE_MAX_WIDTH: f32 = 460.;
 /// The most room a project's name claims before its chips may take their labels: a longer
 /// name truncates rather than costing the chips their words.
 const PROJECT_NAME_MIN: f32 = 120.;
@@ -911,8 +909,9 @@ impl Workspace {
 
     // --- the conversations -------------------------------------------------------------------
 
-    /// Oracle's note about a project: the project, what kind of news, and its line. The whole
-    /// card opens the project view.
+    /// The live card for a thread Oracle handed off: its name, what it is doing now, and its
+    /// status, all from the attention feed. The whole card opens the thread; a note about the
+    /// project itself opens the project.
     pub(crate) fn project_note_card(
         &self,
         msg_ix: usize,
@@ -920,36 +919,60 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (icon, tone) = match note.kind {
-            NoteKind::NeedsYou => ("bell", status_tone(Status::NeedsYou, palette)),
-            NoteKind::Finished => ("circle-check", palette.online),
-            NoteKind::Reply => ("message", palette.muted),
+        let target = note.target().unwrap_or(&note.project).to_owned();
+        let feed = self.home.attention.feed.as_ref();
+        let live = feed.and_then(|feed| feed.session(&target));
+        let (label, icon, tone) = match live.map(|row| row.state.as_str()) {
+            Some("needs_you") => ("Needs you", "bell", status_tone(Status::NeedsYou, palette)),
+            Some("running") => (
+                "In progress",
+                "pending",
+                status_tone(Status::Running, palette),
+            ),
+            Some("done") => ("Done", "circle-check", palette.online),
+            // The feed drops a thread that was dismissed or went quiet; the note is older news.
+            _ if note.kind == NoteKind::Finished => ("Done", "circle-check", palette.online),
+            _ if feed.is_some() => ("Idle", "circle", palette.muted),
+            _ if note.kind == NoteKind::NeedsYou => {
+                ("Needs you", "bell", status_tone(Status::NeedsYou, palette))
+            }
+            _ => ("Handed off", "circle", palette.muted),
         };
-        let kind = match note.kind {
-            NoteKind::NeedsYou => "needs_you",
-            NoteKind::Finished => "finished",
-            NoteKind::Reply => "reply",
-        };
-        let key = format!("{}/{kind}", note.project);
-        let asks = note.kind == NoteKind::NeedsYou;
-        let project = note.project.clone();
-        let open = project.clone();
-        let width = self
-            .oracle_view()
-            .then(|| self.home.overview.split.note_width(NOTE_MAX_WIDTH));
-        column()
-            .id(("oracle-note", msg_ix))
-            .relative()
-            // GPUI measures wrapped text before a max width applies, so the note gets a
-            // definite width in Oracle's view; tiled, it takes the conversation's width.
-            .map(|card| match width {
-                Some(width) => card.w(px(width)),
-                None => card.w_full(),
+        let title = live
+            .map(|row| row.title.clone())
+            .filter(|title| !title.is_empty())
+            .or_else(|| {
+                self.known_session_title(note.session.as_deref()?)
+                    .map(str::to_owned)
             })
+            .or_else(|| note.title.clone())
+            .unwrap_or_else(|| note.name.clone());
+        let line = live
+            .map(|row| self.attention_line(row))
+            .filter(|line| !line.is_empty())
+            .unwrap_or_else(|| note.detail().to_owned());
+        let line = super::session_links::plain(line, cx);
+        let asks = label == "Needs you";
+        let key = format!("{target}/{msg_ix}");
+        let record = self.probe.clone().map(|probe| {
+            let name = format!("oracle-card/{key}");
+            let shown = serde_json::json!({"title": title, "line": line, "status": label});
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| probe.record(name.into(), bounds, None, Some(shown)),
+            )
+            .absolute()
+            .inset_0()
+        });
+        let opens = (note.session.clone(), title.clone(), note.name.clone());
+        let project = note.project.clone();
+        column()
+            .id(("oracle-card", msg_ix))
+            .relative()
+            .w_full()
             .min_w_0()
             .px(px(14.))
-            .pt(px(11.))
-            .pb(px(8.))
+            .py(px(11.))
             .gap(px(4.))
             .rounded(px(10.))
             .border_1()
@@ -961,86 +984,69 @@ impl Workspace {
             .bg(palette.elevated)
             .cursor_pointer()
             .hover(move |style| style.border_color(palette.ink.opacity(0.24)))
-            .children(probe::region(
-                &self.probe,
-                format!("oracle-note/{key}"),
-                None,
-            ))
+            .children(record)
+            // In a row, like every other one-line label here: truncated text placed straight in a
+            // column is measured before it has a width, and paints as a lone ellipsis.
+            .child(
+                row().w_full().min_w_0().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(crate::theme::scaled(15.))
+                        .line_height(crate::theme::scaled(20.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.ink)
+                        .child(title),
+                ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .line_clamp(3)
+                    .text_ellipsis()
+                    .text_size(crate::theme::scaled(14.))
+                    .line_height(crate::theme::scaled(20.))
+                    .text_color(palette.ink.opacity(0.8))
+                    .child(line),
+            )
             .child(
                 row()
-                    .gap(px(8.))
+                    .pt(px(4.))
+                    .gap(px(7.))
                     .min_w_0()
-                    .child(self.project_mark(&note.project, palette).size(px(8.)))
+                    .text_size(crate::theme::scaled(12.))
+                    .child(self.project_mark(&note.project, palette))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(crate::theme::scaled(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.ink)
-                            .child(note.name.clone()),
+                            .text_color(palette.muted)
+                            .child(note.name),
                     )
                     .child(
                         row()
                             .relative()
                             .flex_none()
                             .gap(px(5.))
-                            .text_size(crate::theme::scaled(12.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(tone)
                             .children(probe::region(
                                 &self.probe,
-                                format!("oracle-note-kind/{key}"),
+                                format!("oracle-card-status/{key}"),
                                 None,
                             ))
                             .child(icons::icon(icon, tone, 13.))
-                            .child(note.kind.label()),
+                            .child(label),
                     ),
             )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_w_0()
-                    .pt(px(2.))
-                    .line_clamp(4)
-                    .text_ellipsis()
-                    .text_size(crate::theme::scaled(14.))
-                    .line_height(crate::theme::scaled(20.))
-                    .text_color(palette.ink.opacity(0.92))
-                    .children(probe::region(
-                        &self.probe,
-                        format!("oracle-note-line/{key}"),
-                        None,
-                    ))
-                    .child(note.line.clone()),
-            )
-            .child(
-                row().pt(px(5.)).ml(px(-8.)).child(
-                    crate::ui::button(
-                        SharedString::from(format!("oracle-note-open-{msg_ix}")),
-                        "Open project",
-                        palette,
-                    )
-                    .h(px(26.))
-                    .px(px(8.))
-                    .rounded(px(6.))
-                    .text_size(crate::theme::scaled(13.))
-                    .text_color(palette.ink)
-                    .children(probe::region(
-                        &self.probe,
-                        format!("oracle-note-open/{key}"),
-                        None,
-                    ))
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        cx.stop_propagation();
-                        app.open_oracle_project(project.clone(), window, cx)
-                    })),
-                ),
-            )
-            .on_click(cx.listener(move |app, _, window, cx| {
-                app.open_oracle_project(open.clone(), window, cx)
+            .on_click(cx.listener(move |app, _, window, cx| match opens.clone() {
+                (Some(session), title, context) => {
+                    app.open_oracle_thread(session, title, context, window, cx)
+                }
+                _ => app.open_oracle_project(project.clone(), window, cx),
             }))
             .into_any_element()
     }

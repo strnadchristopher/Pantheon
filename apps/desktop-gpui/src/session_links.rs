@@ -148,6 +148,15 @@ pub(crate) fn present(
     Some(line)
 }
 
+/// `text` as one plain line, its references read as titles: for rows that are one click target.
+pub(crate) fn plain(text: String, cx: &mut App) -> String {
+    let links: Vec<_> = session_ref::find(&text)
+        .into_iter()
+        .map(|at| (at.clone(), text[at].to_owned()))
+        .collect();
+    present(&text, &[], &links, cx).map_or(text, |(line, ..)| line)
+}
+
 /// Opens a clicked reference through the workspace's stored-chat path.
 pub(crate) fn open(id: String, window: &mut Window, cx: &mut App) {
     if let Some(Some(app)) = window.root::<Workspace>() {
