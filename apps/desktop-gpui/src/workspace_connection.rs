@@ -58,9 +58,9 @@ impl Workspace {
         }
         self.chrome.reset_connection();
         self.models.reset();
-        self.inbox_loading = false;
+        self.inbox.loading = false;
         self.listing = false;
-        self.history_loading = false;
+        self.history.loading = false;
         self.transition_boot(if self.opened_chat {
             Boot::Reconnecting
         } else {
@@ -167,9 +167,9 @@ impl Workspace {
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
         self.board_disconnected();
-        self.inbox_loading = false;
+        self.inbox.loading = false;
         self.listing = false;
-        self.history_loading = false;
+        self.history.loading = false;
         self.transition_boot(Boot::Offline);
         self.report_error(reason);
         self.activity.clear();

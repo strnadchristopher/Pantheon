@@ -35,12 +35,16 @@ pub(crate) mod context_ui;
 mod dictation;
 #[path = "file_viewer.rs"]
 mod file_viewer;
+#[path = "workspace_history.rs"]
+pub(crate) mod history;
 #[path = "home.rs"]
 mod home;
 #[path = "home_ui.rs"]
 mod home_ui;
 #[path = "image_viewer.rs"]
 mod image_viewer;
+#[path = "workspace_inbox.rs"]
+pub(crate) mod inbox;
 #[path = "machines_ui.rs"]
 mod machines;
 #[path = "management_ui.rs"]
@@ -638,34 +642,15 @@ pub struct Workspace {
     pub activity_open: Option<crate::activity_ui::ActivityPanel>,
     pub cursor: Option<String>,
     pub search: Entity<Editor>,
-    /// The sidebar's own search field: typing searches every stored chat on the gateway and
-    /// the list shows the results in place (see `sidebar_search.rs`).
-    pub sidebar_search: Entity<Editor>,
-    /// The query the sidebar's results answer ("" shows the ordinary list).
-    pub(crate) sidebar_query: String,
-    sidebar_search_token: u64,
-    pub palette_input: Entity<Editor>,
-    /// The palette's highlighted row for the query it was moved under; a new query starts at 0.
-    pub(crate) palette_cursor: (String, usize),
-    pub(crate) palette_scroll: ScrollHandle,
+    pub(crate) sidebar_search: sidebar_search::SidebarSearch,
+    pub(crate) palette: crate::ui::PaletteState,
     pub(crate) error_scroll: ScrollHandle,
-    /// Set by a keyboard move; the next render scrolls the highlighted row into view once.
-    pub(crate) palette_reveal: Cell<bool>,
     return_focus: Option<FocusHandle>,
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
     save_task: Option<Task<()>>,
-    pub layout: hermes_desktop_gpui::tiling::Layout,
-    pub flipped: bool,
-    pub fullscreen: Option<u64>,
-    pub portrait: bool,
-    pub master_ratio: f32,
+    pub(crate) tiling: crate::tiling_ui::TilingState,
     pub sidebar_width: f32,
-    pub sash: Option<crate::tiling_ui::SidebarDrag>,
-    pub master_drag: Option<(hermes_desktop_gpui::tiling::Axis, Pixels, f32, f32)>,
-    pub workspaces: Vec<hermes_desktop_gpui::drafts::SavedWorkspace>,
-    pub workspace_names: Vec<Entity<Editor>>,
-    pub tiling_preferences: hermes_desktop_gpui::drafts::TilingPreferences,
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
     routines: routine_hub::Hub,
@@ -704,18 +689,10 @@ pub struct Workspace {
     pub native_update: crate::release_status::NativeUpdate,
     pub landing_focus: bool,
     pub tight_composer: bool,
-    pub history_rows: Vec<SessionRow>,
+    pub(crate) history: history::History,
     /// The shared Active list and the pushed row lines (`workspace_active_chats`).
     pub(crate) active_chats: active_chats::Shared,
-    pub history_cursor: Option<String>,
-    pub history_loading: bool,
-    pub history_error: Option<String>,
-    history_query: String,
-    history_revision: u64,
-    pub inbox: Vec<InboxItem>,
-    pub unread: usize,
-    pub inbox_error: Option<String>,
-    pub inbox_loading: bool,
+    pub(crate) inbox: inbox::Inbox,
     pub listing: bool,
     /// The chats changed while a page was being read: read them once more.
     relist: bool,
@@ -829,33 +806,15 @@ impl Workspace {
             activity_open: None,
             cursor: None,
             search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
-            sidebar_search: cx.new(|cx| Editor::new(cx, "Search chats", true)),
-            sidebar_query: String::new(),
-            sidebar_search_token: 0,
-            palette_cursor: (String::new(), 0),
-            palette_scroll: ScrollHandle::new(),
+            sidebar_search: sidebar_search::SidebarSearch::new(cx),
+            palette: crate::ui::PaletteState::new(cx),
             error_scroll: ScrollHandle::new(),
-            palette_reveal: Cell::new(false),
-            palette_input: cx.new(|cx| {
-                let mut editor = Editor::new(cx, PALETTE_SEARCH_LABEL, true);
-                editor.list_navigation = true;
-                editor
-            }),
             return_focus: None,
             state_dir,
             state_store: None,
             save_task: None,
-            layout: Default::default(),
-            flipped: false,
-            fullscreen: None,
-            portrait: false,
-            master_ratio: 0.55,
+            tiling: Default::default(),
             sidebar_width: crate::theme::SIDEBAR,
-            sash: None,
-            master_drag: None,
-            workspaces: Vec::new(),
-            workspace_names: Vec::new(),
-            tiling_preferences: Default::default(),
             page_data: Default::default(),
             workflow_revision: 0,
             routines: routine_hub::Hub::new(cx),
@@ -892,17 +851,9 @@ impl Workspace {
             native_update: crate::release_status::NativeUpdate::default(),
             landing_focus: false,
             tight_composer: false,
-            history_rows: Vec::new(),
+            history: Default::default(),
             active_chats: Default::default(),
-            history_cursor: None,
-            history_loading: false,
-            history_error: None,
-            history_query: String::new(),
-            history_revision: 0,
-            inbox: Vec::new(),
-            unread: 0,
-            inbox_error: None,
-            inbox_loading: false,
+            inbox: Default::default(),
             listing: false,
             relist: false,
             configured: false,
@@ -937,15 +888,15 @@ The quick brown fox jumps over the lazy dog.
                 )
             });
         }
-        let sidebar_search = app.sidebar_search.clone();
+        let sidebar_search = app.sidebar_search.input.clone();
         cx.observe(&sidebar_search, |app, _, cx| app.sidebar_search_changed(cx))
             .detach();
-        let palette = app.palette_input.clone();
+        let palette = app.palette.input.clone();
         cx.observe(&palette, |app, editor, cx| {
             let query = editor.read(cx).text.trim().to_lowercase();
-            if app.palette_cursor.0 != query {
-                app.palette_cursor = (query, 0);
-                app.palette_reveal.set(true);
+            if app.palette.cursor.0 != query {
+                app.palette.cursor = (query, 0);
+                app.palette.reveal.set(true);
             }
             cx.notify()
         })
@@ -1096,7 +1047,7 @@ The quick brown fox jumps over the lazy dog.
             }
             return;
         };
-        let tile_hidden = self.fullscreen.is_some_and(|fs| fs != key);
+        let tile_hidden = self.tiling.fullscreen.is_some_and(|fs| fs != key);
         let voice_active = self.voice.has_call(key);
         let home = self.home.saved.owns(key);
         let manager = self.boards.open && self.is_manager_tile(key);
@@ -1230,7 +1181,7 @@ The quick brown fox jumps over the lazy dog.
             if let Some(session) = &mut tile.session {
                 session.info.title = Some(title.to_owned());
             }
-            for row in self.rows.iter_mut().chain(self.history_rows.iter_mut()) {
+            for row in self.rows.iter_mut().chain(self.history.rows.iter_mut()) {
                 if row.session_id == stored || row.resolved_id.as_deref() == Some(&stored) {
                     row.title = title.to_owned();
                 }
@@ -1674,7 +1625,7 @@ The quick brown fox jumps over the lazy dog.
             {
                 let mut git_paths = Vec::new();
                 for tile in &self.tabs {
-                    if self.fullscreen.is_some_and(|key| key != tile.key) {
+                    if self.tiling.fullscreen.is_some_and(|key| key != tile.key) {
                         continue;
                     }
                     if tile.session.is_some()
@@ -1706,7 +1657,7 @@ The quick brown fox jumps over the lazy dog.
         let visible_keys: Vec<_> = self
             .tabs
             .iter()
-            .filter(|tile| self.fullscreen.is_none_or(|key| key == tile.key))
+            .filter(|tile| self.tiling.fullscreen.is_none_or(|key| key == tile.key))
             .map(|tile| tile.key)
             .collect();
         for key in visible_keys {
@@ -1799,29 +1750,29 @@ The quick brown fox jumps over the lazy dog.
         }
         let query = match query {
             Some(query) if !append => query,
-            _ => self.history_query.clone(),
+            _ => self.history.query.clone(),
         };
-        if self.history_loading && query == self.history_query {
+        if self.history.loading && query == self.history.query {
             return;
         }
-        self.history_error = None;
-        self.history_query = query.clone();
-        self.history_revision += 1;
+        self.history.error = None;
+        self.history.query = query.clone();
+        self.history.revision += 1;
         if !append {
-            self.history_cursor = None;
-            self.history_rows.clear();
+            self.history.cursor = None;
+            self.history.rows.clear();
         }
-        self.history_loading = self.call(
+        self.history.loading = self.call(
             Operation::History {
                 append,
-                revision: self.history_revision,
+                revision: self.history.revision,
             },
             List {
                 scope: "stored",
                 picker: true,
                 chats_only: true,
                 limit: 80,
-                cursor: self.history_cursor.clone(),
+                cursor: self.history.cursor.clone(),
                 query: (!query.is_empty()).then_some(query),
                 compact: self.compact_wire_supported(),
                 if_none_match: None,
@@ -1832,11 +1783,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn refresh_inbox(&mut self, cx: &mut Context<Self>) {
-        if self.inbox_loading || self.runtime.is_none() {
+        if self.inbox.loading || self.runtime.is_none() {
             return;
         }
-        self.inbox_error = None;
-        self.inbox_loading = self.call(Operation::Inbox, Inbox { limit: 30 }, cx);
+        self.inbox.error = None;
+        self.inbox.loading = self.call(Operation::Inbox, Inbox { limit: 30 }, cx);
     }
 
     pub fn read_inbox(&mut self, session_id: String, cx: &mut Context<Self>) {
@@ -1928,7 +1879,7 @@ The quick brown fox jumps over the lazy dog.
             self.end_voice(None);
             let mut to_resume = Vec::new();
             for tile in &mut self.tabs {
-                if tile.key != key && self.fullscreen.is_some() {
+                if tile.key != key && self.tiling.fullscreen.is_some() {
                     tile.skip_reveal();
                     if tile.take_deferred_resume() {
                         to_resume.push(tile.key);
@@ -1941,8 +1892,8 @@ The quick brown fox jumps over the lazy dog.
             self.route_back.push(self.active);
             self.route_forward.clear();
             self.active = key;
-            if self.fullscreen.is_some() && !self.is_board_tile(key) {
-                self.fullscreen = Some(key);
+            if self.tiling.fullscreen.is_some() && !self.is_board_tile(key) {
+                self.tiling.fullscreen = Some(key);
             }
         }
         self.transition_overlay(OverlayAction::Reset);
@@ -2048,10 +1999,10 @@ The quick brown fox jumps over the lazy dog.
             // A panel can be showing the workspace placeholder. Close that view
             // before close_tile, otherwise it closes only the panel, not the tab.
             self.close_board(window, cx);
-            let fullscreen = self.fullscreen == Some(old);
+            let fullscreen = self.tiling.fullscreen == Some(old);
             self.close_tile(old, window, cx);
             if fullscreen {
-                self.fullscreen = Some(key);
+                self.tiling.fullscreen = Some(key);
             }
         }
         self.select(key, window, cx);
@@ -2188,8 +2139,8 @@ The quick brown fox jumps over the lazy dog.
         } else {
             self.retire_tile(tile, cx);
         }
-        if self.fullscreen == Some(key) {
-            self.fullscreen = None;
+        if self.tiling.fullscreen == Some(key) {
+            self.tiling.fullscreen = None;
         }
         self.schedule_save(cx);
         self.route_back.retain(|id| *id != key);
@@ -2939,7 +2890,7 @@ The quick brown fox jumps over the lazy dog.
             Overlay::Cleanup => self.request_cleanup(cleanup::Action::Read, cx),
             Overlay::Palette => {
                 self.reset_palette(cx);
-                self.palette_input.read(cx).focus.focus(window);
+                self.palette.input.read(cx).focus.focus(window);
             }
             Overlay::Page(page) => {
                 self.load_page(page, cx);

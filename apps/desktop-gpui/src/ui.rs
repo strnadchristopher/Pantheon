@@ -1,7 +1,7 @@
 use hermes_desktop_gpui::workspace_lifecycle::OverlayAction;
 #[path = "palette_ui.rs"]
 mod palette_ui;
-pub(crate) use palette_ui::step_cursor;
+pub(crate) use palette_ui::{PaletteState, step_cursor};
 #[path = "pantheon_ui.rs"]
 pub(crate) mod pantheon_ui;
 #[path = "settings_errors.rs"]
@@ -753,7 +753,7 @@ impl Workspace {
                         disabled: false,
                     }),
                 ))
-                .when(self.unread > 0, |bell| {
+                .when(self.inbox.unread > 0, |bell| {
                     bell.child(
                         div()
                             .absolute()
@@ -816,9 +816,9 @@ impl Workspace {
         let mut rows = Vec::new();
         let (sessions, loading, cursor) = if history {
             (
-                &self.history_rows,
-                self.history_loading,
-                &self.history_cursor,
+                &self.history.rows,
+                self.history.loading,
+                &self.history.cursor,
             )
         } else {
             (&self.rows, self.listing, &self.cursor)
@@ -1032,7 +1032,7 @@ impl Workspace {
                 cx,
             ));
         }
-        if history && let Some(error) = &self.history_error {
+        if history && let Some(error) = &self.history.error {
             rows.push(
                 muted(error.clone(), palette)
                     .flex_none()
@@ -1647,8 +1647,8 @@ impl Workspace {
             "running": tile.running, "interrupting": tile.interrupting,
             "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "transcriptItems": tile.list.item_count(),
-            "stream": tile.stream, "layout": self.layout.label(), "flipped": self.flipped, "fullscreen": self.fullscreen,
-            "tabs": self.tabs.len(), "workspaceNames": self.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
+            "stream": tile.stream, "layout": self.tiling.layout.label(), "flipped": self.tiling.flipped, "fullscreen": self.tiling.fullscreen,
+            "tabs": self.tabs.len(), "workspaceNames": self.tiling.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,
                 Some(Overlay::Page(Page::Library)) => matches!(self.page_data.0.get(&Page::Library), Some(Ok(content)) if content.warning.is_none()),
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
@@ -1721,8 +1721,8 @@ impl Workspace {
         state["subscriptionPinned"] = tile.subscription_pinned.into();
         state["routing"] = tile.routing.into();
         state["favorites"] = json!(self.models.favorites);
-        state["paletteFocused"] = self.palette_input.read(cx).focus.is_focused(window).into();
-        state["paletteIndex"] = json!(self.palette_cursor.1);
+        state["paletteFocused"] = self.palette.input.read(cx).focus.is_focused(window).into();
+        state["paletteIndex"] = json!(self.palette.cursor.1);
         state["acceptedSends"] = json!(tile.send_count);
         state["sendAgeMs"] = json!(
             tile.send_accepted
@@ -2001,7 +2001,7 @@ impl Workspace {
                     card.child(self.settings_body(palette, cx))
                 })
                 .when(mode == Overlay::Palette, |card| {
-                    card.child(search_strip(self.palette_input.clone(), palette))
+                    card.child(search_strip(self.palette.input.clone(), palette))
                 })
                 .when(mode == Overlay::History, |card| {
                     card.child(
@@ -2037,7 +2037,7 @@ impl Workspace {
                                     .px(px(6.))
                                     .pt(px(2.))
                                     .pb(px(6.))
-                                    .track_scroll(&self.palette_scroll)
+                                    .track_scroll(&self.palette.scroll)
                             })
                             .children(match mode {
                                 Overlay::NativePlugin => vec![self.native_page(palette, cx)],
@@ -2116,20 +2116,20 @@ impl Workspace {
 
     fn tray_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut items = Vec::new();
-        if self.inbox_loading {
+        if self.inbox.loading {
             items.push(muted("Loading notifications…", palette).into_any_element());
         }
-        if let Some(reason) = &self.inbox_error {
+        if let Some(reason) = &self.inbox.error {
             items.push(muted(reason.clone(), palette).into_any_element());
             items.push(
                 button("refresh-tray", "Retry", palette)
                     .on_click(cx.listener(|app, _, _, cx| app.refresh_inbox(cx)))
                     .into_any_element(),
             );
-        } else if self.inbox.is_empty() && !self.inbox_loading && items.is_empty() {
+        } else if self.inbox.items.is_empty() && !self.inbox.loading && items.is_empty() {
             items.push(muted("No notifications", palette).into_any_element());
         }
-        for item in &self.inbox {
+        for item in &self.inbox.items {
             let sid = item.session_id.clone();
             let title = item.job_name.clone();
             items.push(
@@ -3140,9 +3140,9 @@ impl Workspace {
 
     /// Flip between landscape and portrait tiling when the window's shape calls for it.
     fn follow_orientation(&mut self, shell: &landing::ShellGeometry) {
-        self.portrait = self.tiling_preferences.follow_orientation
+        self.tiling.portrait = self.tiling.preferences.follow_orientation
             && tiling::portrait(
-                self.portrait,
+                self.tiling.portrait,
                 Area {
                     width: shell.stage_width,
                     height: shell.stage_height + landing::CHAT_BAR_HEIGHT,
@@ -3200,9 +3200,9 @@ impl Workspace {
             tint_editor(&editor, palette, cx);
         }
         if self.current_overlay() == Some(Overlay::Palette) {
-            tint_editor(&self.palette_input.clone(), palette, cx);
+            tint_editor(&self.palette.input.clone(), palette, cx);
             if let Some(probe) = &self.probe {
-                self.palette_input.update(cx, |editor, cx| {
+                self.palette.input.update(cx, |editor, cx| {
                     if editor.observation.is_none() {
                         editor.observation = Some((
                             probe.clone(),
@@ -3249,7 +3249,7 @@ impl Workspace {
                 if !a.sidebar && !a.sidebar_sheet_open() {
                     a.toggle_sidebar(w, cx);
                 }
-                a.sidebar_search.read(cx).focus.focus(w);
+                a.sidebar_search.input.read(cx).focus.focus(w);
                 cx.notify();
             }))
             .on_action(
@@ -3263,7 +3263,7 @@ impl Workspace {
             }))
             .on_action(cx.listener(|a, _: &Cancel, w, cx| {
                 // Escape in the sidebar's search field clears it first.
-                if a.sidebar_searching() && a.sidebar_search.read(cx).focus.is_focused(w) {
+                if a.sidebar_searching() && a.sidebar_search.input.read(cx).focus.is_focused(w) {
                     a.clear_sidebar_search(w, cx);
                     return;
                 }
@@ -3334,7 +3334,7 @@ impl Workspace {
                 } else if a.current_overlay() == Some(Overlay::ModelPicker) {
                     a.choose_highlighted_model(w, cx);
                 } else if a.current_overlay() == Some(Overlay::Palette) {
-                    if !a.palette_input.read(cx).is_composing() {
+                    if !a.palette.input.read(cx).is_composing() {
                         a.select_palette(w, cx);
                     }
                 } else {
@@ -3428,7 +3428,7 @@ impl Workspace {
             // A release outside the window never reaches on_mouse_up; the
             // first move back without the button down ends the drag there.
             if event.pressed_button != Some(MouseButton::Left) {
-                if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                if app.tiling.sash.take().is_some() | app.tiling.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }
@@ -3438,12 +3438,12 @@ impl Workspace {
             }
             app.drag_effort(event.position.x, cx);
             app.drag_sidebar(event.position.x, cx);
-            if let Some((axis, start, ratio, dimension)) = app.master_drag {
+            if let Some((axis, start, ratio, dimension)) = app.tiling.master_drag {
                 let position = match axis {
                     tiling::Axis::Row => event.position.x,
                     tiling::Axis::Column => event.position.y,
                 };
-                app.master_ratio =
+                app.tiling.master_ratio =
                     (ratio + f32::from(position - start) / dimension).clamp(0.15, 0.85);
                 cx.notify();
             }
@@ -3451,7 +3451,7 @@ impl Workspace {
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|app, _, window, cx| {
-                if app.sash.take().is_some() | app.master_drag.take().is_some() {
+                if app.tiling.sash.take().is_some() | app.tiling.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
                 }

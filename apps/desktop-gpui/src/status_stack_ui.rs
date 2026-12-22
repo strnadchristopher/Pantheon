@@ -650,7 +650,7 @@ impl Workspace {
         }
         self.rows
             .iter()
-            .chain(&self.history_rows)
+            .chain(&self.history.rows)
             .filter(|row| row.session_id == id || row.resolved_id.as_deref() == Some(id))
             .map(|row| row.title.as_str())
             .find(|title| !title.trim().is_empty())

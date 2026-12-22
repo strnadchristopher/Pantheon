@@ -199,6 +199,8 @@ src/workspace_attachments.rs PARITY_PANE_PASTE=1,PARITY_SESSION_AGENT_TRACKER_ON
 src/workspace_busy_input.rs logic
 src/workspace_connection.rs full
 src/workspace_dictation.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_VOICEUX_ONLY=1
+src/workspace_history.rs logic
+src/workspace_inbox.rs logic
 src/workspace_lifecycle.rs logic
 src/workspace_next_prompt.rs logic
 src/workspace_outbox.rs logic

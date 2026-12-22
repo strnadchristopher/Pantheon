@@ -335,7 +335,7 @@ impl Workspace {
                             None,
                         ))
                         .when(
-                            self.layout == layout && self.fullscreen.is_none(),
+                            self.tiling.layout == layout && self.tiling.fullscreen.is_none(),
                             |button| button.bg(palette.selected),
                         )
                         .tooltip(tooltip(format!("{name} layout"), palette))
@@ -346,7 +346,7 @@ impl Workspace {
             .child(
                 icon_button("flip-layout", "swap")
                     .children(probe::region(&self.probe, "flip", None))
-                    .when(self.flipped, |button| button.bg(palette.selected))
+                    .when(self.tiling.flipped, |button| button.bg(palette.selected))
                     .tooltip(tooltip_with("Flip layout", Some("Ctrl Alt /"), palette))
                     .on_click(cx.listener(|app, _, _, cx| app.flip_tiles(cx))),
             )
