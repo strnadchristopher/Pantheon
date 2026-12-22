@@ -3263,6 +3263,17 @@ Supported values: any IANA timezone identifier (e.g. `America/New_York`, `Europe
 
 The agent clock, cron schedules and time-aware tools follow this zone on every OS. Code run through `execute_code` also inherits it as `TZ` on Linux and macOS; on Windows those children keep the OS-configured zone instead (the Windows C runtime only parses POSIX-form `TZ` strings, and an IANA name there produces a wrong UTC offset), so set the Windows zone itself when child scripts must render local time in this zone.
 
+## Results page
+
+The Results page writes a short summary of each day with one small model call when the day is first shown. Set a start date to skip older days:
+
+```yaml
+results:
+  summaries_since: "2026-12-20"   # First day to summarize, in `timezone` (default: "" = every day)
+```
+
+Earlier days still list their chats, and summaries already written stay. A value that is not a `YYYY-MM-DD` date stops new summaries. Each profile has its own setting.
+
 ## Discord
 
 Configure Discord-specific behavior for the messaging gateway:
