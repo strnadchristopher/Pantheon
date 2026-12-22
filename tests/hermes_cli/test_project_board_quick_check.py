@@ -36,6 +36,11 @@ def test_verified_on_the_board_means_the_quick_check_passed():
     assert project_board.guidance(_config(repo=''), on_board=True) == project_board.BOARD_GUIDANCE
 
 
+def test_a_closing_instruction_completes_the_card():
+    assert 'A closing instruction counts' in project_board.BOARD_GUIDANCE
+    assert 'to read' not in project_board.BOARD_GUIDANCE, 'every reply is something to read, so no card would finish'
+
+
 @pytest.mark.parametrize('value', ['just lint', 'scripts/quick-check', 'cargo check -p app && ruff check .',
                                    'x' * project_board.QUICK_CHECK_MAX, ''])
 def test_one_line_checks_are_valid(value):
