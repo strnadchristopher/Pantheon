@@ -17,6 +17,7 @@ pub mod error_log;
 pub mod tiling;
 
 pub mod card_ref;
+pub mod chat_files;
 pub mod frame_stats;
 pub mod kpi;
 pub mod landing;
@@ -32,7 +33,6 @@ pub mod project_manager;
 pub mod quota_view;
 pub mod reveal;
 pub mod rfb;
-pub mod right_sidebar;
 pub mod routines;
 pub mod session_ref;
 pub mod sidebar_motion;
@@ -64,6 +64,4 @@ pub mod user_echo;
 
 pub mod context_usage;
 pub mod next_prompt;
-pub mod project_decisions;
-pub mod proof;
 pub mod recovery;

@@ -115,8 +115,8 @@ def plugins_journey(window, out, log):
     loaded(window, "board")
     window.png(out / "plugins-genui-recovered.png")
     window.click("native-pane-close")
-    from shell_acceptance import rightbar_theme
-    rightbar_theme(window, out, True)
+    from shell_acceptance import walglass_theme
+    walglass_theme(window, out, True)
     command(window, "Open Today", "native-nav/hermes-genui/open-today")
     loaded(window, "today")
     window.png(out / "plugins-genui-today-glass.png")

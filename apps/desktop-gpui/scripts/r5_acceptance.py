@@ -657,11 +657,11 @@ def auto_enhance(window, out):
 @step
 def looks(window, out):
     """Glass, light and a narrow window with the round 5 labels."""
-    from shell_acceptance import reset_journey_chat, rightbar_theme, set_appearance
+    from shell_acceptance import reset_journey_chat, set_appearance, walglass_theme
     gimme = visible_row(window, lambda row: row["project"] is not None, "no project row to show")
     window.click(f"stored:{gimme}")
     window.wait(lambda f: f["state"].get("session") == gimme, "project chat did not open")
-    rightbar_theme(window, out, True)
+    walglass_theme(window, out, True)
     shot(window, out, "glass")
     set_appearance(window, "Light", False)
     shot(window, out, "light")
@@ -711,8 +711,7 @@ def footer_chips(window, out):
     time.sleep(0.4)
     frame = window.read()
     key = frame["state"]["navigationTabs"][0]["key"]
-    for name, expected in (("show-sidebar", "Show sidebar"), (f"tile-close-{key}", "Close chat"),
-                           ("rightbar-toggle", "Show right sidebar")):
+    for name, expected in (("show-sidebar", "Show sidebar"), (f"tile-close-{key}", "Close chat")):
         control = record(frame, name)
         require((control["ax"] or {}).get("name") == expected, f"{name} is announced as {control['ax']}")
         require(min(control["size"]) >= 24, f"{name} is only {control['size']}")

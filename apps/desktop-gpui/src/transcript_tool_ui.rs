@@ -239,7 +239,7 @@ fn node(
         .tile
         .filter(|_| matches!(key, "path" | "file_path") && value.is_string() && !clipped)
     {
-        // A file the tool wrote or read: a click reads it in the sidebar, a right click
+        // A file the tool wrote or read: a click opens it in the viewer, a right click
         // lists the rest (`file_actions_ui`).
         let path = text.clone();
         let menu_path = text.clone();
@@ -255,7 +255,7 @@ fn node(
                     .as_ref()
                     .map(|p| p.region(format!("tool-file/{key}"), None)),
             )
-            .tooltip(crate::shell_widgets::tooltip("Open in sidebar", palette))
+            .tooltip(crate::shell_widgets::tooltip("View", palette))
             .child(
                 ink(text, 12., palette.brand_ink)
                     .font_family("JetBrains Mono")

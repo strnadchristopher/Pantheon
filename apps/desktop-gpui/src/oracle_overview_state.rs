@@ -249,9 +249,6 @@ impl Workspace {
         let Some(thread) = self.home.overview.thread.take() else {
             return;
         };
-        if std::mem::take(&mut self.home.attention.slid_for_review) {
-            self.home.overview.split.narrow = false;
-        }
         self.oracle_unshow(cx);
         self.home.overview.motion.set(
             false,

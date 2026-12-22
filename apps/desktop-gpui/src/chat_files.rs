@@ -1,4 +1,4 @@
-//! Chat-owned outputs and the existing dashboard's Git/file read contracts.
+//! A chat's files and outputs, how each is read, and the gateway's file read contracts.
 use crate::{
     markdown::{self, MdBlock},
     wire::{Message, Method},
@@ -8,106 +8,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RightTab {
-    #[default]
-    Artifacts,
-    Changes,
-    /// Subscription quota from `fork.subscriptions`; not tied to the active chat.
-    Quota,
-}
-
-impl RightTab {
-    /// Strip order, with each tab's label, icon and probe id.
-    pub const ALL: [(Self, &'static str, &'static str, &'static str); 3] = [
-        (Self::Artifacts, "Artifacts", "file", "rightbar-artifacts"),
-        (Self::Changes, "Changes", "branch", "rightbar-changes"),
-        (Self::Quota, "Quota", "chart", "rightbar-quota"),
-    ];
-}
-
-/// A saved tab this build no longer has (an older build's "Praxis") opens
-/// the default tab instead of discarding the rest of the preferences.
-fn known_tab<'de, D: serde::Deserializer<'de>>(de: D) -> Result<RightTab, D::Error> {
-    Ok(serde_json::from_value(Value::deserialize(de)?).unwrap_or_default())
-}
-
-/// How the tab strip fits the panel: one rule for the whole header, from the
-/// panel's width (280–640px). Tabs, the Refresh control and Close must stay
-/// inside the panel at every width.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeaderFit {
-    /// 14px labels and a text Refresh.
-    Labels,
-    /// "Tight": 12px labels, tighter padding, an icon Refresh.
-    Tight,
-    /// Icon tabs with tooltips, for the narrowest panels.
-    Icons,
-}
-impl HeaderFit {
-    /// Measured by the shell acceptance (`rightbar-header-fit.json`, tabs + controls +
-    /// padding): 14px labels with Changes' text Refresh 485px, 12px labels 347px,
-    /// icons 231px. Each step starts a few px above its need.
-    pub const LABELS_FROM: f32 = 492.;
-    pub const TIGHT_FROM: f32 = 352.;
-    pub fn for_width(width: f32) -> Self {
-        if width >= Self::LABELS_FROM {
-            Self::Labels
-        } else if width >= Self::TIGHT_FROM {
-            Self::Tight
-        } else {
-            Self::Icons
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Preferences {
-    pub open: bool,
-    pub width: f32,
-    #[serde(deserialize_with = "known_tab")]
-    pub tab: RightTab,
-}
-impl Default for Preferences {
-    fn default() -> Self {
-        Self {
-            open: false,
-            width: 354.,
-            tab: RightTab::Artifacts,
-        }
-    }
-}
-impl Preferences {
-    pub fn load(path: &Path) -> Self {
-        let mut prefs: Self = std::fs::read(path)
-            .ok()
-            .and_then(|s| serde_json::from_slice(&s).ok())
-            .unwrap_or_default();
-        prefs.width = if prefs.width.is_finite() {
-            prefs.width.clamp(280., 640.)
-        } else {
-            354.
-        };
-        prefs
-    }
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, serde_json::to_vec(self)?)?;
-        std::fs::rename(temp, path)
-    }
-    /// Same profile/connection isolation as the native workspace's draft store.
-    pub fn path(directory: &Path, scope: &str) -> PathBuf {
-        directory.join(format!(
-            "right-sidebar-{:x}.json",
-            Sha256::digest(scope.as_bytes())
-        ))
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Output {
@@ -124,7 +24,7 @@ pub struct Artifact {
     pub output: Output,
 }
 
-/// Local file mentions and downloadable web outputs open the chat's artifacts.
+/// Local file mentions and downloadable web outputs open in the file viewer.
 /// Ordinary web links retain their browser behavior.
 pub fn is_artifact_link(target: &str) -> bool {
     if target.starts_with(['/', '.'])
@@ -534,7 +434,7 @@ pub fn artifact_for(items: &[Artifact], id: &str) -> Option<(Option<usize>, Arti
     (!path.is_empty() && is_artifact_link(path)).then(|| (None, file_artifact(path.to_owned())))
 }
 
-/// How a delivered file is read: in the sidebar, or handed to the computer's default app.
+/// How a delivered file is read: in the file viewer, or handed to the computer's default app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileView {
     /// Text, code, data and logs: shown as lines, highlighted by language.
@@ -544,7 +444,7 @@ pub enum FileView {
     Image,
     /// Played inline (`artifact_media`).
     Video,
-    /// A document or binary the sidebar cannot show (a PDF, an archive, a spreadsheet).
+    /// A document or binary the viewer cannot show (a PDF, an archive, a spreadsheet).
     External,
 }
 
@@ -630,7 +530,7 @@ pub fn preview_refusal(reason: &str) -> &'static str {
         "http 403" | "http_403" | "permission denied" => {
             "The connected machine does not share this file."
         }
-        _ => "This file could not be read. Select it to try again.",
+        _ => "This file could not be read. Open it again to retry.",
     }
 }
 
@@ -694,13 +594,10 @@ macro_rules! get {
         impl Method for $name { const NAME: &'static str = $route; const HTTP_GET: bool = true; type Reply = $reply; }
     };
 }
-get!(GitStatus, "/api/git/status", Option<RepoStatus>, { pub path: String });
-get!(GitReview, "/api/git/review/list", Review, { pub path: String, pub scope: &'static str });
-get!(GitDiff, "/api/git/file-diff", Diff, { pub path: String, pub file: String });
 get!(ReadText, "/api/fs/read-text", TextPreview, { pub path: String, pub session_id: String });
 get!(ReadImage, "/api/fs/read-data-url", ImagePreview, { pub path: String, pub session_id: String });
-// Artifact media through the same authenticated read: a JPEG `thumb` of an image or a
-// video's poster, or one `second` of a `video` (frames, s16le mono 24 kHz audio, done).
+// A video through the same authenticated read: a JPEG `thumb` of its first frame, or one
+// `second` of a `video` (frames, s16le mono 24 kHz audio, done).
 get!(ReadMedia, "/api/fs/read-data-url", MediaReply, {
     pub path: String,
     pub session_id: String,
@@ -760,29 +657,6 @@ mod media_wire_tests {
         assert!(thumb.frames.is_empty() && thumb.audio.is_empty() && !thumb.done);
         assert!(thumb.data_url.is_some());
     }
-}
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct RepoStatus {
-    pub branch: String,
-    pub default_branch: Option<String>,
-}
-#[derive(Deserialize, Default)]
-pub struct Review {
-    pub files: Vec<ChangedFile>,
-    pub base: Option<String>,
-}
-#[derive(Clone, Deserialize)]
-pub struct ChangedFile {
-    pub path: String,
-    pub added: u64,
-    pub removed: u64,
-    pub status: String,
-    pub staged: bool,
-}
-#[derive(Deserialize)]
-pub struct Diff {
-    pub diff: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1045,75 +919,5 @@ mod tests {
         let items = collect_artifacts(&messages);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].title, "Checks");
-    }
-    #[test]
-    fn the_header_steps_down_to_icons_before_the_width_floor() {
-        assert_eq!(HeaderFit::for_width(640.), HeaderFit::Labels);
-        assert_eq!(
-            HeaderFit::for_width(HeaderFit::LABELS_FROM),
-            HeaderFit::Labels
-        );
-        assert_eq!(HeaderFit::for_width(354.), HeaderFit::Tight);
-        assert_eq!(
-            HeaderFit::for_width(HeaderFit::TIGHT_FROM),
-            HeaderFit::Tight
-        );
-        assert_eq!(HeaderFit::for_width(491.), HeaderFit::Tight);
-        assert_eq!(HeaderFit::for_width(351.), HeaderFit::Icons);
-        assert_eq!(HeaderFit::for_width(280.), HeaderFit::Icons);
-        let tabs: Vec<_> = RightTab::ALL.iter().map(|(tab, ..)| *tab).collect();
-        assert_eq!(
-            tabs,
-            [RightTab::Artifacts, RightTab::Changes, RightTab::Quota]
-        );
-    }
-
-    #[test]
-    fn prefs_naming_a_removed_tab_still_load() {
-        let dir =
-            std::env::temp_dir().join(format!("pantheon-rightbar-old-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("right-sidebar.json");
-        std::fs::write(&path, br#"{"open":true,"width":420,"tab":"Praxis"}"#).unwrap();
-        let prefs = Preferences::load(&path);
-        assert_eq!(prefs.tab, RightTab::default());
-        assert!(prefs.open, "the open state survives the removed tab");
-        assert_eq!(prefs.width, 420.);
-        std::fs::write(&path, br#"{"open":true,"tab":42}"#).unwrap();
-        let prefs = Preferences::load(&path);
-        assert_eq!((prefs.tab, prefs.open), (RightTab::Artifacts, true));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn prefs_are_isolated_and_clamped_without_touching_shared_settings() {
-        let dir = std::env::temp_dir().join(format!("pantheon-rightbar-{}", std::process::id()));
-        let path = Preferences::path(&dir, "connection-a\nprofile-a");
-        assert_ne!(path, Preferences::path(&dir, "connection-b\nprofile-a"));
-        Preferences {
-            open: true,
-            width: 900.,
-            tab: RightTab::Changes,
-        }
-        .save(&path)
-        .unwrap();
-        let prefs = Preferences::load(&path);
-        assert!(prefs.open);
-        assert_eq!(prefs.width, 640.);
-        assert_eq!(prefs.tab, RightTab::Changes);
-        Preferences {
-            tab: RightTab::Quota,
-            ..prefs
-        }
-        .save(&path)
-        .unwrap();
-        assert!(
-            String::from_utf8(std::fs::read(&path).unwrap())
-                .unwrap()
-                .contains("\"tab\":\"Quota\"")
-        );
-        let prefs = Preferences::load(&path);
-        assert_eq!((prefs.tab, prefs.open), (RightTab::Quota, true));
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

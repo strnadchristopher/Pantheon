@@ -128,20 +128,16 @@ slides with `PANTHEON_REDUCE_MOTION=1`, and check Light and Walglass by hand.
 
 Run `apps/desktop-gpui/scripts/archie.sh accept PARITY_FIVE_ONLY=1` after the
 native build. The synthetic lane (`scripts/five_fixture.py`) answers
-`projects.decisions.*`, `session.context_breakdown` and `upstream.*`, and turns
-`fixture proof`, `fixture interrupt` and `fixture stall` into recorded tool rows,
-an interruption nobody asked for and a stalled turn. Flag files beside the
-private quota log make the next decision correction lose a race
-(`decision-conflict`) or report a model with no known window (`context-unknown`).
+`session.context_breakdown` and `upstream.*`, and turns `fixture usage`,
+`fixture interrupt` and `fixture stall` into a turn that reports its context use,
+an interruption nobody asked for and a stalled turn. Files beside the private
+quota log report a model with no known window (`context-unknown`) or pick the
+quota reply (`fork-quota-stage`).
 
-The journey checks, through real controls: the Artifacts tab's **Proof of work**
-(a passing check that ran before later edits is flagged, a check with no exit
-code never reads as passed, a check opens its own output); the project's
-**Decisions** (record, correct at its revision, a lost race that explains itself
-and reloads without dropping the typed text, dismiss and restore, a long decision
-that wraps); the opt-in **Context use** chip (off until chosen from the status
-bar's menu or Settings, a turn updates the total and marks the split older, an
-unknown window stays unknown); **recovery checkpoints** (a chat whose last
+The journey checks, through real controls: the composer's **context ring** popup
+(used / total, then one row per quota window; a failed quota read keeps the last
+rows and says so in one line, an unknown window stays unknown) and the opt-in
+status-bar chip that opens the same popup; **recovery checkpoints** (a chat whose last
 message has no reply, a draft hides the offer, Resume sends one visible message,
 an interruption and a stall offer Resume or Stop and Leave, and the person's own
 Stop raises nothing); and the **Updates** briefing's recorded facts (scan time,

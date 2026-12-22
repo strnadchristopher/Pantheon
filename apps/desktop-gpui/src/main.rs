@@ -413,9 +413,7 @@ fn main() -> ExitCode {
                     workspace.update(cx, |_, cx| {
                         cx.observe_window_activation(window, |app, window, cx| {
                             app.sync_routine_window(window, cx);
-                            if window.is_window_active() {
-                                app.refresh_right_sidebar(cx);
-                            } else {
+                            if !window.is_window_active() {
                                 app.release_screen_input(cx);
                             }
                         })

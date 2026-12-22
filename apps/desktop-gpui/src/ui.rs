@@ -53,7 +53,6 @@ actions!(
         CloseChat,
         ReopenClosed,
         Sidebar,
-        RightSidebar,
         PaletteOpen,
         StarModel,
         HistoryOpen,
@@ -113,14 +112,9 @@ pub fn bind(cx: &mut App, primary: &str) {
             ReopenClosed,
             Some("Workspace"),
         ),
-        // Ctrl+D / Ctrl+Shift+D: the left and right sidebars. Ctrl+B stays Bold
-        // in the editor, so a sidebar key never fights a formatting key.
+        // Ctrl+D: the sidebar. Ctrl+B stays Bold in the editor, so a sidebar
+        // key never fights a formatting key.
         KeyBinding::new(&format!("{primary}-d"), Sidebar, Some("Workspace")),
-        KeyBinding::new(
-            &format!("{primary}-shift-d"),
-            RightSidebar,
-            Some("Workspace"),
-        ),
         KeyBinding::new(&format!("{primary}-k"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(&format!("{primary}-p"), PaletteOpen, Some("Workspace")),
         KeyBinding::new(
@@ -342,10 +336,6 @@ impl Workspace {
             shell.stage_width += shell.rail - ARCHIE_RAIL;
             shell.rail = ARCHIE_RAIL;
         }
-        if !self.classic {
-            shell.stage_width =
-                (shell.stage_width - self.right_sidebar.width(shell.stage_width)).max(1.);
-        }
         shell.stage_width = (shell.stage_width - self.native_pane_width()).max(1.);
         shell
     }
@@ -401,14 +391,10 @@ impl Workspace {
             - shell.inset
             - 2. * shell.border
             - self.pushed_sidebar_width();
-        // The panes docked on the right (the right sidebar, a native plugin pane). A layer that
-        // covers the sessions (the board, computer use) stops at their edge: its surface is
-        // clear in glass themes, so anything under it would read through it.
-        let docked_right = if self.classic {
-            0.
-        } else {
-            self.right_sidebar.width(right_available)
-        } + self.native_pane_width();
+        // A native plugin pane docked on the right. A layer that covers the sessions (the board,
+        // computer use) stops at its edge: its surface is clear in glass themes, so anything
+        // under it would read through it.
+        let docked_right = self.native_pane_width();
         // A window too narrow to share: the sidebar slides over the sessions.
         let overlaid = self
             .shell
@@ -470,7 +456,6 @@ impl Workspace {
                     } else {
                         self.stage(palette, size, cx).into_any_element()
                     })
-                    .child(self.right_sidebar_panel(palette, right_available, cx))
                     .children(self.native_pane(palette, cx))
                     .children(self.board_layer(
                         palette,
@@ -2357,7 +2342,7 @@ impl Workspace {
     fn kpi_state(&self, cx: &App) -> String {
         let tile = self.tile();
         format!(
-            "boot={:?} sid={} msgs={} attached={} tabs={} overlay={} sidebar={} right={} draft={} rows={} stream={}",
+            "boot={:?} sid={} msgs={} attached={} tabs={} overlay={} sidebar={} draft={} rows={} stream={}",
             self.boot,
             tile.stored.as_deref().unwrap_or("-"),
             tile.messages.len(),
@@ -2368,7 +2353,6 @@ impl Workspace {
                 |overlay| format!("{overlay:?}").replace(' ', "")
             ),
             self.sidebar,
-            self.right_sidebar.prefs.open,
             tile.draft.read(cx).text.len(),
             self.rows.len(),
             tile.stream.len(),
@@ -2529,7 +2513,7 @@ impl Workspace {
         state["oracle"] = self.oracle_observation();
         state["oracle"]["panel"]["focused"] = self.attention_focused(window).into();
         state["banner"] = self.banner.as_deref().into();
-        state["files"] = self.file_observation();
+        state["files"] = self.file_observation(window);
         state["nativeInventory"] = self.native_inventory_observation();
         state["modelPillLabel"] = {
             let tile = self.tile();
@@ -2576,7 +2560,6 @@ impl Workspace {
                 .collect::<Vec<_>>()
         );
         state["shell"] = self.shell_observation();
-        state["evidence"] = self.evidence_observation(cx);
         state["checkpoint"] = self.checkpoint_observation(cx);
         state["contextUse"] = self.context_observation();
         state["nextPrompt"] = self.next_prompt_observation();
@@ -3057,33 +3040,27 @@ fn render_transcript_block_with_fade(
                             .unwrap_or("Code")
                             .to_owned();
                         if let Some(binding) = selection.clone() {
-                            // The snippet's own row in Artifacts (its id is its content).
-                            let id = hermes_desktop_gpui::right_sidebar::code_id(
+                            // The snippet as the chat lists it (its id is its content).
+                            let id = hermes_desktop_gpui::chat_files::code_id(
                                 language.filter(|l| !l.is_empty()).unwrap_or("text"),
                                 value,
                             );
-                            button(("code-artifacts", binding.key.1), label, palette)
+                            button(("code-view", binding.key.1), label, palette)
                                 .h(px(24.))
                                 .px(px(4.))
                                 .text_size(crate::theme::scaled(11.))
-                                .tooltip(crate::shell_widgets::tooltip(
-                                    "View in Artifacts",
-                                    palette,
-                                ))
+                                .tooltip(crate::shell_widgets::tooltip("View", palette))
                                 .children(probe.map(|p| {
                                     p.region(
-                                        format!(
-                                            "code-artifacts/{}-{}",
-                                            binding.key.0, binding.key.1
-                                        ),
+                                        format!("code-view/{}-{}", binding.key.0, binding.key.1),
                                         None,
                                     )
                                 }))
                                 .on_click(move |_, _, cx| {
                                     binding.state.update(cx, |_, cx| {
-                                        cx.emit(crate::transcript_selection::OpenArtifacts(Some(
+                                        cx.emit(crate::transcript_selection::OpenArtifact(
                                             id.clone(),
-                                        )))
+                                        ))
                                     });
                                     cx.stop_propagation();
                                 })
@@ -3457,9 +3434,7 @@ pub(crate) fn render_md_block(
                 .h(px(220.))
                 .object_fit(ObjectFit::Contain)
                 .with_loading(move || muted("Loading image…", palette).into_any_element())
-                .with_fallback(move || {
-                    muted("Image unavailable · open in Artifacts", palette).into_any_element()
-                });
+                .with_fallback(move || muted("Image unavailable", palette).into_any_element());
             column()
                 .w_full()
                 .gap(px(6.))
@@ -3477,8 +3452,8 @@ pub(crate) fn render_md_block(
                                 let picture = crate::plugin_images::loaded(&link, window, cx);
                                 binding.state.update(cx, |_, cx| match picture {
                                     Some(picture) => cx.emit(picture),
-                                    None => cx.emit(crate::transcript_selection::OpenArtifacts(
-                                        Some(link.to_string()),
+                                    None => cx.emit(crate::transcript_selection::OpenArtifact(
+                                        link.to_string(),
                                     )),
                                 });
                             } else if link.starts_with("https://") {
@@ -3888,8 +3863,7 @@ impl Workspace {
     /// The per-frame bookkeeping that runs before anything is measured.
     fn begin_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
-        self.sync_right_sidebar(cx);
-        self.sync_decisions(cx);
+        self.sync_file_viewer(window, cx);
         self.sync_context_use(cx);
         self.probe_screen(cx);
         // A status line set directly (`banner = Some(..)`) still reaches the tray.
@@ -3923,18 +3897,14 @@ impl Workspace {
         self.advance_sidebar(size, window);
         self.advance_board(window, cx);
         let now = std::time::Instant::now();
-        let animate_docks = !self.classic && !crate::shell_widgets::reduced_motion();
-        let right_moving = self
-            .right_sidebar
-            .advance(now, animate_docks && self.right_sidebar.drag.is_none());
-        let plugin_moving = self.advance_native_pane(now, animate_docks);
+        let animate = !self.classic && !crate::shell_widgets::reduced_motion();
+        let plugin_moving = self.advance_native_pane(now, animate);
         self.stage_height = px(self.shell_geometry(size).stage_height);
         self.shell.sidebar_docked = self.sidebar_docked(width);
         self.tight_composer = width < px(COMPACT) || size.height <= px(480.);
         self.landing_focus = self.tile().draft.read(cx).focus.is_focused(window);
         DockMotion {
             now,
-            right: right_moving,
             plugin: plugin_moving,
         }
     }
@@ -3947,12 +3917,10 @@ impl Workspace {
         window: &mut Window,
     ) -> serde_json::Value {
         let panes_moving = self.advance_panes(size, docks.now);
-        if docks.right || docks.plugin || panes_moving {
+        if docks.plugin || panes_moving {
             window.request_animation_frame();
         }
-        serde_json::json!({
-            "panes": panes_moving, "rightbar": docks.right, "plugin": docks.plugin,
-        })
+        serde_json::json!({"panes": panes_moving, "plugin": docks.plugin})
     }
 
     /// Move keyboard focus where the last action asked for it: the composer, the notifications bell or the new-chat button.
@@ -4085,7 +4053,6 @@ impl Workspace {
             }))
             .on_action(cx.listener(|a, _: &ReopenClosed, w, cx| a.reopen_closed(w, cx)))
             .on_action(cx.listener(|a, _: &Sidebar, w, cx| a.toggle_sidebar(w, cx)))
-            .on_action(cx.listener(|a, _: &RightSidebar, _, cx| a.toggle_right_sidebar(cx)))
             .on_action(cx.listener(|a, _: &PaletteOpen, w, cx| a.show(Overlay::Palette, w, cx)))
             .on_action(cx.listener(|a, _: &HistoryOpen, w, cx| a.show(Overlay::History, w, cx)))
             .on_action(cx.listener(|a, _: &ScreenToggle, w, cx| a.toggle_screen(w, cx)))
@@ -4118,6 +4085,7 @@ impl Workspace {
                     return;
                 }
                 if a.close_image_viewer(w, cx)
+                    || a.close_file_viewer(w, cx)
                     || a.cancel_routine_input(w, cx)
                     || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
                     // Escape in Oracle's attention panel: the keys go back to Oracle's composer.
@@ -4272,7 +4240,6 @@ impl Workspace {
             // A release outside the window never reaches on_mouse_up; the
             // first move back without the button down ends the drag there.
             if event.pressed_button != Some(MouseButton::Left) {
-                app.finish_right_sidebar_drag();
                 if app.sash.take().is_some() | app.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
@@ -4283,7 +4250,6 @@ impl Workspace {
             }
             app.drag_effort(event.position.x, cx);
             app.drag_sidebar(event.position.x, cx);
-            app.drag_right_sidebar(event.position.x, cx);
             if let Some((axis, start, ratio, dimension)) = app.master_drag {
                 let position = match axis {
                     tiling::Axis::Row => event.position.x,
@@ -4297,7 +4263,6 @@ impl Workspace {
         .on_mouse_up(
             MouseButton::Left,
             cx.listener(|app, _, window, cx| {
-                app.finish_right_sidebar_drag();
                 if app.sash.take().is_some() | app.master_drag.take().is_some() {
                     app.schedule_save(cx);
                     cx.notify();
@@ -4391,7 +4356,6 @@ impl Workspace {
             .children(self.context_popover(palette, cx))
         })
         .children(self.row_menu(palette, cx))
-        .children(self.file_layer(palette, cx))
         .when_some(self.status_menu, |view, pos| {
             view.child(
                 anchored()
@@ -4544,10 +4508,9 @@ impl Workspace {
     }
 }
 
-/// What the docks did this frame: the instant they advanced to, and whether each is still sliding.
+/// What the plugin dock did this frame: the instant it advanced to, and whether it is still sliding.
 struct DockMotion {
     now: std::time::Instant,
-    right: bool,
     plugin: bool,
 }
 
@@ -4669,15 +4632,19 @@ impl Render for Workspace {
             window_root.into_any_element()
         };
         let backdrop = self.window_backdrop(palette);
-        // The image viewer sits above everything, outside the Workspace key context;
-        // the probe publishes last so it sees the viewer's regions too.
+        // The viewers sit above everything, outside the Workspace key context, with the file
+        // menu and notice over them; the probe publishes last so it sees their regions too.
+        let file_viewer = self.file_viewer_layer(palette, window, cx);
         let viewer = self.image_viewer_layer(palette, window, cx);
+        let file_layer = self.file_layer(palette, cx);
         div()
             .size_full()
             .relative()
             .children(backdrop)
             .child(view)
+            .children(file_viewer)
             .children(viewer)
+            .children(file_layer)
             .when_some(observation, |root, (probe, state)| {
                 // Deferred at the highest priority: it paints after every popover drawn above
                 // the rest (also deferred), so their regions are in the same observation.
