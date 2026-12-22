@@ -1278,6 +1278,7 @@ def ready_for_journey(window):
 
 # Focused lanes that each start from a fresh chat and run their module's journey(window, out, log), in this order.
 FRESH_CHAT_LANES = {
+    "PARITY_CLICK_TO_SOURCE": "click_to_source_acceptance",
     "PARITY_ACTIVE_CHATS_ONLY": "active_chats_acceptance",
     "PARITY_TURN_RETRY_ONLY": "turn_retry_acceptance",
     "PARITY_MEDIA_ONLY": "media_acceptance",

@@ -24,6 +24,10 @@ apps/desktop-gpui/scripts/lane verify                        # run exactly those
 
 `lane verify` reads the diff since the branch's target and picks `check`, `test` and the `PARITY_*` journeys that reach each changed file from `scripts/journeys`. A new file under `src/` needs a row there, or verify exits 3. Exit 4 means every failing step also fails on beta (`lane red` lists them): the change didn't cause it, and it didn't prove the change either. A result only counts for the platform it ran on (`LANE_TARGET`). `lane check|test|accept PARITY_*=1` still run single steps. `scripts/archie.sh` remains for pinned Archie runs and packaging.
 
+### Point at an element instead of describing it
+
+In a debug build, or a release built with `--features click-to-source`, press Ctrl+Shift+C (Cmd+Shift+C on macOS) and click an element. Its `apps/desktop-gpui/src/<file>.rs:<line>` goes in the message box and on the clipboard, and nothing is sent. Escape cancels. Published builds leave it out. A shared builder needs `#[track_caller]`, or every pick lands on the builder instead of the line that called it.
+
 ## Run on Archie
 
 From the repository root:

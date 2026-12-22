@@ -9,6 +9,9 @@ default = ["desktop", "native-plugins"]
 # Restores every surface the MVP shell hides (rail, plugin pages, places, extra chips).
 full-shell = []
 plugin-parity = []
+# Ctrl+Shift+C, then click an element: its source line goes in the message box. Debug builds always
+# have it; published builds never do.
+click-to-source = ["gpui?/inspector"]
 native-plugins = ["plugin-genui", "plugin-quota", "plugin-memory", "plugin-session-appearance"]
 plugin-genui = ["dep:hermes-native-genui"]
 plugin-quota = ["dep:hermes-native-quota"]

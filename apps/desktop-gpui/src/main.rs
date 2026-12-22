@@ -8,6 +8,8 @@ mod activity_ui;
 mod boot_recovery;
 mod brand;
 mod classic;
+#[cfg(any(feature = "click-to-source", debug_assertions))]
+mod click_to_source;
 mod composer_ui;
 mod discovery;
 mod editor;
@@ -361,6 +363,8 @@ fn main() -> ExitCode {
             };
             editor::bind(cx, primary);
             ui::bind(cx, primary);
+            #[cfg(any(feature = "click-to-source", debug_assertions))]
+            click_to_source::install(cx);
             cx.on_action(|_: &ui::Quit, cx| cx.quit());
             cx.set_menus(vec![Menu {
                 name: brand::NAME.into(),

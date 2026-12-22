@@ -9,6 +9,7 @@
 #   lane accept [PARITY_*=1 ...]   headless UI journey; builds its own binary first
 #   lane build                     release build (packaging only; accept does not need it)
 #   lane fullshell | perf | pytest <paths>
+#                                  (check, test, build, accept and perf take --features=NAME)
 #   lane hosts                     load of every build machine, and which one would be picked
 #   lane red [check | --record]    which checks are red on beta too (scripts/beta-red owns the table)
 #
