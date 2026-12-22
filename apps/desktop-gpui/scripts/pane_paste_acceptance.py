@@ -311,11 +311,7 @@ def transcript_viewer(window, out, manifest):
     frame = window.wait(media, "the right pane's delivered image did not paint")
     anchor, active = media(frame), frame["state"]["activeTile"]
     name = PANE_MEDIA.rsplit("/", 1)[1]
-    # A plain click reads the image in the sidebar; the full-size view is its hover action.
-    left, top, right, bottom = rect(frame, anchor)
-    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    view = anchor.replace("media-image/", "media-view/", 1)
-    open_viewer(window, view, name)
+    open_viewer(window, anchor, name)
     frame, pic = check_viewer(window, out, "transcript", PANE_MEDIA_SIZE)
     target = manifest.parent / "saved" / name
     manifest.write_text(json.dumps(str(target)))

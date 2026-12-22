@@ -6,8 +6,9 @@
 //! home-relative image paths are requested; everything else, and any refusal, is a
 //! quiet file card.
 //!
-//! A plain click reads the file in the right sidebar (its Artifacts row selected), or opens
-//! it with the computer's app when the sidebar cannot show it. Hover shows the other
+//! A plain click on a picture opens it at once in the window-wide viewer, never the sidebar.
+//! On any other file it reads the file in the right sidebar (its Artifacts row selected), or
+//! opens it with the computer's app when the sidebar cannot show it. Hover shows the other
 //! actions; a right click lists them all (`file_actions_ui`).
 use crate::{
     probe::Probe,
@@ -236,7 +237,7 @@ impl RenderOnce for MediaBlock {
                     .gap(px(6.))
                     .child(
                         frame
-                            .on_click(click.clone())
+                            .on_click(full.clone())
                             .on_mouse_down(MouseButton::Right, menu.clone())
                             .child(
                                 img(source)
@@ -255,16 +256,13 @@ impl RenderOnce for MediaBlock {
                                         .gap(px(4.))
                                         .invisible()
                                         .group_hover(group.clone(), |s| s.visible())
-                                        .child(
-                                            hover_action(
-                                                "media-view",
-                                                "fullscreen",
-                                                "View full size",
-                                                palette,
-                                                self.region("view"),
-                                            )
-                                            .on_click(full),
-                                        )
+                                        .child(action(
+                                            "media-preview",
+                                            "sidebar-right",
+                                            "Open in sidebar",
+                                            FileVerb::Preview,
+                                            "preview",
+                                        ))
                                         .child(action(
                                             "media-save",
                                             "download",
@@ -286,7 +284,7 @@ impl RenderOnce for MediaBlock {
                         div()
                             .id("caption")
                             .cursor_pointer()
-                            .on_click(click)
+                            .on_click(full)
                             .on_mouse_down(MouseButton::Right, menu)
                             .child(caption(name, palette)),
                     )

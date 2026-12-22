@@ -86,8 +86,13 @@ def card(window, index):
 
 
 def opened(window, index, preview=None, error=None, reason=""):
-    """Clicks card `index`; the sidebar shows Artifacts with that very file selected."""
-    window.click(card(window, index))
+    """Opens card `index`; the sidebar shows Artifacts with that very file selected.
+    A plain click does it, except on a picture, whose click opens the viewer instead."""
+    if preview == "image":
+        menu(window, index)
+        window.click("file-menu-preview")
+    else:
+        window.click(card(window, index))
     name = CARDS[index]
 
     def shown(f):
@@ -134,7 +139,23 @@ def menu(window, index):
                        "right click did not open the file menu")
 
 
+def picture_pass(window, out, size):
+    """A plain click on a picture opens it over the window and leaves the sidebar alone."""
+    before = files(window.read())
+    window.click(card(window, 2))
+    frame = window.wait(lambda f: (f["state"].get("imageViewer") or {}).get("ready")
+                        and f["state"]["imageViewer"]["name"] == CARDS[2],
+                        "clicking the picture did not open it in the viewer")
+    after = files(frame)
+    require((after["artifacts"], after["selected"]) == (before["artifacts"], before["selected"]),
+            "clicking the picture touched the sidebar")
+    shot(window, out, size, "picture")
+    window.ids.key("Escape")
+    window.wait(lambda f: f["state"].get("imageViewer") is None, "Escape did not close the viewer")
+
+
 def local_pass(window, out, size):
+    picture_pass(window, out, size)
     frame = opened(window, 0, preview="markdown")
     require("rightbar-markdown" in frame["anchors"], "Markdown is not rendered")
     shot(window, out, size, "markdown")
