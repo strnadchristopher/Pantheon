@@ -8,16 +8,18 @@ pub enum Page {
     Machines,
     Library,
     Routines,
+    Results,
     Agents,
 }
 
 impl Page {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Capabilities,
         Self::Connections,
         Self::Machines,
         Self::Library,
         Self::Routines,
+        Self::Results,
         Self::Agents,
     ];
     pub fn id(self) -> &'static str {
@@ -27,6 +29,7 @@ impl Page {
             Self::Machines => "machines",
             Self::Library => "library",
             Self::Routines => "routines",
+            Self::Results => "results",
             Self::Agents => "agents",
         }
     }
@@ -43,6 +46,7 @@ impl Page {
             Self::Machines => "Machines",
             Self::Library => "Library",
             Self::Routines => "Jobs",
+            Self::Results => "Results",
             Self::Agents => "Agents",
         }
     }
@@ -53,6 +57,7 @@ impl Page {
             Self::Machines => "layout-grid",
             Self::Library => "book",
             Self::Routines => "clock",
+            Self::Results => "circle-check",
             Self::Agents => "agent",
         }
     }

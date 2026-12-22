@@ -4850,6 +4850,32 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface ResultsDaysParams {
+  profile?: string | null
+  before?: string | null
+}
+export interface ResultsDaysResult {
+  days: DailyResultDay[]
+  next?: string | null
+}
+export interface DailyResultDay {
+  day: string
+  label: string
+  summary: string
+  pending: boolean
+  projects: DailyResultProject[]
+}
+export interface DailyResultProject {
+  id?: string | null
+  name: string
+  results: DailyResult[]
+}
+export interface DailyResult {
+  session_id: string
+  title: string
+  outcome: string
+  pr?: number | null
+}
 export interface AttentionParams {
   profile?: string | null
   if_none_match?: string
@@ -8141,6 +8167,8 @@ export interface CanonicalRpcMethods {
   'push.register': { params: PushRegisterParams; result: PushRegisterResult }
   /** Stop sending this iPhone routine alerts (sign-out). */
   'push.unregister': { params: PushUnregisterParams; result: PushRegisterResult }
+  /** Finished work grouped by local day and project, newest first, archived chats included. */
+  'results.days': { params: ResultsDaysParams; result: ResultsDaysResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot. */
@@ -8273,6 +8301,7 @@ export const CANONICAL_RPC_METHODS = [
   'prompt.submit',
   'push.register',
   'push.unregister',
+  'results.days',
   'rollback.session_diff',
   'routines.action',
   'routines.snapshot',

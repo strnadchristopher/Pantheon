@@ -314,6 +314,10 @@ impl Workspace {
                 self.open_routines(cx);
                 return;
             }
+            Page::Results => {
+                self.open_results(cx);
+                return;
+            }
             Page::Library => unreachable!(),
             Page::Machines => return,
         };
@@ -625,6 +629,7 @@ impl Workspace {
             Page::Connections => self.connection_inventory(palette, cx),
             Page::Agents => self.agent_inventory(palette, cx),
             Page::Routines => self.routines_panel(true, palette, cx),
+            Page::Results => self.results_panel(palette, cx),
             Page::Library | Page::Machines => unreachable!(),
         };
         column()
