@@ -1222,6 +1222,8 @@ class AuthorityConnection:
                                               home_dispatch=True, _retry_rewrite=_retry_rewrite)
         from gateway.project_board_archive import reopen
         await reopen(self.authority, ref.session_id)
+        from gateway.one_off_archive import reopen as reopen_one_off
+        await reopen_one_off(self, ref)
         from gateway.session_assist import after_admission
         await asyncio.to_thread(after_admission, self, ref, original_text)
         # A chat the person just wrote to is one they have open, on every device (G2), and its row
