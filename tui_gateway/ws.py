@@ -315,7 +315,7 @@ class WSTransport:
             # live windows after one slow write; _safe_send_many latches on a real error.
             _log.warning("ws write slow (loop stalled >%ss) peer=%s — frame left in flight", _WS_WRITE_TIMEOUT_S, self._peer)
             return not self._closed
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- any send error means a dead peer
             self._closed = True
             _log.warning("ws write failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
             return False
