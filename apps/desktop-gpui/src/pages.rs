@@ -33,6 +33,10 @@ impl Page {
             Self::Agents => "agents",
         }
     }
+    /// Laid beside the sidebar on the sessions' own surface, instead of over the window.
+    pub fn replaces_sessions(self) -> bool {
+        matches!(self, Self::Routines | Self::Results)
+    }
     pub fn index(self) -> usize {
         Self::ALL
             .iter()

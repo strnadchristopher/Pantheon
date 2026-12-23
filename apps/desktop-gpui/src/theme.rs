@@ -148,13 +148,6 @@ impl Palette {
         palette
     }
 
-    /// A page or sheet laid over the stage. It must hide what is under it, so in
-    /// glass (where `flat` surfaces are cleared to nothing) it takes the raised,
-    /// opaque surface instead of `flat`.
-    pub fn cover(&self, flat: Hsla) -> Hsla {
-        if self.glass { self.elevated } else { flat }
-    }
-
     /// Small status chips: a faint ink wash over glass (an opaque slab reads
     /// as a black block on the wallpaper), the raised surface otherwise.
     pub fn chip(&self) -> Hsla {
@@ -424,19 +417,6 @@ mod tests {
         let palette = colors.apply(Palette::new(Theme::Dark, WindowAppearance::Dark));
         assert!(palette.dark && palette.canvas.a == 1. && palette.backdrop.a == 1.);
         assert_eq!(palette.glass().canvas.a, 0.);
-    }
-
-    #[test]
-    fn a_cover_is_opaque_in_every_look() {
-        // `canvas.opacity(1.)` is still clear in glass: opacity scales alpha.
-        for theme in [Theme::Light, Theme::Dark] {
-            let base = Palette::new(theme, WindowAppearance::Dark);
-            for palette in [base, base.glass(), base.walglass(5), base.veiled(0.3)] {
-                assert_eq!(palette.cover(palette.canvas).a, 1.);
-            }
-            assert_eq!(base.cover(base.canvas), base.canvas);
-            assert_eq!(base.glass().canvas.opacity(1.).a, 0.);
-        }
     }
 }
 

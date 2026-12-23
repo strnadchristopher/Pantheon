@@ -455,30 +455,45 @@ impl Workspace {
                     // about them changes); while it slides they fade beneath it.
                     // The screen view draws the active chat itself: the sessions under it are
                     // not drawn (one copy of each composer, nothing showing through glass).
-                    .child(if self.board_covers() || self.screen.open {
-                        div().flex_1().min_w_0().into_any_element()
-                    } else if self.boards.open || self.boards.moving {
-                        self.stage(palette, size, cx)
-                            .opacity(1. - self.boards.progress)
-                            .into_any_element()
-                    } else {
-                        self.stage(palette, size, cx).into_any_element()
-                    })
+                    // Jobs and Results stand in for them the same way.
+                    .child(
+                        if self.board_covers() || self.screen.open || self.page_covers() {
+                            div().flex_1().min_w_0().into_any_element()
+                        } else if self.boards.open || self.boards.moving {
+                            self.stage(palette, size, cx)
+                                .opacity(1. - self.boards.progress)
+                                .into_any_element()
+                        } else {
+                            self.stage(palette, size, cx).into_any_element()
+                        },
+                    )
                     .children(self.native_pane(palette, cx))
-                    .children(self.board_layer(
-                        palette,
-                        self.pushed_sidebar_width(),
-                        docked_right,
-                        right_available - docked_right,
-                        cx,
-                    ))
+                    .children(if self.page_covers() {
+                        None
+                    } else {
+                        self.board_layer(
+                            palette,
+                            self.pushed_sidebar_width(),
+                            docked_right,
+                            right_available - docked_right,
+                            cx,
+                        )
+                    })
                     // Computer use covers the sessions area (the board's place), never a sidebar.
-                    .children(self.screen_layer(
-                        palette,
-                        self.pushed_sidebar_width(),
-                        docked_right,
-                        cx,
-                    ))
+                    .children(if self.page_covers() {
+                        None
+                    } else {
+                        self.screen_layer(palette, self.pushed_sidebar_width(), docked_right, cx)
+                    })
+                    .children(
+                        self.visible_page()
+                            .filter(|_| self.page_covers())
+                            .map(|page| {
+                                self.page_overlay(page, right_available - docked_right, palette, cx)
+                                    .left(px(self.pushed_sidebar_width()))
+                                    .right(px(docked_right))
+                            }),
+                    )
                     .when(docked && !self.shell.sidebar_moving, |frame| {
                         frame.child(self.sidebar_sash(size, cx))
                     })
@@ -1839,9 +1854,11 @@ impl Workspace {
     pub(crate) fn page_overlay(
         &self,
         page: Page,
+        width: f32,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let covers = self.page_covers();
         let close = button("close-page", "", palette)
             .child(crate::icons::icon("close", palette.ink.opacity(0.75), 16.))
             .track_focus(&self.close_focus)
@@ -1866,10 +1883,13 @@ impl Workspace {
             .inset_0()
             .occlude()
             .track_focus(&self.overlay_focus)
-            // Routines and Results sit beside the pushed sidebar on the workspace's own canvas; in
-            // glass that canvas is clear, so they take the raised surface like every other page.
-            .bg(if matches!(page, Page::Routines | Page::Results) {
-                palette.cover(palette.canvas)
+            // In the sessions' place: their surface, clear where the window is glass.
+            .bg(if covers {
+                if palette.glass {
+                    palette.stage
+                } else {
+                    palette.stage.opacity(1.)
+                }
             } else if self.archie.is_some() || palette.glass {
                 palette.elevated
             } else {
@@ -1886,11 +1906,14 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .mt(px(top))
-                        .mr(px(7.))
-                        .mb(px(41.))
-                        .child(self.management_page(page, palette, cx)),
+                        .when(!covers, |body| body.mr(px(7.)).mb(px(41.)))
+                        .child(self.management_page(page, width, palette, cx)),
                 )
             })
+            .children(
+                self.page_show_sidebar(palette, cx)
+                    .map(|show| show.absolute().top(px(14.)).left(px(14.))),
+            )
             .child(close.absolute().top(px(14.)).right(px(14.)))
     }
 
@@ -3487,16 +3510,13 @@ impl Workspace {
         size: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        if let Some(page) = self.visible_page() {
+        // Jobs and Results are drawn in the sessions' place instead (`workspace`).
+        if let Some(page) = self.visible_page().filter(|_| !self.page_covers()) {
             let shell = self.shell_geometry(size);
-            let sidebar = if matches!(page, Page::Routines | Page::Results) {
-                self.pushed_sidebar_width()
-            } else {
-                0.
-            };
+            let width = f32::from(size.width) - shell.rail;
             root.child(
-                self.page_overlay(page, palette, cx)
-                    .left(px(shell.rail + sidebar)),
+                self.page_overlay(page, width, palette, cx)
+                    .left(px(shell.rail)),
             )
         } else {
             root

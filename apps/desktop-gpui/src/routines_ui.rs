@@ -1,11 +1,20 @@
-use super::{Boot, Workspace};
+use super::{
+    Boot, Workspace,
+    board_ui::{disabled, primary, secondary},
+    page_ui,
+};
 use crate::{
-    icons, probe,
-    theme::Palette,
+    icons,
+    pages::Page,
+    probe,
+    theme::{Palette, scaled},
     ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::routines::{Routine, State};
+use hermes_desktop_gpui::{
+    project_board::now,
+    routines::{Action, Routine, State, relative_time},
+};
 
 impl Workspace {
     pub(crate) fn routines_navigation(
@@ -14,7 +23,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let count = self.routines.needs_you_count;
-        let page = crate::pages::Page::Routines;
+        let page = Page::Routines;
         button("sidebar-routines", "", palette)
             .relative()
             .h(px(32.))
@@ -37,11 +46,31 @@ impl Workspace {
                 row.bg(palette.selected)
             })
             .on_click(cx.listener(move |app, _, window, cx| {
-                app.routines.select(None);
-                app.show(super::Overlay::Page(page), window, cx);
+                // From one job, back to all of them; from the list, the page closes.
+                if !app.close_routine_detail(window, cx) {
+                    app.show(super::Overlay::Page(page), window, cx);
+                }
             }))
     }
 
+    /// Leave the open job for the list. `false` when the list (or another page) is showing.
+    pub(super) fn close_routine_detail(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let open = self.routines.selected.is_some();
+        self.routines.select(None);
+        if !open || self.current_overlay() != Some(super::Overlay::Page(Page::Routines)) {
+            return false;
+        }
+        // What had the keys went with the job.
+        self.overlay_focus.focus(window);
+        cx.notify();
+        true
+    }
+
+    /// A page's ordinary button: outlined, and faded while it can't be used.
     pub(super) fn hub_button(
         &self,
         id: impl Into<String>,
@@ -53,27 +82,17 @@ impl Workspace {
     ) -> Stateful<Div> {
         let id = id.into();
         let label = label.into();
-        let control = if enabled {
-            button(SharedString::from(id.clone()), label, palette).on_click(cx.listener(
-                move |app, _, window, cx| {
-                    cx.stop_propagation();
-                    click(app, window, cx);
-                },
-            ))
+        let control = secondary(SharedString::from(id.clone()), label, palette);
+        if enabled {
+            control.on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                click(app, window, cx);
+            }))
         } else {
-            row()
-                .id(SharedString::from(id.clone()))
-                .px(px(10.))
-                .text_color(palette.muted.opacity(0.55))
-                .when(!label.is_empty(), |control| control.child(label))
-        };
-        control
-            .relative()
-            .min_w_0()
-            .flex_none()
-            .h(px(28.))
-            .text_size(crate::theme::scaled(12.))
-            .children(probe::region(&self.probe, id, None))
+            // Still its own target: a click on it is not a click on the card under it.
+            disabled(control).on_click(|_, _, cx| cx.stop_propagation())
+        }
+        .children(probe::region(&self.probe, id, None))
     }
 
     pub(super) fn session_link(
@@ -87,14 +106,12 @@ impl Workspace {
         let title = label.to_owned();
         self.hub_button(
             id,
-            "",
+            label.to_owned(),
             self.boot == Boot::Ready,
             palette,
             move |app, window, cx| app.open_stored(session.clone(), title.clone(), window, cx),
             cx,
         )
-        .max_w_full()
-        .child(div().min_w_0().line_clamp(1).child(label.to_owned()))
     }
 
     fn retry_routines(&mut self, cx: &mut Context<Self>) {
@@ -105,235 +122,218 @@ impl Workspace {
         }
     }
 
-    pub(super) fn routine_status(
-        &self,
-        home: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let message = if !self.routines.online {
+    /// Why the jobs can't be changed right now, if they can't.
+    fn routine_trouble(&self) -> Option<&'static str> {
+        if !self.routines.online {
             Some("Job updates are offline.")
         } else if let Some(error) = self.routines.error {
             Some(error)
         } else if self.routines.unsupported {
-            Some(if home {
-                "Update the gateway to see job updates here."
-            } else {
-                "Update the gateway to manage jobs here."
-            })
+            Some("Update the gateway to manage jobs here.")
         } else {
             None
-        };
-        row()
-            .w_full()
-            .min_w_0()
-            .flex_none()
-            .gap(px(8.))
-            .when_some(message, |row, message| {
-                row.child(
-                    muted(message, palette)
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(crate::theme::scaled(12.))
-                        .line_clamp(3),
-                )
-                .when(
-                    !self.routines.unsupported
-                        || self.routines.error.is_some()
-                        || !self.routines.online,
-                    |row| {
-                        row.child(self.hub_button(
-                            if home { "noah-retry" } else { "routine-retry" },
-                            "Retry",
-                            !self.routines.busy()
-                                && (self.routines.online || self.boot == Boot::Offline),
-                            palette,
-                            |app, _, cx| app.retry_routines(cx),
-                            cx,
-                        ))
-                    },
-                )
-            })
+        }
+    }
+
+    fn routine_retry(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let hub = &self.routines;
+        (!hub.unsupported || hub.error.is_some() || !hub.online).then(|| {
+            self.hub_button(
+                "routine-retry",
+                // What the message above asks for.
+                if hub.online { "Refresh" } else { "Reconnect" },
+                !hub.busy() && (hub.online || self.boot == Boot::Offline),
+                palette,
+                |app, _, cx| app.retry_routines(cx),
+                cx,
+            )
+            .into_any_element()
+        })
+    }
+
+    pub(super) fn routine_status(&self, palette: Palette, cx: &mut Context<Self>) -> Option<Div> {
+        self.routine_trouble()
+            .map(|message| page_ui::notice(message, self.routine_retry(palette, cx), palette))
     }
 
     pub(super) fn routines_panel(
         &self,
-        page: bool,
+        width: f32,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let ready = self.routines.online;
         let hub = &self.routines;
-        let detail = hub.snapshot.as_ref().and_then(|snapshot| {
+        let page = column().flex_1().min_h_0().min_w_0();
+        if let Some(job) = hub.snapshot.as_ref().and_then(|snapshot| {
             hub.selected
                 .as_ref()
                 .and_then(|id| snapshot.routines.iter().find(|job| &job.id == id))
-        });
-        let inventory = if let Some(job) = detail {
-            self.routine_detail(job, palette, cx)
-        } else if !hub.unsupported
-            && let Some(snapshot) = &hub.snapshot
-        {
-            self.routine_groups(&snapshot.routines, palette, cx)
-        } else if let Some(legacy) = &hub.legacy {
-            column()
-                .gap(px(8.))
-                .children(legacy.iter().map(|(name, state)| {
+        }) {
+            return page
+                .child(self.routine_detail_header(job, palette, cx))
+                .child(page_ui::page_scroll(
+                    "routine-detail-scroll",
                     column()
-                        .child(
-                            div()
-                                .text_size(crate::theme::scaled(14.))
-                                .line_clamp(1)
-                                .child(name.clone()),
-                        )
-                        .child(
-                            muted(state.clone(), palette)
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(1),
-                        )
-                }))
-                .when(legacy.is_empty(), |body| {
-                    body.child(muted("No jobs yet", palette))
-                })
-        } else if let Some(snapshot) = &hub.snapshot {
-            self.routine_groups(&snapshot.routines, palette, cx)
-        } else {
-            column().when(hub.busy(), |body| {
-                body.child(muted("Loading jobs…", palette).text_size(crate::theme::scaled(12.)))
-            })
+                        .gap(px(page_ui::GAP))
+                        .children(self.routine_status(palette, cx))
+                        .child(self.routine_detail(job, width, palette, cx)),
+                ));
+        }
+        let jobs = hub
+            .snapshot
+            .as_ref()
+            .filter(|_| !hub.unsupported || hub.legacy.is_none())
+            .map(|snapshot| &snapshot.routines);
+        let known = jobs.is_some() || hub.legacy.is_some();
+        let empty = match (jobs, &hub.legacy) {
+            (Some(jobs), _) => jobs.is_empty(),
+            (None, Some(legacy)) => legacy.is_empty(),
+            (None, None) => true,
         };
-        column()
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .items_center()
-            .child(
-                column()
-                    .w_full()
-                    .max_w(px(640.))
-                    .px(px(16.))
-                    .gap(px(4.))
-                    .flex_none()
-                    .when(detail.is_none(), |header| {
-                        header.child(
-                            div()
-                                .text_size(crate::theme::scaled(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Jobs"),
-                        )
-                    })
-                    .when(!page || detail.is_none(), |body| {
-                        body.child(
-                            row()
-                                .w_full()
-                                .justify_between()
-                                .h(px(40.))
-                                .child(
-                                    self.hub_button(
-                                        "routine-new",
-                                        "New job",
-                                        ready && hub.can_create(),
-                                        palette,
-                                        move |app, window, cx| {
-                                            app.start_routine_form(window, cx);
-                                        },
-                                        cx,
-                                    )
-                                    .children(
-                                        page.then(|| {
-                                            probe::region(&self.probe, "new-routine", None)
-                                        })
-                                        .flatten(),
-                                    ),
-                                )
-                                .child(
-                                    self.hub_button(
-                                        "routine-refresh",
-                                        "",
-                                        ready && !hub.busy(),
-                                        palette,
-                                        |app, _, cx| app.refresh_routines(true, cx),
-                                        cx,
-                                    )
-                                    .w(px(28.))
-                                    .px_0()
-                                    .justify_center()
-                                    .child(icons::icon("retry", palette.muted, 16.))
-                                    .tooltip(
-                                        crate::shell_widgets::tooltip("Refresh jobs", palette),
-                                    ),
-                                ),
-                        )
-                    })
-                    .when(!ready || hub.error.is_some() || hub.unsupported, |body| {
-                        body.child(self.routine_status(false, palette, cx))
-                    }),
-            )
-            .child(
-                column()
-                    .id(if page {
-                        "routines-page-scroll"
+        let body = if empty && !known && self.routine_trouble().is_some() && !hub.busy() {
+            // Nothing to show under it: the trouble is the page.
+            column().child(page_ui::blank(
+                self.routine_trouble().unwrap_or_default(),
+                None,
+                self.routine_retry(palette, cx),
+                palette,
+            ))
+        } else {
+            column()
+                .gap(px(40.))
+                .children(self.routine_status(palette, cx))
+                .map(|body| {
+                    if !known {
+                        body.child(page_ui::skeleton(page_ui::columns(width, 3), palette))
+                    } else if empty {
+                        body.child(page_ui::blank(
+                            "No jobs yet",
+                            None,
+                            Some(self.new_job_button(true, palette, cx).into_any_element()),
+                            palette,
+                        ))
+                    } else if let Some(jobs) = jobs {
+                        body.children(self.routine_groups(jobs, width, palette, cx))
                     } else {
-                        "routines-side-scroll"
-                    })
-                    .w_full()
-                    .max_w(px(640.))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(px(16.))
-                    .pt(px(4.))
-                    .pb(px(16.))
-                    .child(inventory),
-            )
+                        body.child(self.legacy_jobs(width, palette))
+                    }
+                })
+        };
+        page.child(page_ui::page_header(
+            row()
+                .gap(px(8.))
+                .child(page_ui::page_title("Jobs"))
+                .child(
+                    self.hub_button(
+                        "routine-refresh",
+                        "",
+                        hub.online,
+                        palette,
+                        |app, _, cx| app.refresh_routines(true, cx),
+                        cx,
+                    )
+                    .w(px(32.))
+                    .px_0()
+                    .justify_center()
+                    .border_color(transparent_black())
+                    .child(icons::icon("retry", palette.muted, 16.))
+                    .tooltip(crate::shell_widgets::tooltip("Refresh jobs", palette)),
+                )
+                // With no jobs the page itself offers it.
+                .when(!empty, |header| {
+                    header.child(self.new_job_button(false, palette, cx))
+                }),
+        ))
+        .child(
+            page_ui::page_scroll("routines-page-scroll", body).track_scroll(&self.routines.scroll),
+        )
     }
 
-    fn routine_groups(&self, jobs: &[Routine], palette: Palette, cx: &mut Context<Self>) -> Div {
+    fn new_job_button(
+        &self,
+        lead: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let style = if lead { primary } else { secondary };
+        let button = style("routine-new", "New job", palette).children(probe::region(
+            &self.probe,
+            "routine-new",
+            None,
+        ));
+        if self.routines.can_start() {
+            button.on_click(cx.listener(|app, _, window, cx| app.start_routine_form(window, cx)))
+        } else {
+            disabled(button)
+        }
+    }
+
+    /// An older gateway names its jobs and their state, and nothing more.
+    fn legacy_jobs(&self, width: f32, palette: Palette) -> Div {
+        let cards = self.routines.legacy.iter().flatten().map(|(name, state)| {
+            page_ui::card(palette)
+                .gap(px(4.))
+                .child(page_ui::card_title(name, FontWeight::SEMIBOLD))
+                .child(page_ui::small(state.clone(), palette).line_clamp(1))
+        });
+        page_ui::grid(page_ui::columns(width, 3), cards.collect())
+    }
+
+    fn routine_groups(
+        &self,
+        jobs: &[Routine],
+        width: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let mut index = 0;
-        let mut body = column().gap(px(16.)).min_w_0();
-        for (group, label) in ["Needs you", "Active", "Paused & finished"]
+        ["Needs you", "Active", "Paused & finished"]
             .into_iter()
             .enumerate()
-        {
-            let rows = jobs
-                .iter()
-                .filter(|job| {
-                    group
-                        == if job.attention() {
-                            0
-                        } else if matches!(job.state, State::Paused | State::Finished) {
-                            2
+            .filter_map(|(group, label)| {
+                let cards = jobs
+                    .iter()
+                    .filter(|job| {
+                        group
+                            == if job.attention() {
+                                0
+                            } else if matches!(job.state, State::Paused | State::Finished) {
+                                2
+                            } else {
+                                1
+                            }
+                    })
+                    .map(|job| {
+                        index += 1;
+                        if group == 0 {
+                            self.routine_attention_card(job, index - 1, palette, cx)
                         } else {
-                            1
+                            self.routine_card(job, index - 1, palette, cx)
                         }
-                })
-                .map(|job| {
-                    let row = self.routine_row(job, index, palette, cx);
-                    index += 1;
-                    row
-                })
-                .collect::<Vec<_>>();
-            if !rows.is_empty() {
-                body = body.child(
+                    })
+                    .collect::<Vec<_>>();
+                let count = if group == 0 {
+                    // What waits on the person gets the room: one job takes the row.
+                    page_ui::columns(width, 2).min(cards.len() as u16)
+                } else {
+                    page_ui::columns(width, 3)
+                };
+                (!cards.is_empty()).then(|| {
                     column()
-                        .gap(px(2.))
+                        .gap(px(page_ui::GAP))
                         .child(
                             muted(label, palette)
-                                .text_size(crate::theme::scaled(12.))
-                                .pb(px(4.)),
+                                .text_size(scaled(14.))
+                                .font_weight(FontWeight::MEDIUM),
                         )
-                        .children(rows),
-                );
-            }
-        }
-        body.when(jobs.is_empty(), |body| {
-            body.child(column().gap(px(6.)).py(px(22.))
-                .child(div().font_weight(FontWeight::MEDIUM).child("No jobs yet"))
-                .child(muted("Create a job for a recurring task, such as checking a build every morning.", palette)))
-        })
+                        .child(page_ui::grid(count, cards))
+                })
+            })
+            .collect()
     }
 
-    fn routine_row(
+    /// A card that opens its job.
+    fn routine_shell(
         &self,
         job: &Routine,
         index: usize,
@@ -341,96 +341,173 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = job.id.clone();
-        let schedule = format!("{} · {}", job.state_label(), job.schedule_label());
-        // One line under the schedule: what it needs, what Pantheon is doing, else what it does.
-        let repair = job
+        page_ui::card_button(("routine-row", index), palette).on_click(cx.listener(
+            move |app, _, window, cx| {
+                app.routines.select(Some(id.clone()));
+                app.overlay_focus.focus(window);
+                cx.notify();
+            },
+        ))
+    }
+
+    /// Observed on the card's own text: its middle can be a button with another purpose.
+    fn routine_regions(&self, job: &Routine, index: usize) -> impl Iterator<Item = AnyElement> {
+        let first = (index == 0)
+            .then(|| probe::region(&self.probe, "routine-row", None))
+            .flatten();
+        let row = probe::region(
+            &self.probe,
+            format!("routine-row-{index}"),
+            Some(probe::Control {
+                role: "button",
+                name: job.name.clone(),
+                focus: self.focus.clone(),
+                disabled: false,
+            }),
+        );
+        first.into_iter().chain(row)
+    }
+
+    /// A job that waits on the person: what it needs, with its answers right under it.
+    fn routine_attention_card(
+        &self,
+        job: &Routine,
+        index: usize,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        // Whose question it is, quietly: the question leads.
+        let whose = format!(
+            "{} · {}",
+            page_ui::brief(&job.name, 60),
+            job.schedule_label()
+        );
+        self.routine_shell(job, index, palette, cx)
+            .p(px(20.))
+            .gap(px(16.))
+            // The answers sit level with the ones on the card beside it.
+            .justify_between()
+            .child(
+                column()
+                    .flex_none()
+                    .w_full()
+                    .gap(px(8.))
+                    .child(
+                        row()
+                            .relative()
+                            .w_full()
+                            .gap(px(8.))
+                            .children(self.routine_regions(job, index))
+                            .child(
+                                page_ui::small(whose, palette)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .line_clamp(2),
+                            )
+                            .child(icons::icon("chevron-right", palette.muted, 14.)),
+                    )
+                    .child(self.routine_need(job, palette)),
+            )
+            .child(
+                self.routine_answers(job, &format!("routine-card-{index}"), palette, cx)
+                    .flex_none()
+                    .w_full(),
+            )
+    }
+
+    fn routine_card(
+        &self,
+        job: &Routine,
+        index: usize,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        // One line under the name: what Pantheon is doing about it, else what it does.
+        let line = job
             .repair
             .as_ref()
             .filter(|repair| repair.active())
-            .and_then(|repair| repair.headline.as_ref());
-        let outcome = job
-            .needs_you
-            .as_ref()
-            .map(|need| need.headline())
-            .or(repair.map(String::as_str))
-            .or(job.review.as_deref())
+            .and_then(|repair| repair.headline.as_deref())
             .or(job.about.as_deref())
             .or(job.last_result.as_deref())
             .or_else(|| job.history.first().and_then(|run| run.summary.as_deref()));
-        let ask = job.needs_you.as_ref().is_some_and(|need| need.is_ask());
-        let tone = if ask {
-            palette.brand_ink
-        } else if job.attention() {
-            palette.error
-        } else {
-            palette.muted
-        };
-        button(("routine-row", index), "", palette)
-            .relative()
-            .w_full()
-            .h_auto()
-            .min_h(px(66.))
-            .py(px(8.))
-            .px(px(8.))
+        let next = (job.state == State::Active)
+            .then(|| relative_time(job.next_at.as_deref()?, now()))
+            .flatten();
+        self.routine_shell(job, index, palette, cx)
             .gap(px(8.))
-            .children(
-                (index == 0)
-                    .then(|| probe::region(&self.probe, "routine-row", None))
-                    .flatten(),
-            )
-            .children(probe::region(
-                &self.probe,
-                format!("routine-row-{index}"),
-                Some(probe::Control {
-                    role: "button",
-                    name: job.name.clone(),
-                    focus: self.focus.clone(),
-                    disabled: false,
-                }),
-            ))
+            .min_h(px(112.))
+            .justify_between()
+            .children(self.routine_regions(job, index))
             .child(
                 column()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .w_full()
+                    .gap(px(4.))
+                    .child(page_ui::card_title(&job.name, FontWeight::SEMIBOLD))
+                    .children(line.map(|line| {
+                        muted(page_ui::brief(line, 100), palette).text_size(scaled(13.))
+                    })),
+            )
+            .child(
+                row()
+                    .flex_none()
+                    .w_full()
+                    .gap(px(8.))
+                    .children(state_mark(job, palette))
                     .child(
-                        div()
-                            .text_size(crate::theme::scaled(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .w_full()
-                            .truncate()
-                            .child(job.name.clone()),
+                        page_ui::small(job.schedule_label().to_owned(), palette)
+                            .flex_1()
+                            .min_w_0()
+                            .line_clamp(2),
                     )
-                    .child(
-                        muted(schedule, palette)
-                            .text_size(crate::theme::scaled(12.))
-                            .line_clamp(1),
+                    .children(
+                        next.map(|next| {
+                            page_ui::small(format!("Next {next}"), palette).flex_none()
+                        }),
                     )
-                    .when_some(outcome, |content, summary| {
-                        content.child(
-                            muted(summary.to_owned(), palette)
-                                .text_color(tone)
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(2),
-                        )
+                    .when(job.state == State::Paused, |foot| {
+                        foot.child(self.routine_write_button(
+                            &format!("routine-card-{index}-resume"),
+                            "Resume",
+                            (job, Action::Resume, None),
+                            false,
+                            palette,
+                            cx,
+                        ))
                     }),
             )
-            .when(job.attention() || job.repairing(), |row| {
-                row.child(div().size(px(6.)).flex_none().rounded_full().bg(
-                    if job.attention() && !ask {
-                        palette.error
-                    } else {
-                        palette.brand
-                    },
-                ))
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .child(icons::icon("chevron-right", palette.muted, 14.)),
-            )
-            .on_click(cx.listener(move |app, _, _, cx| {
-                app.routines.select(Some(id.clone()));
-                cx.notify();
-            }))
     }
+}
+
+/// The state in a word, in colour when something is happening. A job that simply waits for its next
+/// run has nothing to say: its schedule does.
+pub(super) fn state_mark(job: &Routine, palette: Palette) -> Option<Div> {
+    let tone = if job.repairing() {
+        palette.brand_ink
+    } else {
+        match job.state {
+            State::Active => return None,
+            State::Running => palette.online,
+            State::Error => palette.error,
+            State::Paused | State::Finished => palette.muted,
+        }
+    };
+    // An ask says "Needs you" on its own card; here only the job's own state counts.
+    let label = match job.state {
+        _ if job.repairing() => "Being fixed",
+        State::Error => "Stopped working",
+        State::Running => "Running",
+        State::Paused => "Paused",
+        _ => "Finished",
+    };
+    Some(
+        row()
+            .flex_none()
+            .gap(px(8.))
+            .text_size(scaled(12.))
+            .text_color(tone)
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(tone))
+            .child(label),
+    )
 }

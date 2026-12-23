@@ -71,6 +71,8 @@ pub(crate) mod oracle;
 mod oracle_ui;
 #[path = "workspace_outbox.rs"]
 mod outbox;
+#[path = "page_ui.rs"]
+mod page_ui;
 #[path = "pantheon_state.rs"]
 pub(crate) mod pantheon_state;
 #[path = "plugin_install.rs"]
