@@ -6168,6 +6168,7 @@ export interface ActiveChatsParams {
 export interface ActiveChatsResult {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
 }
 export interface ActiveChatParams {
   profile?: string | null
@@ -6176,11 +6177,13 @@ export interface ActiveChatParams {
 export interface ActiveChatAddResult {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
   added: boolean
 }
 export interface ActiveChatRemoveResult {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
   removed: boolean
   deleted: boolean
   turn: 'continues' | 'none'
@@ -7284,6 +7287,7 @@ export interface AttentionChangedPayload {
 export interface ActiveChatsChangedPayload {
   revision: number
   sessions: CanonicalSessionListRow[]
+  closed?: string[]
   profile_id: string
   profile?: string | null
 }

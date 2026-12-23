@@ -4871,6 +4871,14 @@
             "title": "Sessions",
             "type": "array"
           },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
           "added": {
             "title": "Added",
             "type": "boolean"
@@ -4924,6 +4932,14 @@
             "title": "Sessions",
             "type": "array"
           },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
+            "type": "array"
+          },
           "removed": {
             "title": "Removed",
             "type": "boolean"
@@ -4964,6 +4980,14 @@
               "$ref": "#/components/schemas/CanonicalSessionListRow"
             },
             "title": "Sessions",
+            "type": "array"
+          },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
             "type": "array"
           },
           "profile_id": {
@@ -5022,6 +5046,14 @@
               "$ref": "#/components/schemas/CanonicalSessionListRow"
             },
             "title": "Sessions",
+            "type": "array"
+          },
+          "closed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Closed",
             "type": "array"
           }
         },

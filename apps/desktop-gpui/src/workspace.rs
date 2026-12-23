@@ -1888,6 +1888,10 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn select_key(&mut self, key: u64, cx: &mut Context<Self>) {
+        let stored = self.tabs.iter().find(|tile| tile.key == key);
+        if let Some(id) = stored.and_then(|tile| tile.stored.clone()) {
+            self.reopen_closed_chat(&id, cx);
+        }
         if !self.board_open() {
             self.claim_retired_tile(key);
         }
@@ -2065,6 +2069,7 @@ The quick brown fox jumps over the lazy dog.
     }
 
     fn stored_tile(&mut self, id: String, title: String, cx: &mut Context<Self>) -> u64 {
+        self.reopen_closed_chat(&id, cx);
         self.tabs
             .iter()
             .find(|tile| tile.stored.as_deref() == Some(id.as_str()))

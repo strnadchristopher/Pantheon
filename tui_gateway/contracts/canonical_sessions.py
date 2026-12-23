@@ -633,6 +633,9 @@ class ActiveChatsResult(Result):
     revision: int
     # Newest first; picker rows, each with ``active_since``.
     sessions: list[CanonicalSessionListRow]
+    # Chats a person closed on any client and nobody opened since: a client showing one closes it.
+    # Chats that left the list by being archived or deleted are not named. Absent on older gateways.
+    closed: list[str] = []
 
 
 class ActiveChatAddResult(ActiveChatsResult):
@@ -660,6 +663,8 @@ class ActiveChatsChangedPayload(Payload):
 
     revision: int
     sessions: list[CanonicalSessionListRow]
+    # As in ``ActiveChatsResult``.
+    closed: list[str] = []
     # The profile the list belongs to: a host-scoped socket also hears its sibling profiles.
     profile_id: str
     profile: str | None = None

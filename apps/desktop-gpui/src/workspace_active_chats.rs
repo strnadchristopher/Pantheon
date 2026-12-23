@@ -166,6 +166,14 @@ impl Workspace {
         }
     }
 
+    /// A saved workspace, the Updates chat or a pick shows a chat that was closed before: tell the
+    /// gateway it is open again, or its earlier close would shut the tile at once.
+    pub(super) fn reopen_closed_chat(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self.active_chats.closed_elsewhere(session_id) {
+            self.active_chat_opened(session_id, cx);
+        }
+    }
+
     /// The person closed `session_id`'s tile: it leaves Active on every client. The gateway
     /// deletes a chat nobody ever wrote in, and lets a running turn finish in the background.
     pub(super) fn active_chat_closed(&mut self, session_id: &str, cx: &mut Context<Self>) {
