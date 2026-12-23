@@ -114,6 +114,8 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
     printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' \
       > "$out/data/dbus-1/services/org.freedesktop.portal.Desktop.service"
     unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
+    # Save as… writes under the run's own home: no system dialog can answer here.
+    export PARITY_SAVE_DIR="${PARITY_SAVE_DIR:-saved}"
     export XDG_RUNTIME_DIR="$out/runtime" HOME="$out/home" XDG_CONFIG_HOME="$out/config" \
       XDG_CACHE_HOME="$out/cache" XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" \
       TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 MVP="$mvp"

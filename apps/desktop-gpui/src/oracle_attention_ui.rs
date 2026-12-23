@@ -822,7 +822,7 @@ impl Workspace {
         }
         match ask.kind {
             AskKind::Approval | AskKind::Clarify if !(ask.multi_select || ask.free_text) => {
-                for choice in &ask.choices {
+                for choice in &model::arranged(&ask) {
                     let filled = primary == Primary::Choice(choice.clone());
                     let id = format!("attention-choice:{key}:{}", slug(&choice.id));
                     let (target, picked) = (key.clone(), choice.clone());
@@ -833,8 +833,12 @@ impl Workspace {
                             filled,
                             palette,
                         )
-                        .when(model::denies(choice), |button| {
-                            button.text_color(palette.muted)
+                        .when(model::reaches_further(&ask, choice), |button| {
+                            button
+                                .px(px(6.))
+                                .border_color(gpui::transparent_black())
+                                .text_color(palette.muted)
+                                .hover(move |style| style.bg(palette.hover).text_color(palette.ink))
                         })
                         .children(probe::region(&self.probe, id, None))
                         .when(filled, |button| {
