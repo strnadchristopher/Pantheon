@@ -5,7 +5,7 @@
    "undecided": 371
   },
   "rpc": {
-   "authority": 167,
+   "authority": 170,
    "keep-host-wide": 1,
    "undecided": 169
   },
@@ -406,9 +406,12 @@
   {"current_path": "hermes_cli.web_routers.chat_ws:gateway_ws", "decision": "undecided", "handler": "WS /api/ws", "kind": "websocket", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "a2a.forward", "kind": "rpc", "ref": ""},
   {"current_path": "authority refuses (-32601); standalone: legacy server.dispatch", "decision": "undecided", "handler": "agents.list", "kind": "rpc", "ref": "D3"},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "approval.missed", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "approval.pending", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "approval.received", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "approval.respond", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "approvals.settings", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "approvals.settings.update", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "bot_delivery.list", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "bot_relay.cancel", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "bot_relay.deliver", "kind": "rpc", "ref": ""},
