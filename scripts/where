@@ -468,7 +468,8 @@ def main(argv: list[str]) -> int:
     if ours:
         remember(query, folder, results)
     if not scored:
-        print("where: no word of the request appears in the code. Add the request's word to scripts/where-words.")
+        hint = " Add the request's word to scripts/where-words." if ours else ""
+        print(f"where: no word of the request appears in the code.{hint}")
         return 1
     prefix = "" if root or folder == REPO else folder.relative_to(REPO).as_posix() + "/"
     for _score, rel, line, name, hit in results:
