@@ -222,13 +222,19 @@ impl Missed {
     }
 
     pub fn sentence(&self) -> String {
-        match self.timeout_s.filter(|seconds| *seconds >= 1.) {
-            Some(seconds) => format!(
-                "No answer within {}, so it didn’t happen.",
-                window(seconds as u64)
-            ),
-            None => "No answer in time, so it didn’t happen.".into(),
-        }
+        let within = match self.timeout_s.filter(|seconds| *seconds >= 1.) {
+            Some(seconds) => format!("within {}", window(seconds as u64)),
+            None => "in time".into(),
+        };
+        let action = self.subject().action;
+        let result = if action.starts_with("Write to") {
+            "nothing was written"
+        } else if action.starts_with("Run") {
+            "it didn’t run"
+        } else {
+            "it didn’t happen"
+        };
+        format!("No answer {within}, so {result}.")
     }
 }
 
@@ -316,6 +322,26 @@ mod tests {
         ));
         assert_eq!(bare.detail, ["Install the synthetic plugin"]);
         assert_eq!(bare.why, None);
+    }
+
+    #[test]
+    fn a_missed_approval_says_what_did_not_happen() {
+        let missed = |command: &str, timeout: Option<f64>| Missed {
+            prompt_id: "p".into(),
+            command: Some(command.into()),
+            description: None,
+            targets: None,
+            why: None,
+            timeout_s: timeout,
+        };
+        assert_eq!(
+            missed("<write to AGENTS.md>", Some(60.)).sentence(),
+            "No answer within 1 minute, so nothing was written."
+        );
+        assert_eq!(
+            missed("make deploy", None).sentence(),
+            "No answer in time, so it didn’t run."
+        );
     }
 
     #[test]

@@ -11,7 +11,7 @@ use crate::{
     icons, probe,
     shell_widgets::{tooltip, tooltip_with},
     theme::{Palette, scaled},
-    ui::{button, column, muted, row},
+    ui::{button, column, keyboard_focus, muted, row},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -65,6 +65,17 @@ pub(super) fn action(
         base.bg(fill)
             .text_color(palette.elevated.opacity(1.))
             .hover(move |style| style.bg(palette.ink.opacity(0.8)))
+            // The shared hairline ring disappears against a solid fill.
+            .when(keyboard_focus(), |button| {
+                button.focus(move |style| {
+                    style.shadow(vec![BoxShadow {
+                        color: palette.brand_ink,
+                        offset: point(px(0.), px(0.)),
+                        blur_radius: px(1.),
+                        spread_radius: px(2.),
+                    }])
+                })
+            })
     } else {
         base.border_color(palette.line).text_color(palette.ink)
     }
@@ -753,6 +764,26 @@ impl Workspace {
                         line
                     }),
             )
+            .children(row_data.unseen_command().filter(|_| needs).map(|command| {
+                row().min_w_0().child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .line_clamp(3)
+                        .text_ellipsis()
+                        .font_family("JetBrains Mono")
+                        .text_size(scaled(12.))
+                        .line_height(scaled(18.))
+                        .text_color(palette.ink.opacity(0.7))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("attention-command:{key}"),
+                            None,
+                        ))
+                        .child(command.to_owned()),
+                )
+            }))
             .children(shown.refused.clone().map(|why| {
                 div()
                     .relative()

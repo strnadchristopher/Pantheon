@@ -103,6 +103,8 @@ def prompt_ask(sid, prompt):
         command = _line(prompt.get('command'), 160)
         description = _line(prompt.get('description'))
         text = description or (f'Wants to run {command}' if command else 'Wants your approval')
+        if prompt.get('targets'):
+            text = _line('Wants to w' + subject(prompt, names=True)[1:])
         choices = [{'id': choice, 'label': _APPROVAL_LABELS.get(choice, choice.capitalize())}
                    for choice in prompt.get('choices') or () if isinstance(choice, str)]
         return text, {**base, 'kind': 'approval', 'command': command, 'choices': choices,
@@ -117,7 +119,7 @@ def prompt_ask(sid, prompt):
 def missed_ask(sid, entry):
     """An approval nobody answered in time (``approval.missed`` asks again or lets it go). An older client
     reads ``answer``: it opens the chat."""
-    return _line(subject(entry)), {'kind': 'answer', 'session_id': sid, 'choices': [],
+    return _line(subject(entry, names=True)), {'kind': 'answer', 'session_id': sid, 'choices': [],
                                    'prompt_id': entry['prompt_id'], 'command': _line(entry.get('command'), 160)}
 
 

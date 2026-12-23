@@ -266,7 +266,11 @@ impl Workspace {
                 .take(SHOWN)
                 .map(|prompt| self.prompt_card(tile, prompt, palette, cx)),
         );
+        // Clear of the tile's edges, in line with the composer's own controls.
         cards
+            .into_iter()
+            .map(|card| div().w_full().px(px(12.)).child(card).into_any_element())
+            .collect()
     }
 
     fn prompt_card(
@@ -630,7 +634,7 @@ pub(crate) fn wait_label(kind: WaitKind, palette: Palette) -> Option<Div> {
             .text_size(scaled(12.))
             .line_height(scaled(17.))
             .font_weight(FontWeight::MEDIUM)
-            .text_color(palette.ink)
+            .text_color(palette.ink.opacity(0.82))
             .child(icons::icon(
                 kind.icon(),
                 status_tone(Status::NeedsYou, palette),

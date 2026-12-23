@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 
@@ -88,10 +89,11 @@ def missed(authority, sid):
     return {key: value for key, value in entry.items() if key != 'seq'}
 
 
-def subject(prompt):
-    """What an approval is for, in one line: the files it writes, else what the command does."""
+def subject(prompt, *, names=False):
+    """What an approval is for, in one line: the files it writes (just their *names* in a list), else what
+    the command does."""
     if targets := prompt.get('targets'):
-        return 'Write to ' + ', '.join(targets)
+        return 'Write to ' + ', '.join(re.split(r'[\\/]', path)[-1] or path if names else path for path in targets)
     return prompt.get('description') or prompt.get('command') or 'An action that needed your approval'
 
 

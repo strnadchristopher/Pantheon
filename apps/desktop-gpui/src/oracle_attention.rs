@@ -210,6 +210,18 @@ pub struct Row {
 }
 
 impl Row {
+    /// The command an approval would run, when the row's line only describes it: it can be
+    /// approved from the row, so it is never out of sight there.
+    pub fn unseen_command(&self) -> Option<&str> {
+        let ask = self
+            .ask
+            .as_ref()
+            .filter(|ask| ask.kind == AskKind::Approval)?;
+        let command = ask.command.trim();
+        (!command.is_empty() && !command.starts_with('<') && !self.line.contains(command))
+            .then_some(command)
+    }
+
     /// An approval that timed out and can be asked for again from here.
     pub fn missed(&self) -> Option<(&str, &str)> {
         let ask = self.ask.as_ref()?;
@@ -905,6 +917,8 @@ pub fn primary(row: &Row) -> Primary {
             Primary::Merge
         }
         AskKind::Merge if row.review.is_some() => Primary::Review,
+        // A turn that stopped is read before it is called done.
+        AskKind::Review if row.waiting_on == Some(WaitKind::Stopped) => Primary::Open,
         AskKind::Review if row.card.is_some() => Primary::MarkDone,
         AskKind::Review if row.review.is_some() => Primary::Review,
         AskKind::Answer if row.missed().is_some() => Primary::AskAgain,
@@ -1086,6 +1100,31 @@ mod tests {
     }
 
     #[test]
+    fn an_approval_never_hides_the_command_it_would_run() {
+        let row = |line: &str, command: &str| Row {
+            line: line.into(),
+            ask: Some(Ask {
+                kind: AskKind::Approval,
+                command: command.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            row("Recursive delete", "rm -rf build").unseen_command(),
+            Some("rm -rf build")
+        );
+        assert_eq!(
+            row("Wants to run rm -rf build", "rm -rf build").unseen_command(),
+            None
+        );
+        assert_eq!(
+            row("Wants to write to AGENTS.md", "<write to AGENTS.md>").unseen_command(),
+            None
+        );
+    }
+
+    #[test]
     fn a_timed_out_approval_leads_with_ask_again() {
         let mut missed: Row = serde_json::from_value(json!({
             "key": "t1", "session_id": "t1", "title": "Update the notes", "state": "needs_you",
@@ -1095,6 +1134,10 @@ mod tests {
         assert_eq!(missed.missed(), Some(("t1", "p9")));
         assert_eq!(primary(&missed), Primary::AskAgain);
         assert_eq!(Act::AskAgain.moves_to(), Some(GroupKey::Running));
+        let mut stopped = missed.clone();
+        stopped.waiting_on = Some(WaitKind::Stopped);
+        stopped.ask.as_mut().unwrap().kind = AskKind::Review;
+        assert_eq!(primary(&stopped), Primary::Open);
         // Finished work that only wants a reply still opens the chat.
         missed.waiting_on = None;
         assert_eq!(primary(&missed), Primary::Answer);

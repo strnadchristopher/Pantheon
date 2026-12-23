@@ -69,7 +69,7 @@ async def test_a_missed_approval_is_told_kept_and_asked_again(tmp_path, monkeypa
         env.authority.executing.pop(sid)
         group, row = _row(await rpc(env.viewer, 'home.attention'), sid)
         assert group == 'needs_you' and row['waiting_on'] == 'approval_timeout'
-        assert row['line'] == f'Write to {target}' and row['ask']['prompt_id'] == asked['prompt_id']
+        assert row['line'] == 'Write to AGENTS.md' and row['ask']['prompt_id'] == asked['prompt_id']
         assert row['ask']['kind'] == 'answer', 'an older client still opens the chat'
         overview = await rpc(env.viewer, 'home.overview')
         assert overview['projects'][0]['needs'][0]['waiting_on'] == 'approval_timeout'

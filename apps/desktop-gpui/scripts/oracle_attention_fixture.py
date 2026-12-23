@@ -30,7 +30,8 @@ ATT_LATEST = ["Reading settings.rs", "Editing settings.rs", "Running tests"]
 
 
 def attention_enabled():
-    return os.environ.get("PARITY_ORACLE_ATTENTION_ONLY") == "1"
+    # The approvals journey shows its own rows through this lane (`approvals_fixture.py`).
+    return "1" in (os.environ.get("PARITY_ORACLE_ATTENTION_ONLY"), os.environ.get("PARITY_APPROVALS_ONLY"))
 
 
 def att_row(key, title, kind, state, line, line_kind, ago, project=None, ask=None, review=None, card=None):
@@ -70,7 +71,7 @@ class OracleAttentionLane:
         self.merges = []
         self.revision = 0
         self.streaming = []
-        if self.on:
+        if self.on and os.environ.get("PARITY_APPROVALS_ONLY") != "1":
             self.seed()
 
     def features(self):
@@ -227,7 +228,7 @@ class OracleAttentionLane:
         """The project's board: the card behind each of its attention rows."""
         return [{"id": row["card"]["id"], "project_id": pid, "session_id": row["session_id"], "title": row["title"],
                  "body": row["title"], "status": row["card"]["status"], "revision": row["card"]["revision"],
-                 "detail": row["line"], "model": None, "pr": None, "created_at": int(row["since"]),
+                 "detail": row["line"], "waiting_on": row.get("waiting_on"), "model": None, "pr": None, "created_at": int(row["since"]),
                  "moved_at": int(row["since"]), "dismissed_at": None, "attachments": []}
                 for row in self.rows.values() if (row.get("card") or {}).get("project_id") == pid]
 
@@ -281,7 +282,7 @@ class OracleAttentionLane:
 
     def card_tick(self):
         """A handoff's live card: sent, a new step, then a question that repeats its note."""
-        settings = self.rows["att-settings"]
+        settings = self.rows.get("att-settings")  # the approvals journey seeds its own rows
         again = {"kind": "needs_you", "line": "Polish the settings page: Which accent should it use?"}
         if self.flag("attention-card"):
             self.say(("user", "Polish the settings page in Gimme.", None),

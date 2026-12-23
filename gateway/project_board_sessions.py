@@ -521,7 +521,7 @@ def session_projection(authority, row, link=None):
         return dict(status='running', detail=None, **cleared)
     if lapsed := missed(authority, sid):
         # The agent went on without an answer it asked for: that is the person's to settle, whatever it said after.
-        return dict(status='needs_you', detail=subject(lapsed)[:240], **cleared)
+        return dict(status='needs_you', detail=subject(lapsed, names=True)[:240], **cleared)
     judged = _substantive(store, sid, admission)
     if judged is None:
         # Nothing but silent turns: they leave the card where it was, and never In Progress for good.
