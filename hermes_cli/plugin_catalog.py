@@ -22,6 +22,8 @@ import logging
 import re
 import threading
 import time
+import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -45,6 +47,8 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
+# Whole-download limit: the request timeout above bounds each read, not a body that trickles in.
+_DOWNLOAD_DEADLINE_SECONDS = 60.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
 # room for roughly 9,000 entries while still bounding a hostile or broken response.
@@ -519,11 +523,40 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
 
 
 def _download_live_catalog(httpx: Any) -> bytes:
-    """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
-    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
-    url = LIVE_CATALOG_URL
-    if url is None:
+    if LIVE_CATALOG_URL is None:
         raise ValueError("no live plugin catalog configured")
+    return download_published_json(httpx, (LIVE_CATALOG_URL,), _check_live_payload, _DOWNLOAD_DEADLINE_SECONDS)
+
+
+def download_published_json(httpx: Any, urls: tuple[str, ...], check: Callable[[bytes], None],
+                            budget_seconds: float) -> bytes:
+    """Body of the first of *urls* that answers with a document *check* accepts, following redirects only
+    onto :data:`_LIVE_CATALOG_HOSTS` over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES`
+    (see :func:`_read_capped`). The whole download, every URL and redirect included, has
+    *budget_seconds*: httpx's timeout bounds each read, so a body trickling in under
+    it would otherwise hold the caller for minutes."""
+    deadline = time.monotonic() + budget_seconds
+    failure: Exception = ValueError("live catalog: no URL configured")
+    for url in urls:
+        try:
+            body = _download_from(httpx, url, deadline, budget_seconds)
+            # A mirror answering 200 with a broken document must not stop the next URL being tried.
+            check(body)
+            return body
+        except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
+            logger.debug("Plugin catalog: %s failed: %s", url, exc)
+            failure = exc
+    raise failure
+
+
+def _check_live_payload(body: bytes) -> None:
+    """Raise ValueError unless *body* is a catalog document: a JSON object with an ``entries`` list."""
+    data = json.loads(body)
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        raise ValueError("unexpected live catalog payload")
+
+
+def _download_from(httpx: Any, url: str, deadline: float, budget_seconds: float) -> bytes:
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
         with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
                           follow_redirects=False) as resp:
@@ -534,19 +567,18 @@ def _download_live_catalog(httpx: Any) -> bytes:
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp)
+            return _read_capped(resp, deadline, budget_seconds)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any) -> bytes:
-    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
+def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_DEADLINE_SECONDS) -> bytes:
+    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory, and
+    give up once ``time.monotonic()`` passes *deadline*.
 
     httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
     encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
     inflated here with a ``max_length`` bound instead; only ``identity`` and one ``gzip`` layer (all
     we ask for) are accepted."""
-    import zlib
-
     encoding = resp.headers.get("content-encoding", "identity").strip().lower()
     if encoding not in ("identity", "gzip"):
         raise ValueError(f"live catalog: unsupported content-encoding {encoding!r}")
@@ -562,6 +594,8 @@ def _read_capped(resp: Any) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"live catalog download exceeded {budget_seconds:g}s")
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
