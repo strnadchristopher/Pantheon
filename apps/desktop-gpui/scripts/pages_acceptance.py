@@ -81,7 +81,7 @@ def results_sample():
 def journey(window, out, log):
     jobs = Path(log).with_name("routines.json")
     results = Path(log).with_name("results.json")
-    window.runner.contract["viewports"].update({"pages": [1440, 900], "pages-large": [1920, 1080]})
+    window.runner.contract["viewports"].update({"pages": [1440, 900], "pages-large": [1600, 1000]})
 
     def shot(name):
         window.ids.move(0, 0)
