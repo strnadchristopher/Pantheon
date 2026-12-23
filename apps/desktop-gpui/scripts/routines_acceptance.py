@@ -4,8 +4,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from parity_driver import Unavailable, require
-from shell_acceptance import set_appearance
+from parity_driver import Unavailable, apply_rect, require
+from shell_acceptance import scroll_rows, set_appearance
 
 
 def sample():
@@ -130,12 +130,28 @@ def repair_journey(window, out, store, shot):
     for rid, probe_id, name in (("bookmarks", "routine-repair", "repairing"), ("backup", "routine-repair", "fixed"),
                                 ("digest", "routine-ask", "paused-ask")):
         index = [r["id"] for r in ordered(snapshot())].index(rid)
+        reveal(window, f"routine-row-{index}")
         window.click(f"routine-row-{index}")
         window.wait(lambda f: probe_id in f["anchors"], f"{name}: {probe_id} missing")
         shot(f"repair-{name}")
         window.click("routine-back")
     window.click("close")
     window.ready()
+
+
+def reveal(window, key):
+    """Scroll the page until `key` can be clicked."""
+    for _ in range(20):
+        frame = window.read()
+        rect = apply_rect(frame["anchors"][key]) if key in frame["anchors"] else None
+        page = apply_rect(frame["anchors"]["page"])
+        # The page's title row stays above the scroller.
+        above = rect and rect[1] < page[1] + 104
+        if rect and not above and rect[3] <= page[3] - 8:
+            return
+        scroll_rows(window, (round((page[0] + page[2]) / 2), round(page[3] - 40)), 1, button=4 if above else 5)
+        time.sleep(.1)
+    raise Unavailable(f"{key} never scrolled into the page")
 
 
 def ordered(snapshot):
@@ -195,18 +211,15 @@ def save_refused(window):
                 raise Unavailable("a refused schedule did not leave the editor open and explain the error")
 
 
-def check_glass_cover(window, out, shot):
-    """In glass the page used `canvas.opacity(1.)`, still clear, so the chat read through it.
-
-    Opens a busy chat, then Routines over it in dark (Walglass) and light glass, and samples the
-    page's empty band below its list and above the status bar (drawn over every page), which
-    sits over the chat's composer: one fill colour, or it leaks."""
-    from PIL import Image
-    from parity_driver import apply_rect
-    from shell_acceptance import reveal_row, set_appearance, walglass_theme
+def check_replaces_chat(window, out, shot):
+    """The page stands in for the sessions on their own clear surface: a chat still drawn under it
+    would read through the glass, so with a busy chat open none of it may be painted."""
+    from shell_acceptance import reveal_row, walglass_theme
     reveal_row(window, "stored:synthetic-096")
     window.click("stored:synthetic-096")
-    window.wait(lambda f: f["state"].get("session") == "synthetic-096", "busy chat did not open")
+    frame = window.wait(lambda f: f["state"].get("session") == "synthetic-096" and "composer" in f["anchors"],
+                        "busy chat did not open")
+    chat = {"composer", "chat", "transcript"} & set(frame["anchors"])
     for look in ("dark", "light"):
         if look == "dark":
             walglass_theme(window, out, True)
@@ -216,15 +229,11 @@ def check_glass_cover(window, out, shot):
         frame = window.wait(lambda f: "routine-row" in f["anchors"] and "page" in f["anchors"],
                             f"Routines did not open in {look} glass")
         shot(f"glass-{look}")
-        left, _, right, bottom = apply_rect(frame["anchors"]["page"])
-        with Image.open(out / f"routines-glass-{look}.png") as rendered:
-            image = rendered.convert("RGB")
-            pixels = {image.getpixel((x, round(bottom - y)))
-                      for x in range(round(left) + 8, round(right) - 8, 3) for y in (52, 64)}
-        require(len(pixels) == 1, f"the chat reads through the Routines page in {look} glass: "
-                f"{len(pixels)} colours in its empty band")
+        require(not chat & set(frame["anchors"]), f"the chat is drawn under the page in {look} glass: "
+                f"{sorted(chat & set(frame['anchors']))}")
         window.click("close")
         window.ready()
+        require("composer" in window.read()["anchors"], "the chat did not come back")
     set_appearance(window)
     window.click("sidebar-routines")
     window.wait(lambda f: "routine-row" in f["anchors"], "Routines did not reopen after the glass check")
@@ -253,7 +262,7 @@ def journey(window, out, log):
         window.click("sidebar-routines")
         window.wait(lambda f: "routine-row" in f["anchors"], "No routine inventory")
         shot("home")
-        check_glass_cover(window, out, shot)
+        check_replaces_chat(window, out, shot)
         window.click("routine-row")
         window.wait(lambda f: "routine-toggle" in f["anchors"], "Missing pause action")
         shot("detail")
@@ -275,6 +284,7 @@ def journey(window, out, log):
         window.wait(lambda f: snapshot()["routines"][0]["notify"] == "failures", "notification preference lost")
         window.click("routine-notify-changes")
         window.wait(lambda f: snapshot()["routines"][0]["notify"] == "changes", "could not restore changes")
+        reveal(window, "routine-care")
         window.click("routine-care")
         window.wait(lambda f: snapshot()["routines"][0]["care"]["enabled"], "care not enabled")
         shot("controls")

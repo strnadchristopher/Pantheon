@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from parity_driver import require
+from routines_acceptance import ordered, reveal
 from shell_acceptance import set_appearance, walglass_theme
 
 
@@ -31,7 +32,7 @@ def jobs_sample():
         {**common, "id": "library", "name": "Library due dates", "schedule_text": "Weekdays at 9:00 AM",
          "schedule": "0 9 * * 1-5", "about": "Lists the books due back this week.", "mode": "agent",
          "review": "This job has run for 30 days. Is it still useful?", "lifetime": "review",
-         "care": {"enabled": False, "calls": 4, "tokens": 2781, "budget": 10000, "can_undo": False}},
+         "care": {"enabled": False, "calls": 4, "tokens": 2781, "budget": 10000, "can_undo": True}},
         {**common, "id": "photos", "name": "Sort new photos", "schedule_text": "Every 15 minutes",
          "schedule": "every 15m", "state": "error", "why": "Script exited with code 1",
          "repair": {"enabled": True, "status": "investigating", "headline": "Pantheon is looking into it",
@@ -109,8 +110,10 @@ def journey(window, out, log):
         else:
             set_appearance(window, "Light" if name.endswith("light") else "Dark", name.startswith("glass"))
 
+    # ``PARITY_PAGES_PART=looks`` or ``states`` runs one half, so two lanes can run them side by side.
+    part = os.environ.get("PARITY_PAGES_PART")
     try:
-        for size in ("pages", "narrow", "pages-large"):
+        for size in ("pages", "narrow", "pages-large") if part != "states" else ():
             window.resize(size)
             looks = ("dark", "light", "glass-dark", "glass-light") if size == "pages" else ("dark",)
             for name in looks:
@@ -128,7 +131,7 @@ def journey(window, out, log):
                         window.wait(lambda f: "result-row-0" in f["anchors"], "no results")
                     shot(f"results-{state}-{size}-{name}")
                     leave()
-        if os.environ.get("PARITY_PAGES_BEFORE") != "1":
+        if part != "looks" and os.environ.get("PARITY_PAGES_BEFORE") != "1":
             states(window, jobs, results, seed, show, leave, look, shot)
     except Exception:
         shot("failure")
@@ -158,21 +161,119 @@ def states(window, jobs, results, seed, show, leave, look, shot):
     window.wait(lambda f: row("plants")["needs_you"] is None, "Done on the card did not settle the ask")
     window.click("routine-card-0-keep")
     window.wait(lambda f: row("library")["review"] is None, "Keep running on the card did not renew the job")
+    rows = json.loads(jobs.read_text(encoding="utf-8"))
+    resume = f"routine-card-{[r['id'] for r in ordered(rows)].index('tickets')}-resume"
+    reveal(window, resume)
+    window.click(resume)
+    window.wait(lambda f: row("tickets")["state"] == "active", "Resume on the card did not resume the job")
+    settings(window, jobs, row, shot)
+    keyboard(window, shot)
     window.click("routine-new")
     window.wait(lambda f: "management-routine-script" in f["anchors"], "creation form missing")
     shot("job-new")
     leave()
+    results.write_text(json.dumps([{"next": None, "days": [
+        {"day": "2026-01-05", "label": "Today", "summary": "", "pending": True, "projects": []}]}]), encoding="utf-8")
+    show("results")
+    shot("results-loading")
+    leave()
     # A failed read says so and offers another try; the next one recovers.
     results.write_text("fail", encoding="utf-8")
     show("results", "results-retry")
-    shot("results-kept-after-failure")
+    shot("results-failed")
     results.write_text(json.dumps(results_sample()), encoding="utf-8")
     window.click("results-retry")
     window.wait(lambda f: "result-row-0" in f["anchors"] and "results-retry" not in f["anchors"],
                 "Try again did not recover")
+    leave()
+    results.write_text("fail", encoding="utf-8")
+    show("results", "results-retry")
+    require("result-row-0" in window.read()["anchors"], "a failed read dropped the results it had")
+    shot("results-kept-after-failure")
+    results.write_text(json.dumps(results_sample()), encoding="utf-8")
+    window.click("results-retry")
+    window.wait(lambda f: "results-retry" not in f["anchors"], "Try again did not recover")
     # Every day loads on its own when there is room for it.
     window.wait(lambda f: "result-row-6" in f["anchors"], "the older day was not read")
     window.click("result-row-0")
     window.wait(lambda f: "page" not in f["anchors"] and f["state"].get("session") == "synthetic-096",
                 "a result did not open its chat")
     require("page" not in window.read()["anchors"], "Results stayed over the chat it opened")
+
+
+def settings(window, jobs, row, shot):
+    """Everything a job's own page can change, and the chats it links to."""
+    def index(rid):
+        return [r["id"] for r in ordered(json.loads(jobs.read_text(encoding="utf-8")))].index(rid)
+
+    def open_job(rid):
+        key = f"routine-row-{index(rid)}"
+        reveal(window, key)
+        window.click(key)
+        window.wait(lambda f: "routine-detail" in f["anchors"], f"{rid} did not open")
+
+    def press(key, done, why):
+        window.wait(lambda f: key in f["anchors"], f"{key} is missing")
+        reveal(window, key)
+        window.click(key)
+        window.wait(lambda f: done(), why)
+
+    library = lambda: row("library")
+    open_job("library")
+    press("routine-controls", lambda: True, "")
+    press("routine-keep", lambda: library()["review_at"].startswith("2026-02"), "Renew did not renew")
+    press("routine-undo", lambda: not library()["care"]["can_undo"], "Undo repair did not undo")
+    press("routine-self-repair", lambda: not library()["repair"]["enabled"], "Self-repair did not turn off")
+    press("routine-self-repair", lambda: library()["repair"]["enabled"], "Self-repair did not turn on")
+    press("routine-care", lambda: library()["care"]["enabled"], "Failure review did not turn on")
+    press("routine-budget", lambda: "routine-budget-field" in window.read()["anchors"], "no token limit editor")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("25000")
+    shot("job-settings")
+    press("routine-budget-save", lambda: library()["care"]["budget"] == 25000, "the token limit did not save")
+    press("routine-lifetime-ongoing", lambda: library()["lifetime"] == "ongoing", "the review policy did not change")
+    window.click("routine-back")
+    # A job nobody is fixing offers the repair on its card.
+    rows = json.loads(jobs.read_text(encoding="utf-8"))
+    next(r for r in rows["routines"] if r["id"] == "photos")["repair"] = {"enabled": True}
+    jobs.write_text(json.dumps(rows), encoding="utf-8")
+    window.click("routine-refresh")
+    window.wait(lambda f: "routine-card-0-repair" in f["anchors"], "the stopped job does not offer a repair")
+    shot("jobs-stopped")
+    press("routine-card-0-repair", lambda: row("photos")["repair"].get("status") == "investigating",
+          "Let Pantheon fix it did not start a repair")
+    window.wait(lambda f: "routine-card-0-repair" not in f["anchors"], "the job still waits on the person")
+    open_job("weather")
+    window.click("routine-outcome-0")
+    window.wait(lambda f: "page" not in f["anchors"] and f["state"].get("session") == "synthetic-096",
+                "a past run did not open its chat")
+    window.click("sidebar-routines")
+    window.wait(lambda f: "routine-row" in f["anchors"] or "routine-detail" in f["anchors"], "Jobs did not reopen")
+
+
+def keyboard(window, shot):
+    """The page without a mouse, and without the sidebar beside it."""
+    showing = lambda key: lambda f: key in f["anchors"]
+    window.click("sidebar-routines")  # Closed and opened again: the page has the keys.
+    window.ready()
+    window.click("sidebar-routines")
+    window.wait(showing("routine-row"), "Jobs did not open")
+    for _ in range(3):  # Refresh, New job, the first card.
+        window.ids.key("Tab")
+    shot("jobs-keyboard")
+    window.ids.key("Return")
+    window.wait(showing("routine-detail"), "Enter on a focused card did not open its job")
+    window.ids.key("Escape")
+    window.wait(lambda f: "routine-row" in f["anchors"] and "routine-detail" not in f["anchors"],
+                "Escape did not go back to the jobs")
+    window.ids.key("d", "Control_L")
+    window.wait(showing("page-show-sidebar"), "no way back to the hidden sidebar")
+    shot("jobs-no-sidebar")
+    window.click("page-show-sidebar")
+    window.wait(lambda f: "page-show-sidebar" not in f["anchors"], "the sidebar did not come back")
+    time.sleep(.3)
+    window.ids.key("Escape")
+    window.ready()
+    require("page" not in window.read()["anchors"], "Escape did not close the jobs")
+    window.click("sidebar-routines")
+    window.wait(showing("routine-row"), "Jobs did not open again")

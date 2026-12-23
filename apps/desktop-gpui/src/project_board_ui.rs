@@ -71,7 +71,7 @@ pub(super) fn icon_button(
 
 pub(super) fn primary(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     palette: Palette,
 ) -> Stateful<Div> {
     button(id, label, palette)
@@ -89,7 +89,7 @@ pub(super) fn primary(
 
 pub(super) fn secondary(
     id: impl Into<ElementId>,
-    label: &'static str,
+    label: impl Into<SharedString>,
     palette: Palette,
 ) -> Stateful<Div> {
     button(id, label, palette)

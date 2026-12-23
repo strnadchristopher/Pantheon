@@ -98,6 +98,7 @@ src/oracle_attention_ui.rs PARITY_ORACLE_ATTENTION_ONLY=1
 src/oracle_overview.rs logic
 src/oracle_overview_state.rs PARITY_ORACLE_OVERVIEW_ONLY=1
 src/oracle_overview_ui.rs PARITY_ORACLE_OVERVIEW_ONLY=1
+src/page_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/pages.rs logic
 src/paint_swatches.rs full
 src/palette_ui.rs PARITY_R5_ONLY=1,PARITY_STUDIO_ONLY=1

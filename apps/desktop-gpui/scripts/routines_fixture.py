@@ -47,7 +47,9 @@ ROUTINE_ACTIONS = {
     "notify": lambda row, action: row.update(notify=action["value"]),
     "lifetime": lambda row, action: row.update(lifetime=action["value"]),
     "care": _routine_care,
-    "keep": lambda row, action: row.update(review=None),
+    "keep": lambda row, action: row.update(review=None, review_at="2026-02-04T08:00:00+00:00"),
+    "budget": lambda row, action: row["care"].update(budget=int(action["value"])),
+    "undo": lambda row, action: row["care"].update(can_undo=False),
     "repair": _routine_repair,
     "ask": _routine_ask,
 }
