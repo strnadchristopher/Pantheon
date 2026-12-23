@@ -16,6 +16,7 @@ pub mod drafts;
 pub mod error_log;
 pub mod tiling;
 
+pub mod approvals;
 pub mod card_ref;
 pub mod chat_files;
 pub mod frame_stats;

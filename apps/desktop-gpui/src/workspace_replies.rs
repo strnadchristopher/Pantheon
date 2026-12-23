@@ -2,6 +2,14 @@
 //! `submitted` apply the two largest. Pushed events are handled by `event` in `workspace.rs`.
 
 use super::*;
+use hermes_desktop_gpui::approvals::WaitKind;
+
+/// What each listed chat waits on the person for.
+fn waiting(rows: &[ActiveSession]) -> BTreeMap<String, WaitKind> {
+    rows.iter()
+        .filter_map(|row| Some((row.session_key.clone(), row.waiting_on?)))
+        .collect()
+}
 
 impl Workspace {
     pub(super) fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
@@ -226,6 +234,7 @@ impl Workspace {
                     if page.not_modified == Some(true) {
                         return;
                     }
+                    self.waiting = waiting(&page.sessions);
                     let next: BTreeMap<String, ActivitySummary> = page
                         .sessions
                         .into_iter()
@@ -300,6 +309,7 @@ impl Workspace {
                             }
                         }
                     }
+                    self.waiting = waiting(&poll.active_sessions);
                     let next: BTreeMap<String, ActivitySummary> = poll
                         .active_sessions
                         .into_iter()
@@ -455,15 +465,19 @@ impl Workspace {
                     };
                     match answer {
                         Ok(answer) => {
-                            tile.prompts
-                                .retain(|prompt| prompt.prompt_id != answer.prompt_id);
+                            tile.prompt_answered(&answer.prompt_id, &answer.status);
                             tile.clarify
                                 .update(cx, |editor, cx| editor.set_text(String::new(), cx));
                         }
-                        Err(reason) => tile.notice = Some(reason),
+                        Err(reason) => {
+                            tile.answer_refused();
+                            tile.notice = Some(reason);
+                        }
                     }
                 }
+                self.tick_prompts(key, cx);
             }
+            Operation::SettleMissed(key, prompt) => self.missed_settled(key, prompt, reply),
             Operation::Inbox => {
                 self.inbox.loading = false;
                 match reply.decode::<Inbox>() {
@@ -739,6 +753,7 @@ impl Workspace {
                     offset_in_item: px(0.),
                 });
             }
+            self.tick_prompts(key, cx);
         } else {
             self.call(
                 Operation::Detach,
@@ -832,6 +847,7 @@ impl Workspace {
                     if ack.status != "unknown" {
                         tile.send_count += 1;
                         tile.send_accepted = Some(Instant::now());
+                        tile.approvals.moved_on();
                     }
                     tile.images.clear();
                 }

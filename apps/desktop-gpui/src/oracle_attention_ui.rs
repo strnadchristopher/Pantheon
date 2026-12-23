@@ -4,6 +4,7 @@
 //! it on the spot; a working row its live step; a finished row its outcome and a dismiss. The
 //! row opens its chat in the pane, over the list.
 use super::Workspace;
+use super::approval_ui::wait_label;
 use super::board_ui::{card_fill, status_tone};
 use super::manager_ui::working_mark;
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     oracle_attention::{
-        self as model, AskKind, Checks, GroupKey, Item, Primary, Shown, ShownGroup,
+        self as model, Act, AskKind, Checks, GroupKey, Item, Primary, Shown, ShownGroup,
     },
     project_board::Status,
 };
@@ -43,7 +44,7 @@ fn checks_tone(checks: Checks, palette: Palette) -> Hsla {
 }
 
 /// A compact action on a row: the filled one leads, the rest are outlined.
-fn action(
+pub(super) fn action(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     filled: bool,
@@ -709,6 +710,20 @@ impl Workspace {
                         )
                     }),
             )
+            // What kind of wait this is, so an approval never reads like a question.
+            .children(
+                row_data
+                    .waiting_on
+                    .filter(|_| needs)
+                    .and_then(|kind| wait_label(kind, palette))
+                    .map(|label| {
+                        label.relative().children(probe::region(
+                            &self.probe,
+                            format!("attention-waiting:{key}"),
+                            None,
+                        ))
+                    }),
+            )
             // The second line: the ask, the live step, or the outcome.
             .child(
                 div()
@@ -924,7 +939,33 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        let answers_in_chat = matches!(ask.kind, AskKind::Answer)
+        let missed = row_data.missed().is_some();
+        if missed {
+            for (what, label, act) in [
+                ("ask-again", "Ask again", Act::AskAgain),
+                ("let-go", "Dismiss", Act::LetGo),
+            ] {
+                let (target, filled) = (key.clone(), act == Act::AskAgain);
+                buttons.push(
+                    action(named(what), label, filled, palette)
+                        .when(!filled, |button| button.text_color(palette.muted))
+                        .children(probe::region(
+                            &self.probe,
+                            format!("attention-{what}:{key}"),
+                            None,
+                        ))
+                        .when(filled, |button| {
+                            button.tooltip(tooltip_with(label, Some("Ctrl+Enter"), palette))
+                        })
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            cx.stop_propagation();
+                            app.attention_missed(target.clone(), act.clone(), cx)
+                        }))
+                        .into_any_element(),
+                );
+            }
+        }
+        let answers_in_chat = (matches!(ask.kind, AskKind::Answer) && !missed)
             || (matches!(ask.kind, AskKind::Approval | AskKind::Clarify)
                 && (ask.multi_select || ask.free_text || ask.choices.is_empty()));
         if answers_in_chat {
@@ -982,11 +1023,15 @@ impl Workspace {
                 .projects
                 .iter()
                 .flat_map(|project| project.rows.iter())
-                .any(|shown| shown.row.session_id.as_deref() == Some(session))
-                .then_some(group.key)
+                .find(|shown| shown.row.session_id.as_deref() == Some(session))
+                .map(|shown| {
+                    let wait = shown.row.waiting_on.and_then(|kind| kind.label());
+                    let waits = group.key == GroupKey::NeedsYou && !shown.pending;
+                    (group.key, wait.filter(|_| waits))
+                })
         });
         match shown {
-            Some(key) => (key.label().into(), group_tone(key, palette)),
+            Some((key, wait)) => (wait.unwrap_or(key.label()).into(), group_tone(key, palette)),
             None => ("Chat".into(), palette.muted),
         }
     }

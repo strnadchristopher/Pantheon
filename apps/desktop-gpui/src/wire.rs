@@ -671,6 +671,11 @@ method!(Clarify, "clarify.respond", PromptAnswer, {
     pub prompt_id: String,
     pub answer: String,
 });
+method!(SettleMissed, "approval.missed", SettledMissed, {
+    pub session_id: String,
+    pub prompt_id: String,
+    pub action: &'static str,
+});
 method!(Inbox, "inbox.list", InboxPage, { pub limit: u32 });
 method!(ReadInbox, "inbox.read", ReadReceipt, { pub session_id: String, pub read: bool });
 
@@ -1170,6 +1175,8 @@ pub struct ActiveSessions {
 pub struct ActiveSession {
     pub session_key: String,
     pub activity: Option<ActivitySummary>,
+    #[serde(default)]
+    pub waiting_on: Option<crate::approvals::WaitKind>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1197,6 +1204,8 @@ pub struct Snapshot {
     pub pending: Vec<PendingAdmission>,
     #[serde(default)]
     pub prompts: Vec<PendingPrompt>,
+    #[serde(default)]
+    pub missed_approval: Option<crate::approvals::Missed>,
     pub info: SessionInfo,
     #[serde(default)]
     pub transcript_etag: Option<String>,
@@ -1670,6 +1679,18 @@ pub struct PendingPrompt {
     pub question: Option<String>,
     #[serde(default)]
     pub multi_select: Option<bool>,
+    /// What an approval touches (full paths) and, in a few words, why it asks.
+    #[serde(default)]
+    pub targets: Option<Vec<String>>,
+    #[serde(default)]
+    pub why: Option<String>,
+    /// How long it waits; in a snapshot, `remaining_s` is what was left of that when read.
+    #[serde(default)]
+    pub timeout_s: Option<f64>,
+    #[serde(default)]
+    pub remaining_s: Option<f64>,
+    #[serde(skip, default = "std::time::Instant::now")]
+    pub received: std::time::Instant,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -1706,6 +1727,11 @@ pub struct SessionRef {
 #[derive(Debug, Deserialize)]
 pub struct InterruptReply {
     pub execution_state: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SettledMissed {
+    pub status: String,
 }
 
 #[derive(Debug, Deserialize)]

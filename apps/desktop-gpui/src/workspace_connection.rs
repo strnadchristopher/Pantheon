@@ -48,6 +48,7 @@ impl Workspace {
         self.pending_setup = None;
         self.activity.clear();
         self.activity_rows.clear();
+        self.waiting.clear();
         self.active_list_etag = None;
         self.poll_activity_etag = None;
         self.activity_open = None;
@@ -176,6 +177,7 @@ impl Workspace {
         self.report_error(reason);
         self.activity.clear();
         self.activity_rows.clear();
+        self.waiting.clear();
         self.active_list_etag = None;
         self.poll_activity_etag = None;
         self.activity_open = None;
@@ -226,6 +228,7 @@ impl Workspace {
             tile.turn_clock = TurnClock::default();
             tile.interrupting = false;
             tile.answering = None;
+            tile.approvals.disconnected();
             tile.editing_effort = false;
             if tile.effort_requested.take().is_some() {
                 tile.draft_effort = None;
@@ -472,6 +475,7 @@ impl Workspace {
                     | Operation::DeliverOutbox(..)
                     | Operation::Interrupt { .. }
                     | Operation::Answer(..)
+                    | Operation::SettleMissed(..)
                     | Operation::Detach
                     | Operation::Shell(_)
                     | Operation::Pantheon(_)

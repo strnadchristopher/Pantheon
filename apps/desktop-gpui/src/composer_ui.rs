@@ -5,7 +5,6 @@ use crate::{
     workspace::{Boot, Tile, Workspace},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::wire::PromptKind;
 
 #[path = "strike.rs"]
 mod strike;
@@ -285,81 +284,7 @@ impl Workspace {
                             .text_ellipsis()
                     }),
             )
-            .children(tile.prompts.iter().take(3).map(|prompt| {
-                let label = if prompt.kind == PromptKind::Approval {
-                    "Approval required"
-                } else {
-                    "Clarification needed"
-                };
-                let detail = if prompt.kind == PromptKind::Approval {
-                    prompt.command.as_ref().or(prompt.description.as_ref())
-                } else {
-                    prompt.question.as_ref()
-                }
-                .cloned()
-                .unwrap_or_default();
-                let embedded = prompt.multi_select != Some(true) && prompt.edit.is_none();
-                let can_answer = !tile.refreshing && tile.answering.is_none() && embedded;
-                column()
-                    .bg(palette.elevated)
-                    .rounded(px(if crate::mvp::MVP { 0. } else { 6. }))
-                    .p(px(12.))
-                    .gap(px(8.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
-                    .child(div().child(detail))
-                    .when(!embedded, |card| {
-                        card.child(muted("Answer this prompt in Hermes Desktop.", palette))
-                    })
-                    .when(can_answer, |card| {
-                        if prompt.kind == PromptKind::Clarify && prompt.choices.is_empty() {
-                            let id = prompt.prompt_id.clone();
-                            let answer_id = id.clone();
-                            return card.child(
-                                row()
-                                    .gap(px(8.))
-                                    .child(div().flex_1().child(tile.clarify.clone()))
-                                    .child(button("answer", "Answer", palette).on_click(
-                                        cx.listener(move |app, _, _, cx| {
-                                            app.send_clarification(answer_id.clone(), cx)
-                                        }),
-                                    ))
-                                    .child(button("skip-answer", "Skip", palette).on_click(
-                                        cx.listener(move |app, _, _, cx| {
-                                            app.answer(id.clone(), String::new(), cx)
-                                        }),
-                                    )),
-                            );
-                        }
-                        card.child(row().gap(px(6.)).flex_wrap().children(
-                            prompt.choices.iter().enumerate().map(|(index, choice)| {
-                                let id = prompt.prompt_id.clone();
-                                let choice = choice.clone();
-                                let label = match (prompt.kind, choice.as_str()) {
-                                    (PromptKind::Approval, "once") => "Allow once",
-                                    (PromptKind::Approval, "session") => "Allow for session",
-                                    (PromptKind::Approval, "always") => "Always allow",
-                                    (PromptKind::Approval, "deny") => "Deny",
-                                    _ => choice.as_str(),
-                                }
-                                .to_owned();
-                                button(
-                                    SharedString::from(format!("choice:{id}:{index}")),
-                                    label,
-                                    palette,
-                                )
-                                .relative()
-                                .children(probe::region(
-                                    &probe,
-                                    format!("composer-prompt/{choice}"),
-                                    None,
-                                ))
-                                .on_click(cx.listener(
-                                    move |app, _, _, cx| app.answer(id.clone(), choice.clone(), cx),
-                                ))
-                            }),
-                        ))
-                    })
-            }))
+            .children(self.prompt_cards(tile, palette, cx))
             // A fixed-height footer keeps activity changes from moving the transcript.
             .child(
                 div().relative().w_full().h(px(32.)).flex_none().child(

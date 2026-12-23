@@ -4,6 +4,7 @@
 //! the order held still under the pointer, the live activity line's throttle, and the plain
 //! sentences for refusals and elapsed time. State lives in `oracle_attention_state.rs`, drawing
 //! in `oracle_attention_ui.rs`.
+use crate::approvals::WaitKind;
 use crate::project_manager::clip;
 use crate::wire::Method;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -204,6 +205,20 @@ pub struct Row {
     pub review: Option<Review>,
     #[serde(default)]
     pub card: Option<CardRef>,
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
+}
+
+impl Row {
+    /// An approval that timed out and can be asked for again from here.
+    pub fn missed(&self) -> Option<(&str, &str)> {
+        let ask = self.ask.as_ref()?;
+        (self.waiting_on == Some(WaitKind::ApprovalTimeout)).then_some(())?;
+        Some((
+            ask.session_id.as_deref().or(self.session_id.as_deref())?,
+            ask.prompt_id.as_deref()?,
+        ))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -435,6 +450,9 @@ pub enum Act {
     },
     Merge,
     MarkDone,
+    /// An approval that timed out: have the agent request it again, or let it go.
+    AskAgain,
+    LetGo,
     Dismiss,
 }
 
@@ -442,9 +460,9 @@ impl Act {
     /// Where the row goes at once.
     pub fn moves_to(&self) -> Option<GroupKey> {
         match self {
-            Self::Answer { .. } => Some(GroupKey::Running),
+            Self::Answer { .. } | Self::AskAgain => Some(GroupKey::Running),
             Self::Merge | Self::MarkDone => Some(GroupKey::Done),
-            Self::Dismiss => None,
+            Self::LetGo | Self::Dismiss => None,
         }
     }
 
@@ -455,7 +473,8 @@ impl Act {
             Self::Answer { label, .. } => format!("{label}. Back to work"),
             Self::Merge => "Merging the pull request".into(),
             Self::MarkDone => "Marked done".into(),
-            Self::Dismiss => String::new(),
+            Self::AskAgain => "Asking for the approval again".into(),
+            Self::LetGo | Self::Dismiss => String::new(),
         }
     }
 }
@@ -855,6 +874,7 @@ pub enum Primary {
     MarkDone,
     Review,
     Answer,
+    AskAgain,
     Dismiss,
     Open,
 }
@@ -887,6 +907,7 @@ pub fn primary(row: &Row) -> Primary {
         AskKind::Merge if row.review.is_some() => Primary::Review,
         AskKind::Review if row.card.is_some() => Primary::MarkDone,
         AskKind::Review if row.review.is_some() => Primary::Review,
+        AskKind::Answer if row.missed().is_some() => Primary::AskAgain,
         AskKind::Answer => Primary::Answer,
         _ => Primary::Open,
     }
@@ -987,7 +1008,8 @@ pub fn refusal(act: &Act, reason: &str) -> String {
         Act::Answer { .. } => "That answer didn't go through",
         Act::Merge => "The pull request didn't merge",
         Act::MarkDone => "It couldn't be marked done",
-        Act::Dismiss => "It couldn't be cleared",
+        Act::AskAgain => "The approval wasn't asked for again",
+        Act::LetGo | Act::Dismiss => "It couldn't be cleared",
     };
     let why =
         if reason.contains("revision") || reason.contains("conflict") || reason.contains("stale") {
@@ -1061,6 +1083,21 @@ mod tests {
                 {"key": "running:p1", "project_id": "p1", "name": "Gimme", "rows": [row("r1", "running")]}]},
             {"key": "mystery", "projects": []},
         ]}))
+    }
+
+    #[test]
+    fn a_timed_out_approval_leads_with_ask_again() {
+        let mut missed: Row = serde_json::from_value(json!({
+            "key": "t1", "session_id": "t1", "title": "Update the notes", "state": "needs_you",
+            "waiting_on": "approval_timeout",
+            "ask": {"kind": "answer", "session_id": "t1", "choices": [], "prompt_id": "p9"}}))
+        .unwrap();
+        assert_eq!(missed.missed(), Some(("t1", "p9")));
+        assert_eq!(primary(&missed), Primary::AskAgain);
+        assert_eq!(Act::AskAgain.moves_to(), Some(GroupKey::Running));
+        // Finished work that only wants a reply still opens the chat.
+        missed.waiting_on = None;
+        assert_eq!(primary(&missed), Primary::Answer);
     }
 
     #[test]

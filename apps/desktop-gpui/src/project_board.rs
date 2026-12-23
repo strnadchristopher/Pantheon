@@ -2,6 +2,7 @@
 //! model the window draws. A board is a lens over the project's own chats: a
 //! card's chat is the real session, never a copy, and To Do is the person's
 //! own list that no agent reads.
+use crate::approvals::WaitKind;
 use crate::wire::Method;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -218,6 +219,9 @@ pub struct Card {
     /// In Progress only: the chat's latest step, projected at read time (never stored).
     #[serde(default)]
     pub activity: Option<String>,
+    /// Needs You only: what kind of wait it is (projected like `activity`).
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
     #[serde(default)]
     pub pr: Option<PullRequest>,
     /// Epoch seconds; `None` on cards made before the board kept time.
@@ -581,6 +585,22 @@ pub struct CardView {
     pub save_error: Option<String>,
     pub pending: Option<Action>,
     pub note: Option<String>,
+}
+
+impl CardView {
+    /// What a card in Needs You waits on; nothing once it is acted on.
+    pub fn waits_on(&self) -> Option<WaitKind> {
+        self.card
+            .waiting_on
+            .filter(|_| self.status == Status::NeedsYou && self.pending.is_none())
+    }
+
+    /// Its status in words: in Needs You, what it waits on when the gateway says.
+    pub fn status_label(&self) -> &'static str {
+        self.waits_on()
+            .and_then(WaitKind::label)
+            .unwrap_or(self.status.label())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1183,6 +1203,7 @@ impl Board {
                 detail: None,
                 model: None,
                 activity: None,
+                waiting_on: None,
                 pr: None,
                 created_at: None,
                 moved_at: None,
@@ -1395,6 +1416,7 @@ mod tests {
             detail: None,
             model: None,
             activity: None,
+            waiting_on: None,
             pr: None,
             created_at: None,
             moved_at: None,

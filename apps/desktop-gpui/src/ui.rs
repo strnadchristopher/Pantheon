@@ -1012,11 +1012,24 @@ impl Workspace {
                 } else {
                     ActivityState::Idle
                 });
+            let waiting = self
+                .waiting
+                .get(&sid)
+                .and_then(|kind| crate::workspace::approval_ui::wait_label(*kind, palette));
+            let waits = waiting.is_some();
             let status = row()
                 .gap(px(8.))
                 .children(self.native_session_tag(&sid))
+                // Waiting on the person says for what; the dot is for work in motion.
+                .children(waiting.map(|label| {
+                    label.relative().children(probe::region(
+                        &self.probe,
+                        format!("session-waiting/{sid}"),
+                        None,
+                    ))
+                }))
                 // Idle is the norm; only a chat doing something gets a dot.
-                .when(state != ActivityState::Idle, |status| {
+                .when(state != ActivityState::Idle && !waits, |status| {
                     status.child(
                         div()
                             .flex_none()
@@ -1629,7 +1642,7 @@ impl Workspace {
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
             Overlay::Reasoning => "reasoning",
-        }), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
+        }), "prompts": self.prompts_observation(tile), "session": tile.stored, "draft": editor.text, "compact": !editor.expanded && editor.text.is_empty(),
 
             "archieGlass": self.archie.is_some(),
             "libraryCollection": self.library.collection(),
