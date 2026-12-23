@@ -34,6 +34,7 @@ impl Workspace {
         self.native.host.disconnect();
         self.cleanup.reset();
         self.prompt_cap.reset();
+        self.approval_settings = Default::default();
         self.stt = Default::default();
         self.stt_scope = None;
         self.voice_access = Default::default();
@@ -162,6 +163,7 @@ impl Workspace {
         self.native.host.disconnect();
         self.cleanup.reset();
         self.prompt_cap.reset();
+        self.approval_settings = Default::default();
         self.stt = Default::default();
         self.stt_scope = None;
         self.voice_access = Default::default();
@@ -431,6 +433,7 @@ impl Workspace {
                     | Operation::WriteEffort { .. }
                     | Operation::Cleanup(_)
                     | Operation::PromptCap(_)
+                    | Operation::ApprovalSettings(_)
                     | Operation::VoiceAccess(_)
                     | Operation::ReadUiSettings
                     | Operation::WriteUiSettings
@@ -588,6 +591,7 @@ impl Workspace {
                         | Operation::PollActivity
                         | Operation::Cleanup(..)
                         | Operation::PromptCap(..)
+                        | Operation::ApprovalSettings(..)
                         | Operation::VoiceAccess(..)
                         | Operation::ReadUiSettings
                         | Operation::WriteUiSettings

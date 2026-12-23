@@ -66,6 +66,18 @@ method!(SetApprovalMode, "config.set", ApprovalSetting, {
     pub key: ApprovalKey,
     pub value: ApprovalMode,
 });
+method!(
+    ReadApprovalSettings,
+    "approvals.settings",
+    ApprovalSettings,
+    {}
+);
+method!(UpdateApprovalSettings, "approvals.settings.update", ApprovalSettings, {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_s: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revoke: Option<String>,
+});
 method!(ReadReasoning, "config.get", ReasoningSetting, { pub key: ReasoningKey });
 method!(ReadPromptCap, "config.get", PromptCap, { pub key: &'static str });
 method!(SetPromptCap, "config.set", PromptCap, { pub key: &'static str, pub value: u64 });
@@ -732,6 +744,23 @@ pub enum ApprovalMode {
 #[derive(Debug, Deserialize)]
 pub struct ApprovalSetting {
     pub value: ApprovalMode,
+}
+
+/// Settings → Approvals (`gateway/session_approval_settings.py`).
+#[derive(Debug, Deserialize)]
+pub struct ApprovalSettings {
+    pub mode: ApprovalMode,
+    pub timeout_s: u64,
+    #[serde(default)]
+    pub always_allowed: Vec<String>,
+    pub protected_files: bool,
+    #[serde(default)]
+    pub protected_extra: Vec<String>,
+    #[serde(default)]
+    pub started_with_yolo: bool,
+    /// Fields an administrator pinned: `mode`, `timeout_s`, `always_allowed`.
+    #[serde(default)]
+    pub managed: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]

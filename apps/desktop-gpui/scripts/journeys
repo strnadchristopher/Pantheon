@@ -126,6 +126,7 @@ src/project_board_ui.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=
 src/project_manager.rs logic
 src/project_manager_state.rs PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 src/project_manager_ui.rs PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
+src/approval_settings.rs PARITY_APPROVALS_ONLY=1
 src/prompt_cap_settings.rs PARITY_HOME_ONLY=1
 src/prompt_history.rs logic
 src/quota_ring.rs PARITY_FIVE_ONLY=1

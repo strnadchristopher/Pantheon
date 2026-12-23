@@ -64,6 +64,7 @@ enum Command {
     SystemSettings,
     /// Settings → Updates: channels, both updaters and patch notes.
     UpdateSettings,
+    ApprovalSettings,
     SetTextSize(TextSize),
 }
 
@@ -187,7 +188,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Chat", None),
             ("Appearance", Some(APPEARANCE)),
             ("Workspace", Some(WORKSPACES)),
-            ("Safety", None),
+            ("Safety", Some(ApprovalSettings)),
             ("Browser", None),
             ("Memory & Context", None),
             ("Voice", None),
@@ -215,6 +216,7 @@ const MVP_GROUPS: &[(&str, &[Row])] = &[
             ("Settings", Some(APPEARANCE)),
             ("Jobs", Some(Open(Overlay::Page(Page::Routines)))),
             ("Inbox", Some(Open(Overlay::Tray))),
+            ("Approvals", Some(ApprovalSettings)),
             ("Check for updates", Some(UpdateSettings)),
             ("Archived chats", Some(ShowArchived)),
             ("Archive this chat", Some(ArchiveCurrent)),
@@ -687,6 +689,11 @@ impl Workspace {
                 self.settings_tab = 3;
                 cx.notify();
             }
+            ApprovalSettings => self.show_settings_tab(
+                crate::workspace::approval_settings::APPROVALS_TAB,
+                window,
+                cx,
+            ),
             UpdateSettings => self.show_settings_tab(crate::ui::UPDATES_TAB, window, cx),
             SearchChats => {
                 if !self.sidebar_docked(window.viewport_size().width) {

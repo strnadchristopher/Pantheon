@@ -91,6 +91,10 @@ impl Workspace {
 
     fn choose_approval(&mut self, mode: ApprovalMode, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss(window, cx);
+        self.write_approval(mode, cx);
+    }
+
+    pub(super) fn write_approval(&mut self, mode: ApprovalMode, cx: &mut Context<Self>) {
         if self.boot == Boot::Ready
             && self.chrome.approval.is_some_and(|current| current != mode)
             && !self.chrome.saving_approval

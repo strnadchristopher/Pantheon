@@ -1549,6 +1549,8 @@ def main():
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):
         env["PARITY_SMOOTH_CARET_ONLY"] = os.environ["PARITY_SMOOTH_CARET_ONLY"]
+    if os.environ.get("PARITY_APPROVALS_PART"):
+        env["PARITY_APPROVALS_PART"] = os.environ["PARITY_APPROVALS_PART"]
     if os.environ.get("PARITY_ERROR_TRAY_ONLY"):
         env["PARITY_ERROR_TRAY_ONLY"] = os.environ["PARITY_ERROR_TRAY_ONLY"]
     os.environ.clear()

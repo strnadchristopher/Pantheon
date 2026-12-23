@@ -3,6 +3,8 @@ mod transcript_live;
 
 #[path = "workspace_active_chats.rs"]
 pub(crate) mod active_chats;
+#[path = "approval_settings.rs"]
+pub(crate) mod approval_settings;
 #[path = "approval_ui.rs"]
 pub(crate) mod approval_ui;
 #[path = "workspace_attachments.rs"]
@@ -473,6 +475,7 @@ enum Operation {
     },
     Cleanup(cleanup::Action),
     PromptCap(prompt_cap::Action),
+    ApprovalSettings(approval_settings::Action),
     VoiceAccess(voice_settings::Action),
     ReadUiSettings,
     WriteUiSettings,
@@ -584,6 +587,7 @@ pub struct Workspace {
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
+    approval_settings: approval_settings::State,
     voice_access: voice_settings::State,
     pub(crate) gateway_features: BTreeSet<String>,
     pub models: model_picker::Picker,
@@ -625,7 +629,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 8],
+    pub(crate) settings_focus: [FocusHandle; 9],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -749,6 +753,7 @@ impl Workspace {
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
+            approval_settings: Default::default(),
             voice_access: Default::default(),
             gateway_features: BTreeSet::new(),
             models: model_picker::Picker::new(cx),

@@ -1748,6 +1748,7 @@ impl Workspace {
                 .map(|at| at.elapsed().as_millis())
         );
         state["settingsTab"] = self.settings_tab.into();
+        state["approvalSettings"] = self.approval_settings_observation();
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();

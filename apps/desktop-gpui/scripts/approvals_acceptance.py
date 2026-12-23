@@ -1,11 +1,14 @@
 """Approvals journey (`PARITY_APPROVALS_ONLY=1`), synthetic only (`approvals_fixture.py`).
+`PARITY_APPROVALS_PART=chats` or `=settings` runs one half, so two lanes can share the work.
 
 Real pointer and keys, in dark and light. In a chat: an approval pending, on its way, approved, denied and
 timed out (then asked for again, and dismissed), a command with all its choices, and questions. In the lists:
 an approval beside a question, an approval that timed out and a stopped task, in Oracle's attention panel, on
-the project board and in the sidebar.
+the project board and in the sidebar. In Settings: auto-approve on, asking first, the time to answer,
+removing what was always allowed until nothing is left, a gateway that fails and one that is older.
 """
 import json
+import os
 import time
 
 from parity_driver import require
@@ -133,6 +136,78 @@ def check_lists(window, out, look):
         time.sleep(0.5)
 
 
+APPROVALS_TAB = "settings-tab-8"
+
+
+def settings(frame):
+    return frame["state"]["approvalSettings"]
+
+
+def open_settings(window):
+    window.click("rail-settings" if "rail-settings" in window.read()["anchors"] else "sidebar-settings")
+    window.click(APPROVALS_TAB)
+    return window.wait(lambda f: f["state"]["settingsTab"] == 8 and not settings(f)["pending"]
+                       and "approvals-headline" in f["anchors"], "the Approvals tab did not load")
+
+
+def close_settings(window):
+    window.ids.key("Escape")
+    window.wait(lambda f: f["state"]["overlay"] != "appearance", "Settings did not close")
+
+
+def check_settings(window, out, log, look):
+    fault = log.with_name("approvals-settings")
+    frame = open_settings(window)
+    first = settings(frame)
+    require(first["mode"] == "off" and "approvals-protected" in frame["anchors"], f"not auto-approve: {first}")
+    shot(window, out, f"settings-auto-approve-{look}")
+    window.click("approval-mode-manual")
+    window.wait(lambda f: settings(f)["mode"] == "manual" and not settings(f)["saving"], "Manual was not saved")
+    window.click("approval-wait-5-min")
+    window.wait(lambda f: settings(f)["wait"] == 300 and not settings(f)["pending"], "5 minutes was not saved")
+    shot(window, out, f"settings-manual-{look}")
+    window.click("approval-mode-smart")
+    window.wait(lambda f: settings(f)["mode"] == "smart" and not settings(f)["saving"], "Smart was not saved")
+    if look == "dark":
+        fault.write_text("refuse")
+        window.click("approval-revoke-0")
+        window.wait(lambda f: settings(f)["failed"] and "approvals-reload" in f["anchors"], "no error for a refused edit")
+        shot(window, out, "settings-refused-dark")
+        fault.unlink()
+        window.click("approvals-reload")
+        window.wait(lambda f: len(settings(f)["allowed"]) == 2 and not settings(f)["failed"], "Try again did not remove it")
+        while settings(window.read())["allowed"]:
+            count = len(settings(window.read())["allowed"])
+            window.click("approval-revoke-0")
+            window.wait(lambda f: len(settings(f)["allowed"]) < count and not settings(f)["pending"], "Remove did nothing")
+        require("approvals-allowed-empty" in window.read()["anchors"], "no empty state")
+        window.resize("narrow")
+        shot(window, out, "settings-smart-empty-dark")
+        window.resize("wide")
+    window.click("approval-mode-off")
+    window.wait(lambda f: settings(f)["mode"] == "off" and not settings(f)["saving"], "Off was not saved")
+    window.click("approval-wait-1-min")
+    window.wait(lambda f: settings(f)["wait"] == 60, "1 minute was not saved")
+    window.click("settings-tab-1")  # the arrow keys follow the order on screen: Chats, Approvals, Status bar
+    window.ids.key("Down")
+    window.state(settingsTab=8)
+    window.ids.key("Down")
+    window.state(settingsTab=2)
+    close_settings(window)
+
+
+def check_older_gateway(window, out, log):
+    """A gateway without `approvals.settings`: the mode still works, and nothing else is claimed."""
+    fault = log.with_name("approvals-settings")
+    fault.write_text("older")
+    frame = open_settings(window)
+    window.wait(lambda f: settings(f)["older"], "the missing method was not noticed")
+    shot(window, out, "settings-older-gateway-light")
+    require("approval-mode-off" in frame["anchors"], "an older gateway lost its mode")
+    fault.unlink()
+    close_settings(window)
+
+
 def check_ask_again(window, out):
     """The timed-out row brings its approval back from the list."""
     window.click("noah-home")
@@ -145,13 +220,21 @@ def journey(window, out, log):
     from shell_acceptance import set_appearance
     window.wait = Diagnosed(window, out)
     window.resize("wide")
+    part = os.environ.get("PARITY_APPROVALS_PART")
     for look in ("dark", "light"):
         set_appearance(window, look.title(), False)
-        check_chat(window, out, log, look)
-        if look == "dark":
-            check_keys(window, out)
-        check_lists(window, out, look)
-        window.click("new-chat")
-    check_ask_again(window, out)
+        if part != "settings":
+            check_chat(window, out, log, look)
+            if look == "dark":
+                check_keys(window, out)
+            check_lists(window, out, look)
+        if part != "chats":
+            check_settings(window, out, log, look)
+        if part != "settings":
+            window.click("new-chat")
+    if part != "settings":
+        check_ask_again(window, out)
+    if part != "chats":
+        check_older_gateway(window, out, log)
     window.png(out / "shell-quota-refreshed.png")
     print("Approvals journey passed", flush=True)
