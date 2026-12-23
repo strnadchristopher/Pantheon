@@ -208,11 +208,15 @@ def watch_workspace(ledger: Ledger, workspace: Path) -> None:
         tracked = ledger.state(db, "workspaces") or {}
         if time.time() - tracked.get(path, 0) < 3600:
             return
-    with ledger.locked(), ledger.connect(write=True) as db:
+
+    def write(db) -> None:
         tracked = ledger.state(db, "workspaces") or {}
         tracked[path] = time.time()
         latest = sorted(tracked, key=tracked.get, reverse=True)[:32]
         ledger.set_state(db, "workspaces", {key: tracked[key] for key in latest})
+
+    ledger.write_soon(write)
+
 
 def terminal_state(cwd: str, *, local: bool, mounted: str | None) -> DiskState | None:
     targets = [Path(cwd or ".").expanduser()] if local else ([Path(mounted)] if mounted else [])

@@ -56,14 +56,18 @@ def _archive_dir() -> Path:
     return _skills_dir() / ".archive"
 
 
-def _flock(fd, lock: bool) -> None:
+class LockBusy(Exception):
+    """``skill_file_lock(wait=False)`` found the lock held elsewhere."""
+
+
+def _flock(fd, lock: bool, wait: bool = True) -> None:
     if fcntl:
-        return fcntl.flock(fd, fcntl.LOCK_EX if lock else fcntl.LOCK_UN)
+        return fcntl.flock(fd, (fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB) if lock else fcntl.LOCK_UN)
     if msvcrt is not None:
         fd.seek(0)
         locking = getattr(msvcrt, "locking", None)
         if callable(locking):
-            mode = getattr(msvcrt, "LK_LOCK" if lock else "LK_UNLCK", 0)
+            mode = getattr(msvcrt, ("LK_LOCK" if wait else "LK_NBLCK") if lock else "LK_UNLCK", 0)
             locking(fd.fileno(), mode, 1)
 
 
@@ -71,10 +75,10 @@ _held_locks = threading.local()  # per thread: flock is NOT re-entrant across se
 
 
 @contextmanager
-def skill_file_lock(lock_path: Path):
+def skill_file_lock(lock_path: Path, *, wait: bool = True):
     """Exclusive cross-process lock on ``lock_path`` held across a read-modify-write cycle.
     Re-entrant within one thread (a nested acquire of the same path just runs); a no-op
-    where neither fcntl nor msvcrt exists."""
+    where neither fcntl nor msvcrt exists. ``wait=False`` raises ``LockBusy`` instead of blocking."""
     lock_path = Path(lock_path)
     held = getattr(_held_locks, "paths", None)
     if held is None:
@@ -86,7 +90,12 @@ def skill_file_lock(lock_path: Path):
     if msvcrt and (not lock_path.exists() or lock_path.stat().st_size == 0):
         lock_path.write_text(" ", encoding="utf-8")  # msvcrt needs a non-empty byte range to lock
     with open(lock_path, "r+" if msvcrt else "a+", encoding="utf-8") as fd:
-        _flock(fd, True)
+        try:
+            _flock(fd, True, wait)
+        except (BlockingIOError, PermissionError) as exc:  # msvcrt reports a held range as EACCES
+            if wait:
+                raise
+            raise LockBusy(str(lock_path)) from exc
         held.add(lock_path)
         try:
             yield

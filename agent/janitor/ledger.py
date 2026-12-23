@@ -10,7 +10,9 @@ import re
 import sqlite3
 import stat
 import sys
+import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -19,7 +21,7 @@ from pathlib import Path
 from agent.janitor.policy import Entry, Kind
 from hermes_constants import assert_named_profile_home_live, get_hermes_home
 from hermes_dir_acl import make_user_dir
-from tools.skill_usage import skill_file_lock
+from tools.skill_usage import LockBusy, skill_file_lock
 
 logger = logging.getLogger(__name__)
 
@@ -131,11 +133,31 @@ class Ledger:
         self.path = self.root / "ledger.sqlite3"
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, wait: bool = True):
         assert_named_profile_home_live(self.root)
         make_user_dir(self.root, mode=0o700, parents=True, exist_ok=True)
-        with skill_file_lock(self.root / "ledger.guard"):
+        with skill_file_lock(self.root / "ledger.guard", wait=wait):
             yield
+
+    def write_soon(self, write: Callable[[sqlite3.Connection], None]) -> bool:
+        """Run ``write`` now, or hand it to a background thread when a cleanup pass holds the ledger.
+
+        A pass keeps the guard for minutes, and producers call this while holding locks the gateway's
+        event loop needs, so they must never wait for it. Returns whether the write already ran. A
+        process that exits first loses its queued writes, which only leaves those paths uncleaned.
+        """
+        global _backlog_running
+        with _backlog_lock:
+            if not _backlog_running:
+                try:
+                    with self.locked(wait=False), self.connect(write=True) as db:
+                        write(db)
+                    return True
+                except LockBusy:
+                    threading.Thread(target=_drain_backlog, name="cleanup-ledger", daemon=True).start()
+                    _backlog_running = True
+            _backlog.append((self, write))
+        return False
 
     @contextmanager
     def connect(self, *, write: bool = False):
@@ -189,27 +211,31 @@ class Ledger:
                owner: dict | None = None, previous: Entry | None = None,
                expected: tuple[int, int] | None = None) -> None:
         path = canonical(path)
-        with self.locked():
-            info = safe_stat(path)
-            if expected is not None and expected != (info.st_dev, info.st_ino):
-                return
-            fingerprint = None
-            if kind not in (Kind.WORKTREE, Kind.LOG):
-                try:
-                    fingerprint = snapshot(path).fingerprint
-                except (OSError, RuntimeError):
-                    # Preserve provenance even when the contents cannot be safely removed.
-                    pass
-            now = time.time()
-            entry = Entry(path, kind, previous.session if previous else session, purpose,
-                          previous.created if previous else now, now, info.st_dev, info.st_ino,
-                          repo.resolve() if repo else None, branch,
-                          canonical(worktree) if worktree else None, fingerprint, owner)
-            with self.connect(write=True) as db:
-                if previous is not None:
-                    db.execute("DELETE FROM resources WHERE path = ? AND device = ? AND inode = ?",
-                               (str(previous.path), previous.device, previous.inode))
-                self.put(db, entry)
+        # Identity and fingerprint describe the path as created. Taken when a queued write finally
+        # runs, they would vouch for edits made since and let cleanup delete them.
+        info = safe_stat(path)
+        if expected is not None and expected != (info.st_dev, info.st_ino):
+            return
+        fingerprint = None
+        if kind not in (Kind.WORKTREE, Kind.LOG):
+            try:
+                fingerprint = snapshot(path).fingerprint
+            except (OSError, RuntimeError):
+                # Preserve provenance even when the contents cannot be safely removed.
+                pass
+        now = time.time()
+        entry = Entry(path, kind, previous.session if previous else session, purpose,
+                      previous.created if previous else now, now, info.st_dev, info.st_ino,
+                      repo.resolve() if repo else None, branch,
+                      canonical(worktree) if worktree else None, fingerprint, owner)
+
+        def write(db) -> None:
+            if previous is not None:
+                db.execute("DELETE FROM resources WHERE path = ? AND device = ? AND inode = ?",
+                           (str(previous.path), previous.device, previous.inode))
+            self.put(db, entry)
+
+        self.write_soon(write)
 
     @staticmethod
     def put(connection, entry: Entry) -> None:
@@ -237,12 +263,16 @@ class Ledger:
         if cached is not None and cached[0] == sig:
             if not any(item in cached[1] for item in paths):
                 return
-        with self.locked(), self.connect(write=True) as db:
+        now, tracked = time.time(), frozenset()
+
+        def write(db) -> None:
+            nonlocal tracked
             tracked = frozenset(row[0] for row in db.execute("SELECT path FROM resources"))
-            if any(item in tracked for item in paths):
-                now = time.time()
-                db.executemany("UPDATE resources SET last_used = ? WHERE path = ?",
-                               [(now, item) for item in paths if item in tracked])
+            db.executemany("UPDATE resources SET last_used = ? WHERE path = ?",
+                           [(now, item) for item in paths if item in tracked])
+
+        if not self.write_soon(write):
+            return
         new_sig = _ledger_file_sig(self.path)
         if new_sig is not None:
             _TRACKED_PATHS_CACHE[cache_key] = (new_sig, tracked)
@@ -302,6 +332,27 @@ class Ledger:
         connection.execute("INSERT OR REPLACE INTO state VALUES (?, ?)", (key, json.dumps(value)))
 
 
+# Writes that arrived during a cleanup pass, in order. One thread drains them, then exits.
+_backlog: deque[tuple[Ledger, Callable[[sqlite3.Connection], None]]] = deque()
+_backlog_lock = threading.Lock()
+_backlog_running = False
+
+
+def _drain_backlog() -> None:
+    global _backlog_running
+    while True:
+        with _backlog_lock:
+            if not _backlog:
+                _backlog_running = False
+                return
+            ledger, write = _backlog.popleft()
+        try:
+            with ledger.locked(), ledger.connect(write=True) as db:
+                write(db)
+        except Exception:  # one bad write must not strand the rest of the queue
+            logger.debug("Queued cleanup ledger write failed for %s", ledger.path, exc_info=True)
+
+
 _TRACKED_PATHS_CACHE: dict[str, tuple[tuple[int, int, int, int], frozenset[str]]] = {}
 
 
@@ -331,13 +382,11 @@ def record_created(path: Path, kind: Kind, session: str, purpose: str, **details
 def record_sandbox_log(log: SandboxLog) -> None:
     """Sandbox paths are never candidates for host filesystem operations."""
     try:
-        ledger = Ledger()
-        with ledger.locked(), ledger.connect(write=True) as db:
-            db.execute(
-                """INSERT INTO sandbox_logs VALUES (:process, :path, :session, :backend, :purpose, :created, :last_used)
-                ON CONFLICT(process) DO UPDATE SET last_used = excluded.last_used""",
-                asdict(log),
-            )
+        Ledger().write_soon(lambda db: db.execute(
+            """INSERT INTO sandbox_logs VALUES (:process, :path, :session, :backend, :purpose, :created, :last_used)
+            ON CONFLICT(process) DO UPDATE SET last_used = excluded.last_used""",
+            asdict(log),
+        ))
     except (OSError, RuntimeError, ValueError, sqlite3.Error):
         logger.debug("Could not record sandbox log provenance", exc_info=True)
 
