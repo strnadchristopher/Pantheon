@@ -21,6 +21,7 @@ from weakref import WeakSet
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
 from gateway.session_presence import ClientPresence
+from persistence.core.io_guard import check_loop_wait
 from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import FanoutBatch, accepts_encoded, serialize_frame
 from tui_gateway.native_voice import NativeVoice
@@ -213,7 +214,8 @@ def _decompress_wire_frame(decoder: Any, data: bytes) -> str:
 class WSTransport:
     """Per-connection WS transport. ``write`` is safe from any thread *other than* the loop thread owning the
     socket (pool workers marshal onto the loop and block on the future); from the loop thread itself it would
-    deadlock, so it detects that and fires-and-forgets. Loop-thread callers needing completion use ``write_async``."""
+    deadlock, so it detects that and fires-and-forgets. Loop-thread callers needing completion use ``write_async``.
+    A caller holding a lock the loop also takes (``persistence.core.io_guard.MemoryLock``) uses ``post``."""
 
     def __init__(self, ws: Any, loop: asyncio.AbstractEventLoop, *, peer: str = "unknown",
                  auth_identity: dict | None = None, deflate_stream: bool = False) -> None:
@@ -264,6 +266,13 @@ class WSTransport:
 
     @accepts_encoded
     def write(self, obj: dict, *, encoded: str | None = None) -> bool:
+        return self._enqueue(obj, encoded, wait=True)
+
+    def post(self, obj: dict) -> bool:
+        """``write`` that never waits for the loop: same wire order, but True only means scheduled."""
+        return self._enqueue(obj, None, wait=False)
+
+    def _enqueue(self, obj: dict, encoded: str | None, *, wait: bool) -> bool:
         if self._closed:
             return False
         line = encoded or serialize_frame(obj, self._peer, _log)
@@ -278,6 +287,9 @@ class WSTransport:
                     self._token_flush_armed = True
                     self._loop.call_soon_threadsafe(self._arm_token_flush)
             return not self._closed
+        # Waiting on the loop with a lock the loop takes is a deadlock: report it, and do not wait.
+        if wait and not on_loop and check_loop_wait("ws write"):
+            wait = False
         # Non-streaming frame: append behind any buffered tokens and flush the whole batch NOW so it
         # can never overtake them. The send is scheduled INSIDE the lock so wire order matches buffer
         # order even if the coalesce timer fires on the loop at the same moment.
@@ -292,6 +304,8 @@ class WSTransport:
             if fut is None:
                 self._closed = True
                 return False
+        if not wait:
+            return True
         try:
             fut.result(timeout=_WS_WRITE_TIMEOUT_S)
             return not self._closed

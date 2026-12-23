@@ -93,6 +93,8 @@ def forget(authority, session_id):
 
 
 def push(authority, session_id, line, kind):
+    """Callers hold the session's stream lock, which the loop also takes, so a socket is only handed the
+    frame (``WSTransport.post``). Under the lock, a late action cannot follow the turn's final line."""
     frame = {"jsonrpc": "2.0", "method": "event", "params": {
         "type": "session.latest", "session_id": session_id,
         'payload': {'session_id': session_id, 'latest': line, 'latest_kind': kind, 'at': time.time()}}}
@@ -102,7 +104,7 @@ def push(authority, session_id, line, kind):
             continue
         seen.add(id(transport))
         try:
-            transport.write(frame)
+            getattr(transport, 'post', transport.write)(frame)
         except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
             logger.debug('session.latest push failed', exc_info=True)
 
