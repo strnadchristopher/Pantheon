@@ -4853,6 +4853,20 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface ApprovalSettingsResult {
+  mode: 'manual' | 'smart' | 'off'
+  timeout_s: number
+  always_allowed: string[]
+  protected_files: boolean
+  protected_extra: string[]
+  started_with_yolo: boolean
+  managed: string[]
+}
+export interface ApprovalSettingsUpdateParams {
+  profile?: string | null
+  timeout_s?: number | null
+  revoke?: string | null
+}
 export interface ResultsDaysParams {
   profile?: string | null
   before?: string | null
@@ -8097,6 +8111,10 @@ export interface CanonicalRpcMethods {
   /** Settle an approval that timed out with nobody answering; repeating is safe. */
   'approval.missed': { params: ApprovalMissedParams; result: ApprovalMissedResult }
   'approval.respond': { params: CanonicalApprovalParams; result: PromptResponseResult }
+  /** Read this profile's approval settings. */
+  'approvals.settings': { params: ProfileParams; result: ApprovalSettingsResult }
+  /** Set the time to answer, or remove one always-allowed entry; applies from the next command. */
+  'approvals.settings.update': { params: ApprovalSettingsUpdateParams; result: ApprovalSettingsResult }
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
@@ -8274,6 +8292,8 @@ export const CANONICAL_RPC_METHODS = [
   'a2a.forward',
   'approval.missed',
   'approval.respond',
+  'approvals.settings',
+  'approvals.settings.update',
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
