@@ -15,7 +15,7 @@ Without one, the likeliest areas follow the results, each with the command that 
                  `where-words` line each one suggests
 
 Every word of the request is matched against identifiers, string literals, comments and
-file names in Rust, Python, TypeScript and JavaScript; the words people say for a surface
+file names in Rust, Python, Swift, TypeScript and JavaScript; the words people say for a surface
 are mapped to the names the code uses by `where-words` beside this script (add a line there
 when a request used a word that missed). Parsed files are cached under
 ~/.cache/pantheon-where, and a file that changed is read again. A new checkout starts from
@@ -59,9 +59,15 @@ RUST = re.compile(
 PYTHON = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+(\w+)|^([A-Z_][A-Z0-9_]+)\s*[:=]")
 SCRIPT = re.compile(
     r"^\s*(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:async\s+)?(?:function\*?|class|interface|enum|type|const|let)\s+(\w+)()")
-ITEMS = {".rs": RUST, ".py": PYTHON, **dict.fromkeys((".ts", ".tsx", ".js", ".jsx", ".mjs"), SCRIPT)}
-SKIP_DIRS = {"target", "node_modules", "vendor", "dist", "build", "tests", "tests-js", "__tests__", "__pycache__"}
-SKIP_FILE = re.compile(r"^test_|_test\.|\.test\.|\.spec\.|generated")
+# A property is an item only when it opens a body: SwiftUI builds its views in those, and plain fields describe their type.
+SWIFT = re.compile(
+    r"^\s*(?:@\w+(?:\([^)]*\))?\s+)*"
+    r"(?:(?:public|package|internal|private|fileprivate|open|final|static|class|override|mutating|nonisolated|indirect"
+    r"|convenience|required|lazy)(?:\(\w+\))?\s+)*"
+    r"(?:(?:func|struct|class|enum|protocol|extension|actor|typealias|var(?=.*\{\s*$))\s+(\w+)|(init)\b)")
+ITEMS = {".rs": RUST, ".py": PYTHON, ".swift": SWIFT, **dict.fromkeys((".ts", ".tsx", ".js", ".jsx", ".mjs"), SCRIPT)}
+SKIP_DIRS = {"target", "node_modules", "vendor", "dist", "build", "tests", "Tests", "tests-js", "__tests__", "__pycache__"}
+SKIP_FILE = re.compile(r"^test_|_test\.|\.test\.|\.spec\.|Tests?\.swift$|generated")
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 

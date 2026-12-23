@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Score `where` on real past changes: does it find the files a change went on to touch?
 
-    scripts/where_backtest.py [--limit N] [--area DIR] [--where PATH]
+    scripts/where_backtest.py [--limit N] [--area DIR] [--where PATH] [--whole]
 
 For each past commit: check out its parent, search the area the commit worked in with the
 commit's own title, and see whether the files it touched come back. The searched tree is the
 parent, so the answer is never in it. Read-only: it works in a temporary worktree.
+
+--whole searches the whole repository each time, as someone who names no area does. To score
+another repository, run this inside a clone of it with --where pointing at this one's `where`.
 """
 from __future__ import annotations
 
@@ -22,9 +25,9 @@ from pathlib import Path
 
 REPO = Path(subprocess.check_output(["git", "rev-parse", "--show-toplevel"], encoding="utf-8", timeout=30).strip())
 ENV = {**os.environ, "GIT_LFS_SKIP_SMUDGE": "1"}
-CODE = (".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh")
+CODE = (".py", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".sh", ".swift")
 NOISE = re.compile(
-    r"(^|/)(tests?|tests-js|__tests__|node_modules|vendor|website)/|(^|/)test_|_tests?\.|\.test\.|\.spec\."
+    r"(^|/)([Tt]ests?|tests-js|__tests__|node_modules|vendor|website)/|(^|/)test_|_tests?\.|\.test\.|\.spec\.|Tests?\.swift$"
     r"|generated|fixture|shell_acceptance|\.lane/")
 SKIP = re.compile(r"(test|docs|chore|ci|style|Merge|Revert|WIP)")
 
@@ -63,6 +66,7 @@ def main() -> int:
     ap.add_argument("--limit", type=int, default=200)
     ap.add_argument("--area")
     ap.add_argument("--where", type=Path, default=REPO / "scripts/where")
+    ap.add_argument("--whole", action="store_true")
     args = ap.parse_args()
     loader = importlib.machinery.SourceFileLoader("where", str(args.where))
     spec = importlib.util.spec_from_loader("where", loader)
@@ -79,7 +83,8 @@ def main() -> int:
                 gold = {f for f in touched if (tree / f).exists()}
                 if not gold or not (tree / where).is_dir():
                     continue
-                files = list(dict.fromkeys(f"{where}/{hit[1]}" for hit in module.search(title, tree / where, 40)))
+                inside = "" if args.whole else f"{where}/"
+                files = list(dict.fromkeys(inside + hit[1] for hit in module.search(title, tree / inside, 40)))
                 top = set(files[:10])
                 scores[where].append((bool(files) and files[0] in gold, bool(gold & top), len(gold & top) / len(gold)))
         finally:
