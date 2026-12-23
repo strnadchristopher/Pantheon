@@ -15,6 +15,7 @@ with the chat showing, and a row without a project in its own pane. Screenshots 
 import json
 import subprocess
 import time
+from itertools import pairwise
 
 from frame_capture import CaptureError
 from parity_driver import Unavailable, apply_rect, require
@@ -181,6 +182,9 @@ def open_oracle(window, out):
                  "attention-project:needs_you:p_gimme", "attention-project:needs_you:",
                  "attention-dismiss:att-standup", "attention-dismiss-all"):
         require(name in frame["anchors"], f"{name} did not paint")
+    # Yes and no lead an approval; the wider permissions come after them.
+    order = [rect(frame, f"attention-choice:att-cache:{choice}") for choice in ("once", "deny", "session", "always")]
+    require(all((a[1], a[0]) < (b[1], b[0]) for a, b in pairwise(order)), f"the approval's order: {order}")
     # A red pull request can be reviewed, never merged from here.
     require("attention-merge:att-login" not in frame["anchors"], "a pull request with failing checks offers Merge")
     _, _, login = where(frame, "att-login")
@@ -315,7 +319,23 @@ def check_dismiss(window, out):
                 "Dismiss all did not clear Done")
 
 
+def check_keys_reach_panel(window):
+    """Ctrl+Alt+Right takes the keys from Oracle's composer to the panel's first row, bringing a
+    hidden panel back; Ctrl+Alt+Left returns them."""
+    window.click("draft")
+    window.wait(lambda f: f["state"]["draftFocused"], "Oracle's composer did not take the keys")
+    window.click("oracle-pane-toggle")
+    window.wait(lambda f: oracle(f)["paneProgress"] == 0, "the panel did not hide")
+    window.ids.key("Right", "Control_L", "Alt_L")
+    window.wait(lambda f: back_on_oracle(f) and feed(f)["focused"] and feed(f)["selected"] is not None,
+                "Ctrl+Alt+Right did not give the panel the keys")
+    window.ids.key("Left", "Control_L", "Alt_L")
+    window.wait(lambda f: not feed(f)["focused"] and f["state"]["draftFocused"],
+                "Ctrl+Alt+Left did not give Oracle's composer the keys back")
+
+
 def check_keyboard(window):
+    check_keys_reach_panel(window)
     focus_panel(window)
     window.ids.key("Down")
     frame = window.wait(lambda f: feed(f)["selected"] is not None, "Down did not select a row")
