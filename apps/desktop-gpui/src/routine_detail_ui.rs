@@ -1,17 +1,28 @@
-use super::{Workspace, routine_hub::Input};
+use super::{
+    Workspace, page_ui,
+    routine_ask_ui::{lead, when_label},
+    routine_hub::Input,
+    routines_ui::state_mark,
+};
 use crate::{
+    icons,
     pages::Page,
     probe,
-    theme::Palette,
-    ui::{column, muted, row},
+    shell_widgets::{segmented, switch, tooltip},
+    theme::{Palette, scaled},
+    ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::routines::{
-    Action, Lifetime, Mode, Notify, Routine, Source, State, Write, display_time,
+use hermes_desktop_gpui::{
+    project_board::now,
+    routines::{
+        Action, Lifetime, Mode, Notify, Routine, Source, State, Write, display_time, relative_time,
+    },
 };
 
 impl Workspace {
-    pub(super) fn routine_detail(
+    /// The way back, the job's name, and what can be done to it from anywhere on the page.
+    pub(super) fn routine_detail_header(
         &self,
         job: &Routine,
         palette: Palette,
@@ -24,17 +35,147 @@ impl Workspace {
             }
             _ => None,
         };
+        let run = job.source == Source::Cron
+            && job.state != State::Finished
+            && self.gateway_features.contains("routines_needs_you");
+        page_ui::page_header(
+            column()
+                .relative()
+                .gap(px(8.))
+                .children(probe::region(&self.probe, "routine-detail", None))
+                .child(
+                    row().child(
+                        self.hub_button(
+                            "routine-back",
+                            "",
+                            true,
+                            palette,
+                            |app, window, cx| {
+                                app.close_routine_detail(window, cx);
+                            },
+                            cx,
+                        )
+                        .h(px(28.))
+                        .px(px(4.))
+                        // The label lines up with the name under it.
+                        .ml(px(-5.))
+                        .gap(px(4.))
+                        .border_color(transparent_black())
+                        .text_color(palette.muted)
+                        .child(icons::icon("chevron-left", palette.muted, 14.))
+                        .child("All jobs"),
+                    ),
+                )
+                .child(
+                    row()
+                        .items_start()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(scaled(24.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .line_clamp(3)
+                                .child(job.name.clone()),
+                        )
+                        .when(run, |row| {
+                            row.child(self.routine_write_button(
+                                "routine-run",
+                                "Run now",
+                                (job, Action::Run, None),
+                                false,
+                                palette,
+                                cx,
+                            ))
+                        })
+                        .when_some(toggle, |row, (action, label)| {
+                            row.child(self.routine_write_button(
+                                "routine-toggle",
+                                label,
+                                (job, action, None),
+                                false,
+                                palette,
+                                cx,
+                            ))
+                        }),
+                )
+                .child(
+                    row()
+                        .gap(px(8.))
+                        .children(state_mark(job, palette))
+                        .children(job.about.as_ref().map(|about| {
+                            muted(about.clone(), palette)
+                                .min_w_0()
+                                .text_size(scaled(14.))
+                                .line_clamp(2)
+                        })),
+                ),
+        )
+    }
+
+    /// What needs an answer and what happened, beside how the job is set up. A narrow page puts
+    /// the setup between them.
+    pub(super) fn routine_detail(
+        &self,
+        job: &Routine,
+        width: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // A failed run's raw output is a detail, not the message: quiet and labelled. When nothing
+        // else explains the failure, the card on top already says it.
+        let raw = job.state == State::Error;
+        let why = job
+            .why
+            .as_ref()
+            .filter(|_| !raw || job.needs_you.is_some() || job.repairing());
+        let mut news = column().min_w_0().gap(px(page_ui::GAP));
+        let quiet = !job.attention() && why.is_none() && job.history.is_empty();
+        if job.attention() {
+            news = news.child(self.routine_need_card(job, palette, cx));
+        }
+        news = news
+            .children(
+                job.repair
+                    .as_ref()
+                    .and_then(|repair| self.routine_repair_line(repair, palette, cx)),
+            )
+            .children(why.map(|why| {
+                page_ui::card(palette)
+                    .gap(px(4.))
+                    .when(raw, |card| {
+                        card.child(page_ui::small("What the last run said", palette))
+                    })
+                    .child(
+                        div()
+                            .text_size(scaled(13.))
+                            .when(raw, |text| text.text_color(palette.muted))
+                            .line_clamp(4)
+                            .child(why.clone()),
+                    )
+            }));
+        let setup = column()
+            .min_w_0()
+            .gap(px(page_ui::GAP))
+            .child(self.routine_facts(job, palette, cx))
+            .child(self.routine_settings(job, palette, cx));
+        let history = self.routine_history(job, palette, cx);
+        if page_ui::columns(width, 3) > 2 && !quiet {
+            row()
+                .items_start()
+                .gap(px(page_ui::GAP))
+                .child(news.flex_1().children(history))
+                .child(setup.flex_none().w(relative(0.38)))
+        } else {
+            news.child(setup).children(history)
+        }
+    }
+
+    fn routine_facts(&self, job: &Routine, palette: Palette, cx: &mut Context<Self>) -> Div {
         let source = match job.source {
             Source::Cron => "Scheduled job",
             Source::Webhook => "Webhook",
-        };
-        let state = match job.state {
-            _ if job.repairing() => "Being fixed",
-            State::Active => "Active",
-            State::Running => "Running",
-            State::Paused => "Paused",
-            State::Finished => "Finished",
-            State::Error => "Needs attention",
         };
         let mode = match job.mode {
             Mode::Script => "Script only",
@@ -42,470 +183,364 @@ impl Workspace {
             Mode::Agent => "Agent",
             Mode::Event => "Event",
         };
-        let tokens = job.care.as_ref().and_then(|care| care.tokens);
-        let calls = job.care.as_ref().and_then(|care| care.calls);
-        let cost = match (tokens, calls) {
-            (Some(tokens), Some(calls)) => format!("{tokens} tokens · {calls} calls this month"),
-            (Some(tokens), _) => format!("{tokens} tokens this month"),
-            (_, Some(calls)) => format!("{calls} calls this month · tokens unknown"),
-            _ => "Monthly usage unknown".into(),
+        let care = job.care.as_ref();
+        let usage = match (
+            care.and_then(|care| care.tokens),
+            care.and_then(|care| care.calls),
+        ) {
+            (Some(tokens), Some(calls)) => Some(format!("{tokens} tokens · {calls} calls")),
+            (Some(tokens), _) => Some(format!("{tokens} tokens")),
+            (_, Some(calls)) => Some(format!("{calls} calls · tokens unknown")),
+            _ => None,
         };
-        column()
-            .relative()
-            .gap(px(8.))
-            .min_w_0()
-            .children(probe::region(&self.probe, "routine-detail", None))
-            .child(self.hub_button(
-                "routine-back",
-                "‹ All jobs",
-                true,
-                palette,
-                |app, _, cx| {
-                    app.routines.select(None);
-                    cx.notify();
-                },
-                cx,
-            ))
+        let fact = |label: &'static str, value: String| {
+            row()
+                .items_start()
+                .gap(px(16.))
+                .text_size(scaled(13.))
+                .child(muted(label, palette).flex_none().w(px(88.)))
+                .child(div().flex_1().min_w_0().line_clamp(3).child(value))
+        };
+        let editable = job.source == Source::Cron && job.state != State::Finished;
+        let time = |at: &str| match relative_time(at, now()) {
+            Some(when) => format!("{when} · {}", display_time(at)),
+            None => display_time(at),
+        };
+        page_ui::card(palette)
+            .gap(px(12.))
             .child(
-                row()
-                    .gap(px(4.))
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(crate::theme::scaled(16.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .line_clamp(3)
-                            .child(job.name.clone()),
-                    )
-                    .when_some(toggle, |row, (action, label)| {
-                        row.child(self.routine_action(
-                            "routine-toggle",
-                            label,
-                            job,
-                            action,
-                            None,
-                            palette,
-                            cx,
-                        ))
-                    }),
-            )
-            .when_some(job.about.as_ref(), |body, about| {
-                body.child(
-                    div()
-                        .text_size(crate::theme::scaled(13.))
-                        .line_clamp(2)
-                        .child(about.clone()),
-                )
-            })
-            .child(
-                muted(
-                    format!("{source} · {state} · {}", job.schedule_label()),
-                    palette,
-                )
-                .text_size(crate::theme::scaled(12.))
-                .line_clamp(3),
-            )
-            .when_some(job.needs_you.as_ref(), |body, need| {
-                body.child(
-                    div()
-                        .pt(px(8.))
-                        .child(self.routine_need_card(job, need, palette, cx)),
-                )
-            })
-            .children(
-                job.repair
-                    .as_ref()
-                    .and_then(|repair| self.routine_repair_line(repair, palette, cx)),
-            )
-            .when(
-                job.source == Source::Cron && job.state != State::Finished,
-                |body| {
-                    body.child(
-                        row()
-                            .gap(px(8.))
-                            .flex_wrap()
-                            .when(
-                                self.gateway_features.contains("routines_needs_you"),
-                                |actions| {
-                                    actions.child(self.routine_action(
-                                        "routine-run",
-                                        "Run now",
-                                        job,
-                                        Action::Run,
-                                        None,
-                                        palette,
-                                        cx,
-                                    ))
-                                },
-                            )
-                            .child(self.routine_edit(
+                fact("Schedule", job.schedule_label().to_owned())
+                    .items_center()
+                    .when(
+                        editable && self.routines.input != Some(Input::Schedule),
+                        |row| {
+                            row.child(self.routine_edit(
                                 Input::Schedule,
                                 job,
                                 &job.schedule,
-                                self.routines.writable(),
                                 palette,
                                 cx,
-                            )),
-                    )
+                            ))
+                        },
+                    ),
+            )
+            .when(
+                editable && self.routines.input == Some(Input::Schedule),
+                |card| {
+                    card.child(self.routine_edit(Input::Schedule, job, &job.schedule, palette, cx))
                 },
             )
-            .when_some(job.why.as_ref(), |body, why| {
-                // A failed run's raw output is a detail, not the message: quiet and labelled.
-                let raw = job.state == State::Error;
-                body.child(
-                    column()
-                        .gap(px(2.))
-                        .when(raw, |details| {
-                            details.child(
-                                muted("What the last run said", palette)
-                                    .text_size(crate::theme::scaled(12.)),
-                            )
-                        })
-                        .child(if raw {
-                            muted(why.clone(), palette)
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(3)
-                        } else {
-                            div()
-                                .text_size(crate::theme::scaled(13.))
-                                .line_clamp(4)
-                                .child(why.clone())
-                        }),
-                )
-            })
-            .when_some(job.review.as_ref(), |body, review| {
-                body.child(
-                    column()
-                        .gap(px(4.))
-                        .p(px(8.))
-                        .rounded(px(8.))
-                        .bg(palette.elevated)
-                        .child(
-                            div()
-                                .text_size(crate::theme::scaled(13.))
-                                .line_clamp(3)
-                                .child(review.clone()),
-                        )
-                        .child(
-                            row().child(
-                                self.routine_action(
-                                    "routine-review-keep",
-                                    "Keep running",
-                                    job,
-                                    Action::Keep,
-                                    None,
-                                    palette,
-                                    cx,
-                                )
-                                .bg(palette.selected),
-                            ),
-                        ),
-                )
-            })
-            .when_some(job.origin_session_id.clone(), |body, id| {
-                body.child(self.session_link(
+            .children(job.next_at.as_deref().map(|at| fact("Next run", time(at))))
+            .children(job.last_at.as_deref().map(|at| fact("Last run", time(at))))
+            .children(
+                job.last_result
+                    .as_ref()
+                    .filter(|_| job.history.is_empty())
+                    .map(|result| fact("Last result", result.clone())),
+            )
+            .child(fact("Type", format!("{source} · {mode}")))
+            .children(usage.map(|usage| fact("This month", usage)))
+            .children(
+                job.internal_name()
+                    .map(|slug| fact("Internal name", slug.to_owned())),
+            )
+            .children(job.origin_session_id.clone().map(|id| {
+                row().child(self.session_link(
                     "routine-origin",
                     "Open source session",
                     id,
                     palette,
                     cx,
                 ))
-            })
-            .child(
-                column()
-                    .gap(px(4.))
-                    .child(muted(mode, palette).text_size(crate::theme::scaled(12.)))
-                    .child(muted(cost, palette).text_size(crate::theme::scaled(12.)))
-                    .when_some(job.last_at.as_deref(), |body, at| {
-                        body.child(
-                            muted(format!("Last run · {}", display_time(at)), palette)
-                                .text_size(crate::theme::scaled(12.)),
-                        )
-                    })
-                    .when_some(job.next_at.as_deref(), |body, at| {
-                        body.child(
-                            muted(format!("Next run · {}", display_time(at)), palette)
-                                .text_size(crate::theme::scaled(12.)),
-                        )
-                    })
-                    .when_some(job.internal_name(), |body, slug| {
-                        body.child(
-                            muted(format!("Internal name · {slug}"), palette)
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(1),
-                        )
-                    })
-                    .when_some(
-                        job.last_result.as_ref().filter(|_| job.history.is_empty()),
-                        |body, result| {
-                            body.child(
-                                muted(result.clone(), palette)
-                                    .text_size(crate::theme::scaled(12.))
-                                    .line_clamp(3),
-                            )
-                        },
-                    ),
-            )
-            .child(self.hub_button(
-                "routine-controls",
-                if self.routines.controls {
-                    "Hide job controls"
-                } else {
-                    "Job controls"
-                },
-                true,
-                palette,
-                |app, _, cx| {
-                    app.routines.controls = !app.routines.controls;
-                    app.routines.input = None;
-                    cx.notify();
-                },
-                cx,
-            ))
-            .when(self.routines.controls, |body| {
-                body.child(self.routine_controls(job, palette, cx))
-            })
-            .when(!job.history.is_empty(), |body| {
-                body.child(
-                    column()
-                        .pt(px(8.))
-                        .gap(px(8.))
-                        .child(
-                            muted("Recent outcomes", palette).text_size(crate::theme::scaled(12.)),
-                        )
-                        .children(job.history.iter().take(12).enumerate().map(
-                            |(index, outcome)| {
-                                column()
-                                    .gap(px(2.))
-                                    .child(
-                                        div()
-                                            .text_size(crate::theme::scaled(13.))
-                                            .line_clamp(1)
-                                            .child(outcome.label().to_owned()),
-                                    )
-                                    .when_some(outcome.summary.as_ref(), |body, text| {
-                                        body.child(
-                                            muted(text.clone(), palette)
-                                                .text_size(crate::theme::scaled(12.))
-                                                .line_clamp(3),
-                                        )
-                                    })
-                                    .child(
-                                        muted(display_time(&outcome.at), palette)
-                                            .text_size(crate::theme::scaled(12.)),
-                                    )
-                                    .when_some(outcome.session_id.clone(), |body, id| {
-                                        body.child(self.session_link(
-                                            &format!("routine-outcome-{index}"),
-                                            "Open session",
-                                            id,
-                                            palette,
-                                            cx,
-                                        ))
-                                    })
-                            },
-                        )),
-                )
-            })
+            }))
     }
 
-    fn routine_controls(&self, job: &Routine, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let writable = self.routines.writable();
-        let selected = |label: &'static str| {
-            row()
-                .h(px(28.))
-                .px(px(10.))
-                .items_center()
-                .rounded(px(6.))
-                .bg(palette.selected)
-                .text_color(palette.brand_ink)
-                .text_size(crate::theme::scaled(12.))
-                .child(label)
-                .into_any_element()
-        };
-        let mut body = column()
-            .gap(px(8.))
-            .min_w_0()
-            .child(muted("Oracle updates", palette).text_size(crate::theme::scaled(12.)))
-            .child(
-                row().flex_wrap().gap(px(4.)).children(
-                    [
-                        (Notify::Changes, "Changes", "changes"),
-                        (Notify::Failures, "Failures only", "failures"),
-                        (Notify::Off, "Off", "off"),
-                    ]
-                    .into_iter()
-                    .map(|(value, label, wire)| {
-                        if job.notify == value {
-                            return selected(label);
-                        }
-                        self.routine_action(
-                            &format!("routine-notify-{wire}"),
-                            label,
-                            job,
-                            Action::Notify,
-                            Some(wire),
-                            palette,
-                            cx,
-                        )
-                        .into_any_element()
-                    }),
-                ),
-            );
-        if job.source == Source::Webhook {
-            return body;
-        }
-        body = body
-            .children(self.routine_repair_controls(job, palette, cx))
-            .when(job.lifetime != Lifetime::Once, |body| {
-                body.child(muted("Review policy", palette).text_size(crate::theme::scaled(12.)))
-                    .child(
-                        row().flex_wrap().gap(px(4.)).children(
-                            [
-                                (Lifetime::Ongoing, "Ongoing", "ongoing"),
-                                (Lifetime::Review, "30 days", "review"),
-                                (Lifetime::Briefing, "Briefing", "briefing"),
-                            ]
-                            .into_iter()
-                            .map(|(value, label, wire)| {
-                                if job.lifetime == value {
-                                    return selected(label);
-                                }
-                                self.routine_action(
-                                    &format!("routine-lifetime-{wire}"),
-                                    label,
-                                    job,
-                                    Action::Lifetime,
-                                    Some(wire),
-                                    palette,
-                                    cx,
-                                )
-                                .into_any_element()
-                            }),
-                        ),
-                    )
-            })
-            .when_some(job.review_at.as_deref(), |body, at| {
-                body.child(
-                    muted(format!("Review · {}", display_time(at)), palette)
-                        .text_size(crate::theme::scaled(12.)),
-                )
-            })
-            .when(
-                job.review.is_none() && job.lifetime == Lifetime::Review,
-                |body| {
-                    body.child(self.routine_action(
-                        "routine-keep",
-                        "Renew for 30 days",
-                        job,
-                        Action::Keep,
-                        None,
-                        palette,
-                        cx,
-                    ))
-                },
-            );
-        if let Some(care) = &job.care {
-            let budget = care
-                .budget
-                .filter(|limit| *limit > 0)
-                .map(|limit| limit.to_string());
-            body = body.child(
-                column()
-                    .gap(px(4.))
-                    .child(self.routine_action(
-                        "routine-care",
-                        match (job.mode, care.enabled) {
-                            (Mode::Script, true) => "Disable timeout repair",
-                            (Mode::Script, false) => "Enable timeout repair",
-                            (_, true) => "Disable failure review",
-                            (_, false) => "Enable failure review",
-                        },
-                        job,
-                        Action::Care,
-                        Some(if care.enabled { "off" } else { "on" }),
-                        palette,
-                        cx,
-                    ))
-                    .child(
-                        muted(
-                            budget.as_ref().map_or_else(
-                                || "Monthly token limit unset".into(),
-                                |limit| format!("{limit} token monthly limit"),
-                            ),
-                            palette,
-                        )
-                        .text_size(crate::theme::scaled(12.)),
-                    )
-                    .child(self.routine_edit(
-                        Input::Budget,
-                        job,
-                        budget.as_deref().unwrap_or("0"),
-                        writable,
-                        palette,
-                        cx,
-                    ))
-                    .when_some(care.status.as_ref(), |body, status| {
-                        body.child(
-                            muted(status.clone(), palette)
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(2),
-                        )
-                    })
-                    .when_some(care.detail.as_ref(), |body, detail| {
-                        body.child(
-                            muted(detail.clone(), palette)
-                                .text_size(crate::theme::scaled(12.))
-                                .line_clamp(4),
-                        )
-                    })
-                    .when(care.can_undo, |body| {
-                        body.child(self.routine_action(
-                            "routine-undo",
-                            "Undo repair",
-                            job,
-                            Action::Undo,
-                            None,
-                            palette,
-                            cx,
-                        ))
-                    }),
-            );
-        }
-        body
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn routine_action(
+    fn routine_history(
         &self,
-        probe_id: &str,
-        label: &str,
         job: &Routine,
-        action: Action,
-        value: Option<&str>,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let id = job.id.clone();
-        let value = value.map(str::to_owned);
-        self.hub_button(
-            probe_id,
-            label.to_owned(),
-            self.routines.writable(),
-            palette,
-            move |app, _, cx| {
+    ) -> Option<Div> {
+        (!job.history.is_empty()).then(|| {
+            page_ui::card(palette)
+                .gap(px(16.))
+                .child(page_ui::small("Recent outcomes", palette))
+                .children(job.history.iter().take(12).enumerate().map(|(index, run)| {
+                    column()
+                        .gap(px(4.))
+                        .child(
+                            row()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(scaled(14.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_clamp(1)
+                                        .child(run.label().to_owned()),
+                                )
+                                .child(
+                                    page_ui::small(when_label(&run.at), palette)
+                                        .id(("routine-outcome-at", index))
+                                        .flex_none()
+                                        .tooltip(tooltip(display_time(&run.at), palette)),
+                                ),
+                        )
+                        .children(run.summary.as_ref().map(|text| {
+                            muted(text.clone(), palette)
+                                .text_size(scaled(13.))
+                                .line_clamp(3)
+                        }))
+                        .children(run.session_id.clone().map(|id| {
+                            row().pt(px(4.)).child(self.session_link(
+                                &format!("routine-outcome-{index}"),
+                                "Open session",
+                                id,
+                                palette,
+                                cx,
+                            ))
+                        }))
+                }))
+        })
+    }
+
+    /// Everything that is set once and left alone, folded away until asked for.
+    fn routine_settings(&self, job: &Routine, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let open = self.routines.controls;
+        page_ui::card(palette)
+            .p(px(8.))
+            .gap(px(8.))
+            .child(
+                button("routine-controls", "", palette)
+                    .relative()
+                    .h(px(32.))
+                    .px(px(8.))
+                    .rounded(px(8.))
+                    .children(probe::region(&self.probe, "routine-controls", None))
+                    .child(div().flex_1().child("Job controls"))
+                    .child(icons::icon(
+                        if open {
+                            "chevron-down"
+                        } else {
+                            "chevron-right"
+                        },
+                        palette.muted,
+                        14.,
+                    ))
+                    .on_click(cx.listener(|app, _, _, cx| {
+                        app.routines.controls = !app.routines.controls;
+                        app.routines.input = None;
+                        cx.notify();
+                    })),
+            )
+            .when(open, |card| {
+                card.child(
+                    self.routine_controls(job, palette, cx)
+                        .px(px(8.))
+                        .pb(px(8.)),
+                )
+            })
+    }
+
+    /// One of a few settings, written as soon as it is picked.
+    fn routine_choice<T: Copy + PartialEq + 'static>(
+        &self,
+        (title, id): (&'static str, &'static str),
+        job: &Routine,
+        action: Action,
+        choices: [(T, &'static str, &'static str); 3],
+        chosen: T,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (job, this) = (job.id.clone(), cx.entity().downgrade());
+        column()
+            .gap(px(8.))
+            .child(page_ui::small(title, palette))
+            .child(segmented(
+                id,
+                &choices.map(|(value, label, _)| (value, label)),
+                chosen,
+                palette,
+                |label| {
+                    let (_, _, wire) = choices.iter().find(|choice| choice.1 == label)?;
+                    probe::region(&self.probe, format!("{id}-{wire}"), None)
+                },
+                move |value, _, cx| {
+                    let Some((_, _, wire)) = choices.iter().find(|choice| choice.0 == value) else {
+                        return;
+                    };
+                    if value == chosen {
+                        return;
+                    }
+                    let _ = this.update(cx, |app, cx| {
+                        app.write_routine(
+                            Write {
+                                action,
+                                id: job.clone(),
+                                value: Some((*wire).into()),
+                            },
+                            cx,
+                        )
+                    });
+                },
+            ))
+    }
+
+    fn routine_switch(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        job: &Routine,
+        action: Action,
+        on: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let job = job.id.clone();
+        let switch = switch(id, label, on, palette)
+            .disabled(!self.routines.manageable())
+            .probe(probe::region(&self.probe, id, None))
+            .on_toggle(self.act(cx, move |app, _, cx| {
                 app.write_routine(
                     Write {
                         action,
-                        id: id.clone(),
-                        value: value.clone(),
+                        id: job.clone(),
+                        value: Some(if on { "off" } else { "on" }.into()),
                     },
                     cx,
                 )
-            },
+            }));
+        // Its label on the edge the other settings keep.
+        div().mx(px(-page_ui::SWITCH_INSET)).child(switch)
+    }
+
+    fn routine_controls(&self, job: &Routine, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let body = column().gap(px(16.)).min_w_0().child(self.routine_choice(
+            ("Oracle updates", "routine-notify"),
+            job,
+            Action::Notify,
+            [
+                (Notify::Changes, "Changes", "changes"),
+                (Notify::Failures, "Failures", "failures"),
+                (Notify::Off, "Off", "off"),
+            ],
+            job.notify,
+            palette,
             cx,
+        ));
+        if job.source == Source::Webhook {
+            return body;
+        }
+        let body = body
+            .when(job.lifetime != Lifetime::Once, |body| {
+                body.child(self.routine_choice(
+                    ("Review policy", "routine-lifetime"),
+                    job,
+                    Action::Lifetime,
+                    [
+                        (Lifetime::Ongoing, "Ongoing", "ongoing"),
+                        (Lifetime::Review, "30 days", "review"),
+                        (Lifetime::Briefing, "Briefing", "briefing"),
+                    ],
+                    job.lifetime,
+                    palette,
+                    cx,
+                ))
+            })
+            .children(
+                job.review_at
+                    .as_deref()
+                    .map(|at| page_ui::small(format!("Review · {}", display_time(at)), palette)),
+            )
+            .when(
+                job.review.is_none() && job.lifetime == Lifetime::Review,
+                |body| {
+                    body.child(row().child(self.routine_write_button(
+                        "routine-keep",
+                        "Renew for 30 days",
+                        (job, Action::Keep, None),
+                        false,
+                        palette,
+                        cx,
+                    )))
+                },
+            )
+            // A finished job has nothing left to repair, and the gateway refuses the change.
+            .children(
+                job.repair
+                    .as_ref()
+                    .filter(|_| job.state != State::Finished)
+                    .map(|repair| {
+                        self.routine_switch(
+                            "routine-self-repair",
+                            "Self-repair",
+                            job,
+                            Action::Repair,
+                            repair.enabled,
+                            palette,
+                            cx,
+                        )
+                    }),
+            );
+        let Some(care) = &job.care else {
+            return body;
+        };
+        let budget = care
+            .budget
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit.to_string());
+        body.child(self.routine_switch(
+            "routine-care",
+            if job.mode == Mode::Script {
+                "Timeout repair"
+            } else {
+                "Failure review"
+            },
+            job,
+            Action::Care,
+            care.enabled,
+            palette,
+            cx,
+        ))
+        .children(
+            care.status
+                .as_ref()
+                .map(|status| page_ui::small(status.clone(), palette).line_clamp(2)),
+        )
+        .children(
+            care.detail
+                .as_ref()
+                .map(|detail| page_ui::small(detail.clone(), palette).line_clamp(4)),
+        )
+        .when(care.can_undo, |body| {
+            body.child(row().child(self.routine_write_button(
+                "routine-undo",
+                "Undo repair",
+                (job, Action::Undo, None),
+                false,
+                palette,
+                cx,
+            )))
+        })
+        .child(
+            column()
+                .gap(px(8.))
+                .child(page_ui::small(
+                    budget.as_ref().map_or_else(
+                        || "Monthly token limit unset".into(),
+                        |limit| format!("{limit} token monthly limit"),
+                    ),
+                    palette,
+                ))
+                .child(self.routine_edit(
+                    Input::Budget,
+                    job,
+                    budget.as_deref().unwrap_or("0"),
+                    palette,
+                    cx,
+                )),
         )
     }
 
@@ -514,12 +549,11 @@ impl Workspace {
         input: Input,
         job: &Routine,
         initial: &str,
-        writable: bool,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
         let (probe, label, action) = match input {
-            Input::Schedule => ("routine-edit", "Edit schedule", Action::Edit),
+            Input::Schedule => ("routine-edit", "Edit", Action::Edit),
             Input::Budget => ("routine-budget", "Edit monthly token limit", Action::Budget),
         };
         if self.routines.input != Some(input) {
@@ -527,7 +561,7 @@ impl Workspace {
             return row().child(self.hub_button(
                 probe,
                 label,
-                writable,
+                self.routines.manageable(),
                 palette,
                 move |app, window, cx| {
                     app.routines.input = Some(input);
@@ -547,10 +581,10 @@ impl Workspace {
             id: job.id.clone(),
             value: Some(self.routines.editor.read(cx).text.trim().to_owned()),
         };
-        let can_save = writable && request.valid();
+        let can_save = self.routines.manageable() && request.valid();
         let id = request.id;
         column()
-            .gap(px(4.))
+            .gap(px(8.))
             .min_w_0()
             .child(
                 muted(
@@ -561,15 +595,15 @@ impl Workspace {
                     },
                     palette,
                 )
-                .text_size(crate::theme::scaled(12.)),
+                .text_size(scaled(12.)),
             )
             .child(
                 div()
                     .relative()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .bg(palette.composer)
-                    .rounded(px(4.))
+                    .px(px(12.))
+                    .py(px(8.))
+                    .bg(palette.ink.opacity(if palette.dark { 0.06 } else { 0.05 }))
+                    .rounded(px(8.))
                     .children(crate::probe::region(
                         &self.probe,
                         format!("{probe}-field"),
@@ -581,6 +615,7 @@ impl Workspace {
                 field.child(
                     muted(sentence, palette)
                         .relative()
+                        .text_size(scaled(12.))
                         .text_color(palette.error)
                         .children(crate::probe::region(
                             &self.probe,
@@ -591,25 +626,28 @@ impl Workspace {
             })
             .child(
                 row()
-                    .gap(px(4.))
-                    .child(self.hub_button(
-                        format!("{probe}-save"),
-                        "Save",
-                        can_save,
-                        palette,
-                        move |app, _, cx| {
-                            let value = app.routines.editor.read(cx).text.trim().to_owned();
-                            app.write_routine(
-                                Write {
-                                    action,
-                                    id: id.clone(),
-                                    value: Some(value),
-                                },
-                                cx,
-                            );
-                        },
-                        cx,
-                    ))
+                    .gap(px(8.))
+                    .child(
+                        self.hub_button(
+                            format!("{probe}-save"),
+                            "Save",
+                            can_save,
+                            palette,
+                            move |app, _, cx| {
+                                let value = app.routines.editor.read(cx).text.trim().to_owned();
+                                app.write_routine(
+                                    Write {
+                                        action,
+                                        id: id.clone(),
+                                        value: Some(value),
+                                    },
+                                    cx,
+                                );
+                            },
+                            cx,
+                        )
+                        .when(can_save, |button| lead(button, palette)),
+                    )
                     .child(self.hub_button(
                         format!("{probe}-cancel"),
                         "Cancel",
@@ -636,7 +674,8 @@ impl Workspace {
     ) -> bool {
         if self.routines.input.is_none() || !self.routines.editor.read(cx).focus.is_focused(window)
         {
-            return false;
+            // Escape leaves the job for the list, and the list for the chats.
+            return self.management_form_closed() && self.close_routine_detail(window, cx);
         }
         self.routines.input = None;
         if self.visible_page() == Some(Page::Routines) {

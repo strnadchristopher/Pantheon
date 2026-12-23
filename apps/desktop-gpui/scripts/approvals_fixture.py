@@ -6,6 +6,9 @@ answer), "Clear the old caches" runs a command with all four choices, "Rename th
 run out after a few seconds, "Name the release" asks a question with choices, "Draft the invitation" asks
 one to be typed. `approval.missed` asks again or dismisses, as the gateway does.
 
+`approvals.settings` holds what Settings shows; the `approvals-settings` file beside the quota log makes the
+next calls fail (`refuse`), or answer as a gateway without the method (`older`).
+
 In Oracle's attention feed (the attention lane is on, with these rows instead of its own) and on Gimme's
 board: an approval, a question, an approval that timed out, a stopped task and finished work.
 """
@@ -40,7 +43,9 @@ class ApprovalsLane:
         self.fixture = fixture
         self.on = approvals_enabled()
         self.deadlines = {}
-        self.calls = []
+        self.settings = {"timeout_s": 60, "always_allowed": ["git push --force", "pip install *", "recursive delete"],
+                         "protected_files": True, "protected_extra": [], "started_with_yolo": False, "managed": []}
+        self.fixture.approval_mode = "off" if self.on else self.fixture.approval_mode
         if self.on:
             self.seed()
 
@@ -163,11 +168,27 @@ class ApprovalsLane:
         self.fixture.attention.changed()
         return {"status": "asked"}
 
+    def approval_settings(self, method, p):
+        fault = self.fixture.quota_log_path.with_name("approvals-settings")
+        fault = fault.read_text() if fault.exists() else ""
+        if fault:
+            error = ValueError("storage_unavailable")
+            if fault == "older":
+                error.rpc_error = {"code": -32601, "message": f"unknown method: {method}", "data": {"reason": "unknown_method"}}
+            raise error
+        if set(p) - ({"timeout_s", "revoke"} if method.endswith("update") else set()):
+            raise ValueError("invalid_params")
+        self.settings["timeout_s"] = p.get("timeout_s", self.settings["timeout_s"])
+        self.settings["always_allowed"] = [entry for entry in self.settings["always_allowed"] if entry != p.get("revoke")]
+        return {"mode": self.fixture.approval_mode, **self.settings}
+
     def request(self, method, p):
         if not self.on:
             return None
         if method in ("approval.respond", "clarify.respond"):
             return self.respond(method, p["session_id"], p)
+        if method in ("approvals.settings", "approvals.settings.update"):
+            return self.approval_settings(method, p)
         if method == "approval.missed":
             return self.settle_missed(p)
         if method == "session.active_list":

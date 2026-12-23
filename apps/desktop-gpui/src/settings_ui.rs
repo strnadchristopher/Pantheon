@@ -5,7 +5,7 @@ use crate::{
     probe,
     shell_widgets::{section, segmented, switch},
     theme::{ArchieColors, Palette},
-    workspace::{Overlay, Workspace},
+    workspace::{Overlay, Workspace, approval_settings::APPROVALS_TAB},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -134,19 +134,22 @@ impl Workspace {
     }
 
     pub(super) fn settings_tabs(&self, p: Palette, cx: &mut Context<Self>) -> Div {
-        let mut labels = vec![
-            "Appearance",
-            "Chats",
-            "Status bar",
-            "System",
-            "Voice",
-            "Updates",
-            "About",
+        // In the order shown; each tab keeps its own number.
+        let mut tabs = vec![
+            (0, "Appearance"),
+            (1, "Chats"),
+            (APPROVALS_TAB, "Approvals"),
+            (2, "Status bar"),
+            (3, "System"),
+            (4, "Voice"),
+            (UPDATES_TAB, "Updates"),
+            (6, "About"),
         ];
         if !self.errors.is_empty() || self.settings_tab == ERRORS_TAB {
-            labels.push("Errors");
+            tabs.push((ERRORS_TAB, "Errors"));
         }
-        let count = labels.len();
+        let order: Vec<usize> = tabs.iter().map(|(index, _)| *index).collect();
+        let count = order.len();
         column()
             .flex_none()
             .w(px(184.))
@@ -154,7 +157,8 @@ impl Workspace {
             .gap(px(2.))
             .border_r_1()
             .border_color(p.hairline)
-            .children(labels.into_iter().enumerate().map(|(index, label)| {
+            .children(tabs.into_iter().enumerate().map(|(place, (index, label))| {
+                let order = order.clone();
                 let selected = index == self.settings_tab;
                 let errors = index == ERRORS_TAB;
                 button(("settings-tab", index), "", p)
@@ -197,12 +201,13 @@ impl Workspace {
                     }))
                     .on_key_down(cx.listener(move |app, event: &KeyDownEvent, w, cx| {
                         let next = match event.keystroke.key.as_str() {
-                            "up" | "left" => super::step_cursor(index, -1, count),
-                            "down" | "right" => super::step_cursor(index, 1, count),
+                            "up" | "left" => super::step_cursor(place, -1, count),
+                            "down" | "right" => super::step_cursor(place, 1, count),
                             "home" => 0,
                             "end" => count - 1,
                             _ => return,
                         };
+                        let next = order[next];
                         app.settings_tab = next;
                         app.settings_focus[next].focus(w);
                         app.settings_tab_shown(cx);
@@ -458,6 +463,7 @@ impl Workspace {
                 rows.extend(self.board_settings_rows(palette, cx));
                 rows.extend(self.project_settings_rows(palette, cx));
             }
+            APPROVALS_TAB => rows.extend(self.approval_settings_rows(palette, cx)),
             2 => {
                 rows.extend(StatusItem::ALL.into_iter().map(|item| {
                     switch(
@@ -589,6 +595,9 @@ impl Workspace {
     }
 
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        if self.settings_tab == APPROVALS_TAB {
+            self.load_approval_settings(cx);
+        }
         if self.settings_tab == UPDATES_TAB {
             self.refresh_updates(cx);
             self.load_patch_notes(cx);

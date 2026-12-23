@@ -2,6 +2,7 @@
 module is listed here so the generator and the runtime see the same catalog."""
 
 from . import (
+    approval_settings,
     billing_delegation_pets,
     common,
     cleanup,

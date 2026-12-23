@@ -6013,6 +6013,107 @@
         "title": "ApprovalResult",
         "type": "object"
       },
+      "ApprovalSettingsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "manual",
+              "smart",
+              "off"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "timeout_s": {
+            "title": "Timeout S",
+            "type": "integer"
+          },
+          "always_allowed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Always Allowed",
+            "type": "array"
+          },
+          "protected_files": {
+            "title": "Protected Files",
+            "type": "boolean"
+          },
+          "protected_extra": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Protected Extra",
+            "type": "array"
+          },
+          "started_with_yolo": {
+            "title": "Started With Yolo",
+            "type": "boolean"
+          },
+          "managed": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Managed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "mode",
+          "timeout_s",
+          "always_allowed",
+          "protected_files",
+          "protected_extra",
+          "started_with_yolo",
+          "managed"
+        ],
+        "title": "ApprovalSettingsResult",
+        "type": "object"
+      },
+      "ApprovalSettingsUpdateParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout S"
+          },
+          "revoke": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revoke"
+          }
+        },
+        "title": "ApprovalSettingsUpdateParams",
+        "type": "object"
+      },
       "ArgumentMode": {
         "enum": [
           "options",
@@ -56472,6 +56573,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/PromptResponseResult"
+        }
+      }
+    },
+    {
+      "name": "approvals.settings",
+      "summary": "Read this profile's approval settings.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSettingsResult"
+        }
+      }
+    },
+    {
+      "name": "approvals.settings.update",
+      "summary": "Set the time to answer, or remove one always-allowed entry; applies from the next command.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalSettingsUpdateParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalSettingsResult"
         }
       }
     },

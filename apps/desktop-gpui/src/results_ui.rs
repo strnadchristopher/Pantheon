@@ -1,11 +1,11 @@
 //! The Results page: days, newest first, and what came of them (`daily_results.rs`).
-use super::{Operation, Workspace};
+use super::{Boot, Operation, Workspace, page_ui};
 use crate::{
     icons,
     pages::Page,
     probe,
     theme::{Palette, scaled},
-    ui::{button, column, muted},
+    ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -93,80 +93,120 @@ impl Workspace {
         }
     }
 
-    pub(super) fn results_panel(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+    pub(super) fn results_panel(
+        &self,
+        width: f32,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let state = &self.results.state;
+        let grid = page_ui::columns(width, 2);
         let mut index = 0;
         let days = state
             .days()
-            .map(|day| self.results_day(day, &mut index, palette, cx))
+            .map(|day| self.results_day(day, grid, &mut index, palette, cx))
             .collect::<Vec<_>>();
-        let note = if state.failed {
-            Some("Could not load results.")
-        } else if !days.is_empty() {
-            None
-        } else if state.settling() {
-            Some("Loading results…")
-        } else {
-            Some("No results yet")
+        let empty = days.is_empty();
+        let retry = |cx: &mut Context<Self>| {
+            self.hub_button(
+                "results-retry",
+                "Try again",
+                self.boot == Boot::Ready,
+                palette,
+                |app, _, cx| app.open_results(cx),
+                cx,
+            )
+            .into_any_element()
         };
-        column().flex_1().min_h_0().min_w_0().items_center().child(
-            column()
-                .id("results-page-scroll")
-                .w_full()
-                .max_w(px(640.))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .track_scroll(&self.results.scroll)
-                .on_scroll_wheel(cx.listener(|app, _, _, cx| app.read_older_results(cx)))
-                .px(px(16.))
-                .pb(px(16.))
-                .gap(px(32.))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(scaled(24.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Results"),
-                )
-                .children(days)
-                .children(note.map(|note| muted(note, palette).text_size(scaled(12.)))),
-        )
+        let body = column().gap(px(40.)).when(state.failed && !empty, |body| {
+            body.child(page_ui::notice(
+                "Could not load newer results.",
+                Some(retry(cx)),
+                palette,
+            ))
+        });
+        let body = if !empty {
+            body.children(days)
+                // Older days are on their way: the page goes on.
+                .when(state.settling(), |body| {
+                    body.child(page_ui::skeleton(grid, palette))
+                })
+        } else if state.failed {
+            body.child(page_ui::blank(
+                "Could not load results",
+                None,
+                Some(retry(cx)),
+                palette,
+            ))
+        } else if state.settling() {
+            body.child(page_ui::skeleton(grid, palette))
+        } else {
+            body.child(page_ui::blank(
+                "No results yet",
+                Some("Work finished in your chats shows up here, day by day."),
+                None,
+                palette,
+            ))
+        };
+        column()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .child(page_ui::page_header(
+                row().child(page_ui::page_title("Results")),
+            ))
+            .child(
+                page_ui::page_scroll("results-page-scroll", body)
+                    .track_scroll(&self.results.scroll)
+                    .on_scroll_wheel(cx.listener(|app, _, _, cx| app.read_older_results(cx))),
+            )
     }
 
+    /// A day: its name, what it amounted to, then a card for each project.
     fn results_day(
         &self,
         day: &Day,
+        grid: u16,
         index: &mut usize,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut body = column().flex_none().min_w_0().gap(px(12.)).child(
-            column()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .text_size(scaled(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(day.label.clone()),
-                )
-                .when(!day.summary.is_empty(), |head| {
-                    head.child(div().text_size(scaled(14.)).child(day.summary.clone()))
-                }),
-        );
-        for project in &day.projects {
-            let mut group = column().gap(px(2.)).child(
-                muted(project.name.clone(), palette)
-                    .text_size(scaled(12.))
-                    .pb(px(4.)),
-            );
-            for result in &project.results {
-                group = group.child(self.result_row(result, *index, palette, cx));
-                *index += 1;
-            }
-            body = body.child(group);
-        }
-        body
+        let projects = day
+            .projects
+            .iter()
+            .map(|project| {
+                page_ui::card(palette)
+                    .px(px(8.))
+                    .gap(px(4.))
+                    .child(page_ui::small(project.name.clone(), palette).px(px(8.)))
+                    .children(project.results.iter().map(|result| {
+                        *index += 1;
+                        self.result_row(result, *index - 1, palette, cx)
+                    }))
+            })
+            .collect::<Vec<_>>();
+        column()
+            .min_w_0()
+            .gap(px(page_ui::GAP))
+            .child(
+                column()
+                    .gap(px(4.))
+                    .child(page_ui::group_title(day.label.clone()))
+                    .when(!day.summary.is_empty(), |head| {
+                        head.child(
+                            div()
+                                .max_w(px(720.))
+                                .text_size(scaled(14.))
+                                .text_color(palette.ink.opacity(0.85))
+                                .child(day.summary.clone()),
+                        )
+                    }),
+            )
+            // One project takes the row; an odd card out would leave a hole beside it.
+            .child(page_ui::grid(
+                grid.min(projects.len().max(1) as u16),
+                projects,
+            ))
     }
 
     fn result_row(
@@ -181,9 +221,10 @@ impl Workspace {
             .relative()
             .w_full()
             .h_auto()
-            .py(px(8.))
-            .px(px(8.))
-            .gap(px(8.))
+            .items_start()
+            .p(px(8.))
+            .gap(px(16.))
+            .rounded(px(8.))
             .children(probe::region(
                 &self.probe,
                 format!("result-row-{index}"),
@@ -198,27 +239,20 @@ impl Workspace {
                 column()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_size(scaled(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .w_full()
-                            .truncate()
-                            .child(title.clone()),
-                    )
+                    .gap(px(4.))
+                    .child(page_ui::card_title(&title, FontWeight::MEDIUM))
                     .when(!result.outcome.is_empty(), |content| {
                         content.child(
-                            muted(result.outcome.clone(), palette)
-                                .text_size(scaled(12.))
-                                .line_clamp(1),
+                            muted(page_ui::brief(&result.outcome, 160), palette)
+                                .text_size(scaled(13.)),
                         )
                     }),
             )
-            .children(result.pr.map(|pr| {
-                muted(format!("#{pr}"), palette)
-                    .flex_none()
-                    .text_size(scaled(12.))
-            }))
+            .children(
+                result
+                    .pr
+                    .map(|pr| page_ui::small(format!("#{pr}"), palette).flex_none()),
+            )
             .on_click(cx.listener(move |app, _, window, cx| {
                 app.open_stored(session.clone(), title.clone(), window, cx);
             }))

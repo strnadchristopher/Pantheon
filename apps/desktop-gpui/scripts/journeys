@@ -73,7 +73,7 @@ src/local_runtime.rs logic
 src/machines.rs logic
 src/machines_ui.rs full
 src/main.rs full
-src/management_ui.rs PARITY_ROUTINES_ONLY=1
+src/management_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/markdown.rs logic
 src/message_actions.rs logic
 src/message_reactions.rs logic
@@ -100,6 +100,7 @@ src/oracle_attention_ui.rs PARITY_ORACLE_ATTENTION_ONLY=1
 src/oracle_overview.rs logic
 src/oracle_overview_state.rs PARITY_ORACLE_OVERVIEW_ONLY=1
 src/oracle_overview_ui.rs PARITY_ORACLE_OVERVIEW_ONLY=1
+src/page_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/pages.rs logic
 src/paint_swatches.rs full
 src/palette_ui.rs PARITY_R5_ONLY=1,PARITY_STUDIO_ONLY=1
@@ -126,6 +127,7 @@ src/project_board_ui.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=
 src/project_manager.rs logic
 src/project_manager_state.rs PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 src/project_manager_ui.rs PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
+src/approval_settings.rs PARITY_APPROVALS_ONLY=1
 src/prompt_cap_settings.rs PARITY_HOME_ONLY=1
 src/prompt_history.rs logic
 src/quota_ring.rs PARITY_FIVE_ONLY=1
@@ -136,14 +138,14 @@ src/release_status.rs logic
 src/remote/auth.rs logic
 src/remote/mod.rs logic
 src/remote/transport.rs logic
-src/results_ui.rs full
+src/results_ui.rs PARITY_PAGES_ONLY=1
 src/reveal.rs logic
 src/rfb.rs PARITY_REVIVE_ONLY=1
-src/routine_ask_ui.rs PARITY_ROUTINES_ONLY=1
-src/routine_detail_ui.rs PARITY_ROUTINES_ONLY=1
+src/routine_ask_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
+src/routine_detail_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/routine_hub.rs logic
 src/routines.rs logic
-src/routines_ui.rs PARITY_ROUTINES_ONLY=1
+src/routines_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/row_fade.rs full
 src/screen_ui.rs PARITY_REVIVE_ONLY=1
 src/screen_ui/input.rs PARITY_REVIVE_ONLY=1
@@ -259,6 +261,7 @@ scripts/chat_files_* PARITY_CHAT_FILES_ONLY=1
 scripts/media_fixture.py PARITY_MEDIA_ONLY=1
 scripts/pane_paste_acceptance.py PARITY_PANE_PASTE=1,PARITY_MEDIA_ONLY=1
 scripts/routines_acceptance.py PARITY_ROUTINES_ONLY=1
-scripts/routines_fixture.py PARITY_ROUTINES_ONLY=1
+scripts/pages_acceptance.py PARITY_PAGES_ONLY=1
+scripts/routines_fixture.py PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 scripts/session_ref_acceptance.py PARITY_SESSION_REF=1
 scripts/voice_fixture.py PARITY_PRAXIS_VOICE=1,PARITY_VOICEUX_ONLY=1

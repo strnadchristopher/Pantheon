@@ -452,6 +452,51 @@ pub fn display_time(iso: &str) -> String {
     .into()
 }
 
+/// How far `iso` is from `now` (epoch seconds), in short words: `5h ago`, `in 2h`, `now`.
+/// `None` without a zone: the clock it was read on is unknown.
+pub fn relative_time(iso: &str, now: i64) -> Option<String> {
+    let seconds = epoch(iso)? - now;
+    let span = crate::project_board::age(seconds.abs());
+    Some(if span == "now" {
+        span
+    } else if seconds > 0 {
+        format!("in {span}")
+    } else {
+        format!("{span} ago")
+    })
+}
+
+fn epoch(iso: &str) -> Option<i64> {
+    let (date, time) = iso.split_once(['T', ' '])?;
+    let number = |text: &str, range: std::ops::Range<usize>| text.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (
+        number(date, 0..4)?,
+        number(date, 5..7)?,
+        number(date, 8..10)?,
+    );
+    let (hour, minute) = (number(time, 0..2)?, number(time, 3..5)?);
+    let offset = if time.ends_with('Z') {
+        0
+    } else {
+        let at = time.rfind(['+', '-'])?;
+        let zone = time.get(at + 1..)?;
+        let minutes = number(zone, 0..2)? * 60 + number(zone, 3..5)?;
+        if time.get(at..=at)? == "-" {
+            -minutes
+        } else {
+            minutes
+        }
+    };
+    // Days since 1970-01-01, counting years from March so a leap day ends one.
+    let (y, m) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 719_469;
+    Some(((days * 24 + hour) * 60 + minute - offset) * 60)
+}
+
 pub fn discussion(item: &Item) -> String {
     format!(
         "Help me review this job update.\n\n{}",
@@ -556,6 +601,23 @@ mod tests {
         .unwrap();
         assert!(old.routines[0].attention() && !write(Action::Repair, "r", "on").allowed(&old));
         assert_eq!(old.routines[0].needs_you.as_ref().unwrap().text(), None);
+    }
+
+    #[test]
+    fn times_read_relative_to_now_in_any_zone() {
+        assert_eq!(epoch("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(epoch("2024-02-29T12:30:00+00:00"), Some(1_709_209_800));
+        assert_eq!(
+            epoch("2024-03-01T00:00:00.123456-05:30"),
+            Some(1_709_271_000)
+        );
+        let now = 1_709_209_800;
+        let said = |iso| relative_time(iso, now);
+        assert_eq!(said("2024-02-29T14:30:00Z").as_deref(), Some("in 2h"));
+        assert_eq!(said("2024-02-29T06:30:00-01:00").as_deref(), Some("5h ago"));
+        assert_eq!(said("2024-02-29T12:30:20Z").as_deref(), Some("now"));
+        assert_eq!(said("2024-02-29T12:30:00"), None, "no zone");
+        assert_eq!(said("界界界界"), None);
     }
 
     #[test]
