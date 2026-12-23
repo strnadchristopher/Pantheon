@@ -177,15 +177,6 @@ struct Configuring {
     previous: Option<BoardSettings>,
 }
 
-/// A chat to open in the project view once its board has been read.
-#[derive(Clone, Debug)]
-pub(crate) struct ChatToOpen {
-    pub project: String,
-    pub card: Option<String>,
-    pub session: Option<String>,
-    pub title: String,
-}
-
 pub(crate) struct Boards {
     pub open: bool,
     pub project: Option<String>,
@@ -203,8 +194,6 @@ pub(crate) struct Boards {
     pub panel_progress: f32,
     pub picker: bool,
     pub(super) project_picker: super::project_picker::ProjectPicker,
-    /// The chat the project view was opened for, until its board says which card it is.
-    chat_next: Option<ChatToOpen>,
     listing: Option<String>,
     relist: bool,
     /// The To Do editor and the card it edits.
@@ -353,7 +342,6 @@ impl Boards {
             card_focus: BTreeMap::new(),
             focused_card: None,
             focus_next: None,
-            chat_next: None,
             confirm: None,
             card_menu: None,
             card_menu_focus: None,
@@ -681,62 +669,6 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Open a project with one of its chats showing. False if the project cannot be shown here.
-    pub(crate) fn open_project_chat(
-        &mut self,
-        project: String,
-        chat: Option<ChatToOpen>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.open_board(project.clone(), window, cx);
-        if !self.boards.open || self.boards.project.as_deref() != Some(project.as_str()) {
-            return false;
-        }
-        self.boards.chat_next = chat;
-        self.advance_chat_next(window, cx);
-        true
-    }
-
-    /// Open the waiting chat as soon as the board shows its card. A finished read without the
-    /// card (its task was dismissed) goes back and opens the chat where it was asked for.
-    fn advance_chat_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(chat) = self.boards.chat_next.clone() else {
-            return;
-        };
-        if self.boards.project.as_deref() != Some(chat.project.as_str()) {
-            self.boards.chat_next = None;
-            return;
-        }
-        let found = self.boards.current().and_then(|(project, board)| {
-            let views = board.views(project);
-            views
-                .iter()
-                .find(|view| chat.card.as_deref() == Some(view.card.id.as_str()))
-                .or_else(|| {
-                    views
-                        .iter()
-                        .find(|view| chat.session.is_some() && view.card.session_id == chat.session)
-                })
-                .map(|view| view.card.id.clone())
-        });
-        if let Some(id) = found {
-            self.boards.chat_next = None;
-            self.open_board_card(id, window, cx);
-        } else if self.boards.listing.is_none() && self.boot == Boot::Ready {
-            self.boards.chat_next = None;
-            if let Some(session) = chat.session {
-                let name = self
-                    .pantheon
-                    .project(&chat.project)
-                    .map(|project| project.name.clone())
-                    .unwrap_or_default();
-                self.close_board(window, cx);
-                self.open_oracle_thread(session, chat.title, name, window, cx);
-            }
-        }
-    }
-
     /// Slide the board away and put the workspace back as it was: the active
     /// chat, the back/forward history and where the keyboard was.
     pub(crate) fn close_board(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -756,7 +688,6 @@ impl Workspace {
         self.boards.press = None;
         self.boards.drag = None;
         self.boards.focus_next = None;
-        self.boards.chat_next = None;
         self.boards.motion.set(
             false,
             Instant::now(),
@@ -2541,7 +2472,6 @@ impl Workspace {
         if !self.boards.retired.is_empty() {
             self.retire_board_tiles(cx);
         }
-        self.advance_chat_next(window, cx);
         self.advance_manager(window);
         self.advance_oracle(window, cx);
         // Read last frame's lanes before they are measured again.

@@ -10,7 +10,7 @@ live line rides `session.latest`.
 Rows: two projects (Gimme, Finances) and chats outside any project, in every state: an approval
 with its four choices, a question with choices, a free-text question, a pull request ready to
 merge (checks passing), one with checks failing, finished work waiting for review (with a file to
-review), working sessions (a task, a Project Manager, one of Oracle's threads) and finished chats.
+review), working sessions (a task, a Project Manager, one of Oracle's threads), finished chats and a finished task that never had one.
 
 Flag files beside the private quota log steer it: `attention-refuse` (refuse the next action),
 `attention-latest` (stream three `session.latest` lines for the running task, then push a change),
@@ -134,6 +134,8 @@ class OracleAttentionLane:
             att_row("att-reconcile", "Reconcile November", "task", "done",
                  "Matched 214 transactions; two still need receipts.", "summary", 5400, ATT_FIN,
                  card=card("att-reconcile", "done")),
+            att_row("card:att-paper", "Order printer paper", "task", "done", "Finished", "summary", 6300, ATT_GIMME,
+                 card=card("att-paper", "done")),
             att_row("att-standup", "Summarise the standup", "chat", "done",
                  "Three blockers, all owned. Notes are in the team doc.", "summary", 7200),
         ):

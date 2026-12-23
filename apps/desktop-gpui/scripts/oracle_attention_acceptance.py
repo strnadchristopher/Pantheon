@@ -9,8 +9,9 @@ Review (the chat in the pane, its artifacts beside it), marks it done, merges a 
 after its confirmation (and finds no Merge on the red one), dismisses a finished row and then all,
 walks the rows by keyboard, sees a new ask arrive, the hidden pane's dot, a failed refresh, the calm
 empty state, 200 rows, and the narrow window. It ends over several open chats (more than the tile
-limit): Oracle covers them, hands them back as they were, opens a project's row in its project view
-with the chat showing, and a row without a project in its own pane. Screenshots at 1024×720 and 1600×1100 in dark and light.
+limit): Oracle covers them, hands them back as they were, and opens any row's chat over the panel,
+a project's too, with Oracle still answering beside it; closing it shows the list where it was, and a
+row with no chat is only selected. Screenshots at 1024×720 and 1600×1100 in dark and light.
 """
 import json
 import subprocess
@@ -95,24 +96,6 @@ def thread_open(frame, session):
 
 def board(frame):
     return frame["state"]["board"]
-
-
-def project_chat_open(frame, project, session):
-    """The project view, settled, with `session` showing in its panel."""
-    state = board(frame)
-    return (state["open"] and state["settled"] and state["project"] == project
-            and (state["panel"] or {}).get("session") == session and state["panelProgress"] == 1)
-
-
-def leave_project(window):
-    """Escape closes the panel's chat, then the project view, back to Oracle."""
-    for _ in range(3):
-        if not board(window.read())["open"]:
-            break
-        window.ids.key("Escape")
-        time.sleep(0.5)
-    window.wait(lambda f: not board(f)["open"] and board(f)["progress"] == 0 and back_on_oracle(f),
-                "Escape did not return from the project view to Oracle")
 
 
 def reveal(window, name):
@@ -347,9 +330,10 @@ def check_keyboard(window):
     window.wait(lambda f: feed(f)["selected"] == first, "Up did not move back")
     _, _, row = where(window.read(), first)
     window.ids.key("Return")
-    window.wait(lambda f: project_chat_open(f, "p_gimme", row["key"]),
-                f"Enter did not open the selected row in its project: {row}")
-    leave_project(window)
+    window.wait(lambda f: thread_open(f, row["key"]) and not board(f)["open"],
+                f"Enter did not open the selected row over the panel: {row}")
+    window.ids.key("Escape")
+    window.wait(back_on_oracle, "Escape did not return to the panel")
     focus_panel(window)
     window.ids.key("Escape")
     window.wait(lambda f: not feed(f)["focused"] and f["state"]["draftFocused"],
@@ -545,16 +529,64 @@ def check_keeps_chats(window, out):
             "the chats came back somewhere else")
 
 
+def home_tab(frame):
+    return next(tab for tab in frame["state"]["navigationTabs"] if tab["session"] == HOME)
+
+
+def click_composer(window, name, up=110):
+    """Click the text box of the chat a region holds: `up` pixels over its bottom middle, above the
+    composer's row of buttons."""
+    left, _, right, bottom = rect(window.read(), name)
+    window.ids.move_in_client(window.window, round((left + right) / 2), round(bottom - up))
+    window.ids.button(True)
+    window.ids.button(False)
+
+
 def check_project_row(window, out):
-    """A row that belongs to a project opens the project view with that row's chat showing."""
+    """A project's row opens its chat over the panel, Oracle usable beside it, and closing it shows
+    the list where it was."""
     open_chats(window, OVER[:3])
     window.click("noah-home")
     window.wait(back_on_oracle, "Oracle did not cover the open chats")
-    tap(window, "attention-row:att-login")
-    window.wait(lambda f: project_chat_open(f, "p_gimme", "att-login"),
-                "the row did not open its project with its chat showing")
-    shot(window, out, "oracle-row-in-project")
-    leave_project(window)
+    row = "attention-row:att-reconcile"
+    reveal(window, row)
+    before = window.read()
+    require(rect(before, "attention-group:needs_you")[1] < rect(before, "attention-panel")[1],
+            "the list is not scrolled, so this proves nothing about its place")
+    window.click(row)
+    frame = window.wait(lambda f: board(f)["open"] or thread_open(f, "att-reconcile"), "the row opened nothing")
+    require(not board(frame)["open"], "a project's row left Oracle for the project view")
+    stage, thread = rect(frame, "oracle-stage"), rect(frame, "oracle-thread")
+    require(stage == rect(before, "oracle-stage") and thread[0] >= stage[2] - 1,
+            f"the chat is not beside Oracle: {stage} {thread}")
+    require(oracle(frame)["stageKey"] == oracle(frame)["homeKey"], "Oracle left the stage")
+    require(oracle(frame)["thread"]["context"] == "Finances", "the thread does not name its project")
+    shot(window, out, "oracle-row-over-list")
+    # Oracle still takes a message, and the thread stays open beside it.
+    said = home_tab(window.read())["messages"]
+    click_composer(window, "oracle-stage")
+    window.ids.type_ascii("still here")
+    window.wait(lambda f: home_tab(f)["draft"] == "still here", "Oracle's composer did not take the keys")
+    window.ids.key("Return")
+    window.wait(lambda f: home_tab(f)["messages"] > said and not home_tab(f)["draft"], "Oracle did not take the message")
+    frame = window.read()
+    require((oracle(frame)["thread"] or {}).get("session") == "att-reconcile" and "oracle-thread" in frame["anchors"],
+            "writing to Oracle closed the thread")
+    # And the keys go back to the thread with a click in it.
+    click_composer(window, "oracle-thread")
+    window.wait(lambda f: thread_open(f, "att-reconcile"), "a click in the thread did not give it the keys")
+    window.click("oracle-thread-back")
+    frame = window.wait(back_on_oracle, "Back did not return to the panel")
+    require(rect(frame, row) == rect(before, row), "the list did not come back where it was")
+
+
+def check_row_without_chat(window, out):
+    """A finished task that never had a chat: a click selects it and goes nowhere."""
+    tap(window, "attention-row:card:att-paper")
+    window.wait(lambda f: board(f)["open"] or feed(f)["selected"] == "card:att-paper", "the row was not selected")
+    time.sleep(0.4)
+    frame = window.read()
+    require(back_on_oracle(frame) and not board(frame)["open"], "a row with no chat went somewhere")
 
 
 def check_loose_row(window, out):
@@ -570,7 +602,7 @@ def check_loose_row(window, out):
     require("att-photos" in tiles(frame), "reading a chat in Oracle's pane closed its tile")
 
 
-OVER_CHATS = (check_opens_over_chats, check_keeps_chats, check_project_row, check_loose_row)
+OVER_CHATS = (check_opens_over_chats, check_keeps_chats, check_project_row, check_row_without_chat, check_loose_row)
 
 
 class Diagnosed:
