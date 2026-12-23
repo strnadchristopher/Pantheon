@@ -27,7 +27,7 @@ from cron.env_settings import cron_env_setting
 from cron.jobs import _ensure_cron_dir
 from cron.routine_care_script import record_script, start_script, track_script
 
-from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli._subprocess_compat import agent_job_prefix, windows_hide_flags
 from hermes_cli._startup_fast import project_root_str
 
 if TYPE_CHECKING:
@@ -513,7 +513,7 @@ def _run_job_script(
                 logger.warning("Routine care could not read the script deadline", exc_info=True)
                 care_job = None
         proc = subprocess.Popen(
-            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*agent_job_prefix(), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             cwd=workdir or str(path.parent), env=env, **popen_kwargs)
         started = time.monotonic()
         deadline = started + script_timeout
