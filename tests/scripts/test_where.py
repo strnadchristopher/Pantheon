@@ -101,7 +101,7 @@ def test_code_where_searches_the_repo_it_is_run_in_with_the_source_at_a_ref(repo
     _git(repo, "rm", "-q", "scripts/where", "scripts/where-words")
     other = repo.parent / "other"
     (other / "src/deep").mkdir(parents=True)
-    (other / "src/mail.py").write_text("def send_invoice():\n    return 1\n", encoding="utf-8")
+    (other / "src/mail.py").write_text("import os\n\n\ndef send_invoice():\n    return 1\n", encoding="utf-8")
     _git(other, "init", "-q")
 
     def run(folder: Path, ref: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -113,7 +113,7 @@ def test_code_where_searches_the_repo_it_is_run_in_with_the_source_at_a_ref(repo
 
     for _again in range(2):
         found = run(other / "src/deep", "published", "--top", "1", "send the invoice")
-        assert (found.returncode, found.stdout, found.stderr) == (0, "src/mail.py:1  send_invoice  (send invoice)\n", "")
+        assert (found.returncode, found.stdout, found.stderr) == (0, "src/mail.py:4  send_invoice  (send invoice)\n", "")
     assert "where-words" not in run(other, "published", "zeppelin").stdout
     assert "no scripts/where at nowhere" in run(other, "nowhere", "invoice").stderr
     assert "not inside a git repository" in run(repo.parent, "published", "invoice").stderr
