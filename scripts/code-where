@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Search the git repository you are in with Pantheon's `scripts/where`:
+#
+#     code-where [--top N] "the words of the request"
+#
+# Install by copying this file onto PATH. It holds no search code: each run takes `where` and
+# `where-words` from the beta branch as last fetched into a Pantheon clone, whatever that clone has
+# checked out. So a merge to beta reaches this command at the clone's next `git fetch`.
+#
+# CODE_WHERE_PANTHEON is the clone (default ~/GitHub/Pantheon), CODE_WHERE_REF the branch or commit.
+set -euo pipefail
+
+pantheon=${CODE_WHERE_PANTHEON:-$HOME/GitHub/Pantheon}
+ref=${CODE_WHERE_REF:-origin/beta}
+
+if [[ $# -eq 0 || $1 == -h || $1 == --help ]]; then
+    sed -n '2,/^$/s/^# \{0,1\}//p' "$0"
+    exit $(($# ? 0 : 2))
+fi
+root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "code-where: not inside a git repository" >&2; exit 2; }
+blobs=$(git -C "$pantheon" rev-parse "$ref:scripts/where" "$ref:scripts/where-words" 2>/dev/null) ||
+    { echo "code-where: no scripts/where at $ref in $pantheon" >&2; exit 2; }
+
+# One folder per version of the source, so a run never sees half of an update.
+source="${XDG_CACHE_HOME:-$HOME/.cache}/code-where/${blobs//$'\n'/-}"
+if [[ ! -d $source ]]; then
+    mkdir -p "${source%/*}"
+    new=$(mktemp -d "${source%/*}/new.XXXXXX")
+    trap 'rm -rf "$new"' EXIT
+    git -C "$pantheon" archive "$ref" scripts/where scripts/where-words | tar -x -C "$new"
+    # A rename that refuses an existing folder (macOS has no `mv -T`): another run may have put it there first.
+    python3 -c 'import os, sys; os.rename(*sys.argv[1:])' "$new" "$source" 2>/dev/null || [[ -d $source ]]
+fi
+python3 "$source/scripts/where" --root "$root" "$@"

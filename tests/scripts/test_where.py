@@ -56,6 +56,69 @@ def _where(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
                           timeout=30, check=False, env={**os.environ, "XDG_CACHE_HOME": str(repo.parent / "cache")})
 
 
+SWIFT = """import SwiftUI
+
+/// The list of routines.
+struct RoutinesView: View {
+    let title: String
+
+    var body: some View {
+        Text("nothing scheduled")
+    }
+
+    @ViewBuilder private func snoozeButton(_ id: String) -> some View {
+        Button("Snooze") {}
+    }
+
+    init(title: String) { self.title = title }
+}
+
+extension RoutinesView {
+    private static func overdueCount() -> Int { 0 }
+}
+"""
+
+
+@pytest.mark.parametrize(("request_", "want"), [
+    ("list of routines", "UI/RoutinesView.swift:3  RoutinesView  ("),
+    ("nothing scheduled", "UI/RoutinesView.swift:7  body  ("),
+    ("snooze button", "UI/RoutinesView.swift:11  snoozeButton  ("),
+    ("overdue count", "UI/RoutinesView.swift:19  overdueCount  ("),
+])
+def test_finds_swift_types_views_and_functions(repo: Path, request_: str, want: str):
+    (repo / "UI").mkdir()
+    (repo / "UI/RoutinesView.swift").write_text(SWIFT, encoding="utf-8")
+    (repo / "UI/RoutinesTests.swift").write_text(SWIFT, encoding="utf-8")
+    out = _where(repo, "--in", "UI", request_).stdout
+    assert out.startswith(want)
+    assert "RoutinesTests" not in out
+
+
+@pytest.mark.platforms("posix")
+def test_code_where_searches_the_repo_it_is_run_in_with_the_source_at_a_ref(repo: Path):
+    """The Pantheon clone has a branch without `where` checked out, as a working checkout often does."""
+    _git(repo, "branch", "published")
+    _git(repo, "rm", "-q", "scripts/where", "scripts/where-words")
+    other = repo.parent / "other"
+    (other / "src/deep").mkdir(parents=True)
+    (other / "src/mail.py").write_text("import os\n\n\ndef send_invoice():\n    return 1\n", encoding="utf-8")
+    _git(other, "init", "-q")
+
+    def run(folder: Path, ref: str, *args: str) -> subprocess.CompletedProcess[str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        return subprocess.run([str(REPO / "scripts/code-where"), *args], cwd=folder, capture_output=True, text=True,
+                              timeout=30, check=False,
+                              env={**env, "XDG_CACHE_HOME": str(repo.parent / "cache"), "CODE_WHERE_REF": ref,
+                                   "CODE_WHERE_PANTHEON": str(repo), "GIT_CEILING_DIRECTORIES": str(repo.parent)})
+
+    for _again in range(2):
+        found = run(other / "src/deep", "published", "--top", "1", "send the invoice")
+        assert (found.returncode, found.stdout, found.stderr) == (0, "src/mail.py:4  send_invoice  (send invoice)\n", "")
+    assert "where-words" not in run(other, "published", "zeppelin").stdout
+    assert "no scripts/where at nowhere" in run(other, "nowhere", "invoice").stderr
+    assert "not inside a git repository" in run(repo.parent, "published", "invoice").stderr
+
+
 def _caches(repo: Path) -> list[Path]:
     return sorted((repo.parent / "cache" / "pantheon-where").glob("*/*.json"))
 
