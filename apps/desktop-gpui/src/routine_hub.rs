@@ -1,6 +1,6 @@
 use super::{Boot, Operation, Workspace};
 use crate::{editor::Editor, pages::Page};
-use gpui::{AppContext, Context, Entity, Window, WindowHandle};
+use gpui::{AppContext, Context, Entity, ScrollHandle, Window, WindowHandle};
 use hermes_desktop_gpui::{
     gateway::Reply,
     routines::{NeedEvent, Presence, Read, ReadShared, Snapshot, Write, WriteShared},
@@ -37,7 +37,11 @@ pub(crate) struct Hub {
     pub(super) input: Option<Input>,
     pub(super) input_error: Option<&'static str>,
     pub(super) editor: Entity<Editor>,
+    /// Where the list was scrolled to, kept while one job is open.
+    pub(super) scroll: ScrollHandle,
     pending: Option<Request>,
+    /// A change asked for while a request was out; it goes when that one is answered.
+    queued: Option<Write>,
     next_read: Option<Instant>,
     pub(super) window: Option<WindowHandle<Workspace>>,
     foreground: Option<bool>,
@@ -66,7 +70,9 @@ impl Hub {
             input: None,
             input_error: None,
             editor,
+            scroll: ScrollHandle::new(),
             pending: None,
+            queued: None,
             next_read: None,
             window: None,
             foreground: None,
@@ -88,11 +94,18 @@ impl Hub {
     }
 
     pub(super) fn writable(&self) -> bool {
-        self.online
-            && !self.busy()
-            && !self.unsupported
-            && self.error.is_none()
-            && self.snapshot.is_some()
+        self.manageable() && !self.busy()
+    }
+
+    /// Actions apply here, though a request already out is answered first. Buttons follow this, so
+    /// they don't blink on every refresh.
+    pub(super) fn manageable(&self) -> bool {
+        self.online && !self.unsupported && self.error.is_none() && self.snapshot.is_some()
+    }
+
+    /// The new-job form can open: what it offers depends on the inventory.
+    pub(super) fn can_start(&self) -> bool {
+        self.online && self.loaded()
     }
 
     pub(super) fn can_create(&self) -> bool {
@@ -107,6 +120,7 @@ impl Hub {
         ) {
             self.error = Some("Connection lost. Refresh to check whether the change was saved.");
         }
+        self.queued = None;
         self.next_read = None;
         self.foreground = None;
     }
@@ -279,6 +293,10 @@ impl Workspace {
     }
 
     pub(super) fn write_routine(&mut self, request: Write, cx: &mut Context<Self>) {
+        if self.routines.manageable() && self.routines.busy() {
+            self.routines.queued = Some(request);
+            return;
+        }
         if !self.routines.writable()
             || !self
                 .routines
@@ -404,6 +422,10 @@ impl Workspace {
                     );
                 }
             },
+        }
+        // Checked again there, against what the reply just said.
+        if let Some(request) = self.routines.queued.take() {
+            self.write_routine(request, cx);
         }
         if self.routines.dirty {
             self.refresh_routines(true, cx);

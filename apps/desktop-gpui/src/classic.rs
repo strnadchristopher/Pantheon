@@ -37,7 +37,12 @@ impl Workspace {
                             .min_w_0()
                             .child(self.stage(palette, size, cx))
                             .when_some(self.visible_page(), |stage, page| {
-                                stage.child(self.page_overlay(page, palette, cx))
+                                stage.child(self.page_overlay(
+                                    page,
+                                    f32::from(size.width) - 260.,
+                                    palette,
+                                    cx,
+                                ))
                             }),
                     ),
             )

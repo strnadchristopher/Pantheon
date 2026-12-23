@@ -1,84 +1,150 @@
 //! What a routine needs from the person (an ask, with its buttons) and what Pantheon's self-repair
 //! is doing about it. Plain words only: the subject names the action, the body says what to do.
-use super::Workspace;
+use super::{Workspace, page_ui};
 use crate::{
     probe,
-    theme::Palette,
+    theme::{Palette, scaled},
     ui::{column, muted, row},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::routines::{Action, Need, Repair, Routine, State, Write, display_time};
+use hermes_desktop_gpui::{
+    project_board::now,
+    routines::{Action, Need, Repair, Routine, State, Write, display_time, relative_time},
+};
 
 impl Workspace {
-    /// The card on top of a routine that needs the person: an ask or a failure nobody is fixing.
-    pub(super) fn routine_need_card(
+    /// What the job needs, in the words the gateway chose for it.
+    pub(super) fn routine_need(&self, job: &Routine, palette: Palette) -> Div {
+        let review = job.review.as_deref();
+        let (headline, text, note) = if let Some(need) = &job.needs_you {
+            (
+                need.headline(),
+                need.text().or(review),
+                need.note.as_deref(),
+            )
+        } else if let Some(review) = review {
+            (review, None, None)
+        } else {
+            ("Stopped working", job.why.as_deref(), None)
+        };
+        column()
+            .min_w_0()
+            .gap(px(4.))
+            .child(
+                div()
+                    .text_size(scaled(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .child(headline.to_owned()),
+            )
+            .children(text.map(|text| {
+                div()
+                    .text_size(scaled(14.))
+                    .line_clamp(4)
+                    .child(text.to_owned())
+            }))
+            .children(note.map(|note| page_ui::small(note.to_owned(), palette).line_clamp(2)))
+    }
+
+    /// The answers to it. The first one a stopped or asking job offers takes the accent; a review
+    /// can wait, so its answers stay plain.
+    pub(super) fn routine_answers(
         &self,
         job: &Routine,
-        need: &Need,
+        prefix: &str,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        let mut buttons = row().gap(px(8.)).flex_wrap().pt(px(4.));
-        for (index, action) in need.actions.iter().enumerate() {
-            let probe_id = format!("routine-ask-action-{index}");
-            let button = if let Some(url) = action.link() {
+        let mut buttons: Vec<Stateful<Div>> = Vec::new();
+        let need = job.needs_you.as_ref();
+        let repair = job.repair.as_ref();
+        let from_repair = need.is_some_and(|need| need.source.as_deref() == Some("repair"));
+        for (index, action) in need.iter().flat_map(|need| &need.actions).enumerate() {
+            let probe_id = format!("{prefix}-action-{index}");
+            if let Some(url) = action.link() {
                 let url = url.to_owned();
-                self.hub_button(
+                let button = self.hub_button(
                     probe_id,
                     action.label.clone(),
                     true,
                     palette,
                     move |_, _, cx| cx.open_url(&url),
                     cx,
-                )
-                .when(index == 0, |button| primary(button, palette))
+                );
+                buttons.push(if buttons.is_empty() {
+                    lead(button, palette)
+                } else {
+                    button
+                });
             } else if action.run {
-                self.routine_write_button(
+                buttons.push(self.routine_write_button(
                     &probe_id,
                     &action.label,
                     (job, Action::Run, None),
-                    index == 0,
+                    buttons.is_empty(),
                     palette,
                     cx,
-                )
-            } else {
-                continue;
-            };
-            // The first action is the one he came for: the page's one accent.
-            buttons = buttons.child(button);
+                ));
+            }
         }
-        if let Some(key) = need.key.as_deref().filter(|_| need.is_ask()) {
-            buttons = buttons.child(self.routine_write_button(
-                "routine-ask-done",
+        if let Some(key) = need
+            .filter(|need| need.is_ask())
+            .and_then(|need| need.key.as_deref())
+        {
+            buttons.push(self.routine_write_button(
+                &format!("{prefix}-done"),
                 "Done",
                 (job, Action::Ask, Some(key)),
-                need.actions.is_empty(),
+                buttons.is_empty(),
                 palette,
                 cx,
             ));
         }
-        let repair = job.repair.as_ref();
-        if !need.is_ask()
-            && repair.is_some_and(|repair| repair.enabled && !repair.active())
-            && job.state == State::Error
-        {
-            buttons = buttons.child(self.routine_write_button(
-                "routine-repair-now",
-                "Let Pantheon fix it",
-                (job, Action::Repair, Some("now")),
-                true,
-                palette,
-                cx,
-            ));
+        let stopped = job.state == State::Error && !job.repairing();
+        if stopped && !need.is_some_and(Need::is_ask) {
+            if repair.is_some_and(|repair| repair.enabled) {
+                buttons.push(self.routine_write_button(
+                    &format!("{prefix}-repair"),
+                    "Let Pantheon fix it",
+                    (job, Action::Repair, Some("now")),
+                    buttons.is_empty(),
+                    palette,
+                    cx,
+                ));
+            } else if need.is_none() && self.gateway_features.contains("routines_needs_you") {
+                buttons.push(self.routine_write_button(
+                    &format!("{prefix}-run"),
+                    "Run again",
+                    (job, Action::Run, None),
+                    buttons.is_empty(),
+                    palette,
+                    cx,
+                ));
+            }
+        }
+        if job.review.is_some() {
+            for (id, label, action) in [
+                ("keep", "Keep running", Action::Keep),
+                ("pause", "Pause", Action::Pause),
+            ] {
+                buttons.push(self.routine_write_button(
+                    &format!("{prefix}-{id}"),
+                    label,
+                    (job, action, None),
+                    false,
+                    palette,
+                    cx,
+                ));
+            }
         }
         if let Some(session) = repair
             .and_then(|repair| repair.session_id.clone())
-            .filter(|_| need.source.as_deref() == Some("repair"))
-            .or_else(|| need.session_id.clone())
+            .filter(|_| from_repair)
+            .or_else(|| need.and_then(|need| need.session_id.clone()))
         {
-            buttons = buttons.child(self.session_link(
-                "routine-ask-session",
-                if need.source.as_deref() == Some("repair") {
+            buttons.push(self.session_link(
+                &format!("{prefix}-session"),
+                if from_repair {
                     "See what Pantheon tried"
                 } else {
                     "Open run"
@@ -88,42 +154,25 @@ impl Workspace {
                 cx,
             ));
         }
-        column()
-            .relative()
-            .gap(px(4.))
-            .p(px(16.))
-            .rounded(px(10.))
-            .bg(palette.elevated)
-            // A hairline so the card holds its edge where `elevated` sits close to the page.
-            .border_1()
-            .border_color(palette.hairline)
-            .children(probe::region(&self.probe, "routine-ask", None))
-            .child(
-                div()
-                    .text_size(crate::theme::scaled(15.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .line_clamp(2)
-                    .child(need.headline().to_owned()),
-            )
-            .when_some(need.text(), |card, text| {
-                card.child(
-                    div()
-                        .text_size(crate::theme::scaled(13.))
-                        .line_clamp(4)
-                        .child(text.to_owned()),
-                )
-            })
-            .when_some(need.note.as_ref(), |card, note| {
-                card.child(
-                    muted(note.clone(), palette)
-                        .text_size(crate::theme::scaled(12.))
-                        .line_clamp(2),
-                )
-            })
-            .child(buttons)
+        row().gap(px(8.)).flex_wrap().children(buttons)
     }
 
-    /// One quiet line about self-repair: looking into it, checking a fix, fixed, or not a problem.
+    /// The card on top of a job that needs the person.
+    pub(super) fn routine_need_card(
+        &self,
+        job: &Routine,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        page_ui::card(palette)
+            .p(px(20.))
+            .gap(px(12.))
+            .children(probe::region(&self.probe, "routine-ask", None))
+            .child(self.routine_need(job, palette))
+            .child(self.routine_answers(job, "routine-ask", palette, cx))
+    }
+
+    /// One quiet card about self-repair: looking into it, checking a fix, fixed, or not a problem.
     pub(super) fn routine_repair_line(
         &self,
         repair: &Repair,
@@ -135,36 +184,31 @@ impl Workspace {
             return None; // the ask card says it
         }
         let active = repair.active();
-        let when = repair.at.as_deref().map(display_time);
+        let when = repair.at.as_deref().map(when_label);
         Some(
-            column()
-                .relative()
+            page_ui::card(palette)
                 .gap(px(4.))
-                .py(px(4.))
                 .children(probe::region(&self.probe, "routine-repair", None))
                 .child(
                     row()
                         .gap(px(8.))
                         .items_center()
                         .child(div().size(px(6.)).flex_none().rounded_full().bg(if active {
-                            palette.brand
+                            palette.brand_ink
                         } else {
                             palette.muted
                         }))
                         .child(
                             div()
                                 .min_w_0()
-                                .text_size(crate::theme::scaled(13.))
+                                .flex_1()
+                                .text_size(scaled(14.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .line_clamp(1)
                                 .child(headline),
                         )
                         .when_some(when, |line, when| {
-                            line.child(
-                                muted(when, palette)
-                                    .flex_none()
-                                    .text_size(crate::theme::scaled(12.)),
-                            )
+                            line.child(page_ui::small(when, palette).flex_none())
                         }),
                 )
                 .children(
@@ -178,12 +222,12 @@ impl Workspace {
                     .map(|text| {
                         muted(text.clone(), palette)
                             .pl(px(14.))
-                            .text_size(crate::theme::scaled(12.))
+                            .text_size(scaled(13.))
                             .line_clamp(3)
                     }),
                 )
                 .when_some(repair.session_id.clone().filter(|_| !active), |line, id| {
-                    line.child(row().pl(px(6.)).child(self.session_link(
+                    line.child(row().pl(px(14.)).pt(px(4.)).child(self.session_link(
                         "routine-repair-session",
                         "See what Pantheon did",
                         id,
@@ -194,58 +238,8 @@ impl Workspace {
         )
     }
 
-    /// Self-repair on or off for this routine (in its controls).
-    pub(super) fn routine_repair_controls(
-        &self,
-        job: &Routine,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        let repair = job.repair.as_ref()?;
-        let selected = |label: &'static str| {
-            row()
-                .h(px(28.))
-                .px(px(10.))
-                .items_center()
-                .rounded(px(6.))
-                .bg(palette.selected)
-                .text_color(palette.brand_ink)
-                .text_size(crate::theme::scaled(12.))
-                .child(label)
-                .into_any_element()
-        };
-        let option =
-            |value: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-                if repair.enabled == on {
-                    selected(label)
-                } else {
-                    self.routine_write_button(
-                        &format!("routine-repair-{value}"),
-                        label,
-                        (job, Action::Repair, Some(value)),
-                        false,
-                        palette,
-                        cx,
-                    )
-                    .into_any_element()
-                }
-            };
-        Some(
-            column()
-                .gap(px(4.))
-                .child(muted("Self-repair", palette).text_size(crate::theme::scaled(12.)))
-                .child(
-                    row()
-                        .flex_wrap()
-                        .gap(px(4.))
-                        .child(option("on", "On", true, cx))
-                        .child(option("off", "Off", false, cx)),
-                ),
-        )
-    }
-
     /// A routine action button, enabled only when the snapshot allows it; `primary` takes the accent.
-    fn routine_write_button(
+    pub(super) fn routine_write_button(
         &self,
         probe_id: &str,
         label: &str,
@@ -259,7 +253,7 @@ impl Workspace {
             id: job.id.clone(),
             value: value.map(str::to_owned),
         };
-        let enabled = self.routines.writable()
+        let enabled = self.routines.manageable()
             && self
                 .routines
                 .snapshot
@@ -270,7 +264,11 @@ impl Workspace {
             label.to_owned(),
             enabled,
             palette,
-            move |app, _, cx| {
+            move |app, window, cx| {
+                // The button may go with its card: the page keeps the keys.
+                if app.visible_page().is_some() {
+                    app.overlay_focus.focus(window);
+                }
                 app.write_routine(
                     Write {
                         action: request.action,
@@ -282,15 +280,20 @@ impl Workspace {
             },
             cx,
         )
-        .when(enabled && primary_style, |button| primary(button, palette))
+        .when(enabled && primary_style, |button| lead(button, palette))
     }
 }
 
-fn primary(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
+/// The one action the card is for.
+pub(super) fn lead(button: Stateful<Div>, palette: Palette) -> Stateful<Div> {
     button
-        .px(px(12.))
-        .rounded(px(6.))
+        .border_color(transparent_black())
         .bg(palette.brand)
         .text_color(palette.on_brand)
         .hover(move |style| style.bg(palette.brand.opacity(0.88)))
+}
+
+/// `5h ago`, or the date when the clock it was read on is unknown.
+pub(super) fn when_label(iso: &str) -> String {
+    relative_time(iso, now()).unwrap_or_else(|| display_time(iso))
 }
