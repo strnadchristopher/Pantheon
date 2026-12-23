@@ -423,6 +423,9 @@ pub struct ActiveChats {
     pub revision: u64,
     #[serde(default)]
     pub sessions: Vec<SessionRow>,
+    /// Chats a person closed on any client and nobody opened since. Absent on older gateways.
+    #[serde(default)]
+    pub closed: Vec<String>,
 }
 
 method!(ReadActiveChats, "session.active_chats", ActiveChats, {});

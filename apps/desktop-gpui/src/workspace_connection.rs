@@ -22,7 +22,7 @@ impl Workspace {
         self.hold_oracle();
         self.runtime = None;
         self.gateway_features.clear();
-        self.active_chats = Default::default();
+        self.active_chats.disconnect();
         self.disconnect_transcript_media(cx);
         self.requests.clear();
         for tile in &mut self.tabs {
@@ -147,7 +147,7 @@ impl Workspace {
         self.hold_oracle();
         self.runtime = None;
         self.gateway_features.clear();
-        self.active_chats = Default::default();
+        self.active_chats.disconnect();
         self.pending_setup = None;
         self.disconnect_transcript_media(cx);
         self.requests.clear();

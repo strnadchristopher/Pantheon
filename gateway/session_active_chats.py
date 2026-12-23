@@ -6,6 +6,10 @@ restart and reads the same from every device. A client opening a chat adds it
 removes it everywhere (``session.active_chats.remove``). Every change is pushed at once to every
 client of the profile as ``active_chats.changed`` carrying the whole list, so no client has to poll.
 
+``closed`` beside the list names the chats a person closed and nobody opened since, so a client, also one
+that was away, closes its own view of them. A chat that left Active because it was archived or deleted,
+or because the list was full, is not in it: someone may still be reading that one.
+
 Closing an empty chat nobody used (no messages, nothing admitted, no turn) deletes it instead of
 leaving it in history. Closing a chat whose turn is running only takes it off the list: the turn
 finishes and the chat stays in history (``turn: "continues"`` in the reply).
@@ -28,6 +32,8 @@ logger = logging.getLogger(__name__)
 KEY = 'active_chats.v1'
 #: The list keeps the newest this many: an Active list longer than this is history.
 LIMIT = 48
+#: Closes remembered for clients that were away; a chat closed longer ago than this many closes is forgotten.
+CLOSED_LIMIT = 48
 
 
 def _load(store):
@@ -37,17 +43,20 @@ def _load(store):
     except ValueError:
         held = {}
     items = [item for item in held.get('items', ()) if isinstance(item, dict) and isinstance(item.get('id'), str)]
-    return raw, int(held.get('revision') or 0), items
+    closed = [item for item in held.get('closed', ()) if isinstance(item, dict) and isinstance(item.get('id'), str)]
+    return raw, int(held.get('revision') or 0), items, closed
 
 
 def _store_items(store, change):
-    """Apply *change* (``items -> items | None``) with compare-and-swap; returns (changed, revision)."""
+    """Apply *change* (``items, closed -> (items, closed) | None``) with compare-and-swap; returns (changed, revision)."""
     for _ in range(8):
-        raw, revision, items = _load(store)
-        updated = change(list(items))
+        raw, revision, items, closed = _load(store)
+        updated = change(items, closed)
         if updated is None:
             return False, revision
-        value = json.dumps({'revision': revision + 1, 'items': updated[:LIMIT]}, separators=(',', ':'))
+        items, closed = updated
+        value = json.dumps({'revision': revision + 1, 'items': items[:LIMIT], 'closed': closed[:CLOSED_LIMIT]},
+                           separators=(',', ':'))
         if raw is None:
             if store.state_meta.get(KEY) is None:
                 store.state_meta.set(KEY, value)
@@ -81,23 +90,31 @@ def eligible(store, session_id):
 
 
 def _add(store, session_id, now):
-    if not eligible(store, session_id):
-        return False, _load(store)[1]
+    listed = eligible(store, session_id)
     logical = _logical(store, session_id)
 
-    def change(items):
-        if items and items[0]['id'] == logical:
+    def change(items, closed):
+        # Open again, also when it cannot be listed (read from the Archive): no longer closed.
+        still_closed = [item for item in closed if item['id'] != logical]
+        if len(still_closed) == len(closed) and (not listed or (items and items[0]['id'] == logical)):
             return None
-        return [{'id': logical, 'at': now}, *(item for item in items if item['id'] != logical)]
+        if listed:
+            items = [{'id': logical, 'at': now}, *(item for item in items if item['id'] != logical)]
+        return items, still_closed
     return _store_items(store, change)
 
 
-def _remove(store, session_id):
+def _remove(store, session_id, *, by_person=False):
     logical = _logical(store, session_id)
+    tip = store.lineage.tip(session_id) or session_id
 
-    def change(items):
+    def change(items, closed):
         kept = [item for item in items if item['id'] not in (logical, session_id)]
-        return None if len(kept) == len(items) else kept
+        if len(kept) == len(items):
+            return None
+        if by_person:
+            closed = [{'id': logical, 'tip': tip}, *(item for item in closed if item['id'] != logical)]
+        return kept, closed
     return _store_items(store, change)
 
 
@@ -143,7 +160,7 @@ async def archived_quietly(authority, session_id, archived):
 def rows(authority):
     """The Active list as ``session.list`` picker rows, newest first; gone or archived chats drop out."""
     store = authority_persistence(authority)
-    _, revision, items = _load(store)
+    _, revision, items, closed = _load(store)
     out = []
     for item in items:
         sid = item['id']
@@ -162,7 +179,9 @@ def rows(authority):
         out = decorate_rows(authority, out)
         from gateway.session_latest import attach_latest
         attach_latest(authority, out)
-    return {'revision': revision, 'sessions': out}
+    # Every id a client may hold the closed chat under.
+    gone = dict.fromkeys(sid for item in closed for sid in (item['id'], item.get('tip')) if sid)
+    return {'revision': revision, 'sessions': out, 'closed': list(gone)}
 
 
 def _profile_name(store):
@@ -210,7 +229,7 @@ async def remove(connection, session_id):
     authority = connection.authority
     store = authority_persistence(authority)
     tip = await asyncio.to_thread(lambda: store.lineage.tip(session_id) or session_id)
-    changed, _ = await tracked_write(authority, partial(_remove, store, session_id))
+    changed, _ = await tracked_write(authority, partial(_remove, store, session_id, by_person=True))
     deleted = False
     if await asyncio.to_thread(_never_used, store, authority, tip):
         row = await asyncio.to_thread(store.sessions.get, tip)

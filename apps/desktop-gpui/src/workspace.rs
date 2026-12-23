@@ -1583,6 +1583,7 @@ The quick brown fox jumps over the lazy dog.
                     }
                     if app.boot == Boot::Ready {
                         app.refresh_activity(cx);
+                        app.close_chats_closed_elsewhere(cx);
                         if ticks % 10 == 0 {
                             app.refresh_home_roster(cx);
                         }
@@ -2104,6 +2105,9 @@ The quick brown fox jumps over the lazy dog.
         }
         if let Some(index) = self.parked_drafts.iter().position(|draft| draft.key == key) {
             let saved = self.parked_drafts.remove(index);
+            if let Some(id) = saved.stored.clone() {
+                self.active_chat_opened(&id, cx);
+            }
             self.tabs.push(Self::restore_tile(saved, cx));
             self.select(key, window, cx);
             self.focus_draft(window, cx);
@@ -2124,8 +2128,16 @@ The quick brown fox jumps over the lazy dog.
             self.close_oracle_thread(window, cx);
             return;
         }
+        if self.leave_layout(key, false, cx) {
+            self.focus.focus(window);
+        }
+    }
+
+    /// Takes a tile off the layout. `elsewhere`: another client closed the chat, so there is
+    /// nothing to tell the gateway. True when it was the active tile and another took its place.
+    fn leave_layout(&mut self, key: u64, elsewhere: bool, cx: &mut Context<Self>) -> bool {
         let Some(index) = self.tabs.iter().position(|tile| tile.key == key) else {
-            return;
+            return false;
         };
         if self.activity_open.is_some_and(|panel| panel.tile == key) {
             self.activity_open = None;
@@ -2138,20 +2150,23 @@ The quick brown fox jumps over the lazy dog.
             self.tabs[index].notice =
                 Some("Open or clear a saved draft before closing this tile".into());
             cx.notify();
-            return;
+            return false;
         }
         if self.voice.has_call(key) {
             self.end_voice(None);
         }
         let covers = self.oracle_key() == Some(key);
         let tile = self.tabs.remove(index);
-        self.remember_closed(&tile, in_flight, cx);
+        if !elsewhere {
+            self.remember_closed(&tile, in_flight, cx);
+        }
         // Closed here is closed on every client (the shared Active list).
-        if let Some(id) = tile
-            .session
-            .as_ref()
-            .map(|session| session.session_id.clone())
-            .or_else(|| tile.stored.clone())
+        if !elsewhere
+            && let Some(id) = tile
+                .session
+                .as_ref()
+                .map(|session| session.session_id.clone())
+                .or_else(|| tile.stored.clone())
         {
             self.active_chat_closed(&id, cx);
         }
@@ -2168,7 +2183,8 @@ The quick brown fox jumps over the lazy dog.
         self.schedule_save(cx);
         self.route_back.retain(|id| *id != key);
         self.route_forward.retain(|id| *id != key);
-        if key == self.active {
+        let was_active = key == self.active;
+        if was_active {
             let keys = self.layout_keys();
             // Oracle uncovers the chat it was opened over; any other chat gives way to its
             // neighbour in the layout, and the last one to Oracle.
@@ -2188,9 +2204,9 @@ The quick brown fox jumps over the lazy dog.
                 .or_else(|| self.oracle_key())
                 .unwrap_or_else(|| self.blank_tile(cx));
             self.resume_active(cx);
-            self.focus.focus(window);
         }
         cx.notify();
+        was_active
     }
 
     fn remember_closed(&mut self, tile: &Tile, in_flight: bool, cx: &gpui::App) {

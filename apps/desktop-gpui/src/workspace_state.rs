@@ -246,7 +246,7 @@ impl Workspace {
         true
     }
 
-    fn holds_attachments(tile: &Tile) -> bool {
+    pub(super) fn holds_attachments(tile: &Tile) -> bool {
         !tile.images.is_empty() || tile.staging || tile.picking_attachments
     }
 

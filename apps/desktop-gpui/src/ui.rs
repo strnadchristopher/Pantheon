@@ -3155,6 +3155,9 @@ impl Workspace {
 
     /// Move keyboard focus where the last action asked for it: the composer, the notifications bell or the new-chat button.
     fn run_focus_requests(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.active_chats.refocus) && window.focused(cx).is_none() {
+            self.focus.focus(window);
+        }
         if self.focus_on_landing {
             self.focus_on_landing = false;
             let focus = if self.current_overlay() == Some(Overlay::NativePlugin) {
