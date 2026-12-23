@@ -513,7 +513,7 @@ def _run_job_script(
                 logger.warning("Routine care could not read the script deadline", exc_info=True)
                 care_job = None
         proc = subprocess.Popen(
-            [*agent_job_prefix(), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            [*agent_job_prefix(program=argv[0]), *argv], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             cwd=workdir or str(path.parent), env=env, **popen_kwargs)
         started = time.monotonic()
         deadline = started + script_timeout
