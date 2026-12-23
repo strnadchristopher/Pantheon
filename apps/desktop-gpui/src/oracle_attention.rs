@@ -932,6 +932,25 @@ pub fn denies(choice: &Choice) -> bool {
     matches!(choice.id.as_str(), "deny" | "reject" | "no")
 }
 
+/// An ask's choices as the row shows them. An approval leads with its two answers, yes then no;
+/// the ones that also decide later asks follow. A question keeps the order it was asked in.
+pub fn arranged(ask: &Ask) -> Vec<Choice> {
+    let mut choices = ask.choices.clone();
+    if ask.kind == AskKind::Approval
+        && let Some(yes) = choices.iter().position(|choice| !denies(choice))
+    {
+        let yes = choices.remove(yes);
+        choices.sort_by_key(|choice| !denies(choice));
+        choices.insert(0, yes);
+    }
+    choices
+}
+
+/// Whether an approval choice reaches past this one ask, so it is drawn quieter than yes and no.
+pub fn reaches_further(ask: &Ask, choice: &Choice) -> bool {
+    ask.kind == AskKind::Approval && matches!(choice.id.as_str(), "session" | "always")
+}
+
 // --- the live line ----------------------------------------------------------------------------
 
 /// `session.latest` lines for running rows, painted at most every `LINE_EVERY`.
@@ -1170,6 +1189,30 @@ mod tests {
         );
         assert_eq!(odd.count(GroupKey::Running), 1);
         assert!(feed(json!({})).groups.is_empty());
+    }
+
+    #[test]
+    fn an_approval_leads_with_yes_and_no_and_a_question_keeps_its_order() {
+        let ask = |kind: &str, ids: &[&str]| -> Ask {
+            let choices: Vec<_> = ids
+                .iter()
+                .map(|id| json!({"id": id, "label": id}))
+                .collect();
+            serde_json::from_value(json!({"kind": kind, "choices": choices})).unwrap()
+        };
+        let ids = |ask: &Ask| -> Vec<String> { arranged(ask).into_iter().map(|c| c.id).collect() };
+        let approval = ask("approval", &["once", "session", "always", "deny"]);
+        assert_eq!(ids(&approval), ["once", "deny", "session", "always"]);
+        let quiet: Vec<bool> = arranged(&approval)
+            .iter()
+            .map(|choice| reaches_further(&approval, choice))
+            .collect();
+        assert_eq!(quiet, [false, false, true, true]);
+        assert_eq!(ids(&ask("approval", &["deny", "once"])), ["once", "deny"]);
+        assert_eq!(ids(&ask("approval", &["deny"])), ["deny"]);
+        let question = ask("clarify", &["no", "always", "yes"]);
+        assert_eq!(ids(&question), ["no", "always", "yes"]);
+        assert!(!reaches_further(&question, &question.choices[1]));
     }
 
     #[test]

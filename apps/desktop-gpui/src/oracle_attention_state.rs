@@ -13,10 +13,13 @@ use hermes_desktop_gpui::{
     oracle_overview::Refresh,
     project_board::{self as board_model, Action},
     project_manager::clip,
+    tiling::Direction,
     wire::{Event, SettleMissed, latest_line},
 };
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const ELAPSED_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug)]
 pub(crate) enum Op {
@@ -37,6 +40,8 @@ pub(crate) struct Attention {
     pub overlay: model::Overlay,
     pub lines: model::LiveLines,
     paint_due: bool,
+    /// A repaint is booked, so the elapsed times keep moving while nothing else happens.
+    tick_due: bool,
     /// The row the keyboard is on.
     pub selected: Option<String>,
     pub focus: Option<FocusHandle>,
@@ -243,6 +248,22 @@ impl Workspace {
     pub(super) fn advance_attention(&mut self, cx: &mut Context<Self>) {
         if self.home.attention.stale && self.oracle_view() && self.boot == Boot::Ready {
             self.read_attention(cx);
+        }
+        // Elapsed times read in minutes: while the panel shows, one repaint each half minute.
+        if self.oracle_view()
+            && self.home.attention.feed.is_some()
+            && !std::mem::replace(&mut self.home.attention.tick_due, true)
+        {
+            cx.spawn(async move |app, cx| {
+                cx.background_executor().timer(ELAPSED_EVERY).await;
+                let _ = app.update(cx, |app, cx| {
+                    app.home.attention.tick_due = false;
+                    if app.oracle_view() {
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
         }
     }
 
@@ -672,6 +693,38 @@ impl Workspace {
             self.home.attention.confirm_merge = None;
             cx.notify();
         }
+    }
+
+    /// Ctrl+Alt+Right gives the panel the keys (shown first if it was hidden) and Ctrl+Alt+Left
+    /// gives them back. True: Oracle's view took the move, so no chat under it moves.
+    pub(crate) fn attention_move(
+        &mut self,
+        direction: Direction,
+        swap: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.attention_supported() || !self.oracle_view() || self.home.overview.thread.is_some()
+        {
+            return false;
+        }
+        let focused = self.attention_focused(window);
+        match direction {
+            Direction::Right if !swap && !focused => {
+                if let Some(focus) = self.home.attention.focus.clone() {
+                    self.reveal_pane(super::manager::Pane::Oracle, cx);
+                    focus.focus(window);
+                    if self.home.attention.selected.is_none() {
+                        self.attention_step(true, cx);
+                    }
+                    self.attention_scroll_to_selected();
+                    cx.notify();
+                }
+            }
+            Direction::Left if !swap && focused => self.attention_escape(window, cx),
+            _ => {}
+        }
+        true
     }
 
     /// `Cancel` (Escape) while the panel has the keys. True: handled.
