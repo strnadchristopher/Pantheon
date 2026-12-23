@@ -150,6 +150,7 @@ impl Tile {
             tool: None,
             interrupting: false,
             answering: None,
+            approvals: Default::default(),
             draft_effort: None,
             draft_model: None,
             editing_effort: false,
@@ -344,6 +345,7 @@ impl Tile {
         self.sequence = snapshot.last_sequence;
         self.pending = std::mem::take(&mut snapshot.pending);
         self.prompts = std::mem::take(&mut snapshot.prompts);
+        self.approvals.install(snapshot.missed_approval.take());
         if self.cwd != snapshot.info.cwd {
             self.live_activity.git = None;
             self.live_activity.files = None;

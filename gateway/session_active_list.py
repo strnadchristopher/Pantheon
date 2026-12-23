@@ -28,6 +28,11 @@ def _status(live, handle, pending) -> str:
     return 'starting' if any(row['status'] == 'queued' for row in pending) else 'idle'
 
 
+def _with_waiting(authority, sessions):
+    from gateway.session_waiting import attach
+    return [attach(authority, row, row['id']) for row in sessions]
+
+
 async def active_list(connection, ref, params):
     has_inm = 'if_none_match' in params
     if_none_match = params.get('if_none_match')
@@ -59,6 +64,7 @@ async def active_list(connection, ref, params):
     sessions = await asyncio.to_thread(activity_summaries, rows, authority_persistence(connection.authority))
     from gateway.session_latest import attach_latest
     sessions = await asyncio.to_thread(attach_latest, connection.authority, sessions)
+    sessions = await asyncio.to_thread(_with_waiting, connection.authority, sessions)
     for row in sessions:  # ``preview`` was always empty here: the same one line as ``latest`` (G3)
         row['preview'] = row.get('latest') or ""
     if has_inm:

@@ -1,6 +1,7 @@
 //! Project boards, drawn: the sidebar's Projects menu, the board that slides
 //! over the sessions, its six columns and cards, and the one panel on the
 //! right that shows a card's text or its real chat.
+use super::approval_ui::wait_label;
 use super::{Overlay, Workspace};
 use crate::{
     probe::{self, Control},
@@ -1411,6 +1412,17 @@ impl Workspace {
                         )
                     }),
             )
+            .children(
+                view.waits_on()
+                    .and_then(|kind| wait_label(kind, palette))
+                    .map(|label| {
+                        label.relative().children(probe::region(
+                            &self.probe,
+                            format!("board-card-waiting:{id}"),
+                            None,
+                        ))
+                    }),
+            )
             .when(meta.is_some() || age.is_some(), |card| {
                 // What's happening on the left, how long it's sat here on the right.
                 card.child(
@@ -1800,7 +1812,7 @@ impl Workspace {
             .filter(|action| !(todo && *action == Action::Triage))
             .collect();
         let status_line = [
-            Some(view.status.label().to_owned()),
+            Some(view.status_label().to_owned()),
             view.card.model.clone(),
         ]
         .into_iter()

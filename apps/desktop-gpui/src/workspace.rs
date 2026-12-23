@@ -3,6 +3,10 @@ mod transcript_live;
 
 #[path = "workspace_active_chats.rs"]
 pub(crate) mod active_chats;
+#[path = "approval_settings.rs"]
+pub(crate) mod approval_settings;
+#[path = "approval_ui.rs"]
+pub(crate) mod approval_ui;
 #[path = "workspace_attachments.rs"]
 mod attachments;
 #[path = "oracle_attention_state.rs"]
@@ -378,6 +382,7 @@ pub struct Tile {
     pub tool: Option<String>,
     pub interrupting: bool,
     pub answering: Option<String>,
+    pub(crate) approvals: approval_ui::PromptState,
     pub draft_effort: Option<Effort>,
     pub draft_model: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
     pub editing_effort: bool,
@@ -472,6 +477,7 @@ enum Operation {
     },
     Cleanup(cleanup::Action),
     PromptCap(prompt_cap::Action),
+    ApprovalSettings(approval_settings::Action),
     VoiceAccess(voice_settings::Action),
     ReadUiSettings,
     WriteUiSettings,
@@ -540,6 +546,8 @@ enum Operation {
         generation: u64,
     },
     Answer(u64, PromptKind),
+    /// The chat, and the missed approval being settled.
+    SettleMissed(u64, String),
     Detach,
     Shell(shell_state::ShellOp),
     Pantheon(pantheon_state::PantheonOp),
@@ -581,6 +589,7 @@ pub struct Workspace {
     pub chrome: chrome::Controls,
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
+    approval_settings: approval_settings::State,
     voice_access: voice_settings::State,
     pub(crate) gateway_features: BTreeSet<String>,
     pub models: model_picker::Picker,
@@ -622,7 +631,7 @@ pub struct Workspace {
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 8],
+    pub(crate) settings_focus: [FocusHandle; 9],
     footer_approval_focus: FocusHandle,
     composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
@@ -639,6 +648,8 @@ pub struct Workspace {
     rows_etag: Option<ListedPage>,
     pub activity: BTreeMap<String, (SessionActivity, Instant)>,
     pub activity_rows: BTreeMap<String, ActivitySummary>,
+    /// What each live chat waits on the person for (`waiting_on`).
+    pub(crate) waiting: BTreeMap<String, hermes_desktop_gpui::approvals::WaitKind>,
     active_list_etag: Option<String>,
     poll_activity_etag: Option<String>,
     pub activity_open: Option<crate::activity_ui::ActivityPanel>,
@@ -744,6 +755,7 @@ impl Workspace {
             chrome: Default::default(),
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
+            approval_settings: Default::default(),
             voice_access: Default::default(),
             gateway_features: BTreeSet::new(),
             models: model_picker::Picker::new(cx),
@@ -803,6 +815,7 @@ impl Workspace {
             rows_etag: None,
             activity: BTreeMap::new(),
             activity_rows: BTreeMap::new(),
+            waiting: BTreeMap::new(),
             active_list_etag: None,
             poll_activity_etag: None,
             activity_open: None,
@@ -1446,14 +1459,15 @@ The quick brown fox jumps over the lazy dog.
             "tool.complete" => tile.tool = None,
             "approval.request" | "clarify.request" => {
                 if let Ok(prompt) = serde_json::from_value::<PendingPrompt>(event.payload) {
-                    tile.prompts
-                        .retain(|other| other.prompt_id != prompt.prompt_id);
-                    tile.prompts.push(prompt);
+                    tile.prompt_opened(prompt);
+                    self.tick_prompts(key, cx);
                 }
             }
             "approval.settled" | "clarify.settled" => {
                 if let Some(prompt_id) = event.text("prompt_id") {
-                    tile.prompts.retain(|prompt| prompt.prompt_id != prompt_id);
+                    let outcome = serde_json::from_value(event.payload["outcome"].clone()).ok();
+                    tile.prompt_settled(prompt_id, outcome);
+                    self.tick_prompts(key, cx);
                 }
             }
             _ => {}

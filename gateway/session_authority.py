@@ -1463,6 +1463,8 @@ class SessionAuthority:
             control_opened(self, session_id, live.controls, data['request_id'])
 
         self.with_running_generation(session_id, generation, register)
+        from gateway.session_waiting import observe
+        observe(self, session_id, route, data['request_id'])
 
     def register_clarify(self, session_id, generation, entry, *, timeout_s=None):
         live = self.sessions[session_id]

@@ -239,6 +239,7 @@ mod tests {
             detail: None,
             model: None,
             activity: None,
+            waiting_on: None,
             pr: None,
             created_at: None,
             moved_at: None,

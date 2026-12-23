@@ -18,6 +18,8 @@ src/activity_rows.rs PARITY_PRAXIS_ONLY=1
 src/activity_state.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_summary.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
+src/approval_ui.rs PARITY_APPROVALS_ONLY=1
+src/approvals.rs logic
 src/artifact_media.rs logic
 src/board_project_picker.rs PARITY_PROJECT_BOARD_ONLY=1
 src/boot_recovery.rs full
@@ -125,6 +127,7 @@ src/project_board_ui.rs PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=
 src/project_manager.rs logic
 src/project_manager_state.rs PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 src/project_manager_ui.rs PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
+src/approval_settings.rs PARITY_APPROVALS_ONLY=1
 src/prompt_cap_settings.rs PARITY_HOME_ONLY=1
 src/prompt_history.rs logic
 src/quota_ring.rs PARITY_FIVE_ONLY=1
@@ -217,6 +220,7 @@ scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 scripts/project_manager* PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 scripts/oracle_overview* PARITY_ORACLE_OVERVIEW_ONLY=1,PARITY_ORACLE_ATTENTION_ONLY=1
 scripts/oracle_attention* PARITY_ORACLE_ATTENTION_ONLY=1
+scripts/approvals_* PARITY_APPROVALS_ONLY=1
 scripts/test_project_board_fixture.py PARITY_PROJECT_BOARD_ONLY=1
 plugins/hermes-genui/* PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
 plugins/api/* PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1

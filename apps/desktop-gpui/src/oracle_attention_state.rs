@@ -14,7 +14,7 @@ use hermes_desktop_gpui::{
     project_board::{self as board_model, Action},
     project_manager::clip,
     tiling::Direction,
-    wire::{Event, latest_line},
+    wire::{Event, SettleMissed, latest_line},
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -448,6 +448,35 @@ impl Workspace {
         }
     }
 
+    /// An approval nobody answered in time: ask for it again, or let it go (`approval.missed`).
+    pub(crate) fn attention_missed(&mut self, key: String, act: Act, cx: &mut Context<Self>) {
+        let Some(row) = self.home.attention.row(&key) else {
+            return;
+        };
+        let Some((session, prompt)) = row.missed() else {
+            return;
+        };
+        if !self.begin(&key, act.clone(), cx) {
+            return;
+        }
+        let params = SettleMissed {
+            session_id: session.to_owned(),
+            prompt_id: prompt.to_owned(),
+            action: if act == Act::AskAgain {
+                "ask_again"
+            } else {
+                "dismiss"
+            },
+        };
+        if !self.call(Operation::Attention(Op::Act(key.clone())), params, cx) {
+            self.home.attention.overlay.refused(
+                &key,
+                model::refusal(&act, "offline"),
+                Instant::now(),
+            );
+        }
+    }
+
     fn card_act(
         &mut self,
         key: String,
@@ -648,6 +677,7 @@ impl Workspace {
             Primary::Merge => self.attention_merge(key, cx),
             Primary::MarkDone => self.attention_mark_done(key, cx),
             Primary::Review => self.attention_review(key, window, cx),
+            Primary::AskAgain => self.attention_missed(key, Act::AskAgain, cx),
             Primary::Dismiss => self.attention_dismiss(vec![key], cx),
             Primary::Answer | Primary::Open => self.attention_open(key, window, cx),
         }
@@ -758,6 +788,7 @@ impl Workspace {
                                 "key": shown.row.key,
                                 "title": shown.row.title,
                                 "line": line,
+                                "waiting": shown.row.waiting_on.and_then(|kind| kind.label()),
                                 "ask": shown.row.ask.as_ref().map(|ask| format!("{:?}", ask.kind).to_lowercase()),
                                 "checks": shown.row.ask.as_ref().and_then(|ask| ask.pr.as_ref()).map(|pr| pr.checks.id()),
                                 "pending": shown.pending,

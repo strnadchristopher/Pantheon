@@ -389,20 +389,22 @@ def _prompt_frame(authority, ref, row, worker, frame):
     live = authority.sessions[ref.session_id]
     controls = live.controls
     kind = frame.get('type')
-    if kind == 'prompt_settled' and set(frame) == {'type', 'prompt_id'}:
-        prompt_id = frame['prompt_id']
-        controls.remote_responders.pop(prompt_id, None)
-        saved = controls.pending.pop(prompt_id, None)
-        if saved:
-            live.event_stream.publish(ref.session_id, {'prompt_id': prompt_id,
-                'execution_generation': row['generation']}, event_type=saved[1]['kind'] + '.settled')
+    if kind == 'prompt_settled' and set(frame) - {'timed_out'} == {'type', 'prompt_id'}:
+        saved = controls.pending.get(frame['prompt_id'])
+        if saved and frame.get('timed_out') is True and saved[1]['kind'] == 'approval':
+            from gateway.session_waiting import timed_out
+            timed_out(authority, ref.session_id, saved[1])
+        elif saved:
+            with live.event_stream.lock:
+                controls.settle(ref.session_id, frame['prompt_id'])
         return True
     if kind not in {'approval', 'clarify'}:
         return False
     if len(controls.remote_responders) >= 16:
         raise AuthorityRefusal('worker_control_backpressure')
     if kind == 'approval':
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
+                  'targets', 'why', 'timeout_s'}
         data = frame.get('data')
         if set(frame) != {'type', 'data'} or not isinstance(data, dict) or set(data) - fields:
             raise AuthorityRefusal('invalid_worker_frame')
@@ -417,7 +419,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
         raise AuthorityRefusal('invalid_worker_frame')
     controls.remote_responders[prompt_id] = worker.respond
     if kind == 'approval':
-        authority.register_approval(ref.session_id, row['generation'], live.route, data)
+        authority.register_approval(ref.session_id, row['generation'], live.route, data,
+                                    timeout_s=data.get('timeout_s'))
     else:
         entry = SimpleNamespace(clarify_id=prompt_id, question=frame['question'], choices=frame['choices'],
                                 multi_select=frame['multi_select'], event=threading.Event())

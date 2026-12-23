@@ -3425,6 +3425,9 @@ export interface SessionActiveItem {
   started_at: number
   status: LiveSessionStatus
   title: string
+  latest?: string | null
+  latest_kind?: string | null
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface SessionActivitySummary {
   state: 'working' | 'waiting_on_background' | 'idle' | 'stalled'
@@ -4850,6 +4853,20 @@ export interface GroupsDiscardResult {
   discarded?: boolean
   task: RoomTaskReceipt
 }
+export interface ApprovalSettingsResult {
+  mode: 'manual' | 'smart' | 'off'
+  timeout_s: number
+  always_allowed: string[]
+  protected_files: boolean
+  protected_extra: string[]
+  started_with_yolo: boolean
+  managed: string[]
+}
+export interface ApprovalSettingsUpdateParams {
+  profile?: string | null
+  timeout_s?: number | null
+  revoke?: string | null
+}
 export interface ResultsDaysParams {
   profile?: string | null
   before?: string | null
@@ -4914,6 +4931,7 @@ export interface AttentionRow {
   review: AttentionReview | null
   card: AttentionCard | null
   dismissible: boolean
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface AttentionAsk {
   kind: 'approval' | 'clarify' | 'merge' | 'review' | 'answer'
@@ -4984,6 +5002,15 @@ export interface AttentionAnswerResult {
   status: 'resolved' | 'already_resolved'
   prompt_id: string | null
 }
+export interface ApprovalMissedParams {
+  profile?: string | null
+  session_id: string
+  prompt_id: string
+  action: 'ask_again' | 'dismiss'
+}
+export interface ApprovalMissedResult {
+  status: 'asked' | 'dismissed' | 'already_handled'
+}
 export interface BoardProjectParams {
   profile?: string | null
   project_id: string
@@ -5003,6 +5030,7 @@ export interface ProjectCard {
   model?: string | null
   activity?: string | null
   pr?: BoardPullRequest | null
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
   created_at?: number | null
   moved_at?: number | null
   dismissed_at?: number | null
@@ -5116,6 +5144,7 @@ export interface HomeProjectNeed {
   session: string | null
   title: string
   detail: string
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface HomeOverviewThread {
   session: string
@@ -5123,6 +5152,7 @@ export interface HomeOverviewThread {
   phase: 'started' | 'blocked' | 'stalled'
   activity?: string
   detail?: string
+  waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface DecisionsListParams {
   profile?: string | null
@@ -5742,6 +5772,7 @@ export interface CanonicalSnapshot {
   queue_held?: boolean | null
   prompts: CanonicalPendingPrompt[]
   info: CanonicalSnapshotInfo
+  missed_approval?: CanonicalMissedApproval | null
   pending_connection?: ConnectionRequestPayload | null
   todo_state?: TodoState | null
   open_requests?: OpenRequestEntry[] | null
@@ -5779,6 +5810,9 @@ export interface CanonicalPendingPrompt {
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
+  remaining_s?: number | null
+  targets?: string[] | null
+  why?: string | null
 }
 export interface CanonicalSnapshotInfo {
   provider?: string | null
@@ -5834,6 +5868,16 @@ export interface SessionProjectBadge {
   id: string
   name: string
   color: string
+}
+/** An approval that ran out with nobody answering; settle it with ``approval.missed``. */
+export interface CanonicalMissedApproval {
+  prompt_id: string
+  at: number
+  command?: string | null
+  description?: string | null
+  targets?: string[] | null
+  why?: string | null
+  timeout_s?: number | null
 }
 export interface CanonicalResumeParams {
   profile?: string | null
@@ -8064,7 +8108,13 @@ export const RPC_METHODS = [
 export interface CanonicalRpcMethods {
   /** Forward one A2A input into the conversation its identity tuple names. */
   'a2a.forward': { params: A2aForwardParams; result: A2aForwardResult }
+  /** Settle an approval that timed out with nobody answering; repeating is safe. */
+  'approval.missed': { params: ApprovalMissedParams; result: ApprovalMissedResult }
   'approval.respond': { params: CanonicalApprovalParams; result: PromptResponseResult }
+  /** Read this profile's approval settings. */
+  'approvals.settings': { params: ProfileParams; result: ApprovalSettingsResult }
+  /** Set the time to answer, or remove one always-allowed entry; applies from the next command. */
+  'approvals.settings.update': { params: ApprovalSettingsUpdateParams; result: ApprovalSettingsResult }
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
@@ -8240,7 +8290,10 @@ export interface CanonicalRpcMethods {
 export type CanonicalRpcMethod = keyof CanonicalRpcMethods
 export const CANONICAL_RPC_METHODS = [
   'a2a.forward',
+  'approval.missed',
   'approval.respond',
+  'approvals.settings',
+  'approvals.settings.update',
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',

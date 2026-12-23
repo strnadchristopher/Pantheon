@@ -240,6 +240,9 @@ def _loose_thread(authority, sid, task, row):
     card = named_card(authority, {'session_id': sid, 'status': 'running', 'title': thread['title']})
     if activity := short_line(card.get('activity'), 120):
         thread['activity'] = activity
+    if phase == 'blocked':
+        from gateway.session_waiting import attach
+        thread = attach(authority, thread, sid)
     return thread
 
 

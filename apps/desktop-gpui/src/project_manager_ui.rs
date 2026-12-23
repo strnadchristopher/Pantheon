@@ -3,6 +3,7 @@
 //! glance: what needs the person first, empty lanes folded to slim rails, one line per card.
 //! A thread opens in the pane in the board's place and Back returns to the board as it was.
 use super::Workspace;
+use super::approval_ui::wait_label;
 use super::board_ui::{
     BOARD_PAD, COLUMN_GAP, HEADER, axis_locked, card_fill, column_fill, disabled, icon_button,
     secondary, status_tone, unread_dot,
@@ -933,7 +934,19 @@ impl Workspace {
             .is_some_and(|menu| menu.card == id);
         let from = view.status;
         let empty = view.title.trim().is_empty();
-        let line = pm::card_line(view).map(|line| self.card_line(&id, line, palette));
+        let wait = view
+            .waits_on()
+            .filter(|_| view.note.is_none() && view.save_error.is_none())
+            .and_then(|kind| wait_label(kind, palette))
+            .map(|label| {
+                label.relative().children(probe::region(
+                    &self.probe,
+                    format!("board-card-waiting:{id}"),
+                    None,
+                ))
+            });
+        let labelled = wait.is_some();
+        let line = pm::card_line(view).map(|line| self.card_line(&id, line, labelled, palette));
         div()
             .id(SharedString::from(format!("board-card:{id}")))
             .relative()
@@ -1038,6 +1051,7 @@ impl Workspace {
                         )
                     }),
             )
+            .children(wait)
             .children(line)
             .on_mouse_down(
                 MouseButton::Left,
@@ -1074,7 +1088,8 @@ impl Workspace {
     }
 
     /// The card's one line: live step, what is needed, the PR's state, or the task's next line.
-    fn card_line(&self, id: &str, line: pm::CardLine, palette: Palette) -> Div {
+    /// `labelled`: the kind of wait stands above it, so it needs no bell.
+    fn card_line(&self, id: &str, line: pm::CardLine, labelled: bool, palette: Palette) -> Div {
         let attention = status_tone(Status::NeedsYou, palette);
         let pr = status_tone(Status::PrOpen, palette);
         let (color, lines) = match line.tone {
@@ -1086,6 +1101,7 @@ impl Workspace {
         };
         let mark: Option<AnyElement> = match line.tone {
             LineTone::Working => Some(working_mark(id, palette)),
+            LineTone::Attention if labelled => None,
             LineTone::Attention => Some(
                 crate::icons::icon("bell", attention, 12.)
                     .flex_none()
@@ -1270,7 +1286,7 @@ impl Workspace {
         let tone = status_tone(view.status, palette);
         let chip_label = match view.pending {
             Some(action) => action.pending(),
-            None => view.status.label(),
+            None => view.status_label(),
         };
         let action_button = |index: usize, action: Action, cx: &mut Context<Self>| {
             let name = format!("board-action:{}", action.name());

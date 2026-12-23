@@ -4,6 +4,7 @@
 //! thread in the pane in the overview's place; a project row opens the project view. Also the
 //! two rows the conversations gain: Oracle's note about a project, and the label on a message
 //! Oracle sent a Project Manager.
+use super::approval_ui::wait_label;
 use super::board_ui::{card_fill, icon_button, secondary, status_tone};
 use super::manager::Pane;
 use super::manager_ui::working_mark;
@@ -16,6 +17,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
+    approvals::WaitKind,
     oracle_overview::{self as model, Chip, NeedCard, NeedItem, NoteKind, Origin, ProjectNote},
     project_board::Status,
 };
@@ -33,6 +35,11 @@ fn chip_status(chip: Chip) -> Status {
         Chip::PrOpen => Status::PrOpen,
         Chip::Todo => Status::Todo,
     }
+}
+
+/// A waiting thread's chip: what it waits on, when the gateway says.
+fn needs_label(kind: Option<WaitKind>) -> SharedString {
+    kind.and_then(WaitKind::label).unwrap_or("Needs you").into()
 }
 
 impl Workspace {
@@ -356,6 +363,8 @@ impl Workspace {
             .as_deref()
             .is_some_and(|sid| open_thread.is_some_and(|thread| thread.session == sid));
         let open = card.clone();
+        let wait = card.waiting_on.and_then(|kind| wait_label(kind, palette));
+        let labelled = wait.is_some();
         let context = match &card.origin {
             Origin::Project { name, .. } => name.clone(),
             Origin::Oracle => self.home_name().to_owned(),
@@ -408,15 +417,18 @@ impl Workspace {
                     .text_color(palette.ink)
                     .child(card.title.clone()),
             )
+            .children(wait)
             .child(
                 row()
                     .items_start()
                     .gap(px(6.))
-                    .child(
-                        icons::icon(if card.stalled { "pending" } else { "bell" }, tone, 12.)
-                            .flex_none()
-                            .mt(px(2.5)),
-                    )
+                    .when(!labelled, |line| {
+                        line.child(
+                            icons::icon(if card.stalled { "pending" } else { "bell" }, tone, 12.)
+                                .flex_none()
+                                .mt(px(2.5)),
+                        )
+                    })
                     .child(
                         div()
                             .relative()
@@ -885,23 +897,25 @@ impl Workspace {
         if let Some(thread) = loose {
             return match thread.phase {
                 model::Phase::Started => ("Working".into(), status_tone(Status::Running, palette)),
-                model::Phase::Blocked => {
-                    ("Needs you".into(), status_tone(Status::NeedsYou, palette))
-                }
+                model::Phase::Blocked => (
+                    needs_label(thread.waiting_on),
+                    status_tone(Status::NeedsYou, palette),
+                ),
                 model::Phase::Stalled => ("Stalled".into(), status_tone(Status::NeedsYou, palette)),
                 model::Phase::Unknown => ("Thread".into(), palette.muted),
             };
         }
-        let waiting = read.is_some_and(|read| {
-            read.projects.iter().any(|project| {
-                project
-                    .needs
-                    .iter()
-                    .any(|need| need.session.as_deref() == Some(session))
-            })
+        let need = read.and_then(|read| {
+            read.projects
+                .iter()
+                .flat_map(|project| &project.needs)
+                .find(|need| need.session.as_deref() == Some(session))
         });
-        if waiting {
-            ("Needs you".into(), status_tone(Status::NeedsYou, palette))
+        if let Some(need) = need {
+            (
+                needs_label(need.waiting_on),
+                status_tone(Status::NeedsYou, palette),
+            )
         } else {
             ("Thread".into(), palette.muted)
         }
@@ -922,7 +936,15 @@ impl Workspace {
         let target = note.target().unwrap_or(&note.project).to_owned();
         let feed = self.home.attention.feed.as_ref();
         let live = feed.and_then(|feed| feed.session(&target));
+        let wait = live
+            .filter(|row| row.state == "needs_you")
+            .and_then(|row| row.waiting_on)
+            .and_then(|kind| Some((kind.label()?, kind.icon())));
         let (label, icon, tone) = match live.map(|row| row.state.as_str()) {
+            Some("needs_you") if wait.is_some() => {
+                let (label, icon) = wait.unwrap_or_default();
+                (label, icon, status_tone(Status::NeedsYou, palette))
+            }
             Some("needs_you") => ("Needs you", "bell", status_tone(Status::NeedsYou, palette)),
             Some("running") => (
                 "In progress",
@@ -952,7 +974,7 @@ impl Workspace {
             .filter(|line| !line.is_empty())
             .unwrap_or_else(|| note.detail().to_owned());
         let line = super::session_links::plain(line, cx);
-        let asks = label == "Needs you";
+        let asks = label == "Needs you" || wait.is_some();
         let key = format!("{target}/{msg_ix}");
         let record = self.probe.clone().map(|probe| {
             let name = format!("oracle-card/{key}");

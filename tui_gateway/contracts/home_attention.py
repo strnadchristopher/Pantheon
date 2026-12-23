@@ -13,7 +13,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import Payload, Result
-from .common import ProfileParams
+from .common import ProfileParams, WaitingOn
 from .registry import canonical_method, event
 
 
@@ -84,6 +84,8 @@ class AttentionRow(Result):
     review: AttentionReview | None
     card: AttentionCard | None
     dismissible: bool
+    # Needs You only: what kind of wait it is; null for finished work to read or merge.
+    waiting_on: WaitingOn | None = None
 
 
 class AttentionProject(Result):
@@ -154,6 +156,17 @@ class AttentionChangedPayload(Payload):
     at: float
 
 
+class ApprovalMissedParams(ProfileParams):
+    session_id: str
+    prompt_id: str
+    # ask_again: the agent is told, as the person, to request the approval again; dismiss: let it go.
+    action: Literal['ask_again', 'dismiss']
+
+
+class ApprovalMissedResult(Result):
+    status: Literal['asked', 'dismissed', 'already_handled']
+
+
 canonical_method('home.attention', params=AttentionParams, result=AttentionResult,
                  doc="Every session that needs the person, is working, or recently finished, for Oracle's panel.")
 canonical_method('home.attention.dismiss', params=AttentionDismissParams, result=AttentionDismissResult,
@@ -162,5 +175,7 @@ canonical_method('home.attention.fold', params=AttentionFoldParams, result=Atten
                  doc='Fold or open a group or a project inside one, on every client.')
 canonical_method('home.attention.answer', params=AttentionAnswerParams, result=AttentionAnswerResult,
                  doc="Answer a session's parked approval or question from the attention list; repeating is safe.")
+canonical_method('approval.missed', params=ApprovalMissedParams, result=ApprovalMissedResult,
+                 doc='Settle an approval that timed out with nobody answering; repeating is safe.')
 event('home.attention.changed', AttentionChangedPayload,
       doc='The attention list may have changed: read home.attention again (at most once a second).')

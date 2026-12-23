@@ -35,6 +35,8 @@ if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "OracleAttentionLane" not in globals():
     from oracle_attention_fixture import OracleAttentionLane, attention_enabled
+if "ApprovalsLane" not in globals():
+    from approvals_fixture import ApprovalsLane
 if "RoutinesLane" not in globals():
     from routines_fixture import RoutinesLane, routines_enabled
 if "TurnRetryLane" not in globals():
@@ -271,6 +273,7 @@ class Fixture:
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
         self.oracle = OracleOverviewLane(self)
         self.attention = OracleAttentionLane(self, write)
+        self.approvals = ApprovalsLane(self)
         self.routine_lane, self.turn_retry, self.media = RoutinesLane(self), TurnRetryLane(self), MediaLane(self)
         self.agent_settings = AgentSettingsLane(self)
         # Goal lane fixture: its stage file lives beside the synthetic quota log too.
@@ -1085,6 +1088,7 @@ class Fixture:
                 "authority_epoch": 1, "replay_epoch": sid, "last_sequence": row["seq"],
                 "subscription_id": sid + "-subscription", "execution_generation": row["generation"],
                 "revision": row.get("revision", 0),
+                "missed_approval": row.get("missed_approval"),
                 "pending": row.get("pending", []), "prompts": row["prompts"], "todo_state": row.get("todo_state"),
                 "info": self.snapshot_info(sid)}
 
@@ -1232,7 +1236,7 @@ class Fixture:
             handled = self.active_chats.request(method, p)
             if handled is not None:
                 return handled
-        for handler in (self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
+        for handler in (self.approvals.request, self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
                         self.r5_request, self.attention.request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
                         self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
@@ -1689,7 +1693,7 @@ class Fixture:
                               interrupted=p.get("interrupted"), route_override=p.get("voice_turn"))
         self.media.record_sent(p)
         self.event(sid, "message.start", {"text": text, "submission_id": p["input_id"]})
-        if self.turn_retry.submit(sid, text) or (self.rounds and self.rounds.submit(sid, text)) \
+        if self.approvals.submit(sid, text) or self.turn_retry.submit(sid, text) or (self.rounds and self.rounds.submit(sid, text)) \
                 or (self.genui_app and self.genui_app.submit(sid, text)) \
                 or self.goal.submit(sid, text) or submit_home_task(self, sid, text) or submit_activity(self, sid, text) or self.five.submit(sid, text) or self.pm.submit(sid, text):
             pass
@@ -1955,6 +1959,7 @@ def main():
             elif routines_enabled():
                 fixture.routine_lane.push_needs(write)
             fixture.attention.tick()
+            fixture.approvals.tick()
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)

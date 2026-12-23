@@ -4,6 +4,7 @@
 //! with its counts. This module owns the wire shapes, their order, the three sections, the
 //! project notes Oracle posts in its conversation, and the Oracle label on a message it sent a
 //! Project Manager. Drawing lives in `oracle_overview_ui.rs`, state in `oracle_overview_state.rs`.
+use crate::approvals::WaitKind;
 use crate::project_manager::{ACTIVITY_MAX, DETAIL_MAX, clip};
 use crate::wire::{Message, Method};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -85,6 +86,8 @@ pub struct Need {
     pub title: String,
     #[serde(default)]
     pub detail: String,
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -110,6 +113,8 @@ pub struct Thread {
     pub activity: Option<String>,
     #[serde(default)]
     pub detail: Option<String>,
+    #[serde(default)]
+    pub waiting_on: Option<WaitKind>,
 }
 
 impl Thread {
@@ -226,6 +231,7 @@ pub struct NeedCard {
     pub detail: String,
     /// It stopped rather than asked.
     pub stalled: bool,
+    pub waiting_on: Option<WaitKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -261,6 +267,7 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                     need.detail.clone()
                 },
                 stalled: false,
+                waiting_on: need.waiting_on,
             }));
         }
         let more = project
@@ -296,6 +303,7 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                     }
                 }),
                 stalled,
+                waiting_on: thread.waiting_on,
             }));
         }
     }

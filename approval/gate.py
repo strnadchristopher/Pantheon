@@ -325,6 +325,15 @@ def approve_session(session_key: str, pattern_key: str):
         _session_approved.setdefault(_session_grant_key(session_key), set()).add(pattern_key)
 
 
+def forget_session_grants(pattern_key: str) -> None:
+    """Withdraw one grant from every session of this process: an "always" answer also approved its own
+    session, so removing the permanent entry alone would leave that chat running it unasked."""
+    aliases = _approval_key_aliases(pattern_key)
+    with _lock:
+        for granted in _session_approved.values():
+            granted.difference_update(aliases)
+
+
 def _release_permission_mode_dependents(session_key: str) -> None:
     """Drop resources whose immutable mode derives from Hermes YOLO. Lazy import so approval-only
     sessions never load computer-use; releasing on BOTH edges makes enabling YOLO replace a
