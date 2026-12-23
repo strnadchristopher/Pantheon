@@ -3,8 +3,10 @@
 //!
 //! The gateway owns Active: opening a chat here adds it, closing its tile removes it, and every
 //! change on any client arrives as `active_chats.changed` with the whole list. The sidebar's Active
-//! group is that list, so a chat closed on the phone leaves it here at once. An older gateway
-//! answers "unknown method" and Active stays "the chats open in a tile here".
+//! group is that list, so a chat closed on the phone leaves it here at once, and its tile closes
+//! with it (`closed`). A chat that left Active by being archived keeps its tile: someone may be
+//! reading it. What is opened or closed while the gateway is away is told on the next connection.
+//! An older gateway answers "unknown method" and Active stays "the chats open in a tile here".
 //!
 //! `session.latest` pushes the newest thing a chat did ("Editing workspace.rs", the last reply).
 //! The line is kept beside the listed rows, so a page served from the list cache never puts an
@@ -18,13 +20,14 @@ use hermes_desktop_gpui::{
         latest_line,
     },
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Call {
     Read,
-    Add(String),
-    Remove(String),
+    /// The chat, and which of this window's opens and closes it was.
+    Add(String, u64),
+    Remove(String, u64),
 }
 
 #[derive(Default)]
@@ -35,9 +38,55 @@ pub(crate) struct Shared {
     pub rows: Vec<SessionRow>,
     /// Pushed row lines by session id; newer than anything a listed row carries.
     latest: HashMap<String, (f64, String)>,
+    /// Chats a person closed on any client and nobody opened since.
+    closed: BTreeSet<String>,
+    /// Opened (true) or closed here, and not yet answered by the gateway.
+    owed: BTreeMap<String, (bool, u64)>,
+    sequence: u64,
+    /// The active tile was closed from elsewhere: take the keys back if they went with it.
+    pub(crate) refocus: bool,
 }
 
 impl Shared {
+    /// The connection is gone. What the gateway was not told yet waits for the next one.
+    pub(crate) fn disconnect(&mut self) {
+        *self = Self {
+            owed: std::mem::take(&mut self.owed),
+            sequence: self.sequence,
+            refocus: self.refocus,
+            ..Self::default()
+        };
+    }
+
+    fn owe(&mut self, session_id: &str, open: bool) -> Call {
+        self.sequence += 1;
+        self.owed
+            .insert(session_id.to_owned(), (open, self.sequence));
+        Self::told(session_id, open, self.sequence)
+    }
+
+    fn told(session_id: &str, open: bool, sequence: u64) -> Call {
+        if open {
+            Call::Add(session_id.to_owned(), sequence)
+        } else {
+            Call::Remove(session_id.to_owned(), sequence)
+        }
+    }
+
+    /// The gateway answered this open or close. A later one for the same chat is still owed.
+    fn settle(&mut self, call: &Call) {
+        if let Call::Add(id, sequence) | Call::Remove(id, sequence) = call
+            && self.owed.get(id).is_some_and(|(_, last)| last == sequence)
+        {
+            self.owed.remove(id);
+        }
+    }
+
+    /// Whether a tile showing this chat should close: closed somewhere, and not just opened here.
+    fn closed_elsewhere(&self, session_id: &str) -> bool {
+        self.closed.contains(session_id) && !self.owed.contains_key(session_id)
+    }
+
     /// Take a list the gateway sent, unless it is older than the one held.
     pub(crate) fn install(&mut self, list: ActiveChats) -> bool {
         if self.supported && list.revision < self.revision {
@@ -46,6 +95,7 @@ impl Shared {
         self.supported = true;
         self.revision = list.revision;
         self.rows = list.sessions;
+        self.closed = list.closed.into_iter().collect();
         true
     }
 
@@ -110,51 +160,104 @@ impl Workspace {
 
     /// The person opened `session_id` here: it is Active on every client.
     pub(super) fn active_chat_opened(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if self.active_chats.supported && !session_id.is_empty() {
-            self.call(
-                Operation::ActiveChats(Call::Add(session_id.to_owned())),
-                AddActiveChat {
-                    session_id: session_id.to_owned(),
-                },
-                cx,
-            );
+        if !session_id.is_empty() {
+            let call = self.active_chats.owe(session_id, true);
+            self.tell_active(call, cx);
+        }
+    }
+
+    /// A saved workspace, the Updates chat or a pick shows a chat that was closed before: tell the
+    /// gateway it is open again, or its earlier close would shut the tile at once.
+    pub(super) fn reopen_closed_chat(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if self.active_chats.closed_elsewhere(session_id) {
+            self.active_chat_opened(session_id, cx);
         }
     }
 
     /// The person closed `session_id`'s tile: it leaves Active on every client. The gateway
     /// deletes a chat nobody ever wrote in, and lets a running turn finish in the background.
     pub(super) fn active_chat_closed(&mut self, session_id: &str, cx: &mut Context<Self>) {
-        if !self.active_chats.supported || session_id.is_empty() {
+        if !session_id.is_empty() {
+            let call = self.active_chats.owe(session_id, false);
+            self.tell_active(call, cx);
+        }
+    }
+
+    /// Send one open or close. Before the list was read it stays owed: the read's reply sends it.
+    fn tell_active(&mut self, call: Call, cx: &mut Context<Self>) {
+        if !self.active_chats.supported {
             return;
         }
-        self.call(
-            Operation::ActiveChats(Call::Remove(session_id.to_owned())),
-            RemoveActiveChat {
-                session_id: session_id.to_owned(),
-            },
-            cx,
-        );
+        let operation = Operation::ActiveChats(call.clone());
+        match call {
+            Call::Read => self.call(operation, ReadActiveChats {}, cx),
+            Call::Add(session_id, _) => self.call(operation, AddActiveChat { session_id }, cx),
+            Call::Remove(session_id, _) => {
+                self.call(operation, RemoveActiveChat { session_id }, cx)
+            }
+        };
+    }
+
+    /// Close the tiles of chats a person closed on another client. Work goes on in the background
+    /// and unsent words are parked, as when closing here. A tile in a call, dictating or holding
+    /// files, and one shown in a board's or Oracle's panel, stays until it is free.
+    pub(super) fn close_chats_closed_elsewhere(&mut self, cx: &mut Context<Self>) {
+        if self.active_chats.closed.is_empty() {
+            return;
+        }
+        let gone: Vec<u64> = self
+            .layout_tiles()
+            .filter(|tile| {
+                tile.stored
+                    .as_deref()
+                    .is_some_and(|id| self.active_chats.closed_elsewhere(id))
+                    && self.boards.shown != Some(tile.key)
+                    && !self.voice.has_call(tile.key)
+                    && tile.recorder.is_none()
+                    && !tile.transcribing
+                    && !tile.staging
+                    && !tile.picking_attachments
+                    && !Self::holds_attachments(tile)
+            })
+            .map(|tile| tile.key)
+            .collect();
+        for key in gone {
+            let parks = self
+                .tabs
+                .iter()
+                .any(|tile| tile.key == key && Self::needs_parking(tile, cx));
+            if parks && !self.make_parking_room() {
+                continue;
+            }
+            if self.leave_layout(key, true, cx) {
+                self.active_chats.refocus = true;
+            }
+        }
+    }
+
+    fn install_active(&mut self, mut list: ActiveChats, cx: &mut Context<Self>) {
+        list.sessions.retain(|row| self.listed_chat(row));
+        if self.active_chats.install(list) {
+            self.close_chats_closed_elsewhere(cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn active_chats_reply(&mut self, call: Call, reply: Reply, cx: &mut Context<Self>) {
+        self.active_chats.settle(&call);
         match reply.decode::<ReadActiveChats>() {
             Ok(list) => {
-                let list = ActiveChats {
-                    sessions: list
-                        .sessions
-                        .into_iter()
-                        .filter(|row| self.listed_chat(row))
-                        .collect(),
-                    ..list
-                };
-                if self.active_chats.install(list) {
-                    cx.notify();
+                self.install_active(list, cx);
+                if call == Call::Read {
+                    for (id, (open, sequence)) in self.active_chats.owed.clone() {
+                        self.tell_active(Shared::told(&id, open, sequence), cx);
+                    }
                 }
             }
             // An older gateway: Active stays the chats open here. A refused add or remove
             // changes nothing; the next push or read says what is true.
             Err(_) if call == Call::Read => {
-                self.active_chats = Default::default();
+                self.active_chats = Shared::default();
                 cx.notify();
             }
             Err(_) => {}
@@ -173,17 +276,7 @@ impl Workspace {
                     return true;
                 }
                 if let Ok(list) = serde_json::from_value::<ActiveChats>(event.payload.clone()) {
-                    let list = ActiveChats {
-                        sessions: list
-                            .sessions
-                            .into_iter()
-                            .filter(|row| self.listed_chat(row))
-                            .collect(),
-                        ..list
-                    };
-                    if self.active_chats.install(list) {
-                        cx.notify();
-                    }
+                    self.install_active(list, cx);
                 }
                 // Also pushed when finished board work moves to the Archive, or back.
                 self.chats_moved(cx);
@@ -280,7 +373,53 @@ mod tests {
         ActiveChats {
             revision,
             sessions: ids.iter().map(|id| row(id, None)).collect(),
+            closed: Vec::new(),
         }
+    }
+
+    fn closed(revision: u64, ids: &[&str]) -> ActiveChats {
+        ActiveChats {
+            closed: ids.iter().map(|id| (*id).to_owned()).collect(),
+            ..list(revision, &[])
+        }
+    }
+
+    #[test]
+    fn a_chat_closed_elsewhere_closes_here_and_an_archived_one_does_not() {
+        let mut shared = Shared::default();
+        shared.install(list(1, &["a", "b"]));
+        shared.install(closed(2, &["a"]));
+        assert!(shared.closed_elsewhere("a"));
+        // "b" left Active without anyone closing it.
+        assert!(!shared.closed_elsewhere("b"));
+    }
+
+    #[test]
+    fn a_chat_opened_here_again_is_not_closed_by_its_earlier_close() {
+        let mut shared = Shared::default();
+        shared.install(list(1, &["a"]));
+        let first = shared.owe("a", true);
+        let close = shared.owe("a", false);
+        let again = shared.owe("a", true);
+        shared.settle(&first);
+        shared.settle(&close);
+        shared.install(closed(2, &["a"]));
+        assert!(!shared.closed_elsewhere("a"));
+        shared.settle(&again);
+        shared.install(list(3, &["a"]));
+        assert!(!shared.closed_elsewhere("a"));
+    }
+
+    #[test]
+    fn what_was_closed_while_away_is_still_owed_on_the_next_connection() {
+        let mut shared = Shared::default();
+        shared.install(list(9, &["a"]));
+        shared.owe("a", false);
+        shared.disconnect();
+        assert!(!shared.supported);
+        assert_eq!(shared.owed.get("a"), Some(&(false, 1)));
+        // Another gateway may count from a lower revision.
+        assert!(shared.install(list(2, &["a"])));
     }
 
     #[test]

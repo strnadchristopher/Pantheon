@@ -7,6 +7,7 @@ Every stored row carries `latest`, and `session.latest` is pushed when a prompt 
 What another client does arrives through files beside the quota log, checked independently of requests:
   active-remote-close   a session id: closed on "the phone"
   active-remote-open    a session id: opened on "the phone"
+  active-archived       a session id: finished work the gateway archived, which nobody closed
   latest-push.json      {"session_id": ..., "latest": ...}: a running chat's newest action
 """
 import json
@@ -33,6 +34,7 @@ class ActiveChatsLane:
         self.fixture = fixture
         self.write = write
         self.ids = None  # seeded on the first read, once the lane's chats exist
+        self.closed = []
         self.revision = 0
         self.lines = {}
 
@@ -64,16 +66,21 @@ class ActiveChatsLane:
     def listing(self):
         self.seed()
         rows = {row["session_id"]: row for row in self.fixture.stored_list({})["sessions"]}
-        return {"revision": self.revision, "sessions": [rows[sid] for sid in self.ids if sid in rows]}
+        return {"revision": self.revision, "sessions": [rows[sid] for sid in self.ids if sid in rows],
+                "closed": list(self.closed)}
 
     def push(self):
         self.write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "active_chats.changed", "session_id": "",
             "payload": {**self.listing(), "profile_id": "synthetic-profile", "profile": "default"}}})
 
-    def change(self, sid, add):
+    def change(self, sid, add, by_person=True):
         self.seed()
         before = list(self.ids)
+        if add:
+            self.closed = [known for known in self.closed if known != sid]
+        elif by_person and sid in self.ids:
+            self.closed.insert(0, sid)
         self.ids = [known for known in self.ids if known != sid]
         if add:
             self.ids.insert(0, sid)
@@ -109,12 +116,12 @@ class ActiveChatsLane:
         folder = self.folder()
         if folder is None:
             return
-        for name, add in (("active-remote-close", False), ("active-remote-open", True)):
+        for name, add in (("active-remote-close", False), ("active-remote-open", True), ("active-archived", False)):
             marker = folder / name
             if marker.exists():
                 sid = marker.read_text(encoding="utf-8").strip()
                 marker.unlink()
-                self.change(sid, add)
+                self.change(sid, add, by_person=name != "active-archived")
         marker = folder / "latest-push.json"
         if marker.exists():
             push = json.loads(marker.read_text(encoding="utf-8"))
