@@ -30,7 +30,7 @@ from agent.skill_utils import (
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
-from tools.skill_revocation import installed_notices, notice_for
+from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -1379,7 +1379,6 @@ def _build_skills_system_prompt_inner(
     # The resolved platform is part of the key: per-platform disabled-skill lists need distinct cache entries.
     _platform_hint = _current_session_platform_hint()
     disabled = get_disabled_skill_names(_platform_hint or None)
-    notices = installed_notices(skills_dir.parent)  # revoked installs
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
     plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)
@@ -1388,12 +1387,17 @@ def _build_skills_system_prompt_inner(
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
+    extra_manifests = [(d, _build_skills_manifest(d)) for _, d in extra_roots]
+    files |= {(str(d), rel, *sig) for d, m in extra_manifests for rel, sig in m.items()}
+    notices = revoked_skills(
+        (d / rel for d, m in [(skills_dir, manifest), *extra_manifests]
+         for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
-        _platform_hint, tuple(sorted(disabled)), tuple(notices), tuple(sorted(compact_categories or ())),
+        _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
+        tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), get_skill_desc_limit(),
     )
     snapshot = _load_skills_snapshot(skills_dir, manifest)
@@ -1434,13 +1438,12 @@ def _build_skills_system_prompt_inner(
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
         rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
-    resolved = resolve_skill_catalog([
+    loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
          "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
-        for entry, ok in rows])
-    visible_entries = [e for e in resolved
-                       if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)
-                       and not notice_for(e["path"], notices)]
+        for entry, ok in rows], skills_dir.parent)
+    visible_entries = [e for e in resolve_skill_catalog(loadable)
+                       if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     _label_visible_entries(visible_entries, skills_by_category)
     if plugin_rows:
         # Same category label skills_list gives registry skills; qualified names are already
