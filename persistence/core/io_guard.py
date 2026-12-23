@@ -7,6 +7,9 @@ session behind it, until the liveness watchdog restarts the gateway. ``MemoryLoc
 lock, and ``check_storage_io`` (the storage holder's read and write entry points call it)
 reports SQLite access by a thread that holds one.
 
+Waiting on the loop itself under such a lock is a deadlock: the loop may be waiting for the lock.
+``check_loop_wait`` (``WSTransport.write`` calls it before it blocks) reports that, with no allowlist.
+
 Read with no lock, then take the lock for the in-memory part (``SessionEvents.read_then_lock``).
 
 Mode (``set_mode``): ``raise`` (set by ``tests/conftest.py``) raises ``StorageIOUnderMemoryLock``
@@ -57,6 +60,10 @@ def warm() -> None:
 
 class StorageIOUnderMemoryLock(RuntimeError):
     """Storage I/O attempted while this thread holds an in-memory-only lock."""
+
+
+class LoopWaitUnderMemoryLock(RuntimeError):
+    """A blocking wait on the event loop while this thread holds a lock the loop takes."""
 
 
 class MemoryLock:
@@ -147,11 +154,24 @@ def check_storage_io(operation: str) -> None:
     unknown = [section for section in held_sections() if section not in allowed]
     if not unknown:
         return
-    message = f"storage {operation} while holding in-memory lock(s): {'; '.join(unknown)}"
-    if mode == "raise":
-        raise StorageIOUnderMemoryLock(message)
+    _report(f"storage {operation}", unknown, StorageIOUnderMemoryLock)
+
+
+def check_loop_wait(operation: str) -> bool:
+    """Report a wait on the event loop under an in-memory lock. True: the caller must not wait."""
+    if not getattr(_held, "entries", None):
+        return False
+    if _mode != "off":
+        _report(f"event loop wait ({operation})", list(held_sections()), LoopWaitUnderMemoryLock)
+    return True
+
+
+def _report(what: str, sections: list[str], error: type[RuntimeError]) -> None:
+    message = f"{what} while holding in-memory lock(s): {'; '.join(sections)}"
+    if _mode == "raise":
+        raise error(message)
     with _warned_lock:
-        fresh = [section for section in unknown if section not in _warned]
+        fresh = {f"{error.__name__} {section}" for section in sections} - _warned
         _warned.update(fresh)
     if fresh:
         logger.warning("%s\n%s", message, "".join(traceback.format_stack(limit=12)[:-1]))

@@ -979,6 +979,9 @@ impl Workspace {
         if self.current_overlay().is_some() {
             return;
         }
+        if self.attention_move(direction, swap, window, cx) {
+            return;
+        }
         self.navigate_tiles(direction, swap, window, cx);
     }
 
