@@ -1,4 +1,4 @@
-"""Routines as the dashboard and the gateway serve them (`PARITY_ROUTINES_ONLY=1`).
+"""Routines as the dashboard and the gateway serve them (`PARITY_ROUTINES_ONLY=1`, `PARITY_PAGES_ONLY=1`).
 
 The snapshot is ``routines.json`` beside the quota log (only the routines journey supplies it), with the
 routines this window created on top. ``routines.snapshot`` / ``routines.action`` answer it as
@@ -10,7 +10,7 @@ import os
 
 
 def routines_enabled():
-    return os.environ.get("PARITY_ROUTINES_ONLY") == "1"
+    return "1" in (os.environ.get("PARITY_ROUTINES_ONLY"), os.environ.get("PARITY_PAGES_ONLY"))
 
 
 def _routine_edit(row, action):
@@ -47,6 +47,7 @@ ROUTINE_ACTIONS = {
     "notify": lambda row, action: row.update(notify=action["value"]),
     "lifetime": lambda row, action: row.update(lifetime=action["value"]),
     "care": _routine_care,
+    "keep": lambda row, action: row.update(review=None),
     "repair": _routine_repair,
     "ask": _routine_ask,
 }
@@ -98,9 +99,24 @@ class RoutinesLane:
             return self.snapshot()
         if method == "routines.action":
             return self.snapshot(p)
+        if method == "results.days":
+            return self.results_days(p)
         if method == "client.presence":
             return {"foreground": p["foreground"]}
         return None
+
+    def results_days(self, p):
+        """The pages in ``results.json`` by cursor (the pages journey supplies it; None otherwise)."""
+        path = self.fixture.quota_log_path
+        file = path.with_name("results.json") if path else None
+        if file is None or not file.exists():
+            return None
+        try:
+            pages = json.loads(file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            raise ValueError("Results are unavailable") from None
+        cursors = [None, *(page["next"] for page in pages)]
+        return pages[cursors.index(p.get("before"))]
 
     def push_needs(self, write):
         """Push the journey's ``routine-needs-event.json`` once, as the gateway's watcher does."""
