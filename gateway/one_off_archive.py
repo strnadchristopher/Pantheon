@@ -16,6 +16,7 @@ from gateway.session_active_chats import archived_quietly
 from gateway.session_authorities import async_owner_scope
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import tracked_write
+from gateway.session_waiting import missed
 
 logger = logging.getLogger(__name__)
 _KEY = 'one_off_archive.v1'
@@ -75,7 +76,8 @@ def _due(authority, now):
                 or is_home(store, sid) or is_project_manager(store, sid)):
             continue
         live = authority.sessions.get(sid)
-        if sid in authority.executing or (live is not None and live.controls.waiting_kinds()) or not _answered(store, sid):
+        if (sid in authority.executing or (live is not None and live.controls.waiting_kinds())
+                or missed(authority, sid) or not _answered(store, sid)):
             continue
         reply = store.messages.latest_dialogue_message(sid)
         if not reply or store.messages.latest_conversation_role(sid) != 'assistant':

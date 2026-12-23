@@ -1060,6 +1060,7 @@ class AuthorityConnection:
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import adopted, queue_held
         from gateway.session_server_requests import open_requests
+        from gateway.session_waiting import missed
         history, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag = await transcript
         display: dict = {}
         if omit:
@@ -1089,6 +1090,7 @@ class AuthorityConnection:
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
                 'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
                 'prompts': list(snapshot.prompts), 'info': info,
+                'missed_approval': await asyncio.to_thread(missed, self.authority, ref.session_id),
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,

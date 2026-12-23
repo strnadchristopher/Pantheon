@@ -11,7 +11,7 @@ from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
 from .common import (OpenModel, PendingApproval, ProfileParams, SessionLiveInfo, SessionParams, TranscriptMessage,
-                     UndoRollbackHint, Usage, VoiceAside)
+                     UndoRollbackHint, Usage, VoiceAside, WaitingOn)
 from .connectors_operation import ConnectionRequestPayload
 from .registry import method
 
@@ -328,6 +328,10 @@ class SessionActiveItem(Result):
     started_at: float
     status: LiveSessionStatus
     title: str
+    # The newest thing the chat did (``gateway/session_latest.py``).
+    latest: str | None = None
+    latest_kind: str | None = None
+    waiting_on: WaitingOn | None = None
 
 
 class SessionActiveListResult(Result):

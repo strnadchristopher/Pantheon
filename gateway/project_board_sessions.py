@@ -11,6 +11,7 @@ from pathlib import Path
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
+from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
 from hermes_cli.sqlite_util import write_txn
@@ -72,6 +73,8 @@ def named_card(authority, card):
             activity = None
         if activity:
             card = dict(card, activity=activity)
+    if card['session_id'] and card['status'] == 'needs_you':
+        card = attach(authority, card, card['session_id'])
     return card
 
 
@@ -516,6 +519,9 @@ def session_projection(authority, row, link=None):
         if _machinery(admission) and (finished or _open_question(authority, store, sid)):
             return {}
         return dict(status='running', detail=None, **cleared)
+    if lapsed := missed(authority, sid):
+        # The agent went on without an answer it asked for: that is the person's to settle, whatever it said after.
+        return dict(status='needs_you', detail=subject(lapsed)[:240], **cleared)
     judged = _substantive(store, sid, admission)
     if judged is None:
         # Nothing but silent turns: they leave the card where it was, and never In Progress for good.

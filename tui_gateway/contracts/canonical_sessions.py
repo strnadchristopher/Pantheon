@@ -134,6 +134,22 @@ class CanonicalPendingPrompt(Result):
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
     timeout_s: int | None = None
+    # In a snapshot: the seconds of ``timeout_s`` still left when it was read.
+    remaining_s: int | None = None
+    # An approval's gate may say what it touches (full paths) and, in a few words, why it asks.
+    targets: list[str] | None = None
+    why: str | None = None
+
+
+class CanonicalMissedApproval(Result):
+    """An approval that ran out with nobody answering; settle it with ``approval.missed``."""
+    prompt_id: str
+    at: float
+    command: str | None = None
+    description: str | None = None
+    targets: list[str] | None = None
+    why: str | None = None
+    timeout_s: int | None = None
 
 
 class SessionProjectBadge(Result):
@@ -211,6 +227,7 @@ class CanonicalSnapshot(Result):
     queue_held: bool | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
+    missed_approval: CanonicalMissedApproval | None = None
     # The open ``manage_connections`` card, so a resume restores it while the tool waits.
     pending_connection: ConnectionRequestPayload | None = None
     # The session's todo snapshot (its transcript's newest todo result); null when it has none.

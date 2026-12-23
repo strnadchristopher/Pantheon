@@ -20,6 +20,7 @@ from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import is_project_manager, resolve_rpc
 from gateway.session_runtime_workers import track_mutation
+from gateway.session_waiting import clear as clear_missed
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.sqlite_util import write_txn
 from persistence.core.errors import AuthorityRefusal
@@ -272,6 +273,7 @@ async def _act(connection, request):
         if ref and authority._handle(ref).execution_state == 'running':
             raise AuthorityRefusal('session_busy', detail='Respond to or stop the active turn first')
         seq = await asyncio.to_thread(sessions.latest_turn_seq, authority, row['session_id'])
+        await asyncio.to_thread(clear_missed, authority, row['session_id'])
         return board.card(await asyncio.to_thread(read, _change, row, dict(
             status='done', completed_by='user', completed_seq=seq)))
     if action == 'shelve':

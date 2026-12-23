@@ -4,7 +4,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import Params, Result
-from .common import ProfileParams
+from .common import ProfileParams, WaitingOn
 from .registry import canonical_method
 
 PrMode = Literal['inherit', 'on', 'off']
@@ -42,6 +42,8 @@ class ProjectCard(Result):
     #: stored, so it never moves the card's revision.
     activity: str | None = None
     pr: BoardPullRequest | None = None
+    #: Needs You only, read when the board is listed like ``activity``: what kind of wait it is.
+    waiting_on: WaitingOn | None = None
     # Epoch seconds; null on cards made before the board kept time.
     created_at: int | None = None
     moved_at: int | None = None
@@ -89,6 +91,7 @@ class HomeProjectNeed(Result):
     session: str | None
     title: str = Field(max_length=80)
     detail: str = Field(max_length=160)
+    waiting_on: WaitingOn | None = None
 
 
 class HomeProjectOverview(Result):
@@ -105,6 +108,7 @@ class HomeOverviewThread(Result):
     phase: Literal['started', 'blocked', 'stalled']
     activity: str = Field(default='', max_length=120)
     detail: str = Field(default='', max_length=160)
+    waiting_on: WaitingOn | None = None
 
 
 class HomeOverviewResult(Result):

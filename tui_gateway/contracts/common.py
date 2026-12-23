@@ -72,6 +72,11 @@ class McpServerStatus(OpenModel):
     error: str | None = None
 
 
+#: What a session waits on the person for (``gateway/session_waiting.py``). ``approval_timeout``: an approval
+#: ran out before anyone answered; ``stopped``: its last turn failed or was interrupted.
+WaitingOn = Literal['approval', 'clarify', 'approval_timeout', 'stopped']
+
+
 class SessionLiveInfo(OpenModel):
     """``tui_gateway/server.py::_session_info`` — the ``session.info`` event and the ``info`` field of
     ``session.create`` / ``session.resume`` / ``session.activate`` results."""

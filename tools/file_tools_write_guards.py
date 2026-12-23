@@ -267,7 +267,8 @@ _APPROVAL_UNAVAILABLE = "requires approval but the approval subsystem is unavail
 _NO_HUMAN = "requires approval but no interactive user or gateway is present to approve it."
 
 
-def _request_protected_instruction_approval(reasons: list[str], task_id: str = "default") -> str | None:
+def _request_protected_instruction_approval(reasons: list[str], task_id: str = "default",
+                                            paths: list[str] | None = None) -> str | None:
     """Ask the human to approve a write to protected instruction file(s); ``None`` when approved.
 
     Deliberately NOT routed through ``_run_approval_gate`` (honors --yolo and
@@ -308,6 +309,9 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
             "pattern_key": "protected_instruction_file",
             "pattern_keys": ["protected_instruction_file"],
             "description": description,
+            # For a surface that lays the prompt out itself: the full paths and the short reason.
+            "targets": list(dict.fromkeys(paths or reasons)),
+            "why": "Protected agent-instruction file",
             "allow_permanent": False,
             "allow_session": False}
         decision = _await_gateway_decision(session_key, notify_cb, approval_data, surface="gateway")
@@ -356,11 +360,12 @@ def _check_protected_instruction_write(paths: list[str], task_id: str = "default
     enabled, extra = _protected_instruction_config()
     if not enabled:
         return None
-    reasons = [r for r in (_protected_instruction_reason(p, task_id, enabled=enabled, extra_patterns=extra)
-                           for p in paths) if r]
-    if not reasons:
+    protected = [(r, p) for p in paths
+                 if (r := _protected_instruction_reason(p, task_id, enabled=enabled, extra_patterns=extra))]
+    if not protected:
         return None
-    return _request_protected_instruction_approval(reasons, task_id)
+    return _request_protected_instruction_approval([r for r, _ in protected], task_id,
+                                                   [_resolved_or_raw(p, task_id) for _, p in protected])
 
 
 # Approval key -> (prompt noun, why it is gated). One key per class so an approve-always for one

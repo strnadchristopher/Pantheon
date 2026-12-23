@@ -299,9 +299,12 @@ class WorkerControls:
                 _die_with_owner()
 
     def approval(self, data):
-        from approval.gate import ack_gateway_approval
-        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit'}
+        from approval.gate import ack_gateway_approval, observe_gateway_settle
+        fields = {'request_id', 'command', 'description', 'allow_session', 'allow_permanent', 'smart_denied', 'edit',
+                  'targets', 'why', 'timeout_s'}
         self.channel.send('approval', data={k: v for k, v in data.items() if k in fields})
+        observe_gateway_settle(self.route, data['request_id'], lambda reason: self.channel.send(
+            'prompt_settled', prompt_id=data['request_id'], timed_out=reason == 'timeout'))
         ack_gateway_approval(self.route, data['request_id'])
 
     def clarify(self, questions):

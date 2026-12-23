@@ -5572,6 +5572,65 @@
         "title": "ApprovalKind",
         "type": "string"
       },
+      "ApprovalMissedParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "ask_again",
+              "dismiss"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "prompt_id",
+          "action"
+        ],
+        "title": "ApprovalMissedParams",
+        "type": "object"
+      },
+      "ApprovalMissedResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "asked",
+              "dismissed",
+              "already_handled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ApprovalMissedResult",
+        "type": "object"
+      },
       "ApprovalPendingParams": {
         "additionalProperties": false,
         "properties": {
@@ -6928,6 +6987,24 @@
           "dismissible": {
             "title": "Dismissible",
             "type": "boolean"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -9793,6 +9870,89 @@
         "title": "CanonicalListResult",
         "type": "object"
       },
+      "CanonicalMissedApproval": {
+        "additionalProperties": false,
+        "description": "An approval that ran out with nobody answering; settle it with ``approval.missed``.",
+        "properties": {
+          "prompt_id": {
+            "title": "Prompt Id",
+            "type": "string"
+          },
+          "at": {
+            "title": "At",
+            "type": "number"
+          },
+          "command": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Command"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Description"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Targets"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
+          },
+          "timeout_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Timeout S"
+          }
+        },
+        "required": [
+          "prompt_id",
+          "at"
+        ],
+        "title": "CanonicalMissedApproval",
+        "type": "object"
+      },
       "CanonicalModelOverride": {
         "additionalProperties": false,
         "properties": {
@@ -10072,6 +10232,45 @@
             ],
             "default": null,
             "title": "Timeout S"
+          },
+          "remaining_s": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining S"
+          },
+          "targets": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Targets"
+          },
+          "why": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Why"
           }
         },
         "required": [
@@ -11921,6 +12120,17 @@
           },
           "info": {
             "$ref": "#/components/schemas/CanonicalSnapshotInfo"
+          },
+          "missed_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CanonicalMissedApproval"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "pending_connection": {
             "anyOf": [
@@ -23982,6 +24192,24 @@
             "maxLength": 160,
             "title": "Detail",
             "type": "string"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -24049,6 +24277,24 @@
             "maxLength": 160,
             "title": "Detail",
             "type": "string"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -35966,6 +36212,24 @@
             ],
             "default": null
           },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
+          },
           "created_at": {
             "anyOf": [
               {
@@ -41998,6 +42262,48 @@
           "title": {
             "title": "Title",
             "type": "string"
+          },
+          "latest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest"
+          },
+          "latest_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Latest Kind"
+          },
+          "waiting_on": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "clarify",
+                  "approval_timeout",
+                  "stopped"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Waiting On"
           }
         },
         "required": [
@@ -56130,6 +56436,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/A2aForwardResult"
+        }
+      }
+    },
+    {
+      "name": "approval.missed",
+      "summary": "Settle an approval that timed out with nobody answering; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ApprovalMissedParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ApprovalMissedResult"
         }
       }
     },

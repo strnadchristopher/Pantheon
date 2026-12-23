@@ -31,6 +31,7 @@ from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import require_serving
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
+from gateway.session_waiting import missed, missed_rpc, subject
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,13 @@ def prompt_ask(sid, prompt):
                if isinstance(choice, str) and choice.strip()]
     return question, {**base, 'kind': 'clarify', 'command': '', 'choices': choices,
                       'multi_select': bool(prompt.get('multi_select')), 'free_text': not choices}
+
+
+def missed_ask(sid, entry):
+    """An approval nobody answered in time (``approval.missed`` asks again or lets it go). An older client
+    reads ``answer``: it opens the chat."""
+    return _line(subject(entry)), {'kind': 'answer', 'session_id': sid, 'choices': [],
+                                   'prompt_id': entry['prompt_id'], 'command': _line(entry.get('command'), 160)}
 
 
 def checks_state(pr):
@@ -196,10 +204,10 @@ class _Reader:
 
 
 def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='status', ask=None,
-         review=None, card=None):
+         review=None, card=None, waiting=None):
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
             'project_id': project, 'line': _line(line), 'line_kind': line_kind, 'since': float(since or 0),
-            'ask': ask, 'review': review, 'card': card}
+            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting}
 
 
 def _written_file(reader, sid):
@@ -262,7 +270,12 @@ def _card_row(reader, card):
     if prompt:
         text, ask = prompt_ask(sid, prompt)
         return _row(key, sid, title, 'task', 'needs_you', text, reader.first_seen(key, 'ask', moved),
-                    line_kind='ask', ask=ask, **common)
+                    line_kind='ask', ask=ask, waiting=prompt['kind'], **common)
+    lapsed = missed(reader.authority, sid) if sid and status == 'needs_you' else None
+    if lapsed:
+        text, ask = missed_ask(sid, lapsed)
+        return _row(key, sid, title, 'task', 'needs_you', text, lapsed['at'], line_kind='ask', ask=ask,
+                    waiting='approval_timeout', **common)
     pr = card.get('pr') or None
     if status == 'pr_open' and pr:
         ask = {'kind': 'merge', 'session_id': sid, 'choices': [{'id': 'merge', 'label': 'Merge'}],
@@ -279,7 +292,7 @@ def _card_row(reader, card):
         ask = {'kind': 'answer' if asked else 'review', 'session_id': sid, 'choices': []}
         review = _written_file(reader, sid) if sid else None
         return _row(key, sid, title, 'task', 'needs_you', text, moved, line_kind='ask', ask=ask,
-                    review=review, **common)
+                    review=review, waiting='clarify' if asked else card.get('waiting_on'), **common)
     if status in {'running', 'triage'}:
         return _running_row(reader, key, sid, title, 'task', moved, fallback=card.get('activity'), **common)
     if status == 'done':
@@ -352,10 +365,10 @@ def _live_rows(reader):
         if prompt:
             text, ask = prompt_ask(sid, prompt)
             reader.add(_row(sid, sid, title, kind, 'needs_you', text, reader.first_seen(sid, 'ask'),
-                            project=project, line_kind='ask', ask=ask))
+                            project=project, line_kind='ask', ask=ask, waiting=prompt['kind']))
         elif asked:
             reader.add(_row(sid, sid, title, kind, 'needs_you', 'Waiting for your answer in the chat',
-                            reader.first_seen(sid, 'ask'), project=project, line_kind='ask',
+                            reader.first_seen(sid, 'ask'), project=project, line_kind='ask', waiting='clarify',
                             ask={'kind': 'answer', 'session_id': sid, 'choices': []}))
         else:
             reader.add(_running_row(reader, sid, sid, title, kind, None, project=project))
@@ -393,6 +406,11 @@ def _recent_rows(reader):
         if role != 'assistant' or not (text or '').strip():
             continue
         project = project if project in reader.projects else None
+        if lapsed := missed(reader.authority, sid):
+            line, ask = missed_ask(sid, lapsed)
+            reader.add(_row(sid, sid, reader.title(sid), kind, 'needs_you', line, lapsed['at'], project=project,
+                            line_kind='ask', ask=ask, waiting='approval_timeout'))
+            continue
         if will_wake(reader.authority, sid):
             reader.add(_running_row(reader, sid, sid, reader.title(sid), kind, at, project=project))
             continue
@@ -559,7 +577,8 @@ def handlers(connection):
     return {'home.attention': partial(attention_rpc, connection),
             'home.attention.dismiss': partial(dismiss_rpc, connection),
             'home.attention.fold': partial(fold_rpc, connection),
-            'home.attention.answer': partial(answer_rpc, connection)}
+            'home.attention.answer': partial(answer_rpc, connection),
+            'approval.missed': partial(missed_rpc, connection)}
 
 
 # --- the change push ----------------------------------------------------------------------------

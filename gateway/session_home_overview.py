@@ -29,7 +29,8 @@ def _needs(authority, db, pid, principal):
         card = sessions.named_card(authority, board.card(row))
         needs.append({'card': short_line(card['id'], 160), 'session': card['session_id'],
                       'title': short_line(card['title'], 80),
-                      'detail': short_line(card['detail'], 160) or 'Waiting for you.'})
+                      'detail': short_line(card['detail'], 160) or 'Waiting for you.',
+                      **({'waiting_on': card['waiting_on']} if card.get('waiting_on') else {})})
         if len(needs) == _MAX_NEEDS:
             break
     return needs
