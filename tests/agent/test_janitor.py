@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -1047,3 +1048,67 @@ def test_audit_uses_main_repository_when_recorded_from_a_linked_checkout(local_w
     git(repo, "worktree", "remove", str(source))
     git(Path(audit["repo"]), "worktree", "add", audit["path"], audit["branch"])
     assert git(tree, "rev-parse", "HEAD") == audit["head"]
+
+
+@pytest.fixture
+def cleanup_pass_running():
+    """Hold the ledger from another thread, as a cleanup pass does for minutes. Yields its release."""
+    entered, release = threading.Event(), threading.Event()
+
+    def hold():
+        with Ledger().locked():
+            entered.set()
+            release.wait(30)
+
+    holder = threading.Thread(target=hold, daemon=True)
+    holder.start()
+    assert entered.wait(5)
+    yield release.set
+    release.set()
+    holder.join(5)
+
+
+def recorded(path, *, within=5.0):
+    ledger, deadline = Ledger(), time.monotonic() + within
+    while True:
+        with ledger.connect() as db:
+            entry = ledger.get(db, path)
+        if entry is not None or time.monotonic() > deadline:
+            return entry
+        time.sleep(0.02)
+
+
+def test_process_completion_does_not_wait_for_a_cleanup_pass(cleanup_pass_running, monkeypatch):
+    """The registry lock is taken on the gateway's event loop, so a finisher stuck on the ledger froze it."""
+    from hermes_constants import get_hermes_home
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+
+    registry = ProcessRegistry()
+    monkeypatch.setattr(registry, "_write_checkpoint", lambda *_a, **_k: None)
+    session = ProcessSession(id="proc_during_cleanup", command="cmd", task_id="task", started_at=time.time())
+    registry._running[session.id] = session
+    finisher = threading.Thread(target=registry._finish_exited, args=(session, 0), daemon=True)
+    finisher.start()
+    finisher.join(10)
+    assert not finisher.is_alive(), "completion waited for the cleanup pass"
+    assert registry._lock.acquire(timeout=1)
+    registry._lock.release()
+    receipt = get_hermes_home() / "logs" / "process-results" / f"{session.id}.json"
+    assert receipt.exists()
+    assert recorded(receipt, within=0) is None
+    cleanup_pass_running()
+    assert recorded(receipt).kind is Kind.ROTATED_LOG
+
+
+def test_record_queued_behind_a_pass_does_not_vouch_for_later_edits(cleanup_pass_running, tmp_path):
+    from agent.janitor.ledger import record_created
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    record_created(scratch, Kind.SCRATCH, "session", "queued scratch")
+    (scratch / "notes").write_text("written after the record was queued")
+    cleanup_pass_running()
+    assert recorded(scratch) is not None
+    report = run(apply=True, automatic=True, now=later())
+    assert scratch.exists()
+    assert decision(report, scratch)["action"] == "keep"
