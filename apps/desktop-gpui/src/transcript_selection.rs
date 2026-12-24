@@ -75,6 +75,11 @@ pub struct Selection {
     pub media_scope: Option<String>,
     pub media: HashMap<String, Media>,
 }
+/// `key` once `count` messages joined above its own.
+fn shifted(key: TextKey, count: usize) -> TextKey {
+    (key.0.saturating_add(count), key.1)
+}
+
 impl Selection {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
@@ -120,6 +125,22 @@ impl Selection {
             }
         }
         text
+    }
+    /// `count` older messages joined above the transcript: every key moves down with its text.
+    pub fn shift(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let down = |key| shifted(key, count);
+        self.texts = std::mem::take(&mut self.texts)
+            .into_iter()
+            .map(|(key, text)| (down(key), text))
+            .collect();
+        self.anchor = self.anchor.map(|(key, at)| (down(key), at));
+        self.end = self.end.map(|(key, at)| (down(key), at));
+        self.hovered_link = self.hovered_link.take().map(|(key, at)| (down(key), at));
+        self.menu = self.menu.map(down);
+        self.copied = self.copied.map(|(key, at)| (down(key), at));
     }
     pub fn clear(&mut self) {
         self.anchor = None;
@@ -239,7 +260,17 @@ pub fn click_range(text: &str, index: usize, clicks: usize) -> Range<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{click_range, join_selected, selected_range};
+    use super::{click_range, join_selected, selected_range, shifted};
+    #[test]
+    fn a_selection_stays_on_its_text_when_older_messages_join_above() {
+        let (anchor, end) = (((4, 0), 5), ((4, 1024), 8));
+        let moved = |(key, at)| Some((shifted(key, 10), at));
+        assert_eq!(
+            selected_range(moved(anchor), moved(end), (14, 0), 23),
+            5..23
+        );
+        assert_eq!(selected_range(moved(anchor), moved(end), (4, 0), 23), 0..0);
+    }
     #[test]
     fn copy_spans_user_and_assistant_messages_in_reading_order() {
         // From mid-user-prompt (message 4) into the reply's code (message 5, block 2).

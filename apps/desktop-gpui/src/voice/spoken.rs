@@ -231,6 +231,27 @@ fn echoes(line: &str, handed: &str) -> bool {
     shared * 10 >= line.len() * 6
 }
 
+impl SpokenLine {
+    /// It belongs above the oldest of `messages`, among rows this client has not read.
+    pub fn above(&self, messages: &[Message]) -> bool {
+        let Some(oldest) = messages.iter().find_map(|message| message.row_id) else {
+            return false;
+        };
+        match &self.anchor {
+            Anchor::Start => true,
+            Anchor::After(row) => {
+                *row < oldest && !messages.iter().any(|message| message.row_id == Some(*row))
+            }
+            Anchor::Request { after_row, text } => {
+                *after_row < oldest
+                    && !messages.iter().any(|message| {
+                        message.role == "user" && message.text_str() == text.as_str()
+                    })
+            }
+        }
+    }
+}
+
 /// Where each line goes among `messages` (which hold no caption rows): `(index, line)` pairs
 /// meaning "insert before `messages[index]`", in transcript order, filing order kept per spot.
 pub fn placements<'a>(

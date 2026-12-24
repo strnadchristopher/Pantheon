@@ -259,6 +259,7 @@ impl Workspace {
                 tile.messages.len(),
             ));
             if let Some(send) = &mut tile.optimistic {
+                send.after_row = tile.messages.iter().rev().find_map(|row| row.row_id);
                 send.attachment_names =
                     tile.images.iter().map(|image| image.name.clone()).collect();
             }

@@ -93,6 +93,7 @@ src/native_update_beta.rs logic
 src/native_update_lock.rs logic
 src/native_update_tests.rs logic
 src/next_prompt.rs logic
+src/older_messages.rs PARITY_HOME_ONLY=1
 src/optimistic_send.rs logic
 src/oracle_attention.rs logic
 src/oracle_attention_state.rs PARITY_ORACLE_ATTENTION_ONLY=1

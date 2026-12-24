@@ -18,7 +18,7 @@ from typing import Any, cast
 if "seed_transcript_details" not in globals():
     from transcript_fixture import (
         seed_transcript_details, seed_long_chat, seed_transcript_paragraphs, stream_transcript_thinking, release_transcript_thinking,
-        seed_home, home_request, submit_home_task, finish_home_dispatch,
+        seed_home, home_request, home_page_request, submit_home_task, finish_home_dispatch,
         HOME, FORMER_HOME, HOME_ATTENTION,
     )
 if "activity_tick" not in globals():
@@ -1259,6 +1259,7 @@ class Fixture:
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
                     + (self.pm.capabilities() if self.board_on else [])
+                    + (["session-transcript-v1"] if self.home_dispatch_fixture else [])
                     + self.oracle.capabilities()
                     + self.five.capabilities()
                     + (["native-live-voice-v1", "native-live-voice-engines-v1",
@@ -1893,7 +1894,7 @@ def dispatch(fixture, request):
             reply["result"] = fixture.http_post(request["http_post"], request["params"])
         elif "http_put" in request:
             reply["result"] = fixture.voiceux.http_put(request["http_put"], request["params"])
-        elif request.get("method") in ACTIVITY_METHODS:
+        elif request.get("method") in ACTIVITY_METHODS and not home_page_request(request):
             reply["result"] = activity_request(fixture, request["method"], request["params"])
         else:
             reply["result"] = fixture.request(request["method"], request["params"])

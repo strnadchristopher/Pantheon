@@ -31,6 +31,7 @@ impl Workspace {
         let release = selection.clone();
         let release_outside = selection.clone();
         let keys = list_state.clone();
+        let app = cx.entity();
         div()
             .id(("thread", key as usize))
             .relative()
@@ -51,10 +52,13 @@ impl Workspace {
                 // A focused transcript reads from the keyboard, to its very top.
                 let page = (window.viewport_size().height * 0.8).max(px(40.));
                 match keystroke.key.as_str() {
-                    "home" => keys.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: px(0.),
-                    }),
+                    "home" => {
+                        keys.scroll_to(ListOffset {
+                            item_ix: 0,
+                            offset_in_item: px(0.),
+                        });
+                        app.update(cx, |app, cx| app.read_to_start(key, cx));
+                    }
                     "end" => keys.scroll_to(ListOffset {
                         item_ix: keys.item_count(),
                         offset_in_item: px(0.),
@@ -870,6 +874,7 @@ impl Render for ThreadView {
         let mut content = (0, 0);
         let element = self.workspace.clone().update(cx, |app, cx| {
             let mut deferred_resume = false;
+            let mut wants_older = false;
             let element = match app.tabs.iter_mut().find(|tile| tile.key == key) {
                 Some(tile) => {
                     if let Some(start) = returning {
@@ -882,9 +887,13 @@ impl Render for ThreadView {
                         }
                     }
                     scroll_up = tile.is_scrolled_up();
-                    content = (tile.messages.len(), tile.stream.len());
+                    content = (
+                        tile.messages.len().saturating_sub(tile.older.prepended),
+                        tile.stream.len(),
+                    );
                     need_frame = tile.advance_reveal(std::time::Instant::now());
                     deferred_resume = tile.take_deferred_resume();
+                    wants_older = tile.wants_older();
                     tile.sync_list_tail();
                     let list_state = tile.list.clone();
                     let pane_focus = tile.pane_focus.clone();
@@ -898,6 +907,9 @@ impl Render for ThreadView {
             };
             if deferred_resume {
                 app.resume(key, cx);
+            }
+            if wants_older {
+                app.read_older(key, cx);
             }
             element
         });

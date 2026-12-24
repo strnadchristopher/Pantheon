@@ -1681,6 +1681,7 @@ impl Workspace {
             "running": tile.running, "interrupting": tile.interrupting,
             "messages": tile.messages.iter().map(|msg| [msg.role.clone(), msg.text()]).collect::<Vec<_>>(),
             "transcriptItems": tile.list.item_count(),
+            "olderMessages": tile.older.cursor.is_some(),
             "stream": tile.stream, "layout": self.tiling.layout.label(), "flipped": self.tiling.flipped, "fullscreen": self.tiling.fullscreen,
             "tabs": self.tabs.len(), "workspaceNames": self.tiling.workspaces.iter().map(|saved| &saved.name).collect::<Vec<_>>(), "dark": dark, "portal": !self.classic, "pageLoaded": match self.current_overlay() {
                 Some(Overlay::Page(Page::Machines)) => true,

@@ -461,6 +461,8 @@ impl Workspace {
                     | Operation::Read
                     | Operation::Create(_)
                     | Operation::Resume(_)
+                    | Operation::NewestMessages(_)
+                    | Operation::OlderMessages(..)
                     | Operation::Submit(_)
                     | Operation::VoiceSubmit(..)
                     | Operation::VoiceSteer(..)

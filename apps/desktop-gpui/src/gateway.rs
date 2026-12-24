@@ -122,9 +122,23 @@ pub struct HydratedSnapshot {
     pub messages: Vec<Message>,
     pub parsed_tail: Vec<(usize, Arc<Vec<MdBlock>>)>,
     pub artifacts: Vec<Artifact>,
+    /// Where the rows above `messages` continue, when only the newest page was read.
+    pub older: Option<String>,
 }
 
 impl HydratedSnapshot {
+    /// The newest page of a transcript its resume left out.
+    pub fn with_page(mut self, page: crate::wire::TranscriptPage) -> Self {
+        self.older = page.next_cursor.clone();
+        self.messages = page.messages();
+        self.artifacts = collect_artifacts_with_display(&self.messages, &[], 0);
+        self.parsed_tail = Vec::new();
+        // These describe the whole transcript, which this client does not hold.
+        self.snapshot.transcript_etag = None;
+        self.snapshot.prefix_etag = None;
+        self
+    }
+
     pub fn from_snapshot(mut snapshot: Snapshot) -> Self {
         if snapshot.not_modified == Some(true) {
             snapshot.messages = Vec::new();
@@ -134,6 +148,7 @@ impl HydratedSnapshot {
                 messages: Vec::new(),
                 parsed_tail: Vec::new(),
                 artifacts: Vec::new(),
+                older: None,
             };
         }
         // Older owners can send active and archived Home digests in either projection.
@@ -175,6 +190,7 @@ impl HydratedSnapshot {
             messages,
             parsed_tail,
             artifacts,
+            older: None,
         }
     }
 }

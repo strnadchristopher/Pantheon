@@ -65,6 +65,8 @@ mod model_picker;
 mod model_switch_confirm;
 #[path = "workspace_next_prompt.rs"]
 mod next_prompt;
+#[path = "older_messages.rs"]
+mod older_messages;
 #[path = "oracle_overview_state.rs"]
 pub(crate) mod oracle;
 #[path = "oracle_overview_ui.rs"]
@@ -281,6 +283,7 @@ impl ThreadTail {
 struct ClosedTranscript {
     stored: String,
     messages: Vec<Message>,
+    older: Option<String>,
     parsed: Vec<OnceCell<Arc<Vec<MdBlock>>>>,
     artifacts: Vec<hermes_desktop_gpui::chat_files::Artifact>,
     transcript_etag: Option<String>,
@@ -330,6 +333,7 @@ pub struct Tile {
     _selection_subscriptions: [Subscription; 5],
     pub(crate) editing_message: Option<u64>,
     visible_messages: Vec<usize>,
+    pub(crate) older: older_messages::Older,
     list_tail: ThreadTail,
     list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
@@ -433,6 +437,10 @@ fn invalidate_stream_row(list: &ListState, index: usize) {
 }
 
 enum Operation {
+    /// The newest page of a Home that resumed without its transcript.
+    NewestMessages(u64),
+    /// The page of older messages at this cursor.
+    OlderMessages(u64, String),
     StatusStack(status_stack_state::Request),
     /// Resolves one session id behind `@session:` transcript references to a title.
     SessionLink(String),

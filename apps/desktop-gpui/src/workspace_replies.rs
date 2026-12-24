@@ -393,12 +393,14 @@ impl Workspace {
                 }
             }
             Operation::Create(key) => {
-                self.snapshot(key, reply.into_hydrated_snapshot(Create::NAME), true, cx)
+                self.opened(key, reply.into_hydrated_snapshot(Create::NAME), true, cx)
             }
             Operation::Resume(key) => {
                 hermes_desktop_gpui::kpi::mark("resume_reply", key);
-                self.snapshot(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
+                self.opened(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
             }
+            Operation::NewestMessages(key) => self.newest_messages(key, reply, cx),
+            Operation::OlderMessages(key, cursor) => self.older_messages(key, &cursor, reply, cx),
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
             Operation::BusyInput {
                 tile,

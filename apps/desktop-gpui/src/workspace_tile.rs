@@ -96,6 +96,7 @@ impl Tile {
             selection,
             _selection_subscriptions: [subscription, media, copy, view, file],
             editing_message: None,
+            older: Default::default(),
             pane_focus: cx.focus_handle(),
             close_focus: cx.focus_handle(),
             pane_focused: false,
@@ -185,6 +186,7 @@ impl Tile {
             mut messages,
             mut parsed_tail,
             artifacts,
+            older,
         } = hydrated;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
         let not_modified =
@@ -195,7 +197,7 @@ impl Tile {
             && snapshot
                 .base_display_count
                 .is_some_and(|base| base <= self.messages.len());
-        let scroll_position =
+        let mut scroll_position =
             (same_session && self.is_scrolled_up()).then(|| self.list.logical_scroll_top());
         let live_failure =
             (same_session && !snapshot.running && self.generation == snapshot.execution_generation)
@@ -258,7 +260,6 @@ impl Tile {
             self.stored_message_count = snapshot.message_count.unwrap_or(self.stored_message_count);
             self.stored_display_count = self.messages.len();
         } else {
-            self.artifacts = artifacts;
             if same_session {
                 retain_elapsed(&self.messages, &mut messages);
                 busy_input::retain_busy_inputs(&self.messages, &mut messages);
@@ -266,6 +267,27 @@ impl Tile {
             if home {
                 hermes_desktop_gpui::transcript::quiet_home(&mut messages);
                 parsed_tail.clear(); // The projected row indices may have changed.
+            }
+            // Only the newest page came: the older rows already read stay above it.
+            let kept = if older.is_some() && same_session && !self.older.rewritten {
+                hermes_desktop_gpui::transcript::loaded_above(&self.messages, &messages)
+            } else {
+                0
+            };
+            if kept > 0 {
+                messages.splice(0..0, self.messages[..kept].iter().cloned());
+                hermes_desktop_gpui::chat_files::merge_artifacts(&mut self.artifacts, artifacts);
+            } else {
+                let first = |rows: &[Message]| rows.iter().find_map(|row| row.row_id);
+                if older.is_some() && first(&self.messages) != first(&messages) {
+                    // Another stretch of the chat: a place counted in the old rows means nothing.
+                    scroll_position = None;
+                    if let Some(send) = &mut self.optimistic {
+                        send.rebase(messages.iter().map(|row| row.row_id));
+                    }
+                }
+                self.artifacts = artifacts;
+                self.older = super::older_messages::Older::from(older);
             }
             // Markdown is a pure function of a message's text: a re-install of the same chat (a settled
             // turn, a reconnect) keeps the blocks already parsed for every unchanged message, and the
@@ -371,6 +393,7 @@ impl Tile {
     pub(super) fn install_preview(&mut self, closed: ClosedTranscript) {
         self.artifacts = closed.artifacts;
         self.messages = closed.messages;
+        self.older = super::older_messages::Older::from(closed.older);
         self.parsed_messages = closed.parsed;
         self.transcript_etag = closed.transcript_etag;
         self.prefix_etag = closed.prefix_etag;
@@ -388,6 +411,7 @@ impl Tile {
             self.artifacts.clear();
             self.messages.clear();
             self.parsed_messages.clear();
+            self.older = Default::default();
             self.transcript_etag = None;
             self.prefix_etag = None;
             self.stored_message_count = 0;
@@ -410,6 +434,7 @@ impl Tile {
         .then(|| ClosedTranscript {
             stored,
             messages: self.messages,
+            older: self.older.cursor,
             parsed: self.parsed_messages,
             artifacts: self.artifacts,
             transcript_etag: self.transcript_etag,
@@ -476,12 +501,26 @@ impl Tile {
         }
         // Rows that already arrived must not replay their entrance because captions moved them.
         let settled = self.animated_from >= self.messages.len();
+        let position = self.is_scrolled_up().then(|| {
+            let top = self.list.logical_scroll_top();
+            let row = self
+                .visible_messages
+                .get(top.item_ix)
+                .and_then(|index| self.messages.get(*index)?.row_id);
+            (row, top)
+        });
         let (messages, parsed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.messages)
             .into_iter()
             .zip(std::mem::take(&mut self.parsed_messages))
             .filter(|(message, _)| message.role != ROLE)
             .unzip();
-        let placed = placements(&messages, lines);
+        let whole = self.older.cursor.is_none();
+        let lines: Vec<_> = lines
+            .iter()
+            .filter(|line| whole || !line.above(&messages))
+            .cloned()
+            .collect();
+        let placed = placements(&messages, &lines);
         let mut placed = placed.into_iter().peekable();
         for (index, (message, cell)) in messages.into_iter().zip(parsed).enumerate() {
             while let Some((_, line)) = placed.next_if(|(at, _)| *at == index) {
@@ -498,11 +537,16 @@ impl Tile {
         if settled {
             self.animated_from = self.messages.len();
         }
-        let position = self
-            .is_scrolled_up()
-            .then(|| self.list.logical_scroll_top());
         self.reset_list();
-        if let Some(position) = position {
+        if let Some((row, mut position)) = position {
+            // Captions placed above the reader push their row down.
+            if let Some(index) = row.and_then(|row| {
+                self.visible_messages
+                    .iter()
+                    .position(|index| self.messages[*index].row_id == Some(row))
+            }) {
+                position.item_ix = index;
+            }
             self.list.scroll_to(position);
         }
     }
