@@ -586,11 +586,11 @@ impl Element for Scrollbar {
         let color = if held {
             colors.held.opacity(0.85)
         } else if near {
-            colors.ink.opacity(0.42)
+            colors.ink.opacity(0.52)
         } else if awake {
-            colors.ink.opacity(0.30)
+            colors.ink.opacity(0.38)
         } else {
-            colors.ink.opacity(0.14)
+            colors.ink.opacity(0.22)
         };
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(thumb, color).corner_radii(px(thick / 2.)));
