@@ -1,5 +1,7 @@
 """Tests for the fuzzy matching module."""
 
+import json
+
 import pytest
 
 from tools.fuzzy_match import IDENTICAL_STRINGS_ERROR, fuzzy_find_and_replace
@@ -883,3 +885,46 @@ def test_missing_numeric_record_never_rewrites_a_similar_row():
                 result, count, _, error = fuzzy_find_and_replace(content, old, new, replace_all)
                 assert result == content and count == 0 and error
                 assert fuzzy_find_and_replace(old, old, new, replace_all) == (new, 1, 'exact', None)
+
+
+ROWS = "a = 1{0}b = 2{0}def f():{0}    a = 1{0}    b = 2{0}end{0}"
+
+
+@pytest.mark.parametrize("tail", ["", "\n"])
+def test_crlf_block_binds_like_lf_block(tail):
+    """An indented block does not also match its unindented twin just because the file is CRLF."""
+    for nl in ("\n", "\r\n"):
+        for every in (False, True):
+            got, count, strategy, err = fuzzy_find_and_replace(
+                ROWS.format(nl), "    a = 1\n    b = 2" + tail, "    a = 9\n    b = 2" + tail, every)
+            assert (count, strategy, err) == (1, "exact", None)
+            assert got.replace("\r\n", "\n") == ROWS.format("\n").replace("    a = 1", "    a = 9")
+
+
+def test_lf_copy_does_not_hide_crlf_copy():
+    content = "x = 1\ny\nx = 1\r\nz\n"
+    got, count, _, err = fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n")
+    assert (got, count) == (content, 0) and "Found 2 matches" in err
+    assert fuzzy_find_and_replace(content, "x = 1\n", "x = 2\n", True)[1] == 2
+    # an explicit CRLF still names the CRLF copy alone
+    assert fuzzy_find_and_replace(content, "x = 1\r\n", "x = 2\r\n")[:2] == ("x = 1\ny\nx = 2\r\nz\n", 1)
+
+
+@pytest.mark.parametrize(("content", "old", "new", "expected"), [
+    ("folder=C:\\reports\r\n", "folder=C:\\reports\n", "folder=D:\\reports\n", "folder=D:\\reports\r\n"),
+    ("first  \r\nfolder=C:\\reports\r\n", "first\nfolder=C:\\reports", "first\nfolder=D:\\reports",
+     "first\r\nfolder=D:\\reports\r\n"),
+    ("if ready:\r\n    send()\r\n\r\nfinish()\r\n", "send()\n", "prepare()\nsend()\n",
+     "if ready:\r\n    prepare()\r\n    send()\r\n\r\nfinish()\r\n"),
+    ("total = 1  \r\nshow()\r\nsubtotal = 1\r\nshow()\r\n", "total = 1\nshow()", "total = 2\nshow()",
+     "total = 2\r\nshow()\r\nsubtotal = 1\r\nshow()\r\n"),
+])
+def test_crlf_promotion_respects_paths_and_whole_lines(tmp_path, monkeypatch, content, old, new, expected):
+    from tools.file_tools import patch_tool
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    target = tmp_path / "rows.txt"
+    target.write_bytes(content.encode())
+    result = json.loads(patch_tool(path=str(target), old_string=old, new_string=new))
+    assert not result.get("error"), result
+    assert target.read_bytes() == expected.encode()
