@@ -316,6 +316,7 @@ class Project:
     folders: list[ProjectFolder] = field(default_factory=list)
     instructions: Optional[str] = None
     auto_created: bool = False
+    aliases: list[str] = field(default_factory=list)  # other names (project_places); not in to_dict
 
     def to_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("id", "slug", "name", *_OPTIONAL_ROW_FIELDS)}
@@ -335,11 +336,13 @@ def _load_project(conn: sqlite3.Connection, row: sqlite3.Row) -> Project:
         "SELECT path, label, is_primary, added_at FROM project_folders WHERE project_id = ? ORDER BY is_primary DESC, added_at ASC",
         (row["id"],),
     ).fetchall()
+    aliases = conn.execute("SELECT alias FROM project_aliases WHERE project_id = ? ORDER BY alias", (row["id"],))
     return Project(
         id=row["id"], slug=row["slug"], name=row["name"], created_at=row["created_at"],
         archived=bool(row["archived"]) if "archived" in keys else False,
         auto_created=bool(row["auto_created"]) if "auto_created" in keys else False,
         folders=[ProjectFolder(r["path"], r["label"], bool(r["is_primary"]), r["added_at"]) for r in folders],
+        aliases=[r["alias"] for r in aliases],
         **{f: row[f] for f in _OPTIONAL_ROW_FIELDS if f in keys},
     )
 
@@ -425,11 +428,11 @@ def pick_color(conn: sqlite3.Connection) -> str:
 
 
 def find_by_name(conn: sqlite3.Connection, name: str) -> Optional[Project]:
-    """The unarchived project whose name or slug matches ``name`` case-insensitively."""
+    """The unarchived project whose name, slug or alias matches ``name`` case-insensitively."""
     key = str(name or "").strip().casefold()
     if not key:
         return None
-    return next((p for p in list_projects(conn) if key in (p.name.casefold(), p.slug.casefold())), None)
+    return next((p for p in list_projects(conn) if key in map(str.casefold, (p.name, p.slug, *p.aliases))), None)
 
 
 def list_projects(conn: sqlite3.Connection, *, include_archived: bool = False) -> list[Project]:

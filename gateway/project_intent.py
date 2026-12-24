@@ -18,9 +18,15 @@ _NAME = re.compile(r"[\w][\w-]*(?:[ .][\w-]+){0,5}")
 _GENERIC = frozenset('this that it stuff something anything my our your another some fixing making today tomorrow more things thing these those'.split())
 
 
+def facts_of(project):
+    """A project as the name matchers and the first-prompt helper read it, nicknames included."""
+    return {**project.to_dict(), 'aliases': project.aliases}
+
+
 def _aliases(project):
     yield project['name']
     yield project.get('slug')
+    yield from project.get('aliases') or ()
     if project.get('primary_path'):
         yield Path(project['primary_path']).name
 
@@ -69,19 +75,20 @@ def explicit_name(text, facts):
 def ensure_project(conn, name):
     """Never silently revive an archived project or fork it under a new slug."""
     from hermes_cli import projects_db as db
-    for project in db.list_projects(conn, include_archived=True):
-        if any(alias and alias.casefold() == name.casefold() for alias in _aliases(project.to_dict())):
+    # An active project answers first: it may carry the name of an archived one it replaced.
+    for project in sorted(db.list_projects(conn, include_archived=True), key=lambda p: p.archived):
+        if any(alias and alias.casefold() == name.casefold() for alias in _aliases(facts_of(project))):
             return (None if project.archived else project.to_dict()), False
     pid = db.create_project(conn, name=name, color=db.pick_color(conn), auto_created=True)
     return db.get_project(conn, pid).to_dict(), True
 
 
 def match_existing(projects, value, *, allow_aliases=True):
-    """Resolve a selected project by id, name, slug or the linked folder's name."""
+    """Resolve a selected project by id, name, slug or the linked folder's name or a nickname."""
     exact = next((project for project in projects if project.id == value), None)
     if exact is not None:
         return exact
     matches = [project for project in projects
                if any(alias and alias.casefold() == value.casefold() for alias in (
-                   _aliases(project.to_dict()) if allow_aliases else (project.name,)))]
+                   _aliases(facts_of(project)) if allow_aliases else (project.name,)))]
     return matches[0] if len(matches) == 1 else None

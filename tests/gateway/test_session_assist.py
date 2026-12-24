@@ -234,6 +234,30 @@ def test_project_intent_is_scoped_to_named_work():
         assert explicit_name(text, facts) is None
 
 
+@pytest.mark.parametrize('text', [
+    'lets work on hermes', "let's work on Hermes Agent today", 'the hermes gateway froze again',
+    'the hermes agent keeps dropping my chats'])
+def test_a_nickname_files_the_chat_instead_of_creating_a_project(env, text):
+    """Folding one project into another: its archived name and nicknames lead to the one that stayed."""
+    from hermes_cli import project_places
+    named = 'Hermes Agent' if 'agent' in text.lower() else 'Hermes'
+    env['fake'].route = {'tier': 'everyday', 'reason': 'Bug', 'project': {'match': 'new', 'name': named}}
+    with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+        kept = pdb.create_project(conn, name='Pantheon')
+        pdb.archive_project(conn, pdb.create_project(conn, name='Hermes', auto_created=True))
+        for nickname in ('hermes', 'hermes agent'):
+            project_places.add_alias(conn, kept, nickname)
+        assert project_places.find(conn, 'hermes')[0][0].id == kept
+
+    async def go():
+        sid = await create(env)
+        await submit(env, sid, text, 'i1')
+        assert (await info(env, sid))['session_project']['id'] == kept
+        with pdb.connect_closing(env['home'] / 'projects.db') as conn:
+            assert [p.name for p in pdb.list_projects(conn, include_archived=True)] == ['Pantheon', 'Hermes']
+    run(go(), env)
+
+
 def test_a_guessed_project_the_message_never_names_is_not_created(env):
     env['fake'].route = {'tier': 'design', 'reason': 'Polish', 'project': {'match': 'new', 'name': 'Gimme'}}
 
