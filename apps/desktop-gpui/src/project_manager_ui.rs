@@ -11,7 +11,7 @@ use super::board_ui::{
 use super::manager::Pane;
 use crate::{
     probe::{self, Control},
-    scrollbar::Scrolls,
+    scrollbar::{EDGE_GAP, Scrolls},
     shell_widgets::{reduced_motion, tooltip, tooltip_with},
     theme::Palette,
     ui::{column, keyboard_focus, muted, row},
@@ -48,8 +48,8 @@ pub(super) struct SplitLayout {
     pub fade: f32,
 }
 
-/// How far the divider's grip reaches either side of its hairline.
-const GRIP_REACH: f32 = 4.;
+/// How wide the strip is that takes hold of the divider.
+const GRIP_WIDTH: f32 = 9.;
 
 impl Workspace {
     // --- the header ------------------------------------------------------------------------
@@ -420,9 +420,9 @@ impl Workspace {
             .absolute()
             .top_0()
             .bottom_0()
-            // Centred on the hairline, which sits just left of the pane.
-            .right(px(shown - GRIP_REACH))
-            .w(px(2. * GRIP_REACH + 1.))
+            // Around the hairline just left of the pane, and clear of the conversation's scrollbar.
+            .right(px(shown + 1. + EDGE_GAP - GRIP_WIDTH))
+            .w(px(GRIP_WIDTH))
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
             .children(probe::region(&self.probe, name, None))
@@ -431,7 +431,7 @@ impl Workspace {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(GRIP_REACH - 0.5))
+                    .left(px(EDGE_GAP - 0.5))
                     .w(px(2.))
                     .rounded_full()
                     .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))

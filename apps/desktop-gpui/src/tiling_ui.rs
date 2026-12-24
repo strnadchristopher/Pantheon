@@ -666,7 +666,8 @@ impl Workspace {
         div()
             .id("sidebar-sash")
             .absolute()
-            .left(px(self.shell.sidebar_shown - 4.))
+            // Clear of the sidebar's own scrollbar.
+            .left(px(self.shell.sidebar_shown - crate::scrollbar::EDGE_GAP))
             .top_0()
             .bottom_0()
             .w(px(8.))

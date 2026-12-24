@@ -16,7 +16,8 @@ use std::{
 const STRIP: f32 = 10.;
 const THUMB: f32 = 4.;
 const THUMB_NEAR: f32 = 6.;
-const EDGE_GAP: f32 = 2.;
+/// Clear space outside the thumb. A divider beside a scroller reaches no further in than this.
+pub(crate) const EDGE_GAP: f32 = 2.;
 const END_GAP: f32 = 3.;
 const THUMB_MIN: f32 = 28.;
 /// How much of the view a press on the track moves, so a line or two carries over.

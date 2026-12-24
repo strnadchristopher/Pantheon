@@ -9,10 +9,10 @@ Then each surface is shot in dark and light.
 import json
 import time
 
-from chat_files_acceptance import dismiss, opened
+from chat_files_acceptance import OUT, dismiss, opened
 from oracle_attention_acceptance import back_on_oracle
 from parity_driver import apply_rect, require
-from shell_acceptance import reset_journey_chat, set_appearance
+from shell_acceptance import reset_journey_chat, reveal_row, set_appearance
 from transcript_fixture import LONG_CHAT, LONG_CHAT_ROWS
 
 CHAT = "transcript-scroll"
@@ -135,6 +135,11 @@ def check_still(window, name, watched):
 
 
 def open_chat(window, session):
+    """The chat alone in the window."""
+    reset_journey_chat(window)
+    if bar(window, "session-rows")["offset"] > 1:
+        drag(window, "session-rows", bar(window, "session-rows")["view"][1] - 40)
+    reveal_row(window, f"stored:{session}")
     window.click(f"stored:{session}")
     window.wait(lambda f: f["state"].get("session") == session and "transcript-viewport" in f["anchors"],
                 f"{session} did not open")
@@ -156,7 +161,7 @@ def transcript_anchors(frame):
 def check_file(window, out):
     """A file with a line wider than the view scrolls sideways under its own bar."""
     open_chat(window, "chat-files")
-    opened(window, 1, preview="text")
+    opened(window, 1, preview="python")
     name = "file-viewer-scroll-1"
     state = bar(window, name)
     require(state["offset"] == 0, f"the file did not open at its left edge: {state}")
@@ -169,14 +174,25 @@ def check_file(window, out):
 def settings_open(window):
     window.click("sidebar-settings")
     window.state(overlay="appearance")
+    time.sleep(0.4)
+    require(find(window.read(), "overlay-content") is None, "Settings fits the window, yet it shows a scrollbar")
+    window.runner.contract["viewports"]["short"] = [1024, 620]
+    window.resize("short")
     bar(window, "overlay-content")
+
+
+def settings_close(window):
+    window.ids.key("Escape")
+    window.ready()
+    window.resize("wide")
 
 
 def tool_open(window):
     open_chat(window, "transcript-terminal")
     if "transcript-tool-body/terminal" not in window.read()["anchors"]:
-        window.click("transcript-tool/terminal")
+        window.click("tool-line/1")
     window.wait(lambda f: "transcript-tool-body/terminal" in f["anchors"], "the tool output did not open")
+    time.sleep(0.4)
 
 
 def tool_bar(frame):
@@ -203,11 +219,11 @@ def surfaces(window, out, look):
     shot(window, out, f"sidebar-{look}", "session-rows")
     settings_open(window)
     shot(window, out, f"settings-{look}", "overlay-content")
-    window.ids.key("Escape")
-    window.ready()
+    settings_close(window)
 
 
 def journey(window, out, log):
+    OUT[0] = out
     window.resize("wide")
     set_appearance(window)
     open_chat(window, LONG_CHAT)
@@ -244,8 +260,7 @@ def journey(window, out, log):
     settings_open(window)
     check_drag(window, "overlay-content")
     check_track(window, "overlay-content")
-    window.ids.key("Escape")
-    window.ready()
+    settings_close(window)
 
     surfaces(window, out, "dark")
     set_appearance(window, "Light", False)

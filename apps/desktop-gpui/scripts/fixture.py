@@ -228,7 +228,8 @@ class Fixture:
                                and os.environ.get("PARITY_PANE_PASTE") == "1")
         if self.pane_paste:
             self.seed_pane_paste()
-        self.chat_files = os.environ.get("PARITY_CHAT_FILES_ONLY") == "1" and ChatFilesLane.seed(self, quadrant_png)
+        self.chat_files = "1" in (os.environ.get("PARITY_CHAT_FILES_ONLY"), os.environ.get("PARITY_SCROLLBAR_ONLY")) \
+            and ChatFilesLane.seed(self, quadrant_png)
         if os.environ.get("PARITY_REALISTIC") == "1":
             self.seed_realistic()
         if self.long_mode:
