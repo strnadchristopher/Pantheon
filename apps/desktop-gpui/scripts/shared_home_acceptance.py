@@ -3,7 +3,7 @@ import json
 import time
 
 from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_STOPPED, HOME_TASK,
-                                HOME_TASK_MODEL, HOME_TASK_PR, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
+                                LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PR, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
 from parity_driver import apply_rect, require
 
 
@@ -107,6 +107,67 @@ def task_notice_cards(window, out, log):
     follow_up_on_task(window, calls_path, 'Summarize the packaging logs.', 'second-model', 'mock')
     window.click('noah-home')
     window.wait(lambda f: f'task-notice/{done}' in f['anchors'], 'Home did not return to the outcome cards')
+
+
+def long_history(window, out, log):
+    """A long Oracle opens on its newest page; older pages join above without moving the reader."""
+    log.with_name('home-long-history').touch()
+    window.click(f'stored:{FORMER_HOME}')
+    window.state(home=False)
+    window.click('noah-home')
+    newest = f'Row {LONG_HOME_ROWS - 1}. '
+    opened = window.wait(lambda f: f['state']['home'] and f['state']['messages']
+                         and f['state']['messages'][-1][1].startswith(newest), 'the long Oracle did not open')
+    held = len(opened['state']['messages'])
+    require(held == 100 and opened['state']['olderMessages'], f'Oracle opened on {held} messages, not its newest page')
+    window.png(out / 'oracle-long-open.png')
+
+    left, top, right, bottom = apply_rect(opened['anchors']['transcript-viewport'])
+
+    def wheel():
+        window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
+        for pressed in (True, False):
+            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, 4, pressed, 0)
+        window.ids.lib.XFlush(window.ids.display)
+        time.sleep(0.05)
+
+    def rows(frame):
+        """Where each drawn message sits, by its place counted from the newest."""
+        count = len(frame['state']['messages'])
+        return {count - int(key.rsplit('/', 1)[1]): anchor['rect'][1] / 64
+                for key, anchor in frame['anchors'].items() if key.startswith('transcript-message/')}
+
+    before = window.read()
+    for _ in range(400):
+        wheel()
+        after = window.read()
+        if len(after['state']['messages']) > held:
+            break
+        before = after
+    else:
+        require(False, 'scrolling up never loaded older messages')
+    time.sleep(0.4)
+    still = rows(window.read())
+    shared = set(rows(before)) & set(still)
+    require(shared, 'the reader lost their place when older messages joined')
+    # One wheel notch may land between the two frames; a jump would be a page of rows.
+    moved = {round(still[key] - rows(before)[key]) for key in shared}
+    require(max(moved) - min(moved) <= 1 and max(map(abs, moved)) <= 200, f'the transcript jumped: {moved}')
+    window.png(out / 'oracle-long-older.png')
+
+    window.ids.move_in_client(window.window, round(left + 4), round((top + bottom) / 2))
+    window.ids.button(True)
+    window.ids.button(False)
+    window.ids.key('Home')
+    first = window.wait(lambda f: not f['state']['olderMessages'], 'the Home key did not reach the start')
+    require(len(first['state']['messages']) == LONG_HOME_ROWS, 'the whole history is not there')
+    order = [int(text.split('.')[0].split()[1]) for _role, text in first['state']['messages']]
+    require(order == list(range(LONG_HOME_ROWS)), 'older messages joined out of order or twice')
+    window.wait(lambda f: 'transcript-message/0' in f['anchors'], 'the first message is not on screen')
+    window.png(out / 'oracle-long-start.png')
+    calls = [json.loads(line) for line in log.with_name('composer-calls.jsonl').read_text(encoding='utf-8-sig').splitlines()]
+    require(any(call['method'] == 'session.transcript' for call in calls), 'no page was read')
+    print(f'Long Oracle opened on {held} of {LONG_HOME_ROWS} messages and paged to the first', flush=True)
 
 
 def journey(window, out, log):
@@ -215,6 +276,7 @@ def journey(window, out, log):
             'Home duplicated the dispatch outcome')
     window.png(out / 'shared-home-task-outcome.png')
     task_notice_cards(window, out, log)
+    long_history(window, out, log)
 
     window.click('sidebar-settings')
     window.click('settings-tab-1')

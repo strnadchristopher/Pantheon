@@ -123,7 +123,31 @@ def seed_home(fixture, sid, title, text=None):
                           "seq": 0, "generation": 0, "prompts": []}
 
 
+LONG_HOME_ROWS = 1200
+
+
+def home_page_request(request):
+    """``session.transcript`` of a chat itself; a Thrall's own transcript names its subagent."""
+    return request.get("method") == "session.transcript" and "subagent_id" not in request["params"]
+
+
+def home_page(fixture, p):
+    """One page as the gateway sends it: ``latest`` starts at the tail, rows stay oldest first."""
+    rows = fixture.sessions[p["session_id"]]["messages"]
+    end = int(p["cursor"]) if p.get("cursor") else len(rows)
+    start = max(0, end - p["limit"])
+    return {"session_id": p["session_id"], "available": True, "rows": rows[start:end],
+            "next_cursor": str(start) if start else None}
+
+
 def home_request(fixture, method, p):
+    if method == "session.transcript" and fixture.home_dispatch_fixture:
+        return home_page(fixture, p)
+    if fixture.home_dispatch_fixture and fixture.quota_log_path:
+        long_history = fixture.quota_log_path.with_name("home-long-history")
+        if long_history.exists():
+            long_history.unlink()
+            fixture.sessions[HOME]["messages"] = long_rows(970000, LONG_HOME_ROWS)
     if fixture.home_dispatch_pending and fixture.quota_log_path:
         release = fixture.quota_log_path.with_name("home-dispatch.release")
         if release.exists():
@@ -147,11 +171,12 @@ def home_request(fixture, method, p):
     if method != "session.resume":
         return None
     if p.get("home") is True:
-        if fixture.home_migration:
-            return fixture.snapshot(FORMER_HOME)
         if HOME not in fixture.sessions:
             fixture.seed_home(HOME, "Home")
-        return fixture.snapshot(HOME)
+        snapshot = fixture.snapshot(FORMER_HOME if fixture.home_migration else HOME)
+        if p.get("omit_messages"):
+            snapshot.update(messages=[], display_messages=[])
+        return snapshot
     if p.get("session_id") == HOME:
         fixture.home_migration = False
     return None

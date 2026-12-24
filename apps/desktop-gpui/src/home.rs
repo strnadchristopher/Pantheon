@@ -13,6 +13,9 @@ pub(super) struct Home {
     pub(super) saved: SavedHome,
     pub(super) restored: bool,
     pub(super) resolved: bool,
+    /// The tile whose resume in flight leaves the transcript out.
+    pub(super) paged: Option<u64>,
+    pub(super) opening: Option<super::older_messages::Opening>,
     /// What the last connection offered, kept while the next one is dialled, so a dropped
     /// socket does not put Oracle back among the tiles.
     pub(super) offered: Offered,
@@ -127,7 +130,21 @@ impl Workspace {
         {
             return;
         }
+        let paged = self.transcript_pages_supported();
+        self.request_home(key, created, paged, cx);
+    }
+
+    /// `paged`: leave the transcript out and read its newest page next (`older_messages`).
+    pub(super) fn request_home(
+        &mut self,
+        key: u64,
+        created: bool,
+        paged: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.home.resolved = false;
+        self.home.paged = paged.then_some(key);
+        hermes_desktop_gpui::kpi::mark("resume_sent", "home");
         let operation = if created {
             super::Operation::Create(key)
         } else {
@@ -141,6 +158,7 @@ impl Workspace {
                 display_projection: true,
                 display_only: self.compact_wire_supported(),
                 include_inventory: false,
+                omit_messages: paged,
             },
             cx,
         );
@@ -151,6 +169,8 @@ impl Workspace {
 
     pub(super) fn home_disconnected(&mut self) {
         self.home.resolved = false;
+        self.home.paged = None;
+        self.home.opening = None;
     }
 
     pub(super) fn home_snapshot(&mut self, key: u64, id: &str) {

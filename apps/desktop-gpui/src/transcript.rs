@@ -810,6 +810,33 @@ pub fn elapsed_label(seconds: u64) -> String {
     }
 }
 
+/// How many of the `held` rows sit above a newly read newest `page`; 0 when the two do not join.
+pub fn loaded_above(held: &[Message], page: &[Message]) -> usize {
+    let Some(lead) = page.iter().position(|row| row.row_id.is_some()) else {
+        return 0;
+    };
+    let Some(joint) = held.iter().position(|row| row.row_id == page[lead].row_id) else {
+        return 0;
+    };
+    // Tool rows carry no id: those the page starts with are held just above the joint too.
+    let unnamed = held[..joint].iter().rev().take(lead);
+    let above = joint - unnamed.take_while(|row| row.row_id.is_none()).count();
+    let page: std::collections::HashSet<_> = page.iter().filter_map(|row| row.row_id).collect();
+    // A rewrite moved rows across the seam: keeping both sides would show them twice.
+    let moved = held[..above]
+        .iter()
+        .any(|row| row.row_id.is_some_and(|id| page.contains(&id)));
+    if moved { 0 } else { above }
+}
+
+/// Whether an event announces a message that is, or is about to be, a stored row.
+pub fn stores_message(kind: &str) -> bool {
+    matches!(
+        kind,
+        "message.start" | "message.interim" | "message.complete"
+    )
+}
+
 /// Carry measured time across hydration only when the gateway names the same row.
 pub fn retain_elapsed(previous: &[Message], current: &mut [Message]) {
     let durations: BTreeMap<_, _> = previous
@@ -882,6 +909,30 @@ pub fn run_highlighter(
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn a_newest_page_joins_the_rows_already_read_above_it() {
+        let rows = |ids: &[u64]| -> Vec<Message> {
+            ids.iter()
+                .map(|id| {
+                    serde_json::from_value(serde_json::json!({"role": "user", "row_id": id}))
+                        .unwrap()
+                })
+                .collect()
+        };
+        assert_eq!(loaded_above(&rows(&[1, 2, 3, 4]), &rows(&[3, 4, 5])), 2);
+        assert_eq!(loaded_above(&rows(&[3, 4]), &rows(&[3, 4, 5])), 0);
+        let mut held = rows(&[1, 2, 3]);
+        let mut page = rows(&[2, 3]);
+        let tool: Message = serde_json::from_value(serde_json::json!({"role": "tool"})).unwrap();
+        held.insert(1, tool.clone());
+        page.insert(0, tool);
+        assert_eq!(loaded_above(&held, &page), 1);
+        // No shared row: there may be a gap between them.
+        assert_eq!(loaded_above(&rows(&[1, 2]), &rows(&[7, 8])), 0);
+        // Rewritten order: joining would show row 4 twice.
+        assert_eq!(loaded_above(&rows(&[1, 4, 3]), &rows(&[3, 4])), 0);
+    }
 
     #[test]
     fn a_cold_send_compaction_marks_its_message() {

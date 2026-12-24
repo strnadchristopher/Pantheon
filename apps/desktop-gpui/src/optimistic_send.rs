@@ -12,6 +12,9 @@ pub struct OptimisticSend {
     #[serde(default)]
     pub attachment_names: Vec<String>,
     pub message_floor: usize,
+    /// The newest stored row when it was sent, for a transcript later held only in part.
+    #[serde(default)]
+    pub after_row: Option<u64>,
     pub phase: Phase,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +31,7 @@ impl OptimisticSend {
             text,
             typed,
             message_floor,
+            after_row: None,
             attachments: Vec::new(),
             attachment_names: Vec::new(),
             phase: Phase::Preparing,
@@ -51,6 +55,17 @@ impl OptimisticSend {
         } else {
             false
         }
+    }
+    /// The held rows now start elsewhere in the chat: find the floor among them again.
+    pub fn rebase(&mut self, rows: impl ExactSizeIterator<Item = Option<u64>>) {
+        let count = rows.len();
+        self.message_floor = match self.after_row {
+            Some(after) => rows
+                .enumerate()
+                .find(|(_, row)| row.is_some_and(|row| row > after))
+                .map_or(count, |(index, _)| index),
+            None => self.message_floor.min(count),
+        };
     }
     pub fn acknowledge(&mut self) {
         self.phase = Phase::Acknowledged;
@@ -77,6 +92,17 @@ mod tests {
     use super::*;
     fn send() -> OptimisticSend {
         OptimisticSend::new("stable-key".into(), "hello".into(), true, 2)
+    }
+    #[test]
+    fn a_partly_held_transcript_still_acknowledges_the_send_and_not_an_older_twin() {
+        let mut draft = send();
+        draft.message_floor = 500;
+        draft.after_row = Some(40);
+        draft.phase = Phase::Sending;
+        draft.rebase([Some(39), Some(40), Some(41)].into_iter());
+        assert_eq!(draft.message_floor, 2);
+        assert!(!draft.reconcile([(0, "user", "hello".into())].into_iter()));
+        assert!(draft.reconcile([(2, "user", "hello".into())].into_iter()));
     }
     #[test]
     fn new_chat_is_visible_before_a_session_exists() {

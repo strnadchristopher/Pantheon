@@ -55,6 +55,7 @@ SESSIONS = {
     "xlarge": ("KPI very large chat", 2000),
 }
 BACKGROUND = 60
+ORACLE = 4000  # messages in Oracle, the chat every client opens on
 OPEN_ORDER = ["small", "medium", "large", "xlarge"]
 TYPED = "measure typing latency here"
 
@@ -175,6 +176,10 @@ def seed(backend, gateway_cls, out: Path) -> dict:
             # Keep all four benchmark chats solidly inside "Last 7 days" (~70h ago, far from both the 24h
             # Today/Yesterday and 48h Yesterday/Last 7 days boundaries so calibrate() and journey() always agree).
             spec.append([snap["stored_session_id"], count, now - 86400 * 3 + 3600 + offset * 600])
+        snap = gw.call("session.resume", session_id="", home=True)
+        gw.call("session.detach", session_id=snap["session_id"], subscription_id=snap["subscription_id"])
+        made["oracle"] = snap["stored_session_id"]
+        spec.append([snap["stored_session_id"], ORACLE, now - 86400 * 3])
     finally:
         gw.close()
     backend.stop()
@@ -338,12 +343,27 @@ def journey(binary: Path, out: Path, name: str, x11, sids: dict, points: dict, s
         ns, state = marks.paint_after(t_launch, lambda s: s.get("boot") in ("Ready", "Welcome")
                                       and int(s.get("rows", 0)) >= BACKGROUND, what="ready with rows")
         r["start_interactive_ms"] = ms(ns - t_launch)
+        ns, oracle = marks.paint_after(t_launch, lambda s: is_sid("oracle")(s) and int(s["msgs"]) > 0, what="Oracle")
+        sent = marks.other_after("resume_sent", t_launch)
+        r["oracle_open"] = {"from_launch_ms": ms(ns - t_launch), "messages": int(oracle["msgs"]),
+                            "from_request_ms": ms(ns - sent[0][0]) if sent else None}
         if state.get("boot") == "Welcome":
             drive.key("Escape")
             marks.paint_after(time.time_ns(), lambda s: s.get("boot") == "Ready", what="ready")
         x11.resize(window, *VIEWPORT)
         time.sleep(0.5)
         marks.idle(0.6)
+
+        # Oracle, scrolled up for a while: older pages join above (none when it opened whole).
+        t0 = time.time_ns()
+        pages = [int(marks.state()["msgs"])]
+        for _ in range(12):
+            drive.wheel([VIEWPORT[0] // 2, VIEWPORT[1] // 3], 150, 4, 0.008)
+            if (held := int(marks.state()["msgs"])) != pages[-1]:
+                pages.append(held)
+        marks.idle(0.6)
+        cpu = [us / 1000 for _, us in marks.frames_between(t0, time.time_ns())]
+        r["oracle_scroll_up"] = {"messages": pages, "frame_cpu_ms": dist(cpu)}
 
         # Cold opens: first open of each session in this client, gateway restarted before the run.
         opens = {}

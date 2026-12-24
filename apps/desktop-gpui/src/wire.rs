@@ -390,6 +390,8 @@ pub struct CleanupLastRun {
 pub const WRITING_STYLE_KEY: &str = "agent.talk_like_me";
 pub const WRITING_STYLE_CAPABILITY: &str = "writing-style-v1";
 pub const COMPACT_WIRE_CAPABILITY: &str = "compact-wire-v1";
+/// `session.transcript`: a chat's stored rows by the page.
+pub const TRANSCRIPT_PAGES_CAPABILITY: &str = "session-transcript-v1";
 pub const COMPACT_WIRE_V2_CAPABILITY: &str = "compact-wire-v2";
 method!(ReadWritingStyle, "config.get", WritingStyle, { pub key: &'static str });
 method!(SetWritingStyle, "config.set", WritingStyle, { pub key: &'static str, pub value: bool });
@@ -478,6 +480,17 @@ method!(ResumeHome, "session.resume", Snapshot, {
     pub display_projection: bool,
     pub display_only: bool,
     pub include_inventory: bool,
+    /// The transcript is read apart, newest page first (`ReadTranscript`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub omit_messages: bool,
+});
+// One page of a chat's stored rows, newest page first; `cursor` continues to older ones.
+method!(ReadTranscript, "session.transcript", TranscriptPage, {
+    pub session_id: String,
+    pub order: &'static str,
+    pub limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 });
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
@@ -1251,6 +1264,35 @@ pub struct Snapshot {
     pub base_message_count: Option<usize>,
     #[serde(default)]
     pub base_display_count: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptPage {
+    pub rows: Vec<TranscriptRow>,
+    #[serde(default)]
+    pub next_cursor: Option<String>,
+    #[serde(default)]
+    pub reset: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TranscriptRow {
+    #[serde(default)]
+    row_kind: String,
+    #[serde(flatten)]
+    message: Message,
+}
+
+impl TranscriptPage {
+    /// The rows a resume would have sent: a compaction's summary is not one of them.
+    pub fn messages(self) -> Vec<Message> {
+        self.rows
+            .into_iter()
+            .filter(|row| row.row_kind != "compaction")
+            .map(|row| row.message)
+            .filter(|row| row.display_kind.as_deref() != Some("home_thread_boundary"))
+            .collect()
+    }
 }
 
 #[derive(Deserialize)]
@@ -2347,12 +2389,33 @@ mod shared_home_tests {
             display_projection: true,
             display_only: true,
             include_inventory: false,
+            omit_messages: false,
         };
         assert_eq!(ResumeHome::NAME, "session.resume");
         let value = serde_json::to_value(request).unwrap();
         assert_eq!(value["home"], true);
         assert_eq!(value["session_id"], "old-local-home");
         assert!(value.get("request_id").is_none());
+        // An owner without paged transcripts gets the request it always did.
+        assert!(value.get("omit_messages").is_none());
+    }
+
+    #[test]
+    fn a_transcript_page_keeps_the_rows_a_resume_would_have_sent() {
+        let page: TranscriptPage = serde_json::from_value(serde_json::json!({
+            "session_id": "s", "available": true, "next_cursor": "older",
+            "rows": [
+                {"row_id": 1, "row_kind": "compaction", "role": "user", "content": "summary"},
+                {"row_id": 2, "row_kind": "message", "role": "user", "content": "hi"},
+                {"row_id": 3, "role": "assistant", "content": "", "display_kind": "home_thread_boundary"},
+                {"row_id": 4, "role": "assistant", "content": "hello"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(page.next_cursor.as_deref(), Some("older"));
+        assert!(!page.reset);
+        let ids: Vec<_> = page.messages().iter().map(|row| row.row_id).collect();
+        assert_eq!(ids, [Some(2), Some(4)]);
     }
 
     #[test]
