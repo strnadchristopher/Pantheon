@@ -149,6 +149,7 @@ src/routines_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/row_fade.rs full
 src/screen_ui.rs PARITY_REVIVE_ONLY=1
 src/screen_ui/input.rs PARITY_REVIVE_ONLY=1
+src/scrollbar.rs PARITY_SCROLLBAR_ONLY=1
 src/session_links.rs logic
 src/session_ref.rs logic
 src/settings_errors.rs PARITY_ERROR_TRAY_ONLY=tray
@@ -265,3 +266,4 @@ scripts/pages_acceptance.py PARITY_PAGES_ONLY=1
 scripts/routines_fixture.py PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 scripts/session_ref_acceptance.py PARITY_SESSION_REF=1
 scripts/voice_fixture.py PARITY_PRAXIS_VOICE=1,PARITY_VOICEUX_ONLY=1
+scripts/scrollbar_acceptance.py PARITY_SCROLLBAR_ONLY=1

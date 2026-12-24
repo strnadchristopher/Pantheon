@@ -11,7 +11,7 @@ use super::board_ui::{
 use super::manager::Pane;
 use crate::{
     probe::{self, Control},
-    scrollbar::{Scrollbar, Scrolls},
+    scrollbar::Scrolls,
     shell_widgets::{reduced_motion, tooltip, tooltip_with},
     theme::Palette,
     ui::{column, keyboard_focus, muted, row},
@@ -529,14 +529,14 @@ impl Workspace {
             })
     }
 
-    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Scrollbar {
+    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let current = self.boards.current();
         let views = current
             .map(|(project, board)| board.views(project))
             .unwrap_or_default();
         let loaded = current.is_some_and(|(_, board)| board.loaded);
         if loaded && views.is_empty() && self.boards.drag.is_none() {
-            return self.pane_empty(palette);
+            return self.pane_empty(palette).into_any_element();
         }
         let lanes: Vec<(Status, Vec<&CardView>, bool)> = pm::PANE_LANES
             .iter()
@@ -589,6 +589,7 @@ impl Workspace {
                     }),
             )
             .scrollbar_on(&self.boards.scroll, palette)
+            .into_any_element()
     }
 
     /// Nothing on the board yet: say where its cards will come from, not six empty rails.

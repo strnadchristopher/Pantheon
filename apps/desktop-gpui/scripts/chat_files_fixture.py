@@ -73,7 +73,8 @@ class ChatFilesLane:
         files = ChatFilesLane.paths()
         ChatFilesLane.root().mkdir(parents=True, exist_ok=True)
         files["notes"].write_text(CHAT_FILES_NOTES, encoding="utf-8")
-        files["code"].write_text(CHAT_FILES_CODE, encoding="utf-8")
+        wide = "# " + "a line wider than the view " * 16 if os.environ.get("PARITY_SCROLLBAR_ONLY") == "1" else ""
+        files["code"].write_text(CHAT_FILES_CODE + wide, encoding="utf-8")
         files["image"].write_bytes(quadrant_png(320, 200))
         line = "2026-12-21T09:00:00Z INFO gateway request served in 12 ms\n"
         files["large"].write_text(line * (CHAT_FILES_LARGE_BYTES // len(line) + 1), encoding="utf-8")

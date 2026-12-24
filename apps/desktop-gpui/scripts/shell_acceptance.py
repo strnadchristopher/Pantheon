@@ -1133,6 +1133,7 @@ def turn_activity_focus(window, out, log, mode):
 #   attention: Oracle beside its attention panel (`home_attention`); it opens its own chat.
 # Each value is the journey's module and whether the chat is reset first.
 PROJECT_JOURNEYS = {
+    "PARITY_SCROLLBAR_ONLY": ("scrollbar_acceptance", True),  # first: it turns the next two lanes on
     "PARITY_PROJECT_BOARD_ONLY": ("project_board_acceptance", True),
     "PARITY_CARD_REFS_ONLY": ("project_board_acceptance", True),
     "PARITY_PROJECT_MANAGER_ONLY": ("project_manager_acceptance", True),
@@ -1548,6 +1549,8 @@ def main():
                  "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_PAGES_ONLY", "PARITY_PAGES_BEFORE", "PARITY_PAGES_PART", "PARITY_TURN_RETRY_ONLY", "PARITY_MEDIA_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
+    if os.environ.get("PARITY_SCROLLBAR_ONLY") == "1":
+        env.update(dict.fromkeys(("PARITY_SCROLLBAR_ONLY", "PARITY_ORACLE_ATTENTION_ONLY", "PARITY_CHAT_FILES_ONLY"), "1"))
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):
         env["PARITY_SMOOTH_CARET_ONLY"] = os.environ["PARITY_SMOOTH_CARET_ONLY"]
     if os.environ.get("PARITY_APPROVALS_PART"):

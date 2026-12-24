@@ -69,6 +69,8 @@ class OracleOverviewLane:
         self.fixture.sessions[ORACLE_HOME] = {
             "title": "Home", "running": False, "seq": 0, "generation": 0, "prompts": [],
             "messages": [
+                *([self.row("assistant" if i % 2 else "user", f"Earlier note {i}. " + "It was settled then. " * (i % 9))
+                   for i in range(120)] if os.environ.get("PARITY_SCROLLBAR_ONLY") == "1" else []),
                 self.row("user", "What needs me today? Also start on the March newsletter, and find us "
                                  "a venue for the offsite."),
                 self.row("assistant", "I started both. The newsletter is under way; the venue search has a "
