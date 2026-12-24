@@ -6,6 +6,7 @@ use super::board_ui::{disabled, status_tone};
 use super::{Operation, Tile, Workspace};
 use crate::{
     icons, probe,
+    scrollbar::{Scrollbar, Scrolls},
     theme::{Palette, scaled},
     ui::{column, row},
 };
@@ -599,7 +600,7 @@ fn heading(kind: WaitKind, title: String, tone: Hsla, palette: Palette) -> Div {
 }
 
 /// What the approval touches, whole: a long command scrolls rather than hiding its end.
-fn body(id: &str, lines: &[String], palette: Palette) -> Stateful<Div> {
+fn body(id: &str, lines: &[String], palette: Palette) -> Scrollbar {
     div()
         .id(SharedString::from(format!("prompt-body:{id}")))
         .w_full()
@@ -614,6 +615,7 @@ fn body(id: &str, lines: &[String], palette: Palette) -> Stateful<Div> {
         .line_height(scaled(19.))
         .text_color(palette.ink.opacity(0.88))
         .children(lines.iter().cloned().map(|line| div().child(line)))
+        .scrollbar(palette)
 }
 
 fn note(text: impl Into<SharedString>, palette: Palette) -> Div {

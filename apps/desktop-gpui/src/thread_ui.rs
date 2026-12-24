@@ -2,6 +2,7 @@
 //! cached `ThreadView` that scrolls them. Message text and markdown are drawn in `ui.rs`.
 
 use super::*;
+use crate::scrollbar::Scrollbar;
 
 impl Workspace {
     /// The transcript scroller. It renders inside a cached [`ThreadView`], so keystrokes
@@ -11,9 +12,10 @@ impl Workspace {
         key: u64,
         list_state: ListState,
         pane_focus: FocusHandle,
-        _window: &Window,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let palette = self.palette_for(window.appearance());
         let selection = self
             .tabs
             .iter()
@@ -95,17 +97,22 @@ impl Workspace {
             .when(self.active == key, |thread| {
                 thread.children(probe::region(&self.probe, "transcript-viewport", None))
             })
-            .child(transcript_edge::Scope {
-                content: gpui::list(
-                    list_state.clone(),
-                    cx.processor(move |app, ix, window, cx| {
-                        app.render_thread_item(key, ix, window, cx)
-                    }),
-                )
-                .size_full()
-                .into_any_element(),
-                list: list_state,
-            })
+            .child(Scrollbar::list(
+                "transcript-scroll",
+                &list_state,
+                palette,
+                transcript_edge::Scope {
+                    content: gpui::list(
+                        list_state.clone(),
+                        cx.processor(move |app, ix, window, cx| {
+                            app.render_thread_item(key, ix, window, cx)
+                        }),
+                    )
+                    .size_full()
+                    .into_any_element(),
+                    list: list_state.clone(),
+                },
+            ))
             .when(faded, |thread| {
                 thread.child(
                     div()

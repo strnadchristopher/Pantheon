@@ -1,5 +1,6 @@
 use crate::{
     probe::{self, Control},
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::Workspace,
@@ -306,7 +307,8 @@ with path.open("rb") as stream:
                     .when(details, |body| body.child(toggle))
                     .when(details && self.boot_recovery.expanded, |body| {
                         body.child(div().id("boot-output").max_h(px(128.)).overflow_y_scroll()
-                            .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(reason.to_owned()))
+                            .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(reason.to_owned())
+.scrollbar(palette))
                     }))
                 .child(row().gap(px(8.)).flex_wrap()
                     .child(retry)
@@ -327,7 +329,8 @@ with path.open("rb") as stream:
                 ))
                 .when_some(self.boot_recovery.recent_logs.clone(), |card, logs| {
                     card.child(div().id("recent-gateway-logs").max_h(px(128.)).overflow_y_scroll()
-                        .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(logs))
+                        .font_family("JetBrains Mono").text_size(crate::theme::scaled(11.)).child(logs)
+.scrollbar(palette))
                 }))
     }
 }

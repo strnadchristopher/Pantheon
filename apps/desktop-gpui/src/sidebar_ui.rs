@@ -3,6 +3,7 @@ use super::{
 };
 use crate::{
     portal_background::sidebar_surface,
+    scrollbar::Scrolls,
     shell_widgets::{tooltip, tooltip_with},
     theme::Palette,
     workspace::{Boot, Overlay, Workspace, shell_state},
@@ -277,7 +278,8 @@ impl Workspace {
                             )
                         })
                         .children(self.archived_entry(palette, cx))
-                }),
+                })
+                .scrollbar(palette),
         )
     }
 

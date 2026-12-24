@@ -1,6 +1,21 @@
 """Round-three transcript specimens, all assistant-authored synthetic content."""
 import json
 
+LONG_CHAT = "scroll-long"
+LONG_CHAT_ROWS = 240
+
+
+def long_rows(first, count):
+    """Rows of uneven height, so an average is only ever an estimate."""
+    return [{"role": "assistant" if i % 2 else "user", "row_id": first + i,
+             "content": f"Row {i}. " + "The synthetic release notes run on for a while. " * (1 + (i * 7) % 11 if i % 2 else 1)}
+            for i in range(count)]
+
+
+def seed_long_chat(fixture):
+    fixture.sessions[LONG_CHAT] = {"title": "A long chat", "messages": long_rows(960000, LONG_CHAT_ROWS),
+                                   "running": False, "seq": 0, "generation": 0, "prompts": [], "revision": 0}
+
 
 def seed_transcript_details(fixture):
     specimens = {

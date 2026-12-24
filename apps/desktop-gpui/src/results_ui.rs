@@ -4,6 +4,7 @@ use crate::{
     icons,
     pages::Page,
     probe,
+    scrollbar::Scrolls,
     theme::{Palette, scaled},
     ui::{button, column, muted, row},
 };
@@ -157,8 +158,14 @@ impl Workspace {
             ))
             .child(
                 page_ui::page_scroll("results-page-scroll", body)
-                    .track_scroll(&self.results.scroll)
-                    .on_scroll_wheel(cx.listener(|app, _, _, cx| app.read_older_results(cx))),
+                    .on_scroll_wheel(cx.listener(|app, _, _, cx| app.read_older_results(cx)))
+                    .scrollbar_on(&self.results.scroll, palette)
+                    .on_moved({
+                        let app = cx.weak_entity();
+                        move |_, cx| {
+                            let _ = app.update(cx, |app, cx| app.read_older_results(cx));
+                        }
+                    }),
             )
     }
 

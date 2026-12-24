@@ -1,5 +1,6 @@
 use crate::{
     probe,
+    scrollbar::{Scrollbar, Scrolls},
     theme::{self, Palette},
     workspace::Workspace,
 };
@@ -88,7 +89,7 @@ fn mono_description(text: &'static str, palette: Palette) -> Div {
 }
 
 impl Workspace {
-    pub fn welcome_surface(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub fn welcome_surface(&self, palette: Palette, cx: &mut Context<Self>) -> Scrollbar {
         let style = self.discovery_step == Step::Style;
         column().id("discovery-splash").relative().flex_1().min_h_0().w_full().overflow_y_scroll()
             .items_center().pr(px(landing::PORTAL_SCROLLBAR))
@@ -130,6 +131,7 @@ impl Workspace {
                                 cx.notify();
                             }
                         })))))
+.scrollbar(palette)
     }
 
     fn welcome_places(&self, palette: Palette, cx: &mut Context<Self>) -> Div {

@@ -31,6 +31,7 @@ pub struct State {
     open: Option<Open>,
     /// Bumped on every open, close and lost connection, so late replies find their file gone.
     serial: u64,
+    pub(super) scroll: ScrollHandle,
     /// Decoded frames no longer shown, released from the window's atlas on the next frame.
     retired: Vec<Arc<RenderImage>>,
     /// A chat file card's right-click menu, and the line about the last file action.
@@ -132,6 +133,7 @@ impl State {
             focus: cx.focus_handle(),
             open: None,
             serial: 0,
+            scroll: ScrollHandle::new(),
             retired: Vec::new(),
             file_menu: None,
             file_notice: None,
@@ -157,6 +159,7 @@ impl State {
     fn take(&mut self) -> Option<Open> {
         self.serial += 1;
         self.file_menu = None;
+        self.scroll = ScrollHandle::new();
         let mut open = self.open.take()?;
         if let Some(player) = open.player.as_mut() {
             self.retired.extend(player.stop());

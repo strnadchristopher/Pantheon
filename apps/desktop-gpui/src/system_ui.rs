@@ -10,6 +10,7 @@ use super::slash::DispatchSkill;
 use super::{Boot, Operation, Workspace};
 use crate::{
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -232,6 +233,7 @@ impl Workspace {
                     .text_color(palette.ink.opacity(0.85))
                     .children(probe::region(&self.probe, "system-logs", None))
                     .child(logs.to_owned())
+                    .scrollbar(palette)
                     .into_any_element(),
             );
         }

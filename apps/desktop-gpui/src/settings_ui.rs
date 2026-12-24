@@ -3,6 +3,7 @@
 use super::{ERRORS_TAB, UPDATES_TAB, button, column, muted, row};
 use crate::{
     probe,
+    scrollbar::Scrolls,
     shell_widgets::{section, segmented, switch},
     theme::{ArchieColors, Palette},
     workspace::{Overlay, Workspace, approval_settings::APPROVALS_TAB},
@@ -128,7 +129,8 @@ impl Workspace {
                                     // Errors fills the pane; its list scrolls inside.
                                     .when(self.settings_tab == ERRORS_TAB, |column| column.h_full())
                                     .children(self.settings_rows(p, cx)),
-                            ),
+                            )
+                            .scrollbar(p),
                     ),
             )
     }

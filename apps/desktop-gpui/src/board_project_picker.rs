@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     probe,
+    scrollbar::{Scrollbar, Scrolls},
     theme::Palette,
     ui::{button, column, row_title},
 };
@@ -54,11 +55,7 @@ impl Boards {
 }
 
 impl Workspace {
-    pub(super) fn board_picker_menu(
-        &self,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    pub(super) fn board_picker_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Scrollbar {
         let current = self.boards.project.clone();
         column()
             .id("board-picker-menu")
@@ -120,5 +117,6 @@ impl Workspace {
                             }))
                     }),
             )
+            .scrollbar(palette)
     }
 }

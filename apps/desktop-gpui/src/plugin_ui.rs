@@ -3,6 +3,7 @@ use super::{Operation, Overlay, Workspace};
 use crate::{
     editor::Editor,
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -1218,7 +1219,8 @@ impl Workspace {
                     .p(px(20.))
                     .relative()
                     .children(probe::region(&self.probe, "pluginContent", None))
-                    .child(self.render_native(key, palette, cx)),
+                    .child(self.render_native(key, palette, cx))
+                    .scrollbar(palette),
             )
             .into_any_element()
     }
@@ -1319,7 +1321,8 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .p(px(16.))
-                    .child(self.render_native(key, palette, cx)),
+                    .child(self.render_native(key, palette, cx))
+                    .scrollbar(palette),
             );
         Some(
             div()

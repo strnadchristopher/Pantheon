@@ -31,7 +31,8 @@ ATT_LATEST = ["Reading settings.rs", "Editing settings.rs", "Running tests"]
 
 def attention_enabled():
     # The approvals journey shows its own rows through this lane (`approvals_fixture.py`).
-    return "1" in (os.environ.get("PARITY_ORACLE_ATTENTION_ONLY"), os.environ.get("PARITY_APPROVALS_ONLY"))
+    return "1" in (os.environ.get("PARITY_ORACLE_ATTENTION_ONLY"), os.environ.get("PARITY_APPROVALS_ONLY"),
+                   os.environ.get("PARITY_SCROLLBAR_ONLY"))
 
 
 def att_row(key, title, kind, state, line, line_kind, ago, project=None, ask=None, review=None, card=None):

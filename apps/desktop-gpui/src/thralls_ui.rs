@@ -1,5 +1,6 @@
 use crate::{
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{column, muted, row},
     workspace::{Tile, Workspace},
@@ -128,7 +129,8 @@ impl Workspace {
                                 None,
                             )),
                         )
-                    }),
+                    })
+                    .scrollbar(palette),
             )
             .into_any_element()
     }

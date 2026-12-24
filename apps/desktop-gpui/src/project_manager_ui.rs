@@ -11,6 +11,7 @@ use super::board_ui::{
 use super::manager::Pane;
 use crate::{
     probe::{self, Control},
+    scrollbar::{EDGE_GAP, Scrolls},
     shell_widgets::{reduced_motion, tooltip, tooltip_with},
     theme::Palette,
     ui::{column, keyboard_focus, muted, row},
@@ -47,8 +48,8 @@ pub(super) struct SplitLayout {
     pub fade: f32,
 }
 
-/// How far the divider's grip reaches either side of its hairline.
-const GRIP_REACH: f32 = 4.;
+/// How wide the strip is that takes hold of the divider.
+const GRIP_WIDTH: f32 = 9.;
 
 impl Workspace {
     // --- the header ------------------------------------------------------------------------
@@ -419,9 +420,9 @@ impl Workspace {
             .absolute()
             .top_0()
             .bottom_0()
-            // Centred on the hairline, which sits just left of the pane.
-            .right(px(shown - GRIP_REACH))
-            .w(px(2. * GRIP_REACH + 1.))
+            // Around the hairline just left of the pane, and clear of the conversation's scrollbar.
+            .right(px(shown + 1. + EDGE_GAP - GRIP_WIDTH))
+            .w(px(GRIP_WIDTH))
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
             .children(probe::region(&self.probe, name, None))
@@ -430,7 +431,7 @@ impl Workspace {
                     .absolute()
                     .top_0()
                     .bottom_0()
-                    .left(px(GRIP_REACH - 0.5))
+                    .left(px(EDGE_GAP - 0.5))
                     .w(px(2.))
                     .rounded_full()
                     .when(dragging, |grip| grip.bg(palette.brand_ink.opacity(0.55)))
@@ -528,14 +529,14 @@ impl Workspace {
             })
     }
 
-    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> AnyElement {
         let current = self.boards.current();
         let views = current
             .map(|(project, board)| board.views(project))
             .unwrap_or_default();
         let loaded = current.is_some_and(|(_, board)| board.loaded);
         if loaded && views.is_empty() && self.boards.drag.is_none() {
-            return self.pane_empty(palette);
+            return self.pane_empty(palette).into_any_element();
         }
         let lanes: Vec<(Status, Vec<&CardView>, bool)> = pm::PANE_LANES
             .iter()
@@ -575,7 +576,6 @@ impl Workspace {
             .min_w_0()
             .overflow_x_scroll()
             .map(axis_locked)
-            .track_scroll(&self.boards.scroll)
             .children(
                 lanes
                     .into_iter()
@@ -588,6 +588,8 @@ impl Workspace {
                         }
                     }),
             )
+            .scrollbar_on(&self.boards.scroll, palette)
+            .into_any_element()
     }
 
     /// Nothing on the board yet: say where its cards will come from, not six empty rails.
@@ -870,9 +872,6 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .map(axis_locked)
-                    .when_some(self.boards.pm.lanes.get(index), |list, scroll| {
-                        list.track_scroll(scroll)
-                    })
                     .px(px(6.))
                     .pb(px(6.))
                     .gap(px(6.))
@@ -900,7 +899,11 @@ impl Workspace {
                     .children(cards.iter().map(|view| {
                         let card = self.pane_card(view, palette, cx);
                         self.card_slot(&view.card.id, card, palette)
-                    })),
+                    }))
+                    .map(|list| match self.boards.pm.lanes.get(index) {
+                        Some(scroll) => list.scrollbar_on(scroll, palette),
+                        None => list.scrollbar(palette),
+                    }),
             )
             .into_any_element()
     }

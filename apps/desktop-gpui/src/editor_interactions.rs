@@ -1,5 +1,6 @@
 //! Keyboard and pointer interactions; all edits return to the editor model.
 use super::*;
+use crate::scrollbar::{Colors, Metrics, Scrollbar};
 
 impl Editor {
     pub(super) fn scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
@@ -398,6 +399,35 @@ impl Render for Editor {
                     cx.notify();
                 }
             }))
-            .child(EditorElement(cx.entity()))
+            .child(Scrollbar::around(
+                "editor-scroll",
+                std::rc::Rc::new(cx.entity()),
+                Colors {
+                    ink: self.muted,
+                    held: self.accent,
+                },
+                EditorElement(cx.entity()),
+            ))
+    }
+}
+
+impl crate::scrollbar::Scroller for Entity<Editor> {
+    fn metrics(&self, cx: &App) -> Metrics {
+        let editor = self.read(cx);
+        editor
+            .layout
+            .as_ref()
+            .map_or_else(Metrics::default, |layout| Metrics {
+                viewport: layout.viewport.size.height.into(),
+                content: layout.height.into(),
+                offset: editor.scroll.into(),
+                rows: 0,
+            })
+    }
+    fn scroll_to(&self, offset: f32, cx: &mut App) {
+        self.update(cx, |editor, cx| {
+            editor.scroll = px(offset);
+            cx.notify();
+        });
     }
 }

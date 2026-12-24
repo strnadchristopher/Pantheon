@@ -1,5 +1,6 @@
 //! The file viewer's card: a header with the file's actions, and its read-only preview.
 use super::*;
+use crate::scrollbar::{Scrollbar, Scrolls};
 use crate::transcript_selection::FileVerb;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -188,7 +189,10 @@ impl Workspace {
                             .pb(px(8.))
                             .text_size(crate::theme::scaled(11.))
                     }))
-                    .child(
+                    .child(Scrollbar::uniform(
+                        "file-viewer-scroll",
+                        &self.file_viewer.scroll,
+                        palette,
                         uniform_list(
                             ("file-viewer-lines", self.file_viewer.serial as usize),
                             lines.len(),
@@ -213,7 +217,7 @@ impl Workspace {
                         )
                         .h_full()
                         .min_h_0(),
-                    )
+                    ))
                     .into_any_element()
             }
             Preview::Image(image) => div()
@@ -303,6 +307,7 @@ impl Workspace {
                             None,
                         )
                     }))
+                    .scrollbar(palette)
                     .into_any_element()
             }
         }
@@ -424,6 +429,7 @@ impl Workspace {
                 muted(format!("Playing without sound · {reason}"), palette)
                     .text_size(crate::theme::scaled(11.))
             }))
+            .scrollbar(palette)
             .into_any_element()
     }
 }

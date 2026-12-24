@@ -17,6 +17,7 @@ use super::{Boot, Operation, Workspace};
 use crate::{
     editor::Editor,
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{column, row},
 };
@@ -946,8 +947,8 @@ impl Workspace {
                     .w_full()
                     .max_h(px(280.))
                     .overflow_y_scroll()
-                    .track_scroll(&tile.slash.scroll)
-                    .children(children),
+                    .children(children)
+                    .scrollbar_on(&tile.slash.scroll, palette),
             )
             .on_mouse_down_out(cx.listener(move |app, _, _, cx| {
                 app.slash_dismiss(key, cx);

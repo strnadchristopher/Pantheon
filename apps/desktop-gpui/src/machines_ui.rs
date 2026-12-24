@@ -1,5 +1,6 @@
 use crate::{
     editor::Editor,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::{Boot, Tile, Workspace},
@@ -219,7 +220,8 @@ impl Workspace {
                 )
                 .when_some(self.machines.error.clone(), |body, error| {
                     body.child(muted(error, palette).text_color(palette.error))
-                }),
+                })
+                .scrollbar(palette),
         )
     }
 

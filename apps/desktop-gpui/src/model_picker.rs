@@ -2,6 +2,7 @@ use super::{Boot, Operation, Overlay, Tile, Workspace};
 use crate::{
     editor::Editor,
     probe::{self, Control},
+    scrollbar::Scrolls,
     theme::{self, Palette},
     ui::{button, column, muted, row},
 };
@@ -1035,11 +1036,11 @@ impl Workspace {
                     .relative()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .track_scroll(&self.models.scroll)
                     .max_h((height - px(176.)).clamp(px(36.), px(224.)))
                     .px(px(6.))
                     .py(px(4.))
-                    .children(items),
+                    .children(items)
+                    .scrollbar_on(&self.models.scroll, palette),
             )
             .when_some(self.models.refresh_error.clone(), |m, e| {
                 m.child(muted(e, palette).px(px(12.)))

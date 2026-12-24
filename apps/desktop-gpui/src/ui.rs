@@ -24,6 +24,7 @@ pub(crate) mod transcript_edge;
 use crate::discovery;
 use crate::{
     editor::Editor,
+    scrollbar::Scrolls,
     theme::*,
     workspace::{Boot, Overlay, Workspace},
 };
@@ -2075,11 +2076,7 @@ impl Workspace {
                             })
                             .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
                             .when(mode == Overlay::Palette, |list| {
-                                list.max_h(px(360.))
-                                    .px(px(6.))
-                                    .pt(px(2.))
-                                    .pb(px(6.))
-                                    .track_scroll(&self.palette.scroll)
+                                list.max_h(px(360.)).px(px(6.)).pt(px(2.)).pb(px(6.))
                             })
                             .children(match mode {
                                 Overlay::NativePlugin => vec![self.native_page(palette, cx)],
@@ -2095,6 +2092,13 @@ impl Workspace {
                                 | Overlay::ModelPicker
                                 | Overlay::Appearance
                                 | Overlay::Page(_) => Vec::new(),
+                            })
+                            .map(|list| match mode {
+                                Overlay::NativePlugin => list.into_any_element(),
+                                Overlay::Palette => list
+                                    .scrollbar_on(&self.palette.scroll, palette)
+                                    .into_any_element(),
+                                _ => list.scrollbar(palette).into_any_element(),
                             }),
                     )
                 })

@@ -3,6 +3,7 @@
 use super::Workspace;
 use crate::{
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, row},
 };
@@ -240,7 +241,7 @@ impl Workspace {
                     .overflow_x_scroll();
                 // A vertical wheel over the table scrolls the page, never the table.
                 scroller.style().restrict_scroll_to_axis = Some(true);
-                root = root.child(scroller.child(body));
+                root = root.child(scroller.child(body).scrollbar(palette));
             }
             Kind::Card => inner.in_card = true,
             Kind::Row

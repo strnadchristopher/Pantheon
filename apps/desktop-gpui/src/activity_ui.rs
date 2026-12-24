@@ -1,5 +1,6 @@
 use crate::{
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     thralls_ui::thrall_list_height,
     ui::{button, column, muted, row},
@@ -318,7 +319,8 @@ impl Workspace {
                                 self.process_row(tile, process, index > 0, palette, cx)
                             },
                         ))
-                        .children(evidence.into_iter().map(|line| muted(line, palette))),
+                        .children(evidence.into_iter().map(|line| muted(line, palette)))
+                        .scrollbar(palette),
                 )
                 .into_any_element()
         } else {

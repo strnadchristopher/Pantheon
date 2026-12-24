@@ -2,6 +2,7 @@ use super::composer_effort::effort_label;
 use super::{Boot, Operation, Overlay, Workspace};
 use crate::{
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted},
 };
@@ -377,7 +378,11 @@ impl Workspace {
                 canvas(
                     move |_, window, cx| {
                         let anchor = anchor.take()?;
-                        let mut menu = menu.into_any_element();
+                        let mut menu = if models {
+                            menu.into_any_element()
+                        } else {
+                            menu.scrollbar(palette).into_any_element()
+                        };
                         let size = menu.layout_as_root(AvailableSpace::min_size(), window, cx);
                         let (mut x, mut y) = landing::dropdown_origin(
                             (viewport.width.into(), viewport.height.into()),
