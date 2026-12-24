@@ -4,6 +4,7 @@ use super::{Operation, Tile, Workspace};
 use crate::{
     editor::Editor,
     probe,
+    scrollbar::Scrollbar,
     theme::Palette,
     ui::{button, column, muted, render_message, row},
 };
@@ -373,7 +374,10 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .children(probe::region(&self.probe, "child-session-transcript", None))
-                    .child(
+                    .child(Scrollbar::list(
+                        "child-session-scroll",
+                        &view.list,
+                        palette,
                         gpui::list(
                             view.list.clone(),
                             cx.processor(move |app, index: usize, _, _| {
@@ -405,7 +409,7 @@ impl Workspace {
                             }),
                         )
                         .size_full(),
-                    ),
+                    )),
             )
             .child(
                 column()

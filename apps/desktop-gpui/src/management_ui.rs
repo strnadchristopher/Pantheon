@@ -3,6 +3,7 @@ use crate::{
     editor::Editor,
     pages::Page,
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -791,7 +792,7 @@ impl Workspace {
                 .collect();
             body = body.children(self.available_plugin_rows(&installed, &matches, palette, cx));
         }
-        self.management_scroll(body, "capability-inventory")
+        self.management_scroll(body, "capability-inventory", palette)
     }
 
     fn connection_inventory(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -937,7 +938,7 @@ impl Workspace {
                         })
                 }))
         });
-        self.management_scroll(body, "connection-inventory")
+        self.management_scroll(body, "connection-inventory", palette)
     }
 
     fn agent_inventory(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -1028,10 +1029,10 @@ impl Workspace {
             .min_h_0()
             .items_start()
             .child(roster.h_full())
-            .child(self.management_scroll(detail, "agent-details"))
+            .child(self.management_scroll(detail, "agent-details", palette))
     }
 
-    fn management_scroll(&self, body: Div, id: &'static str) -> Div {
+    fn management_scroll(&self, body: Div, id: &'static str, palette: Palette) -> Div {
         column().flex_1().min_w_0().min_h_0().child(
             column()
                 .id(id)
@@ -1039,7 +1040,8 @@ impl Workspace {
                 .min_h_0()
                 .overflow_y_scroll()
                 .items_center()
-                .child(body.w_full().max_w(px(980.)).px(px(24.)).py(px(16.))),
+                .child(body.w_full().max_w(px(980.)).px(px(24.)).py(px(16.)))
+                .scrollbar(palette),
         )
     }
 
@@ -1228,8 +1230,10 @@ impl Workspace {
                 .child(page_ui::page_header(
                     row().child(page_ui::page_title(title)),
                 ))
-                .child(page_ui::page_scroll("routine-editor", column().child(body)));
+                .child(
+                    page_ui::page_scroll("routine-editor", column().child(body)).scrollbar(palette),
+                );
         }
-        self.management_scroll(body, "management-editor")
+        self.management_scroll(body, "management-editor", palette)
     }
 }

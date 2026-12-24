@@ -3,6 +3,7 @@ pub(crate) mod tool_ui;
 
 // Compact, expandable transcript activity. Machine-authored notices never become user bubbles.
 use crate::{
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{column, muted, row},
     workspace::Workspace,
@@ -235,7 +236,8 @@ pub fn render_background_result(
                             .map(|block| {
                                 crate::ui::render_md_block(block, palette, None, None, false, None)
                             }),
-                    ),
+                    )
+                    .scrollbar(palette),
             )
         })
         .into_any_element()

@@ -1,6 +1,7 @@
 //! Bounded, inspectable JSON, with uncapped copy and a raw representation.
 use super::{Presentation, disclosure, expanded};
 use crate::{
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{column, muted, row},
     workspace::Workspace,
@@ -463,7 +464,7 @@ fn inspect(
                     cx,
                 )),
         ))
-        .child(body)
+        .child(body.scrollbar(palette))
         .child(crate::ui::transcript_edge::Row(
             row()
                 .w_full()

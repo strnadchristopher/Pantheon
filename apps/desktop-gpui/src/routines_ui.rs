@@ -7,6 +7,7 @@ use crate::{
     icons,
     pages::Page,
     probe,
+    scrollbar::Scrolls,
     theme::{Palette, scaled},
     ui::{button, column, muted, row},
 };
@@ -171,13 +172,16 @@ impl Workspace {
         }) {
             return page
                 .child(self.routine_detail_header(job, palette, cx))
-                .child(page_ui::page_scroll(
-                    "routine-detail-scroll",
-                    column()
-                        .gap(px(page_ui::GAP))
-                        .children(self.routine_status(palette, cx))
-                        .child(self.routine_detail(job, width, palette, cx)),
-                ));
+                .child(
+                    page_ui::page_scroll(
+                        "routine-detail-scroll",
+                        column()
+                            .gap(px(page_ui::GAP))
+                            .children(self.routine_status(palette, cx))
+                            .child(self.routine_detail(job, width, palette, cx)),
+                    )
+                    .scrollbar(palette),
+                );
         }
         let jobs = hub
             .snapshot
@@ -245,7 +249,8 @@ impl Workspace {
                 }),
         ))
         .child(
-            page_ui::page_scroll("routines-page-scroll", body).track_scroll(&self.routines.scroll),
+            page_ui::page_scroll("routines-page-scroll", body)
+                .scrollbar_on(&self.routines.scroll, palette),
         )
     }
 

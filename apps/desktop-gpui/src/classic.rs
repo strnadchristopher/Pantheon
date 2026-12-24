@@ -1,6 +1,7 @@
 use crate::{
     pages::Page,
     probe::{self, Control},
+    scrollbar::Scrolls,
     theme::{self, Palette},
     ui::{button, column, muted, row},
     workspace::{Boot, Overlay, Tile, Workspace},
@@ -122,7 +123,8 @@ impl Workspace {
                     .id("classic-session-rows")
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(self.session_rows(false, palette, cx)),
+                    .children(self.session_rows(false, palette, cx))
+                    .scrollbar(palette),
             )
             .child(div().flex_1())
             .child(

@@ -11,6 +11,7 @@ use super::manager_ui::working_mark;
 use super::{Tile, Workspace};
 use crate::{
     icons, probe,
+    scrollbar::Scrolls,
     shell_widgets::{tooltip, tooltip_with},
     theme::Palette,
     ui::{column, muted, row},
@@ -127,7 +128,6 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&overview.scroll)
             .child(
                 column()
                     .p(px(PANE_PAD))
@@ -177,6 +177,7 @@ impl Workspace {
                     })
                     .child(self.projects_section(read, palette, width, cx)),
             )
+            .scrollbar_on(&overview.scroll, palette)
             .into_any_element()
     }
 

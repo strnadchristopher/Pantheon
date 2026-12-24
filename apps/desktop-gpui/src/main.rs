@@ -24,6 +24,7 @@ mod plugin_images;
 mod portal_background;
 mod probe;
 mod release_status;
+mod scrollbar;
 mod shell_widgets;
 mod status_stack_ui;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -371,6 +372,9 @@ fn main() -> ExitCode {
                 items: vec![MenuItem::action("Quit Pantheon", ui::Quit)],
             }]);
             editor::register_fonts(cx);
+            if let Some(probe) = &probe {
+                cx.set_global(scrollbar::Observer(probe.clone()));
+            }
             if cx.text_system().add_fonts(fonts).is_err() {
                 eprintln!("Hermes fonts could not be registered");
                 if portal_art {

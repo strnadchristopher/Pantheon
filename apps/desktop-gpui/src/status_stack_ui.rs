@@ -2,6 +2,7 @@
 use crate::{
     activity_rows::duration,
     probe,
+    scrollbar::Scrolls,
     shell_widgets::tooltip,
     theme::Palette,
     ui::{button, column, muted, row},
@@ -250,7 +251,8 @@ impl Workspace {
                                                     })
                                                     .child(todo.content.clone()),
                                             )
-                                    })),
+                                    }))
+                                    .scrollbar(palette),
                             )
                         }),
                 )
@@ -399,7 +401,8 @@ impl Workspace {
                                                 )
                                                 .text_size(crate::theme::scaled(12.)),
                                             )
-                                    })),
+                                    }))
+                                    .scrollbar(palette),
                             )
                         }),
                 )
@@ -409,6 +412,7 @@ impl Workspace {
                     row.border_t_1().border_color(palette.hairline)
                 }))
             })
+            .scrollbar(palette)
             .into_any_element()
     }
 

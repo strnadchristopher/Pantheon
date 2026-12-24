@@ -2,6 +2,7 @@ use crate::{
     editor::Editor,
     pages::Page,
     probe,
+    scrollbar::Scrolls,
     theme::Palette,
     ui::{button, column, muted, row},
     workspace::Workspace,
@@ -164,7 +165,8 @@ impl Workspace {
                         .id("library-items")
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(body),
+                        .child(body)
+                        .scrollbar(palette),
                 ),
         )
     }

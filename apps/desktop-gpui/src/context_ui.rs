@@ -3,6 +3,7 @@
 use super::{Operation, Workspace, quota_ring};
 use crate::{
     probe,
+    scrollbar::{Scrollbar, Scrolls},
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -301,7 +302,7 @@ impl Workspace {
         }
     }
 
-    fn context_body(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn context_body(&self, palette: Palette, cx: &mut Context<Self>) -> Scrollbar {
         let reading = self.context_entry().and_then(|e| e.reading);
         let amount = reading.map_or_else(|| "—".into(), |reading| reading.amount());
         let accounts = self.quota_accounts();
@@ -350,6 +351,7 @@ impl Workspace {
                     .text_size(px(12.))
                     .children(probe::region(&self.probe, "context-error", None))
             }))
+            .scrollbar(palette)
     }
 
     /// How full the context window is. Unknown stays an empty track; like the composer's

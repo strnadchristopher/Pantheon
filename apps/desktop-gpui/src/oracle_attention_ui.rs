@@ -9,6 +9,7 @@ use super::board_ui::{card_fill, status_tone};
 use super::manager_ui::working_mark;
 use crate::{
     icons, probe,
+    scrollbar::Scrolls,
     shell_widgets::{tooltip, tooltip_with},
     theme::{Palette, scaled},
     ui::{button, column, keyboard_focus, muted, row},
@@ -219,11 +220,11 @@ impl Workspace {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.home.attention.scroll)
             .px(px(PAD - 4.))
             .pt(px(PAD - 4.))
             .pb(px(PAD + 8.))
             .children(children)
+            .scrollbar_on(&self.home.attention.scroll, palette)
             .into_any_element()
     }
 

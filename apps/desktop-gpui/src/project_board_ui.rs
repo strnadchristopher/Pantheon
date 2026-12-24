@@ -5,6 +5,7 @@ use super::approval_ui::wait_label;
 use super::{Overlay, Workspace};
 use crate::{
     probe::{self, Control},
+    scrollbar::{Scrollbar, Scrolls},
     shell_widgets::{segmented, switch, tooltip, tooltip_with},
     theme::Palette,
     ui::{button, column, keyboard_focus, muted, row, row_title},
@@ -665,7 +666,7 @@ impl Workspace {
         })
     }
 
-    fn board_columns(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn board_columns(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Scrollbar {
         let views = self
             .boards
             .current()
@@ -683,7 +684,6 @@ impl Workspace {
             .h_full()
             .overflow_x_scroll()
             .map(axis_locked)
-            .track_scroll(&self.boards.scroll)
             .children(Status::COLUMNS.iter().enumerate().map(|(index, status)| {
                 // Done's lane also holds open pull requests, first: they still have a step.
                 let mut cards: Vec<&CardView> = views
@@ -693,6 +693,7 @@ impl Workspace {
                 cards.sort_by_key(|view| view.status != Status::PrOpen);
                 self.board_column(index, *status, &cards, loaded, width, palette, cx)
             }))
+            .scrollbar_on(&self.boards.scroll, palette)
     }
 
     fn board_column(
@@ -852,7 +853,8 @@ impl Workspace {
                     .children(cards.iter().map(|view| {
                         let card = self.board_card(view, palette, cx);
                         self.card_slot(&view.card.id, card, palette)
-                    })),
+                    }))
+                    .scrollbar(palette),
             )
             .into_any_element()
     }
@@ -1126,7 +1128,7 @@ impl Workspace {
         }
     }
 
-    fn board_composer_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn board_composer_menu(&self, palette: Palette, cx: &mut Context<Self>) -> Scrollbar {
         use hermes_desktop_gpui::{model_catalog::ModelChoice, model_routing};
         let rows = self.composer_model_rows();
         let current = self.boards.composer_model.clone();
@@ -1219,6 +1221,7 @@ impl Workspace {
             .child(auto)
             .children(status.map(|s| muted(s, palette).px(px(12.)).py(px(6.))))
             .children(models)
+            .scrollbar(palette)
     }
 
     fn board_card(&self, view: &CardView, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
@@ -2128,7 +2131,8 @@ impl Workspace {
                         .children(
                             self.board_card_files(&view.card, view.pending.is_none(), palette, cx)
                                 .map(|files| div().pt(px(12.)).pb(px(4.)).child(files)),
-                        ),
+                        )
+                        .scrollbar(palette),
                 )
                 .child(
                     row()

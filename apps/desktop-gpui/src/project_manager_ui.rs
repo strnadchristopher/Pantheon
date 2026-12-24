@@ -11,6 +11,7 @@ use super::board_ui::{
 use super::manager::Pane;
 use crate::{
     probe::{self, Control},
+    scrollbar::{Scrollbar, Scrolls},
     shell_widgets::{reduced_motion, tooltip, tooltip_with},
     theme::Palette,
     ui::{column, keyboard_focus, muted, row},
@@ -528,7 +529,7 @@ impl Workspace {
             })
     }
 
-    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pane_lanes(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Scrollbar {
         let current = self.boards.current();
         let views = current
             .map(|(project, board)| board.views(project))
@@ -575,7 +576,6 @@ impl Workspace {
             .min_w_0()
             .overflow_x_scroll()
             .map(axis_locked)
-            .track_scroll(&self.boards.scroll)
             .children(
                 lanes
                     .into_iter()
@@ -588,6 +588,7 @@ impl Workspace {
                         }
                     }),
             )
+            .scrollbar_on(&self.boards.scroll, palette)
     }
 
     /// Nothing on the board yet: say where its cards will come from, not six empty rails.
@@ -870,9 +871,6 @@ impl Workspace {
                     .min_h_0()
                     .overflow_y_scroll()
                     .map(axis_locked)
-                    .when_some(self.boards.pm.lanes.get(index), |list, scroll| {
-                        list.track_scroll(scroll)
-                    })
                     .px(px(6.))
                     .pb(px(6.))
                     .gap(px(6.))
@@ -900,7 +898,11 @@ impl Workspace {
                     .children(cards.iter().map(|view| {
                         let card = self.pane_card(view, palette, cx);
                         self.card_slot(&view.card.id, card, palette)
-                    })),
+                    }))
+                    .map(|list| match self.boards.pm.lanes.get(index) {
+                        Some(scroll) => list.scrollbar_on(scroll, palette),
+                        None => list.scrollbar(palette),
+                    }),
             )
             .into_any_element()
     }
