@@ -138,7 +138,8 @@ def pick_route(tier: Optional[str], seat: tuple[str, str, str], offered: dict[st
 
 
 def build_user_prompt(message: str, *, projects: Iterable[dict], repos: Iterable[str], titles: Iterable[str]) -> str:
-    project_lines = [f"- {p['name']}" + (f": {p['instructions'][:160]}" if p.get("instructions") else "")
+    project_lines = [f"- {p['name']}" + (f" (also called {', '.join(p['aliases'])})" if p.get("aliases") else "")
+                     + (f": {p['instructions'][:160]}" if p.get("instructions") else "")
                      for p in projects]
     text = message if len(message) <= _MESSAGE_LIMIT else message[:_MESSAGE_LIMIT] + " …"
     return "\n".join([

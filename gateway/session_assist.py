@@ -375,6 +375,7 @@ def _publish(authority, session_id: str, payload: dict, event_type: str = 'sessi
 def _gather(authority, session_id: str, config: dict) -> dict:
     """Everything the helper prompts read, in one off-loop pass."""
     from agent import auto_route
+    from gateway.project_intent import facts_of
     from hermes_cli import projects_db as pdb
     from persistence.conversation.messages import TranscriptRead
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
@@ -382,7 +383,7 @@ def _gather(authority, session_id: str, config: dict) -> dict:
     record = store.sessions.get(session_id)
     projects, cached_repos = [], []
     with contextlib.suppress(Exception), _projects(home) as conn:
-        projects = [p.to_dict() for p in pdb.list_projects(conn)]
+        projects = [facts_of(p) for p in pdb.list_projects(conn)]
         cached_repos = [r['root'] for r in pdb.list_discovered_repos(conn)]
     titles = []
     with contextlib.suppress(Exception):

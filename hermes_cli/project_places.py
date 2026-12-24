@@ -56,14 +56,17 @@ def without_credentials(remote: str) -> str:
 
 
 def add_alias(conn: sqlite3.Connection, project_id: str, alias: str) -> str:
-    """Let *alias* name the project. One that already names another project is refused."""
+    """Let *alias* name the project. One that already names another project is refused,
+    but an archived project gives up its own name: what replaced it can answer to that."""
     alias = " ".join(str(alias or "").split())
     if not alias:
         raise ValueError("alias must not be empty")
     with write_txn(conn):
         held = conn.execute("SELECT project_id, alias FROM project_aliases").fetchall()
         for project in pdb.list_projects(conn, include_archived=True):
-            names = {_key(project.name), _key(project.slug), *(_key(r["alias"]) for r in held if r["project_id"] == project.id)}
+            names = {_key(r["alias"]) for r in held if r["project_id"] == project.id}
+            if not project.archived or project.id == project_id:
+                names |= {_key(project.name), _key(project.slug)}
             if _key(alias) in names:
                 if project.id == project_id:
                     return alias
@@ -142,7 +145,7 @@ def find(conn: sqlite3.Connection, query: str) -> tuple[list[pdb.Project], bool]
     named = aliases(conn)
     projects = pdb.list_projects(conn, include_archived=True)
     names = {p.id: [_key(n) for n in (p.name, p.slug, *named.get(p.id, []))] for p in projects}
-    exact = [p for p in projects if key in names[p.id]]
+    exact = sorted((p for p in projects if key in names[p.id]), key=lambda p: p.archived)
     if exact:
         return exact, True
     words = key.split()
