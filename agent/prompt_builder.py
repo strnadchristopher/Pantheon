@@ -30,6 +30,7 @@ from agent.skill_utils import (
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
+from tools.skill_revocation import list_version, revoked_skills, split_revoked
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -1116,17 +1117,11 @@ def _build_skills_manifest(skills_dir: Path) -> dict[str, list[int]]:
     manifest: dict[str, list[int]] = {}
     skills_dir_str = str(skills_dir)
     prefix_len = len(os.path.join(skills_dir_str, ""))
-    for root, dirs, files in os.walk(skills_dir_str, followlinks=True):
-        has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
-        for filename in ("SKILL.md", "DESCRIPTION.md"):
-            path = os.path.join(root, filename)
-            try:
-                if filename in files:
-                    st = os.stat(path)
-                    manifest[path[prefix_len:]] = list(file_cache_version(path, st, always_digest=True))
-            except OSError:
-                pass
+    for path in map(str, iter_skill_index_files(skills_dir, "SKILL.md", "DESCRIPTION.md")):
+        try:
+            manifest[path[prefix_len:]] = list(file_cache_version(path, os.stat(path), always_digest=True))
+        except OSError:
+            pass
     return manifest
 
 
@@ -1386,12 +1381,17 @@ def _build_skills_system_prompt_inner(
     # config alone served the pre-change index to every running session until restart (#92313).
     manifest = _build_skills_manifest(skills_dir)
     files = frozenset((rel, *sig) for rel, sig in manifest.items())
-    files |= {(str(d), rel, *sig) for _, d in extra_roots for rel, sig in _build_skills_manifest(d).items()}
+    extra_manifests = [(d, _build_skills_manifest(d)) for _, d in extra_roots]
+    files |= {(str(d), rel, *sig) for d, m in extra_manifests for rel, sig in m.items()}
+    notices = revoked_skills(
+        (d / rel for d, m in [(skills_dir, manifest), *extra_manifests]
+         for rel in m if rel.endswith("SKILL.md")), skills_dir.parent)
     cache_key = (
         str(skills_dir), tuple((t, str(d)) for t, d in extra_roots), files,
         tuple(sorted(str(t) for t in (available_tools or set()))),
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
-        _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
+        _platform_hint, tuple(sorted(disabled)), tuple(sorted(notices.items())), list_version(skills_dir.parent),
+        tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), get_skill_desc_limit(),
     )
     snapshot = _load_skills_snapshot(skills_dir, manifest)
@@ -1432,11 +1432,11 @@ def _build_skills_system_prompt_inner(
     rows += [({**entry, "tier": TIER_LOCAL, "root": skills_dir}, ok) for entry, ok in candidates]
     for tier, root in ((t, d) for t, d in extra_roots if t != TIER_PROJECT and d.exists()):
         rows += _scan_extra_root(root, iter_skill_index_files(root, "SKILL.md"), tier, "Error reading external skill %s: %s")
-    resolved = resolve_skill_catalog([
+    loadable, _revoked = split_revoked([
         {**entry, "name": _entry_name(entry), "path": entry["root"] / entry["rel"],
          "visible": ok and not hides(entry.get("skill_name") or "", entry.get("conditions") or {})}
-        for entry, ok in rows])
-    visible_entries = [e for e in resolved
+        for entry, ok in rows], skills_dir.parent)
+    visible_entries = [e for e in resolve_skill_catalog(loadable)
                        if e["visible"] and e["status"] != "shadowed" and not is_disabled_entry(e, disabled)]
     _label_visible_entries(visible_entries, skills_by_category)
     if plugin_rows:
