@@ -58,7 +58,7 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
+from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
@@ -869,8 +869,7 @@ def _typed_user_text(content: str) -> str:
 
 def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
-    collected: list[str] = []
-    used = 0
+    collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
         if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
@@ -880,10 +879,11 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = content.strip()
+        text = _voice_transcripts.user_row_content(msg, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
+        quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
         collected.append("> " + text.replace("\n", "\n> "))
         used += len(text)
     if not collected:
@@ -1116,17 +1116,17 @@ def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int =
 
 
 def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
-    """Harvest path-like values (known keys + inline mentions) from parsed tool arguments."""
-    if isinstance(obj, dict):
-        for key, val in obj.items():
-            if key in {"path", "workdir", "file_path", "output_path"} and isinstance(val, str):
+    stack: list[tuple[Any, Any]] = [(None, obj)]  # Iterative DFS: decoded arguments can exceed the recursion limit.
+    while stack and len(relevant_files) < 12:
+        key, val = stack.pop()
+        if isinstance(val, dict):
+            stack.extend(reversed(val.items()))
+        elif isinstance(val, list):
+            stack.extend((None, item) for item in reversed(val))
+        elif isinstance(val, str):
+            if key in {"path", "workdir", "file_path", "output_path"}:
                 _dedupe_append(relevant_files, val, limit=12)
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, list):
-        for val in obj:
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, str):
-        _collect_path_mentions(obj, relevant_files)
+            _collect_path_mentions(val, relevant_files)
 
 
 def _compact_fallback_turn(value: Any) -> str:
@@ -1872,10 +1872,10 @@ _TOOL_RESULT_SUMMARIZERS = {
 
 
 def _json_dict(text: Any) -> dict:
-    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
     try:
         parsed = json.loads(text) if text else {}
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
 
@@ -3192,7 +3192,7 @@ class ContextCompressor(
         parts = []
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
@@ -3241,7 +3241,7 @@ class ContextCompressor(
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
             content = msg.get("content")
-            text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
+            text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []

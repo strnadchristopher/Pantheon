@@ -373,7 +373,7 @@ class HeldMessage:
 
     Identity is ``(role, content, tool_call_id, tool_calls)`` through the loaded-view lens; ``row_id`` is the id the holder believes the message has, ``timestamp`` the exact stored epoch, ``persisted`` whether it still carries the born-durable marker. ``db_row_snapshot`` (the row's ownership version) wins over the identity compare when given; ``absorbed_row_ids`` names rows the alternation repair merged into it.
 
-    The rest names, for a ``compact`` coverage proof, the durable rows a message stands for on a reload without row ids: ``merged_durable_rows`` counts the user rows the repair merged into it (two or more; 0 for none), and ``retired_durable_rows`` records each row the repair dropped or folded behind it by role, content, ``tool_call_id`` and ``tool_call_ids`` (the ids of its tool calls), ``own_row`` marking the record of the message's own row taken before a fold rewrote its text. A message with ``retired_row`` is one such record offered on its own, matched to one active row by those fields.
+    The rest names, for a ``compact`` coverage proof, the durable rows a message stands for on a reload without row ids: ``merged_durable_rows`` counts the user rows the repair merged into it (two or more; 0 for none), and ``retired_durable_rows`` records each row the repair dropped or folded behind it by role, content, ``tool_call_id`` and ``tool_call_ids`` (the ids of its tool calls), ``own_row`` marking the record of the message's own row taken before a fold rewrote its text. A message with ``retired_row`` is one such record offered on its own, matched to one active row by those fields. Any other unresolved message is named by ``message_uid`` first: the active row carrying it is covered unless ``db_row_snapshot`` shows it was edited after the load, and that row then stays live. Text names a row only when no active row carries the uid; an unpersisted message never names a row with another uid.
     """
 
     role: str
@@ -1247,6 +1247,10 @@ class MessageRepository(Protocol):
 
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         """Stamp ``display_kind`` and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or an argument is empty."""
+        ...
+
+    def merge_message_display_metadata(self, session_id: SessionId, message_id: MessageId, *, display_kind: Optional[str], display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
+        """Merge one row's committed presentation into the row itself: ``display_kind`` when given, and ``display_metadata`` as a merge patch (its keys win, keys another writer added such as reactions stay). Addressed by id, so a second row with the same content is never touched; False when the row is not an active row of the session or both arguments are empty."""
         ...
 
     def set_latest_user_api_content(self, session_id: SessionId, content: JsonValue, api_content: str) -> bool:

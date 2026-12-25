@@ -286,7 +286,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def __init__(self, rpc, scope, outbox_dir, adopted=None, *, max_bytes=4 * 1024 * 1024):
         self.rpc = rpc
-        self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
+        self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
         self.scope = dict(scope)
         self.max_bytes = max_bytes
         self.lock = threading.RLock()
@@ -399,8 +399,8 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self.retry_pending()
 
     def _unsupported_dispatch(self, operation, payload):
-        return (operation == 'delegation.dispatch' and not self.dispatch_receipts
-                and ('refusal_receipt' in payload or 'siblings' in payload))
+        return ((operation == 'delegation.dispatch' and not self.dispatch_receipts and ('refusal_receipt' in payload or 'siblings' in payload))
+                or (operation == 'compression.publish' and not self.publish_excluded_tail_ids and ('excluded_tail_ids' in payload or 'excluded_tail_uids' in payload)))
 
     def _apply(self, operation, payload):
         with self.lock:
@@ -498,7 +498,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
             self._save(candidate)
             self.scope = candidate['scope']
             self.journal = candidate
-            self.dispatch_receipts = _advertises_dispatch_receipts(adopted)
+            self.dispatch_receipts, self.publish_excluded_tail_ids = _advertises_dispatch_receipts(adopted), isinstance(adopted, dict) and adopted.get('publish_excluded_tail_ids') is True
             self.failure = None
             self._failure_retryable = False
 

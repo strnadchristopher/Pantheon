@@ -11,7 +11,9 @@ from __future__ import annotations
 import logging
 from typing import Any, Literal, Optional
 
-from session_rules.turns import coalesce_tool_call_id
+from session_rules.turns import (
+    _strip_context_summary_handoff_message, coalesce_tool_call_id, is_compaction_summary_message, message_uid_or_none,
+)
 from agent.model_metadata import estimate_messages_tokens_rough
 
 logger = logging.getLogger(__name__)
@@ -264,6 +266,17 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
                 isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed
             )
             continue
+        follower_uid = message_uid_or_none(follower)  # equal text may be another turn's row; the uid names this one
+        if follower_uid is not None:
+            for pos in range(len(compressed) - 1, -1, -1):
+                message = compressed[pos]
+                if (
+                    isinstance(message, dict)
+                    and message.get("role") == follower_role
+                    and message_uid_or_none(message) == follower_uid
+                    and (is_compaction_summary_message(follower) or _strip_context_summary_handoff_message(message) is not None)
+                ):
+                    return pos
         for pos in range(len(compressed) - 1, -1, -1):
             message = compressed[pos]
             if not isinstance(message, dict) or message.get("role") != follower_role:

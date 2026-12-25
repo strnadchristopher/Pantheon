@@ -13,6 +13,7 @@ from session_rules.turns import (
     HOME_HISTORY_DIGEST, INFLIGHT_TASK_RESTATEMENT, MERGED_TURN_SPANS, TURN_TOKEN, _display_metadata_str, index_tool_call_uids,
     message_uid_or_none, mint_uid, resolve_tool_call_uid, withheld_prompt_text,
 )
+from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
 
 # These fields describe Hermes' durable record and timeline display, not
@@ -263,12 +264,16 @@ def typed_ask_fields(msg: Mapping[str, Any]) -> Optional[dict]:
 
 def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
-    multimodal turn's flattened injected context back)."""
+    multimodal turn's flattened injected context back) and a live-voice row's spoken transcript,
+    which in-agent compaction reads (session_rules/voice_transcripts.py::user_row_content)."""
     fields = scaffolding_replay_fields(msg)
     if msg.get("display_kind") == HOME_HISTORY_DIGEST:
         fields["display_kind"] = HOME_HISTORY_DIGEST
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, dict) and isinstance(spoken := metadata.get(VOICE_TRANSCRIPT_METADATA_KEY), str):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
     return fields
 
 
