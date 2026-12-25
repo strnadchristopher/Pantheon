@@ -18,7 +18,7 @@ use tokio::{
     time::{Duration, timeout},
 };
 use tokio_tungstenite::{
-    connect_async_with_config,
+    MaybeTlsStream, connect_async_with_config,
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 use url::Url;
@@ -28,6 +28,14 @@ const BACKLOG_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL: &str = "hermes-gateway-v1";
 const WIRE_COMPRESSION_HEADER: &str = "X-Hermes-Wire-Compression";
 const WIRE_COMPRESSION_ALGO: &str = "deflate-stream";
+/// Something must be in flight for the kernel to notice that a link died.
+const PING_EVERY: Duration = Duration::from_secs(5);
+/// How long the peer's kernel may leave sent bytes unacknowledged.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const UNACKED_LIMIT: Duration = Duration::from_secs(10);
+/// Pongs come from the gateway's event loop, which can stall for tens of seconds
+/// on a healthy link, so silence alone gets much longer than a missing ACK.
+const SILENCE_LIMIT: Duration = Duration::from_secs(60);
 const DEFLATE_SYNC_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 
 /// Persistent raw-deflate (RFC 1951, wbits=-15) bidirectional WS frame codec.
@@ -305,6 +313,36 @@ pub fn ws_request(
     Ok(request)
 }
 
+/// Fails the socket once sent bytes go unacknowledged for `UNACKED_LIMIT`. A busy
+/// gateway's kernel still acknowledges, so this only sees a dead link. Best effort:
+/// without it (Windows, or a refused option) `SILENCE_LIMIT` still applies.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn drop_dead_link(tcp: &tokio::net::TcpStream) {
+    use std::os::fd::AsRawFd;
+    #[cfg(target_os = "linux")]
+    let (option, limit) = (
+        libc::TCP_USER_TIMEOUT,
+        UNACKED_LIMIT.as_millis() as libc::c_int,
+    );
+    // TCP_RXT_CONNDROPTIME in <netinet/tcp.h>, in seconds.
+    #[cfg(target_os = "macos")]
+    let (option, limit) = (0x80, UNACKED_LIMIT.as_secs() as libc::c_int);
+    // SAFETY: the descriptor is open for the whole call, and the pointer and
+    // length describe one live c_int, which is what both options take.
+    unsafe {
+        libc::setsockopt(
+            tcp.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            option,
+            (&raw const limit).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        );
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn drop_dead_link(_: &tokio::net::TcpStream) {}
+
 async fn run(
     remote: &Remote,
     outgoing: Receiver<String>,
@@ -326,6 +364,11 @@ async fn run(
     // refused upgrade can be a consumed/expired one-use ticket: the workspace
     // must reconnect with a fresh ticket rather than latch a valid login out.
     .map_err(|_| Failure::Network)?;
+    match socket.get_ref() {
+        MaybeTlsStream::Plain(tcp) => drop_dead_link(tcp),
+        MaybeTlsStream::Rustls(tls) => drop_dead_link(tls.get_ref().0),
+        _ => {}
+    }
     if response
         .headers()
         .get("Sec-WebSocket-Protocol")
@@ -374,7 +417,7 @@ async fn run(
         let mut early = Vec::new();
         let mut early_bytes = 0;
         let bootstrap_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        let mut ping = tokio::time::interval(PING_EVERY);
         ping.tick().await;
         let mut last_frame = Instant::now();
         let mut reads = JoinSet::new();
@@ -390,7 +433,7 @@ async fn run(
             tokio::select! {
                 _ = tokio::time::sleep_until(bootstrap_deadline), if !identity => return Err(Failure::InvalidResponse),
                 _ = ping.tick() => {
-                    if last_frame.elapsed() > Duration::from_secs(60) { return Err(Failure::Network); }
+                    if last_frame.elapsed() > SILENCE_LIMIT { return Err(Failure::Network); }
                     socket.send(Message::Ping(Vec::new().into())).await.map_err(|_| Failure::Network)?;
                 }
                 frame = socket.next() => {
@@ -1456,5 +1499,123 @@ mod tests {
         );
         drop(gateway);
         peer.await.unwrap();
+    }
+
+    /// Attaches to a one-connection gateway whose event loop stops for `stall`
+    /// right after the handshake, runs `after_attach`, and times the disconnect.
+    #[cfg(target_os = "linux")]
+    async fn time_to_disconnect(
+        stall: Duration,
+        after_attach: impl FnOnce(u16),
+        limit: Duration,
+    ) -> Option<Duration> {
+        use crate::remote::auth::{Session, TokenStore, Tokens, tests::MemoryStore};
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let base = format!("http://127.0.0.1:{port}");
+        let store = Arc::new(MemoryStore::default());
+        store
+            .save(
+                &base,
+                &Tokens {
+                    access_token: "owned-fixture".into(),
+                    refresh_token: String::new(),
+                    expires_at: 1e12,
+                    provider: "fixture".into(),
+                    user_id: "owner".into(),
+                },
+            )
+            .unwrap();
+        let remote = Remote {
+            base: base.clone(),
+            session: Arc::new(tokio::sync::Mutex::new(Session::new(base, store).unwrap())),
+            diagnostics: None,
+        };
+        let peer = tokio::spawn(async move {
+            let (mut http, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(http.read_u8().await.unwrap());
+            }
+            http.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"ticket\":\"t\"}")
+                .await
+                .unwrap();
+            drop(http);
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_hdr_async(
+                stream,
+                |_: &tokio_tungstenite::tungstenite::handshake::server::Request,
+                 mut response: tokio_tungstenite::tungstenite::handshake::server::Response| {
+                    response
+                        .headers_mut()
+                        .insert("Sec-WebSocket-Protocol", PROTOCOL.parse().unwrap());
+                    Ok(response)
+                },
+            )
+            .await
+            .unwrap();
+            for reply in [
+                json!({"jsonrpc":"2.0","id":0,"result":{"instance_id":"instance","profile_id":"profile"}}),
+                json!({"jsonrpc":"2.0","id":"gpui-profile","result":{"profiles":[{"name":"named","path":"profile"}]}}),
+            ] {
+                ws.next().await.unwrap().unwrap();
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            tokio::time::sleep(stall).await;
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        let (_outgoing, inbox, _cancel) = launch(remote);
+        assert!(matches!(
+            timeout(Duration::from_secs(5), inbox.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            Incoming::Connected(_)
+        ));
+        after_attach(port);
+        let started = Instant::now();
+        let ended = timeout(limit, inbox.recv()).await.ok().map(|frame| {
+            assert!(matches!(frame.unwrap(), Incoming::Disconnected(_)));
+            started.elapsed()
+        });
+        peer.abort();
+        ended
+    }
+
+    /// Drops loopback packets, so it needs its own network namespace:
+    /// `unshare -Urn sh -c 'ip link set lo up && <test binary> --ignored dead_link'`
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "needs a private network namespace"]
+    async fn dead_link_is_noticed_in_seconds() {
+        let ended = time_to_disconnect(
+            Duration::ZERO,
+            |port| {
+                let rules = format!(
+                    "add table inet t; add chain inet t c {{ type filter hook input priority 0; }}; add rule inet t c tcp sport {port} drop; add rule inet t c tcp dport {port} drop"
+                );
+                let status = std::process::Command::new("nft").arg(rules).status();
+                assert!(status.unwrap().success());
+            },
+            Duration::from_secs(100),
+        )
+        .await;
+        println!("dead link noticed after {ended:?}");
+        assert!(ended.unwrap() < Duration::from_secs(20));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    #[ignore = "waits out a 40 second gateway stall"]
+    async fn stalled_gateway_on_a_live_link_keeps_its_connection() {
+        let ended =
+            time_to_disconnect(Duration::from_secs(40), |_| {}, Duration::from_secs(50)).await;
+        assert_eq!(ended, None);
     }
 }
