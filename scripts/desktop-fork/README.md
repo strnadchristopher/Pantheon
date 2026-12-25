@@ -30,7 +30,7 @@ Desktop and backend channels are selectable independently. See the
 bootstrap, one-time beta migration, toolchain recovery and rollback.
 
 The stable workflow checks `main` nightly and can also be started manually by the
-maintainer. When there is a new release candidate, all twelve Python slices, the
+maintainer. When there is a new release candidate, all sixteen Python slices, the
 Linux GPUI test suite and both packaging legs start independently. The packages
 must pass the Linux and Windows install rehearsals. The stable publish job
 requires every result to be successful and rechecks that the tested commit is
@@ -76,7 +76,7 @@ Keep publish disabled for timing runs. Use the stand-in GitHub command in
 admission, including failed, cancelled and skipped predecessors.
 
 - Run every slice with `HERMES_TEST_POOLED=1 HERMES_TEST_FORKSERVER=1
-  HERMES_TEST_FILE_TIMEOUT=600 HERMES_TEST_SLICE=I/12 scripts/run_tests.sh`.
+  HERMES_TEST_FILE_TIMEOUT=600 HERMES_TEST_SLICE=I/16 scripts/run_tests.sh`.
   Record tool/dependency setup, pre-compile, batch and isolated file counts,
   per-file and slice wall times, and the slowest-to-median slice spread. Compare
   the exact test-file union and failure/skip counts. Use the same locked test
