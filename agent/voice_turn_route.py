@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
-from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
+from session_rules.turns import STEER_ADMISSIONS_METADATA_KEY, VOICE_ASIDE_DISPLAY_METADATA_KEY
 
 logger = logging.getLogger(__name__)
 
@@ -230,7 +230,7 @@ def framed_steer_text(parts: Any) -> str:
 def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     """The mid-turn steer row for the text the steer buffer just handed over (``_drain_pending_steer``):
     spoken parts are framed in ``api_content``; the row is flagged a voice aside when all of it was spoken."""
-    from agent.interrupt_control import last_drained_steer_parts
+    from agent.interrupt_control import last_drained_steer_parts, last_drained_steer_tickets
     from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
     row = tag_turn_row(steer_user_row(steer_text))
@@ -239,6 +239,9 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
         row["api_content"] = format_steer_marker(framed_steer_text(parts)).lstrip()
     if spoken_mode(mode for _, mode in parts):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
+    # Boot recovery asks the transcript whether a steer handed to a killed turn was read.
+    if tickets := last_drained_steer_tickets(agent, steer_text):
+        row["display_metadata"] = {**row.get("display_metadata", {}), STEER_ADMISSIONS_METADATA_KEY: tickets}
     return row
 
 

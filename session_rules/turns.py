@@ -405,6 +405,8 @@ MODEL_ONLY_DISPLAY_METADATA_KEY = "model_only"
 # task ran (agent/voice_turn_route.py ``VOICE_ASIDE_MODES``): the mid-turn steer row, or the turn its
 # leftover became. Clients answer the voice turn it continues instead of treating it as a new prompt.
 VOICE_ASIDE_DISPLAY_METADATA_KEY = "voice_aside"
+#: On a mid-turn steer row: the admission ids whose text it carries (docs/delivery-contract.md).
+STEER_ADMISSIONS_METADATA_KEY = "steer_admissions"
 # What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's
 # ``content`` is the withheld placeholder, so every reader that hands transcript text to a model only ever sees
 # that; transcript views render this key instead.

@@ -99,6 +99,8 @@ Events at or below the last applied sequence are ignored, so a replay cannot dra
 - Queued messages belong to the database, not the process, so the next gateway runs them.
 - A turn cut off by a restart resumes from its transcript, unless an action with side effects has no
   recorded result. That turn waits for a person, and messages behind it wait too.
+- A turn killed before its message reached the transcript runs again from the saved message, with its
+  attachments and its original `submission_id`.
 
 ## 9. Rules for wire changes
 

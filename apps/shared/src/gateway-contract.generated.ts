@@ -5964,7 +5964,7 @@ export interface CanonicalSessionHandle {
   execution_generation: number
   execution_state: 'idle' | 'running' | 'waiting' | 'unknown' | 'terminal'
 }
-/** ``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer reaches the running agent as text only, so when the turn takes the text the owner also admits that text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer the turn does not take queues nothing: the client keeps its attachments. */
+/** ``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer reaches the running agent as text only, so when the turn takes the text the owner also admits that text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer the turn does not take queues nothing: the client keeps its attachments. ``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries ``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md). */
 export interface CanonicalSteerParams {
   profile?: string | null
   session_id: string
@@ -5988,6 +5988,7 @@ export interface CanonicalCorrectionAck {
   delivered?: false | null
   attachments_queued?: boolean | null
   admission_id?: string | null
+  disposition?: 'steered' | 'next_turn' | null
 }
 /** A bare stop phrase typed while the session's voice chat is on: the chat ended, nothing was admitted (TUI-26). */
 export interface CanonicalVoiceStopped {

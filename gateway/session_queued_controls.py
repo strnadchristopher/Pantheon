@@ -6,11 +6,13 @@ queued turn, and a retry replays the recorded outcome. There is no reorder verb:
 A steer is a TRANSFER to the running claim, not an outcome: the row goes queued -> terminal
 ``steering`` bound to the claim's generation, and settles with that claim (``steered`` once the claim
 completes with the text delivered, ``interrupted`` otherwise; queued again in its own FIFO place when
-the text never reached the claim's agent). The fence is ``authority.steer_transfers``, changed only
+the text never reached the claim's agent, or its owner was killed and no saved steer row names it).
+The fence is ``authority.steer_transfers``, changed only
 under the session's ``event_stream.lock`` (the lock the drain clears ``executing`` under): no storage
 write ever waits under that lock, which loop-side receipts, attaches and publication take.
 """
 import asyncio
+import contextlib
 from dataclasses import asdict
 from functools import partial
 
@@ -142,7 +144,12 @@ def _receiving_agent(authority, session_id, generation):
     return agent
 
 
-def _deliver(authority, session_id, generation, agent, admission_id, text):
+def _voice(row):
+    """The mode a steer was said aloud in (its committed ``voice_aside``), None when typed."""
+    return (((row.get('payload') or {}).get('surface_v1') or {}).get('voice_aside') or {}).get('mode')
+
+
+def _deliver(authority, session_id, generation, agent, admission_id, text, voice=None):
     """Hand the committed text to the claim's agent; the caller holds the stream lock. False once the
     claim stopped executing (its settlement then decides the row) or its agent refused the text."""
     entry = authority.steer_transfers.get(session_id)
@@ -152,7 +159,9 @@ def _deliver(authority, session_id, generation, agent, admission_id, text):
     if not entry[1][admission_id]:
         # Ticketed by its admission id: settlement withdraws exactly it if no drain of the turn consumed it.
         ticketed = callable(getattr(agent, 'withdraw_steer', None))
-        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id) if ticketed else agent.steer(text))
+        spoken = {'voice': voice} if voice else {}
+        entry[1][admission_id] = bool(agent.steer(text, ticket=admission_id, **spoken) if ticketed
+                                      else agent.steer(text, **spoken))
     return entry[1][admission_id]
 
 
@@ -179,7 +188,48 @@ def _steer_text_only(authority, ref, row, receipt, generation, live):
     return {**asdict(receipt), 'attachments_queued': True}
 
 
-async def steer_queued(connection, ref, params):
+def steer_own(connection, ref, admission_id):
+    """Hand over the row a ``session.steer`` just admitted. Its sender asked for exactly this, so the
+    launch-source rule for other producers' rows does not apply."""
+    return steer_queued(connection, ref, {'admission_id': admission_id}, own=True)
+
+
+def steer_when_adopted(connection, ref, admission_id, generation):
+    """A steer sent before the running claim built its agent stays queued and joins that turn once the
+    agent exists, in the order sent. When the claim ends first, the queue runs it as the next turn."""
+    authority, session_id = connection.authority, ref.session_id
+    waiting = authority.__dict__.setdefault('steers_awaiting_agent', {})
+
+    def building():
+        return (authority.executing.get(session_id) == generation
+                and session_id not in getattr(authority, '_managed_workers', {})
+                and authority.adopted.get(session_id, (None, None))[0] != generation)
+
+    if (session_id, generation) in waiting:
+        ids = waiting[session_id, generation][0]
+        if admission_id not in ids:
+            ids.append(admission_id)
+        return
+    if not building():
+        return
+
+    async def deliver(ids):
+        try:
+            while building():
+                await asyncio.sleep(0.1)
+            while ids:
+                with contextlib.suppress(AuthorityRefusal):
+                    if authority._handle(ref).execution_generation == generation:
+                        await steer_own(connection, ref, ids[0])
+                ids.pop(0)
+        finally:
+            waiting.pop((session_id, generation), None)
+
+    ids = [admission_id]
+    waiting[session_id, generation] = (ids, asyncio.create_task(deliver(ids)))
+
+
+async def steer_queued(connection, ref, params, *, own=False):
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
     receipt, row = await _queued(connection, ref, admission_id)
@@ -189,11 +239,12 @@ async def steer_queued(connection, ref, params):
             with authority.sessions[ref.session_id].event_stream.lock:
                 agent = _receiving_agent(authority, ref.session_id, row['generation'])
                 if agent is not None:
-                    _deliver(authority, ref.session_id, row['generation'], agent, admission_id, row['payload']['text'])
+                    _deliver(authority, ref.session_id, row['generation'], agent, admission_id,
+                             row['payload']['text'], _voice(row))
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
         raise AuthorityRefusal('admission_started')
-    if 'steer' not in queued_controls(authority, row):
+    if not own and 'steer' not in queued_controls(authority, row):
         raise AuthorityRefusal('unsupported_control')
     handle = authority._handle(ref)
     if handle.execution_state != 'running':
@@ -224,7 +275,7 @@ async def steer_queued(connection, ref, params):
         raise
     if fresh:
         with live.event_stream.lock:
-            delivered = _deliver(authority, session_id, generation, agent, admission_id, text)
+            delivered = _deliver(authority, session_id, generation, agent, admission_id, text, _voice(row))
         if not delivered:
             # The claim ended first: the text reached nobody, so the admission is queued again.
             await tracked_write(authority, partial(admissions.revert_steer, epoch=authority.epoch,
@@ -235,6 +286,8 @@ async def steer_queued(connection, ref, params):
             authority._schedule(ref)
             raise AuthorityRefusal('steer_unavailable', field='admission_id',
                                    detail='the running turn ended before the steer reached it')
+        from gateway.session_busy_controls import person_input_joined
+        person_input_joined(authority, ref)
         authority._publish_pending(ref)  # the card leaves the queue: its text is in the running turn
     return asdict(authority._receipt(admission_row(committed)))
 

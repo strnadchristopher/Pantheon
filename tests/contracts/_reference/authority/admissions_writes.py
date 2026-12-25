@@ -249,7 +249,10 @@ class AdmissionWritesMixin:
             marked = 0
             for row in authority["admissions"].values():
                 if row["status"] == "terminal" and row["outcome"] == STEERING and row["owner_epoch"] != epoch:
-                    row["outcome"] = "interrupted"
+                    if rows.steer_was_read(staged.scope, row["admission_id"]):
+                        row["outcome"] = "steered"
+                    else:
+                        row.update(status="queued", outcome=None, owner_epoch=None, generation=None)
                 elif row["status"] == "started" and row["owner_epoch"] != epoch:
                     row["status"] = "unknown"
                     marked += 1

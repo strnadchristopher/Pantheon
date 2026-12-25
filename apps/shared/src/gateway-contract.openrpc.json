@@ -9128,6 +9128,22 @@
             ],
             "default": null,
             "title": "Admission Id"
+          },
+          "disposition": {
+            "anyOf": [
+              {
+                "enum": [
+                  "steered",
+                  "next_turn"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Disposition"
           }
         },
         "required": [
@@ -12996,7 +13012,7 @@
       },
       "CanonicalSteerParams": {
         "additionalProperties": false,
-        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.",
+        "description": "``session.steer``. ``steer-attachments-v1``: ``attachments`` is ``prompt.submit``'s shape. A steer\nreaches the running agent as text only, so when the turn takes the text the owner also admits that\ntext with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated\nwhen omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer\nthe turn does not take queues nothing: the client keeps its attachments.\n\n``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries\n``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md).",
         "properties": {
           "profile": {
             "anyOf": [

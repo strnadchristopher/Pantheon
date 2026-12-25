@@ -834,7 +834,7 @@ class AuthorityConnection:
                                  'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1', 'writing-style-v1', 'upstream-intake-v1',
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
-                                 'steer-attachments-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
+                                 'steer-attachments-v1', 'durable-steer-v1', 'native-live-voice-accounts-v1', 'native-live-voice-nous-v1',
                                  'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},

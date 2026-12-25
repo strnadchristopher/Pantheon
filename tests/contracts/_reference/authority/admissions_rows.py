@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 from persistence.authority.admissions import AdmissionRecord, ClaimedAdmission
 from persistence.authority.vocabulary import STEERING, admission_fingerprint, retry_input
+from session_rules.turns import STEER_ADMISSIONS_METADATA_KEY
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal, FenceStale, StaleFenceKind, UnknownExecution
 
@@ -174,6 +175,13 @@ def max_message_id(tables: Mapping[str, Any]) -> int:
     """The highest message id over every session, 0 when there is none."""
     transcripts = tables.get("messages", {}).get("transcripts", {})
     return max((row.id for transcript in transcripts.values() for row in transcript.rows), default=0)
+
+
+def steer_was_read(tables: Mapping[str, Any], admission_id: str) -> bool:
+    """Whether a saved steer row names the admission."""
+    transcripts = tables.get("messages", {}).get("transcripts", {})
+    return any(admission_id in (row.message.display_metadata or {}).get(STEER_ADMISSIONS_METADATA_KEY, ())
+               for transcript in transcripts.values() for row in transcript.rows)
 
 
 def retire_workers(authority: dict[str, Any], row: Mapping[str, Any], owner_epoch: Any) -> None:

@@ -429,7 +429,10 @@ class CanonicalSteerParams(CanonicalCorrectionParams):
     reaches the running agent as text only, so when the turn takes the text the owner also admits that
     text with these attachments as a queued prompt (the next turn), under ``submission_id`` (generated
     when omitted); the ack then carries ``attachments_queued: true`` and its ``admission_id``. A steer
-    the turn does not take queues nothing: the client keeps its attachments."""
+    the turn does not take queues nothing: the client keeps its attachments.
+
+    ``durable-steer-v1``: a steer with ``submission_id`` is saved under it before the ack, which carries
+    ``admission_id`` and ``disposition``. It is safe to retry with the same id (docs/delivery-contract.md)."""
 
     attachments: list[CanonicalAttachment] | None = None
     submission_id: str | None = None
@@ -447,6 +450,9 @@ class CanonicalCorrectionAck(Result):
     # as the queued admission ``admission_id``; they reach the model when this turn finishes.
     attachments_queued: bool | None = None
     admission_id: str | None = None
+    # durable-steer-v1: the saved steer joined the running turn, or is queued and runs next (it may
+    # still join this turn if its agent was being built).
+    disposition: Literal['steered', 'next_turn'] | None = None
 
 
 class CanonicalCorrectionResult(RootModel):

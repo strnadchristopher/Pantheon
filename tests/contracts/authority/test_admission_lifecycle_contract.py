@@ -146,6 +146,25 @@ def test_steer_transfers_a_queued_row_and_settle_decides_it(backend, scope_a):
     assert store.admissions.revert_steer(epoch=epoch, admission_id=delivered.admission_id, generation=claimed.generation) is False
 
 
+def test_recover_settles_a_lost_steer_by_the_saved_transcript(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    _admit(store, epoch, "r1")
+    read, unread = _admit(store, epoch, "read"), _admit(store, epoch, "unread")
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    for row in (read, unread):
+        store.admissions.steer(epoch=epoch, admission_id=row.admission_id, generation=claimed.generation)
+    store.messages.append(SESSION, NewMessage(role="user", content="read",
+                                              display_metadata={"steer_admissions": [read.admission_id]}))
+    rotated = store.runtime.begin_epoch(instance_id="after-a-hard-kill")
+    # CONTRACT: a steer handed to a killed turn is never lost and never read twice once its row was saved.
+    assert store.admissions.recover(epoch=rotated) == 1
+    assert store.admissions.get(admission_id=read.admission_id).outcome == "steered"
+    back = store.admissions.get(admission_id=unread.admission_id)
+    assert (back.status, back.outcome, back.generation, back.seq) == ("queued", None, None, unread.seq)
+    assert store.admissions.recover(epoch=rotated) == 0
+
+
 def test_mark_unknown_fences_the_owner_and_settles_transfers_as_unknown(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)
@@ -206,18 +225,6 @@ def test_nothing_moves_behind_an_unknown_row(backend, scope_a):
     assert store.admissions.recover(epoch=rotated) == 1
     assert store.admissions.rehome_queued(epoch=rotated, old_session_id=SESSION, new_session_id="sess-new", principal_prefix="local:") == []
     assert store.admissions.retarget_local_automation(epoch=rotated, session_id=SESSION, principal_id="local:a", old_targets=["x"], new_target="sess-new") == []
-
-
-def test_recover_interrupts_foreign_in_flight_steers(backend, scope_a):
-    store = backend.open(scope_a)
-    epoch = _seed(store)
-    _admit(store, epoch, "r1")
-    steered = _admit(store, epoch, "r2")
-    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
-    store.admissions.steer(epoch=epoch, admission_id=steered.admission_id, generation=claimed.generation)
-    rotated = store.runtime.begin_epoch(instance_id="next")
-    assert store.admissions.recover(epoch=rotated) == 1
-    assert store.admissions.get(admission_id=steered.admission_id).outcome == "interrupted"
 
 
 def test_settle_boundary_closes_the_turn_on_the_transcript(backend, scope_a):

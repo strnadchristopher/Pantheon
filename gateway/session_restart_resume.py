@@ -17,8 +17,9 @@ A hard kill (SIGKILL, OOM, power loss) settles nothing: the row stays ``started`
 fences it ``unknown``. ``recover_lost_at_boot`` then reads the turn's persisted transcript tail. When no
 side-effecting tool call is left unanswered there (the turn died mid-stream, between tools, or inside a
 read-only tool) the last safe state is unambiguous, so the row resolves ``interrupted`` and resumes like
-a graceful restart. When a side-effecting call (a command, a push, a message) has no recorded result,
-its outcome is unknowable: the row stays ``unknown`` and the FIFO pauses for a person to review. A
+a graceful restart. A turn killed before its own input row was saved left nothing to continue from, so the
+person's message is admitted again as they sent it, visible and under its own ``submission_id``. When a
+side-effecting call (a command, a push, a message) has no recorded result, its outcome is unknowable: the row stays ``unknown`` and the FIFO pauses for a person to review. A
 messaging chat's row is the exception: it settles ``interrupted`` once its adapter connects, and the
 chat is told and keeps going (``session_unattended_unknown``, #164405).
 
@@ -83,14 +84,32 @@ def resumable(captured, outcome, row) -> bool:
     return not is_unattended(row) and _attempt(row) < MAX_ATTEMPTS
 
 
-def mark(store, row) -> bool:
+def input_saved(store, row) -> bool:
+    """Whether the killed turn of ``row`` saved its input. The user row carries the admission's
+    ``submission_id``; an unstamped newest row holding the same text counts as saved."""
+    from persistence.conversation.messages import TranscriptRead
+    sid = row['target_session_id']
+    segment = store.lineage.current_segments([sid]).get(sid, sid)
+    users = [m for m in store.messages.read_transcript(segment, TranscriptRead(limit=64, latest=True)) if m.role == 'user']
+    if any((m.display_metadata or {}).get('submission_id') == submission_id(row) for m in users):
+        return True
+    text = str((row.get('payload') or {}).get('text') or '').strip()
+    return bool(users) and 'submission_id' not in (users[-1].display_metadata or {}) and text in str(users[-1].content or '')
+
+
+def submission_id(row):
+    """The client id of the message ``row`` runs: its own, or the one of the unsaved message it re-admits."""
+    return ((row.get('payload') or {}).get(PAYLOAD_KEY) or {}).get('submission_id') or row.get('request_id')
+
+
+def mark(store, row, *, unsaved=False) -> bool:
     """Write the resume intent for an interrupted ``row``; False (the caller keeps the resend notice)
     when it cannot be stored, so a viewer is never promised a continuation that has no record."""
     payload = row.get('payload') or {}
     original = (payload.get(PAYLOAD_KEY) or {}).get('text', payload.get('text', ''))
     intent = {'admission_id': row['admission_id'], 'session_id': row['target_session_id'],
               'principal_id': row['principal_id'], 'at': time.time(), 'attempt': _attempt(row) + 1,
-              'text': original}
+              'text': original, **({'submission_id': submission_id(row)} if unsaved else {})}
     try:
         _update(store, lambda intents: {**intents, row['admission_id']: intent})
     except Exception:
@@ -123,11 +142,14 @@ def _update(store, change):
 
 
 def _continuation_payload(row, intent):
-    payload = {key: value for key, value in (row.get('payload') or {}).items() if key not in _DROPPED_KEYS}
-    payload.update(text=_NOTE + str(intent.get('text') or ''), display_v1={'kind': 'hidden'})
+    unsaved = intent.get('submission_id')
+    dropped = (PAYLOAD_KEY,) if unsaved else _DROPPED_KEYS
+    payload = {key: value for key, value in (row.get('payload') or {}).items() if key not in dropped}
+    if not unsaved:
+        payload.update(text=_NOTE + str(intent.get('text') or ''), display_v1={'kind': 'hidden'})
     payload[PAYLOAD_KEY] = {'of': intent['admission_id'], 'attempt': intent['attempt'],
                             'text': intent.get('text') or '', 'at': intent.get('at'),
-                            'wait': int(intent.get('wait') or 0)}
+                            'wait': int(intent.get('wait') or 0), **({'submission_id': unsaved} if unsaved else {})}
     return payload
 
 
@@ -217,7 +239,7 @@ def recover_lost_at_boot(store, epoch, holds) -> dict:
         if row is None or is_unattended(row):
             continue
         sid, admission_id = row['target_session_id'], row['admission_id']
-        reason = None
+        reason, saved = None, True
         if sid in holds or (sid in stops and stops[sid] == row['generation']):
             reason = 'a person stopped it'
         elif _attempt(row) >= MAX_ATTEMPTS:
@@ -225,17 +247,21 @@ def recover_lost_at_boot(store, epoch, holds) -> dict:
         else:
             try:
                 pending = unanswered_effects(store, sid)
+                # A hidden continuation killed before its note was saved is admitted hidden again.
+                hidden = PAYLOAD_KEY in (row.get('payload') or {}) and submission_id(row) == row['request_id']
+                saved = hidden or input_saved(store, row)
             except Exception:
                 logger.warning('Could not read the tail of lost turn %s', admission_id, exc_info=True)
                 pending = ('transcript unreadable',)
             if pending:
                 reason = 'an action may have run: ' + ', '.join(sorted(set(pending)))
-        if reason is None and not mark(store, row):
+        if reason is None and not mark(store, row, unsaved=not saved):
             reason = 'its resume intent could not be stored'
         if reason is None:
             try:
                 store.admissions.resolve_unknown(epoch=epoch, admission_id=admission_id,
-                                                 generation=row['generation'], notice=RESUMING_NOTICE)
+                                                 generation=row['generation'],
+                                                 notice=RESUMING_NOTICE if saved else None)
             except AuthorityRefusal as exc:
                 reason = f'resolution refused ({exc.reason})'  # resume_at_boot drops the intent
         decided[admission_id] = reason or 'resume'
