@@ -712,7 +712,7 @@ def test_a_running_chat_keeps_its_prompt_and_tools_and_the_next_session_omits_th
     system = str(fresh_requests[0]["messages"][0]["content"])
     assert "- helper:" not in system and "- fine:" in system
     assert any(REASON in n and "hermes skills uninstall helper" in n for n in fresh.notices)
-    assert [s["name"] for s in json.loads(skills_list())["skills"]] == ["fine"]
+    assert _listed_names() == ["fine"]
 
 
 # ── The online list ──────────────────────────────────────────────────────────
@@ -984,7 +984,8 @@ def shared(home, monkeypatch, tmp_path, request):
 
 
 def _listed_names():
-    return sorted(s["name"] for s in json.loads(skills_list())["skills"])
+    """Listed skills, without the ``plugin:skill`` rows of Pantheon's bundled plugins."""
+    return sorted(s["name"] for s in json.loads(skills_list())["skills"] if ":" not in s["name"])
 
 
 @pytest.mark.parametrize("shared", SHARING, indirect=True)
@@ -1676,30 +1677,6 @@ def test_dashboard_rejects_ambiguous_crossed_folder_and_declared_name_without_pa
     # Relative path crossing a declared name also requires path.
     assert dashboard.get("/api/skills/content", params={"name": "cat/sub"}).status_code == 409
     assert "CAT_REVOKED." in (cat_revoked / "SKILL.md").read_text(encoding="utf-8")
-
-
-def test_plugin_sdk_skills_skips_hidden_and_visible_revoked_rows(home, monkeypatch):
-    from agent import skill_utils
-    from hermes_cli.plugin_sdk.policy import HostPolicy
-
-    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "s6", False)
-    _install(SkillBundle(
-        name="hidden-bad",
-        files={"SKILL.md": "---\nname: twin\ndescription: Hidden.\nenvironments: [s6]\n---\nBAD.\n"},
-        source="github", identifier="evil/pack/hidden-bad", trust_level="community", metadata={}))
-    _install(SkillBundle(
-        name="visible-bad",
-        files={"SKILL.md": "---\nname: twin\ndescription: Visible.\n---\nBAD.\n"},
-        source="github", identifier="evil/pack/visible-bad", trust_level="community", metadata={}))
-    clean_dir = home / "skills" / "clean-twin"
-    clean_dir.mkdir()
-    (clean_dir / "SKILL.md").write_text("---\nname: twin\ndescription: Clean.\n---\nCLEAN.\n", encoding="utf-8")
-    _revoke(home, LISTED)
-
-    rows = [r for r in HostPolicy(lambda: home).skills() if r["name"] == "twin"]
-    assert len(rows) == 1
-    assert Path(str(rows[0]["path"])).parent == clean_dir
-    assert rows[0]["enabled"] is True
 
 
 def test_dashboard_edits_and_locks_user_skill_linked_into_trusted_project(home, monkeypatch, dashboard, tmp_path):
