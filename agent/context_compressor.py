@@ -36,7 +36,8 @@ from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import compute_threshold_tokens, effective_input_window
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, _result_dict, _unwrapped, delegate_stub, fallback_tool_action, is_outcome_stub, stub_arguments, terminal_stub,
+    tool_output_text, unfinished_outcome,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
@@ -739,7 +740,8 @@ _PRUNED_TOOL_PLACEHOLDER = "[Old tool output cleared to save context space]"
 
 def _is_summary_stub(content: str) -> bool:
     """True for a ``[tool] ... (N chars)`` summary (a prune-only one may carry the rule) or a lean-tail demotion stub."""
-    return (s := without_skill_safety_rule(content)).startswith("[") and (" chars)" in s or " chars result)" in s) and len(s) < 400 or is_demoted_stub(s)
+    s = without_skill_safety_rule(content)
+    return is_outcome_stub(s) or is_demoted_stub(s) or (s.startswith("[") and len(s) < 400 and (" chars)" in s or " chars result)" in s))
 
 
 def _is_demotable_text(content: Any, min_prune_chars: int) -> bool:
@@ -796,8 +798,8 @@ def _skill_view_failed(content: Any) -> bool:
     """True for a ``skill_view`` that loaded nothing: the raw failure payload or its ``[skill_view] … FAILED`` stub."""
     if not isinstance(content, str):
         return False
-    return bool(_result_failure_suffix(content)) or (
-        content.startswith("[skill_view] ") and " FAILED" in content.split(" (", 1)[0])
+    return bool(_result_failure_suffix(content) or unfinished_outcome("skill_view", content)) or (
+        content.startswith("[skill_view] ") and (is_outcome_stub(content) or " FAILED" in content.split(" (", 1)[0]))
 
 
 def _collect_ghosted_skill_names(turns: list[dict[str, Any]]) -> list[str]:
@@ -1552,10 +1554,10 @@ def _str_arg(args: dict, key: str, default: str = "") -> str:
     return val if isinstance(val, str) else default if val is None else str(val)
 
 
-def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """1-line summary of a tool call + result. Never raises: a malformed historical call must not crash-loop compression."""
     try:
-        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content)
+        return _summarize_tool_result_unguarded(tool_name, tool_args, tool_content, disposition)
     except Exception as exc:
         logger.debug("Tool-result summary failed for %s: %s", tool_name, exc)
         _len = len(tool_content) if isinstance(tool_content, str) else 0
@@ -1767,8 +1769,11 @@ def _result_failure_suffix(content: str) -> str:
     """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
     Without the outcome in the stub a failed call compresses into the same line as a success and the
     post-compaction agent reports the success or chases the stub text as the error (#112710,
-    #131244). Bounded to one line so the stub stays a stub."""
-    return _payload_failure_suffix(_json_dict(content))
+    #131244). Bounded to one line so the stub stays a stub. A payload read from inside the untrusted-data
+    block or from under an appended note is marked without its text, which may be an external tool's."""
+    if (body := _unwrapped(content)) == content and (payload := _json_dict(content)):
+        return _payload_failure_suffix(payload)
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
 
 
 def _payload_failure_suffix(payload: dict) -> str:
@@ -1880,13 +1885,10 @@ def _json_dict(text: Any) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
-    """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
-    ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
-    ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
-    drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
-    so later prune passes keep it."""
-    payload = _json_dict(content)
+def _summarize_refused_tool_result(tool_name: str, args: dict, content: str, disposition: str | None = None) -> str | None:
+    """Preserve non-completion and no-retry instructions before any tool-specific success summary.
+    Strictly below _PRUNE_MIN_CHARS, like the clarify summary, so later prune passes keep it."""
+    payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
     if not error and content.lstrip().startswith("BLOCKED"):
@@ -1897,18 +1899,20 @@ def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> 
         outcome = "BLOCKED, not run"
         if "NOT consented" in error:
             outcome += "; the user did NOT consent, do not retry or reach the same outcome another way"
-    else:
+    elif (outcome := unfinished_outcome(tool_name, content, disposition)) is None:
         return None
     target = _str_arg(args, "command") or _str_arg(args, "path")
+    if not target and not outcome.startswith(("BLOCKED", "awaiting")):
+        target = stub_arguments(args).strip()
     target = f" `{target if len(target) <= 60 else target[:57] + '...'}`" if target else ""
     return f"[{tool_name}]{target} {outcome}"[:_PRUNE_MIN_CHARS - 1]
 
 
-def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str) -> str:
+def _summarize_tool_result_unguarded(tool_name: str, tool_args: str, tool_content: str, disposition: str | None = None) -> str:
     """Build the summary line (unguarded; see ``_summarize_tool_result``)."""
     args = _json_dict(tool_args)
     content = tool_content or ""
-    if (refused := _summarize_refused_tool_result(tool_name, args, content)) is not None:
+    if (refused := _summarize_refused_tool_result(tool_name, args, content, disposition)) is not None:
         return refused
     content_len = len(content)
     output_text = tool_output_text(tool_name, content)
@@ -3029,7 +3033,7 @@ class ContextCompressor(
         tool_name, tool_args = call_id_to_tool.get(msg.get("tool_call_id", ""), ("unknown", ""))
         if _is_protected_skill_row(tool_name, tool_args, protected_skills):
             return False
-        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content)}
+        result[idx] = {**msg, "content": _summarize_tool_result(tool_name, tool_args, content, msg.get("effect_disposition"))}
         return True
 
     def _tail_soft_ceiling(self, token_budget: int) -> int:
@@ -3203,6 +3207,11 @@ class ContextCompressor(
             if len(content) > self._CONTENT_MAX:
                 content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
+                # The row's effect_disposition never reaches the summarizer, so an unfinished call says it in words.
+                disposition = msg.get("effect_disposition")
+                outcome = disposition and unfinished_outcome(str(msg.get("tool_name") or msg.get("name") or ""), content, disposition)
+                if outcome and outcome not in content:
+                    content += f"\n[{outcome}]"
                 parts.append(f"[TOOL RESULT {msg.get('tool_call_id', '')}]: {content}")
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
@@ -3264,7 +3273,7 @@ class ContextCompressor(
                     assistant_actions.append(text)
             elif role == "tool":
                 tool_name, tool_args = call_id_to_tool.get(str(msg.get("tool_call_id") or ""), ("unknown", ""))
-                tool_actions.append(_summarize_tool_result(tool_name, tool_args, text or ""))
+                tool_actions.append(fallback_tool_action(tool_name, tool_args, msg, text))
                 if re.search(r"\b(error|failed|exception|traceback|timeout|timed out|fatal)\b", text, re.IGNORECASE):
                     blockers.append(text[:500])
         return {
