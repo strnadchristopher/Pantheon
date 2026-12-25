@@ -45,7 +45,7 @@ def _load_guard_scripts() -> tuple[str, ...]:
 
 _GUARD_SCRIPTS = _load_guard_scripts()
 _SUPPORT = ("scripts/ci/profile_scope_patterns.json", "scripts/install_root_lint_baseline.json",
-            "scripts/lint_diff.py", "scripts/ci/lint_diff_context.py", "agent/subdirectory_hints.py", *_GUARD_SCRIPTS)
+            "scripts/lint_diff.py", "scripts/push_base.py", "scripts/ci/lint_diff_context.py", "agent/subdirectory_hints.py", *_GUARD_SCRIPTS)
 # The config guards fail when a tree they scan is missing, so the fixture carries an empty stand-in.
 # The fixture's MOVES is empty, so its stand-ins and support files sit at their old paths.
 _SCANNED_TREES = sorted({*check_config_yaml_readers.DEFAULT_TREES, *check_config_yaml_writers.DEFAULT_TREES})
@@ -373,6 +373,21 @@ def test_a_branch_cannot_relax_its_own_switch(tmp_path, monkeypatch, capsys):
     repo = _branch_behind_main(tmp_path, 'ENFORCEMENT = "blocking"\n', grown_and_off)
     monkeypatch.chdir(repo)
     assert cli.main([]) == 1, capsys.readouterr().out
+
+
+def test_local_runs_judge_only_what_the_branch_adds_to_beta(tmp_path, monkeypatch, capsys):
+    """Growth beta already accepted is not re-measured on every branch cut from beta."""
+    repo, base = _ratchet_repo(tmp_path, 'ENFORCEMENT = "blocking"\n')
+    _git(repo, "update-ref", "refs/remotes/origin/main", base)
+    beta = _commit(repo, {"pkg/a.py": _GROWN})
+    _git(repo, "update-ref", "refs/remotes/origin/beta", beta)
+    _commit(repo, {"pkg/new.py": "def new():\n    return 1\n"})
+    monkeypatch.chdir(repo)
+    assert cli.main([]) == 0, capsys.readouterr().out
+    assert f"code health: 1 files vs {beta[:12]}" in capsys.readouterr().out
+    assert cli.main(["--base", "origin/main"]) == 1  # a promotion still judges all of beta
+    _commit(repo, {"pkg/new.py": _SWALLOW})
+    assert cli.main([]) == 1, capsys.readouterr().out  # the branch's own finding still blocks
 
 
 # --- F23: the hooks under Git for Windows with MSYS path conversion disabled -----------------

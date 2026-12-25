@@ -63,7 +63,7 @@ def enforcement(repo: Path, rev: str) -> str:
 
 def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="code_health", description=__doc__)
-    p.add_argument("--base", help="base revision (default: merge-base of HEAD with origin/main)")
+    p.add_argument("--base", help="base revision (default: where HEAD left beta or main)")
     p.add_argument("--head", help="head commit or tree (default: the working tree, untracked included)")
     p.add_argument("--report", action="store_true", help="burn-down summary of the whole head tree")
     p.add_argument("--json", action="store_true", help="machine-readable findings")
@@ -142,8 +142,9 @@ def main(argv: list[str] | None = None) -> int:
             return _report(repo, head)
         if args.base:  # CI: the base is the target branch tip, which also holds the switch
             return run(repo, gitio.resolve_rev(repo, args.base), head, as_json=args.json)
-        # Locally the base is the merge-base, which lags main; the switch comes from the main tip
-        # so a flip on main reaches a branch without a rebase. The head never supplies it.
+        # Locally the base is where the work left its target branch, which lags main; the switch
+        # comes from the main tip so a flip on main reaches a branch without a rebase. The head
+        # never supplies it.
         tip = gitio.commit_or_none(repo, args.head) if args.head else None
         base = gitio.default_base(repo, tip or "HEAD")
         switch_rev = gitio.commit_or_none(repo, "origin/main") or base

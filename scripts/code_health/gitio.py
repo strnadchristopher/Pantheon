@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from hermes_agent.compat.paths import PathMoves, moves_from_source
+from scripts import push_base
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -50,7 +51,14 @@ def commit_or_none(repo: Path, rev: str) -> str | None:
 
 
 def default_base(repo: Path, tip: str = "HEAD") -> str:
-    """Merge-base of ``tip`` with origin/main (local runs); CI passes ``--base`` explicitly."""
+    """Where ``tip`` left the integration branches (local runs); CI passes ``--base`` explicitly.
+
+    ``scripts/push_base.py`` owns that rule. Measuring from main instead re-judges everything beta
+    has already accepted. Without a remote integration branch, the merge-base with main.
+    """
+    base = push_base.integration_base(repo, tip)
+    if base:
+        return resolve_rev(repo, base)  # integration_base returns ``tip`` as given, e.g. "HEAD"
     for ref in ("origin/main", "main"):
         out = git(repo, "merge-base", tip, ref, check=False).strip()
         if out:
