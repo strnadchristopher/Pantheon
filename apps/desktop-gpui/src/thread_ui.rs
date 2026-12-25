@@ -556,12 +556,17 @@ impl Workspace {
                 let Some(text) = text else {
                     return div().into_any_element();
                 };
-                let failed = tile.optimistic.as_ref().is_some_and(|send| {
-                    matches!(
-                        send.phase,
-                        hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
-                    )
-                });
+                let failed = tile
+                    .optimistic
+                    .as_ref()
+                    .is_some_and(|send| send.needs_person());
+                let status = if failed {
+                    "Send failed"
+                } else if tile.optimistic.as_ref().is_some_and(|send| send.waiting()) {
+                    "Waiting to send"
+                } else {
+                    "Sending…"
+                };
                 column()
                     .w_full()
                     .items_end()
@@ -596,10 +601,7 @@ impl Workspace {
                             .when(!failed, |cue| {
                                 cue.absolute().right(px(12.)).bottom(px(-14.))
                             })
-                            .child(
-                                muted(if failed { "Send failed" } else { "Sending…" }, palette)
-                                    .text_size(crate::theme::scaled(11.)),
-                            )
+                            .child(muted(status, palette).text_size(crate::theme::scaled(11.)))
                             .when_some(
                                 tile.optimistic
                                     .as_ref()
@@ -700,10 +702,17 @@ impl Workspace {
                 let Some(entry) = tile.outbox.get(index) else {
                     return div().into_any_element();
                 };
+                // A steer or queued message already has its bubble above the reply.
+                if entry.busy.is_some() && tile.shows_recent(&entry.text) {
+                    return div().into_any_element();
+                }
                 let status = match entry.delivery {
                     OutboxDelivery::Queued => "Waiting for connection",
                     OutboxDelivery::Sending => "Sending…",
                     OutboxDelivery::Sent => "Sent",
+                    OutboxDelivery::Failed {
+                        retry_on_attach: true,
+                    } => "Waiting to send",
                     OutboxDelivery::Failed { .. } => "Delivery unconfirmed",
                 };
                 column()

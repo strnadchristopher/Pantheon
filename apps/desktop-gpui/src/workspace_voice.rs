@@ -1192,6 +1192,7 @@ impl Workspace {
                 // The live voice already answered aloud; the row stays the user's words.
                 voice_aside: Some(VoiceAside::LIVE),
                 attachments: Vec::new(),
+                submission_id: None,
             };
             call.steering = Some(Steering {
                 generation,

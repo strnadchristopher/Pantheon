@@ -28,6 +28,7 @@ impl Workspace {
             },
             typed: editor.has_typed_provenance() && tile.images.is_empty(),
             attachments: Vec::new(),
+            busy: None,
             delivery: OutboxDelivery::Queued,
         });
         tile.draft
@@ -45,21 +46,43 @@ impl Workspace {
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
+        if tile.refreshing {
+            return;
+        }
+        let waiting = tile.optimistic.as_ref().is_some_and(|send| send.waiting());
+        if tile.session.is_none() && tile.stored.is_some() && (waiting || !tile.outbox.is_empty()) {
+            // The attach itself was refused. A good snapshot drains again.
+            self.resume(key, cx);
+            return;
+        }
+        // The dropped send is older than anything in the outbox, so it goes first.
+        if waiting {
+            self.retry_optimistic_send(key, cx);
+            return;
+        }
         let Some(entry) = tile.outbox.first() else {
             return;
         };
-        if tile.running
-            || tile.refreshing
+        let due = match entry.delivery {
+            OutboxDelivery::Queued => true,
+            OutboxDelivery::Failed { retry_on_attach } => retry_on_attach || manual,
+            OutboxDelivery::Sending | OutboxDelivery::Sent => false,
+        };
+        if !due
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
-            || !matches!(
-                entry.delivery,
-                OutboxDelivery::Queued
-                    | OutboxDelivery::Failed {
-                        retry_on_attach: true
-                    }
-            ) && !(manual && matches!(entry.delivery, OutboxDelivery::Failed { .. }))
+            || tile
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.in_flight())
         {
+            return;
+        }
+        if entry.busy.is_some() {
+            self.deliver_busy(key, cx);
+            return;
+        }
+        if tile.running {
             return;
         }
 
@@ -73,6 +96,40 @@ impl Workspace {
         }
         self.tile_mut(key).unwrap().routing_outbox = None;
         self.deliver_outbox(key, cx);
+    }
+
+    /// Send the waiting message again after the contract's delay. A dropped connection cancels this:
+    /// attaching drains by itself.
+    pub(super) fn retry_delivery_later(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let delay = hermes_desktop_gpui::delivery::retry_delay(tile.send_attempts, rand::random());
+        tile.send_attempts = tile.send_attempts.saturating_add(1);
+        let connection = self.connection;
+        let timer = cx.background_executor().timer(delay);
+        cx.spawn(async move |app, cx| {
+            timer.await;
+            let _ = app.update(cx, |app, cx| {
+                if app.connection == connection {
+                    app.drain_outbox(key, false, cx);
+                }
+            });
+        })
+        .detach();
+        self.schedule_save(cx);
+        cx.notify();
+    }
+
+    /// Keep an unanswered send and try it again under the same id.
+    pub(super) fn hold_optimistic_send(&mut self, key: u64, cx: &mut Context<Self>) {
+        if let Some(tile) = self.tile_mut(key) {
+            if let Some(send) = &mut tile.optimistic {
+                send.hold();
+            }
+            tile.sync_list_tail();
+        }
+        self.retry_delivery_later(key, cx);
     }
 
     fn deliver_outbox(&mut self, key: u64, cx: &mut Context<Self>) {
@@ -186,6 +243,20 @@ impl Workspace {
         let Some(entry) = tile.outbox.first_mut().filter(|entry| entry.id == id) else {
             return;
         };
+        if reply.retryable() {
+            if let Some(next) = entry.delivery.transition(OutboxDelivery::Failed {
+                retry_on_attach: true,
+            }) {
+                entry.delivery = next;
+                tile.sync_list_tail();
+                self.retry_delivery_later(key, cx);
+            }
+            return;
+        }
+        if entry.busy.is_some() {
+            self.busy_delivered(key, reply, cx);
+            return;
+        }
         let accepted = match reply.decode::<Submit>() {
             Ok(SubmitReply::Admission(ack)) => tile.session.as_ref().is_some_and(|session| {
                 profile.as_ref() == Some(&ack.target.profile_id)
@@ -206,6 +277,7 @@ impl Workspace {
         if let Some(delivery) = entry.delivery.transition(next) {
             entry.delivery = delivery;
             if delivery == OutboxDelivery::Sent {
+                tile.send_attempts = 0;
                 let entry = tile.outbox.remove(0);
                 // Keep the local user row present while the authoritative snapshot catches up.
                 if !tile
@@ -270,7 +342,8 @@ impl Workspace {
             tile.sync_list_tail();
             tile.scroll_to_bottom();
         }
-        self.schedule_save(cx);
+        // On disk before it is sent, so a crash cannot lose it.
+        self.flush_workspace(cx);
         cx.notify();
     }
 
@@ -297,12 +370,16 @@ impl Workspace {
         let Some(tile) = self.tile_mut(key) else {
             return;
         };
-        if tile.refreshing || tile.running || tile.creating.is_some() || tile.staging {
+        if tile.refreshing || tile.creating.is_some() || tile.staging {
             return;
         }
         let Some(send) = &mut tile.optimistic else {
             return;
         };
+        // The running turn may be this message's own: the same id gets its receipt, not a second turn.
+        if tile.running && !send.waiting() {
+            return;
+        }
         if !send.retry() {
             return;
         }

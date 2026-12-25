@@ -480,6 +480,11 @@ impl Workspace {
                     }
                 }
             }
+            Err(reason)
+                if hermes_desktop_gpui::delivery::retryable(&reason) && continuation.is_some() =>
+            {
+                self.hold_optimistic_send(key, cx);
+            }
             Err(reason) => {
                 image.error = Some(reason);
                 tile.notice = Some("Attachment upload failed · retry or remove the file".into());

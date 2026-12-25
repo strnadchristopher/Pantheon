@@ -613,6 +613,9 @@ method!(Steer, "session.steer", SteerReply, {
     /// owner without the capability never sees the key.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// `durable-steer-v1` only: the steer is saved under this id, so a retry never steers twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub submission_id: Option<String>,
 });
 /// `{spoken: true, mode}`: `live` when a live voice already answered the user aloud.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -634,7 +637,11 @@ pub struct SteerReply {
     /// The text was steered; the attachments, with the same text, were queued as the next prompt.
     #[serde(default)]
     pub attachments_queued: bool,
+    /// `durable-steer-v1`: `steered`, or `next_turn` when the running turn could not take it.
+    #[serde(default)]
+    pub disposition: Option<String>,
 }
+pub const DURABLE_STEER_CAPABILITY: &str = "durable-steer-v1";
 pub const STEER_ATTACHMENTS_CAPABILITY: &str = "steer-attachments-v1";
 method!(StageImage, "image.attach_bytes", StagedImage, {
     pub session_id: String,
@@ -1005,6 +1012,29 @@ mod attachment_tests {
         assert_eq!(
             serde_json::to_value(&submit).unwrap()["attachments"],
             serde_json::json!([{"path": "/p/a.jpg", "mime": "image/jpeg"}])
+        );
+    }
+
+    #[test]
+    fn a_steer_carries_its_id_only_for_a_gateway_that_saves_it() {
+        let mut steer = Steer {
+            session_id: "s".into(),
+            execution_generation: 1,
+            text: "t".into(),
+            voice_aside: None,
+            attachments: Vec::new(),
+            submission_id: None,
+        };
+        assert!(
+            serde_json::to_value(&steer)
+                .unwrap()
+                .get("submission_id")
+                .is_none()
+        );
+        steer.submission_id = Some("stable".into());
+        assert_eq!(
+            serde_json::to_value(&steer).unwrap()["submission_id"],
+            "stable"
         );
     }
 
@@ -1635,6 +1665,7 @@ mod pending_admission_tests {
             text: "Swap Paris for Rome.".into(),
             voice_aside,
             attachments: Vec::new(),
+            submission_id: None,
         };
         assert_eq!(
             serde_json::to_value(steer(Some(VoiceAside::LIVE))).unwrap()["voice_aside"],

@@ -190,7 +190,13 @@ impl Workspace {
                 child.disconnected();
             }
             if let Some(send) = &mut tile.optimistic {
-                send.fail(true);
+                send.hold();
+            }
+            tile.send_attempts = 0;
+            // An upload cut off here has no reply to wait for; the resend uploads it again.
+            tile.staging = false;
+            for image in &mut tile.images {
+                image.uploading = false;
             }
             if let Some(entry) = tile.outbox.first_mut()
                 && let Some(failed) = entry.delivery.transition(OutboxDelivery::Failed {
@@ -199,7 +205,11 @@ impl Workspace {
             {
                 entry.delivery = failed;
             }
-            if let Some(sent) = tile.submission.pending() {
+            if tile.submission.pending().is_some()
+                && tile.optimistic.as_ref().is_some_and(|send| send.waiting())
+            {
+                tile.transition_submission(Submission::Idle);
+            } else if let Some(sent) = tile.submission.pending() {
                 tile.transition_submission(Submission::Recovery(Recovery {
                     text: sent.text.clone(),
                     uncertain: true,
@@ -209,6 +219,7 @@ impl Workspace {
                 && let Some(message) = tile
                     .messages
                     .iter()
+                    .rev()
                     .find(|message| message.display_kind.as_deref() == Some("composer_sending"))
             {
                 tile.transition_submission(Submission::Recovery(Recovery {
@@ -381,7 +392,7 @@ impl Workspace {
         // Every road that admits a prompt (composer, outbox, voice, busy queue) names it here, so its
         // message.start echo is recognised as this window's own. A steer's queued attachments carry
         // an owner-made id: their echo paints the row with the images when that turn starts.
-        if M::NAME == Submit::NAME {
+        if M::NAME == Submit::NAME || M::NAME == Steer::NAME {
             let sent = serde_json::to_value(&params).unwrap_or_default();
             for key in ["input_id", "submission_id"] {
                 if let Some(id) = sent.get(key).and_then(serde_json::Value::as_str) {
@@ -559,7 +570,11 @@ impl Workspace {
                             }
                             Some(operation) => this.response(
                                 operation,
-                                Reply::Refused(format!("Gateway did not answer {}", M::NAME)),
+                                Reply::Refused(format!(
+                                    "{} {}",
+                                    hermes_desktop_gpui::delivery::UNANSWERED,
+                                    M::NAME
+                                )),
                                 cx,
                             ),
                             None => return,

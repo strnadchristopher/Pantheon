@@ -1,6 +1,6 @@
-use super::{Operation, Workspace};
+use super::{Operation, OutboxDelivery, OutboxPrompt, Tile, Workspace};
 use gpui::{Context, Window};
-use hermes_desktop_gpui::{busy_attachments, gateway::Reply, wire::*};
+use hermes_desktop_gpui::{busy_attachments, drafts::BusySend, gateway::Reply, wire::*};
 
 impl Workspace {
     /// A fixed composer budget, independent of queue length and model-facing payload size.
@@ -60,12 +60,8 @@ impl Workspace {
         if draft.is_composing() || draft.text.trim().is_empty() {
             return;
         }
-        let steer_attachments = self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|capability| capability == STEER_ATTACHMENTS_CAPABILITY)
-        });
+        let steer_attachments = self.has_capability(STEER_ATTACHMENTS_CAPABILITY);
+        let durable = queued || self.has_capability(DURABLE_STEER_CAPABILITY);
         let chips: Vec<_> = tile
             .images
             .iter()
@@ -88,44 +84,43 @@ impl Workspace {
         let Some(snapshot) = &tile.session else {
             return;
         };
-        let session = snapshot.session_id.clone();
-        let operation = Operation::BusyInput {
-            tile: key,
-            session: session.clone(),
-            text: text.clone(),
-            queued,
-            attachments: attachments.clone(),
-        };
-        let sent = if queued {
+        let sent = durable || {
+            // An older gateway keeps no id for a steer, so a retry could steer twice: one attempt.
+            let session = snapshot.session_id.clone();
             self.call(
-                operation,
-                Submit {
-                    session_id: session,
-                    input_id: uuid::Uuid::new_v4().to_string(),
+                Operation::BusyInput {
+                    tile: key,
+                    session: session.clone(),
                     text: text.clone(),
-                    typed_style: None,
-                    queued: Some(true),
-                    attachments,
-                    enhance: self.enhance_flag(),
-                    voice: None,
+                    attachments: attachments.clone(),
                 },
-                cx,
-            )
-        } else {
-            self.call(
-                operation,
                 Steer {
                     session_id: session,
                     execution_generation: tile.generation,
                     text: text.clone(),
                     voice_aside: None,
-                    attachments,
+                    attachments: attachments.clone(),
+                    submission_id: None,
                 },
                 cx,
             )
         };
         if sent && let Some(tile) = self.tile_mut(key) {
-            tile.busy_input = true;
+            tile.busy_input = !durable;
+            if durable {
+                tile.outbox.push(OutboxPrompt {
+                    id: uuid::Uuid::new_v4().to_string(),
+                    text: text.clone(),
+                    typed: false,
+                    attachments,
+                    busy: Some(if queued {
+                        BusySend::Queue
+                    } else {
+                        BusySend::Steer
+                    }),
+                    delivery: OutboxDelivery::Queued,
+                });
+            }
             // In flight with the send; a refused send puts them back (busy_input_written).
             tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
@@ -135,10 +130,140 @@ impl Workspace {
             let mut message = Message::plain("user", text);
             message.display_kind = Some("composer_sending".into());
             tile.push_message(message);
+            tile.sync_list_tail();
             tile.scroll_to_bottom();
             tile.notice = None;
         }
-        self.schedule_save(cx);
+        if durable {
+            // On disk before it is sent, so a crash cannot lose it.
+            self.flush_workspace(cx);
+            self.drain_outbox(key, false, cx);
+        } else {
+            self.schedule_save(cx);
+        }
+        cx.notify();
+    }
+
+    fn has_capability(&self, name: &str) -> bool {
+        self.runtime.as_ref().is_some_and(|runtime| {
+            runtime
+                .capabilities
+                .iter()
+                .any(|capability| capability == name)
+        })
+    }
+
+    /// Send the first outbox entry, a steer or a message queued behind a turn, under its own id.
+    pub(super) fn deliver_busy(&mut self, key: u64, cx: &mut Context<Self>) {
+        let Some(tile) = self.tile_ref(key) else {
+            return;
+        };
+        let (Some(entry), Some(session)) = (tile.outbox.first().cloned(), &tile.session) else {
+            return;
+        };
+        let session_id = session.session_id.clone();
+        let execution_generation = tile.generation;
+        let operation = Operation::DeliverOutbox(key, entry.id.clone());
+        // A gateway rolled back since the first attempt still knows the id as a queued message.
+        let steer =
+            entry.busy == Some(BusySend::Steer) && self.has_capability(DURABLE_STEER_CAPABILITY);
+        let sent = if steer {
+            self.call(
+                operation,
+                Steer {
+                    session_id,
+                    execution_generation,
+                    text: entry.text,
+                    voice_aside: None,
+                    attachments: entry.attachments,
+                    submission_id: Some(entry.id),
+                },
+                cx,
+            )
+        } else {
+            self.call(
+                operation,
+                Submit {
+                    session_id,
+                    input_id: entry.id,
+                    text: entry.text,
+                    typed_style: None,
+                    queued: Some(true),
+                    attachments: entry.attachments,
+                    enhance: self.enhance_flag(),
+                    voice: None,
+                },
+                cx,
+            )
+        };
+        if let Some(tile) = self.tile_mut(key)
+            && sent
+            && let Some(entry) = tile.outbox.first_mut()
+            && let Some(next) = entry.delivery.transition(OutboxDelivery::Sending)
+        {
+            entry.delivery = next;
+            tile.sync_list_tail();
+        }
+        cx.notify();
+    }
+
+    /// The gateway's answer for the first outbox entry. "Try again" answers never reach here.
+    pub(super) fn busy_delivered(&mut self, key: u64, reply: Reply, cx: &mut Context<Self>) {
+        let owner = self
+            .identity
+            .as_ref()
+            .map(|identity| identity.profile_id.clone());
+        let Some(tile) = self.tile_mut(key) else {
+            return;
+        };
+        let Some(snapshot) = &tile.session else {
+            return;
+        };
+        let (session, epoch) = (snapshot.session_id.clone(), snapshot.authority_epoch);
+        // Only an admission receipt names its chat; a steer receipt answers for the running turn.
+        let admission = matches!(&reply, Reply::Result(value) if value.get("ref").is_some());
+        let result = if admission {
+            reply.decode::<Submit>().and_then(|receipt| match receipt {
+                SubmitReply::Admission(ack)
+                    if ack.target.session_id == session
+                        && Some(ack.target.profile_id.as_str()) == owner.as_deref()
+                        && ack.authority_epoch == epoch
+                        // "unknown" is saved too: its turn was cut off and the gateway settles it.
+                        && matches!(
+                            ack.status.as_str(),
+                            "queued" | "started" | "terminal" | "unknown"
+                        ) =>
+                {
+                    Ok(Landed::NextTurn)
+                }
+                _ => Err("The message was not queued".into()),
+            })
+        } else {
+            reply.decode::<Steer>().and_then(|steer| match steer {
+                steer if steer.status == "queued" && steer.authority_epoch == epoch => {
+                    Ok(if steer.disposition.as_deref() == Some("next_turn") {
+                        Landed::NextTurn
+                    } else {
+                        Landed::Turn {
+                            attachments_wait: steer.attachments_queued,
+                        }
+                    })
+                }
+                _ => Err("The turn no longer accepts steering. Send the message again.".into()),
+            })
+        };
+        let entry = tile.outbox.remove(0);
+        tile.send_attempts = 0;
+        if result.is_ok() && !tile.shows_recent(&entry.text) {
+            // Sent before this app restarted, so no bubble was waiting for it.
+            let mut message = Message::plain("user", entry.text.clone());
+            message.display_kind = Some("composer_sending".into());
+            tile.push_message(message);
+        }
+        tile.settle_busy(entry.text, &entry.attachments, result, cx);
+        tile.sync_list_tail();
+        self.flush_workspace(cx);
+        self.drain_outbox(key, false, cx);
         cx.notify();
     }
 
@@ -147,15 +272,10 @@ impl Workspace {
         key: u64,
         session: &str,
         text: String,
-        queued: bool,
         attachments: Vec<Attachment>,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let owner = self
-            .identity
-            .as_ref()
-            .map(|identity| identity.profile_id.clone());
         let Some(tile) = self.tile_mut(key).filter(|tile| {
             tile.session
                 .as_ref()
@@ -169,72 +289,99 @@ impl Workspace {
             .as_ref()
             .map(|snapshot| snapshot.authority_epoch)
             .unwrap_or(0);
-        let result = if queued {
-            reply.decode::<Submit>().and_then(|receipt| match receipt {
-                SubmitReply::Admission(ack)
-                    if ack.target.session_id == session
-                        && Some(ack.target.profile_id.as_str()) == owner.as_deref()
-                        && ack.authority_epoch == epoch
-                        && matches!(ack.status.as_str(), "queued" | "started" | "terminal") =>
-                {
-                    Ok(false)
-                }
-                _ => Err("The message was not queued".into()),
-            })
-        } else {
-            reply.decode::<Steer>().and_then(|receipt| {
-                if receipt.status == "queued"
-                    && receipt.execution_generation == tile.generation
-                    && receipt.authority_epoch == epoch
-                {
-                    // steer-attachments-v1: the text joined the turn, the attachments wait for the next.
-                    Ok(receipt.attachments_queued)
-                } else {
-                    Err("The turn no longer accepts steering. Send the message again.".into())
-                }
-            })
-        };
-        if result.is_ok() && !queued {
-            tile.send_count += 1;
-            tile.send_accepted = Some(std::time::Instant::now());
-        }
-        if let Some(index) = tile.messages.iter().position(|message| {
-            message.display_kind.as_deref() == Some("composer_sending") && message.text() == text
-        }) {
-            if result.is_ok() {
-                tile.messages[index].display_kind = Some(
-                    if queued {
-                        "composer_queued"
-                    } else {
-                        "composer_steered"
-                    }
-                    .into(),
-                );
+        let result = reply.decode::<Steer>().and_then(|receipt| {
+            if receipt.status == "queued"
+                && receipt.execution_generation == tile.generation
+                && receipt.authority_epoch == epoch
+            {
+                Ok(Landed::Turn {
+                    attachments_wait: receipt.attachments_queued,
+                })
             } else {
-                tile.messages.remove(index);
-                tile.parsed_messages.remove(index);
-                tile.reset_list();
+                Err("The turn no longer accepts steering. Send the message again.".into())
             }
-        }
-        if result == Ok(true) {
-            tile.notice = Some(busy_attachments::QUEUED_NOTICE.into());
-        }
-        if let Err(reason) = result {
-            tile.draft.update(cx, |editor, cx| {
-                let recovered = if editor.text.is_empty() {
-                    text
-                } else {
-                    format!("{text}\n\n{}", editor.text)
-                };
-                editor.set_text(recovered, cx);
-            });
-            // Nothing was queued: the images go back on the composer with the text.
-            super::outbox::restore_images(tile, &attachments);
-            tile.notice = Some(reason);
-        }
-        tile.scroll_to_bottom();
+        });
+        tile.settle_busy(text, &attachments, result, cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+}
+
+/// Where the gateway put a message sent while a turn ran.
+enum Landed {
+    /// steer-attachments-v1: the text joined the turn, its attachments may wait for the next.
+    Turn {
+        attachments_wait: bool,
+    },
+    NextTurn,
+}
+
+impl Tile {
+    /// Whether one of the newest user rows already shows this text.
+    pub(crate) fn shows_recent(&self, text: &str) -> bool {
+        self.messages
+            .iter()
+            .rev()
+            .filter(|message| message.role == "user")
+            .take(3)
+            .any(|message| message.text() == text)
+    }
+
+    /// Mark the waiting bubble as landed, or put a refused message back on the composer.
+    fn settle_busy(
+        &mut self,
+        text: String,
+        attachments: &[Attachment],
+        result: Result<Landed, String>,
+        cx: &mut Context<Workspace>,
+    ) {
+        let row = self.messages.iter().position(|message| {
+            message.display_kind.as_deref() == Some("composer_sending") && message.text() == text
+        });
+        match result {
+            Ok(landed) => {
+                let steered = matches!(landed, Landed::Turn { .. });
+                if steered {
+                    self.send_count += 1;
+                    self.send_accepted = Some(std::time::Instant::now());
+                }
+                if let Some(index) = row {
+                    let kind = if steered {
+                        "composer_steered"
+                    } else {
+                        "composer_queued"
+                    };
+                    self.messages[index].display_kind = Some(kind.into());
+                }
+                if matches!(
+                    landed,
+                    Landed::Turn {
+                        attachments_wait: true
+                    }
+                ) {
+                    self.notice = Some(busy_attachments::QUEUED_NOTICE.into());
+                }
+            }
+            Err(reason) => {
+                if let Some(index) = row {
+                    self.messages.remove(index);
+                    self.parsed_messages.remove(index);
+                    self.reset_list();
+                }
+                self.draft.update(cx, |editor, cx| {
+                    let recovered = if editor.text.is_empty() {
+                        text
+                    } else {
+                        format!("{text}\n\n{}", editor.text)
+                    };
+                    editor.set_text(recovered, cx);
+                });
+                // Nothing was queued: the images go back on the composer with the text.
+                super::outbox::restore_images(self, attachments);
+                self.notice = Some(reason);
+            }
+        }
+        self.scroll_to_bottom();
     }
 }
 

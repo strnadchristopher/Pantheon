@@ -79,6 +79,16 @@ pub struct OutboxPrompt {
     // process exited after admission was committed.
     #[serde(skip)]
     pub delivery: OutboxDelivery,
+    /// Sent while a turn ran, so it does not wait for that turn to end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<BusySend>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BusySend {
+    Steer,
+    Queue,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -410,6 +420,7 @@ mod tests {
             text: "queued while disconnected".into(),
             typed: true,
             attachments: Vec::new(),
+            busy: None,
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),

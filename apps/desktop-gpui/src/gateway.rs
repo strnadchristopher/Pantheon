@@ -245,6 +245,11 @@ impl Reply {
         }
     }
 
+    /// The gateway is busy or silent, not refusing: the same id is sent again (`delivery`).
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Refused(reason) if crate::delivery::retryable(reason))
+    }
+
     pub fn declined_before_admission(&self) -> bool {
         matches!(self, Self::Refused(reason) if matches!(reason.as_str(),
             "invalid params" | "permission denied" | "profile mismatch" |

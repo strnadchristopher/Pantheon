@@ -1471,6 +1471,20 @@ def composer_journey(window, out, quota_log):
     shot("queued")
     require(any(call["method"] == "session.steer" for call in calls()), "Enter did not steer")
     require(any(call["method"] == "prompt.submit" and call.get("queued") is True for call in calls()), "Alt+Enter did not queue")
+    # A refusal that passes by itself: the steer goes again under the same id, without the person.
+    quota_log.with_name("composer-steer-fail").write_text("queue_full")
+    before = len([call for call in calls() if call["method"] == "session.steer"])
+    draft("Deliver this after a busy moment")
+    window.ids.key("Return")
+    window.state(draft="", running=True)
+    window.wait(lambda frame: frame["state"]["draft"] == "" and all(tab["outbox"] == 0 for tab in frame["state"]["navigationTabs"])
+                and len([call for call in calls() if call["method"] == "session.steer"]) == before + 2,
+                "a steer refused by a full queue was not sent again")
+    retried = [call["input_id"] for call in calls() if call["method"] == "session.steer"][before:]
+    require(retried[0] and retried[0] == retried[1], f"the steer retry changed its id: {retried}")
+    require([text for role, text in window.read()["state"]["messages"] if role == "user"].count("Deliver this after a busy moment") == 1,
+            "the retried steer shows more than one bubble")
+    shot("steer-retried")
     draft("fixture refuse steer")
     window.ids.key("Return")
     window.state(draft="fixture refuse steer", running=True)
