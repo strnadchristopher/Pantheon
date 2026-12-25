@@ -161,6 +161,12 @@ def last_drained_steer_parts(agent, steer_text: str) -> list:
     return [(part.text, part.voice) for part in parts]
 
 
+def last_drained_steer_tickets(agent, steer_text: str) -> list:
+    """The tickets (saved admission ids) in the text the last ``_drain_pending_steer`` returned."""
+    drained, parts = vars(agent).get("_steer_last_drain", (None, None))
+    return [part.ticket for part in parts or () if part.ticket is not None] if drained == steer_text else []
+
+
 def _steer_fates(agent) -> dict:
     """``{ticket: consumed}`` for ticketed steers that left the buffer: True when a drain handed the text
     to the turn, False when it was dropped unread. ``withdraw_steer`` reads each one once."""

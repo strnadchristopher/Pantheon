@@ -19,6 +19,7 @@ from persistence.authority.vocabulary import (
 from persistence.authority.admissions import (
     AdmissionStatus, merged_wait, raise_gate, transition_admission, wait_values, wait_view)
 from persistence.core.errors import AuthorityRefusal
+from session_rules.turns import STEER_ADMISSIONS_METADATA_KEY
 
 from .._schema import _delete_meta, _meta_row
 from ._admission_owner import authorize_admission, close_discarded_turn
@@ -468,6 +469,23 @@ def retarget_local_automation(holder, *, epoch: int, session_id: str, principal_
     return holder._execute_write(write)
 
 
+def _recover_steer(conn, admission_id: str, session_id: str) -> None:
+    """A steer handed to a claim that died with its owner: ``steered`` when a saved steer row names it
+    (the turn read it), else queued again in its FIFO place, so a hard kill never loses one."""
+    from ._local import local_physical_target
+    chain = _canonical_chain(conn, local_physical_target(conn, session_id))
+    read = conn.execute(
+        f"""SELECT 1 FROM messages WHERE session_id IN ({','.join('?' * len(chain))}) AND role='user'
+            AND instr(display_metadata, ?) AND instr(display_metadata, ?)""",
+        (*chain, f'"{STEER_ADMISSIONS_METADATA_KEY}"', f'"{admission_id}"')).fetchone()
+    if read is not None:
+        conn.execute("UPDATE session_admissions SET outcome='steered' WHERE admission_id=?", (admission_id,))
+        return
+    status = transition_admission(AdmissionStatus.TERMINAL, AdmissionStatus.QUEUED, outcome=STEERING)
+    conn.execute('UPDATE session_admissions SET status=?,outcome=NULL,owner_epoch=NULL,generation=NULL '
+                 'WHERE admission_id=?', (status, admission_id))
+
+
 def recover_session_inputs(holder, *, epoch: int) -> int:
     """Fence lost work. Coordinator notes can replay: their transcript insert is keyed by admission."""
     def write(conn):
@@ -475,9 +493,9 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         from ..workers._runtime_workers import retire_stale_children
         retire_stale_children(conn, epoch)
         conn.execute("UPDATE worker_executions SET status='unknown' WHERE status IN ('registered','running') AND owner_epoch!=?", (epoch,))
-        # A steer handed to a lost claim may or may not have reached its agent: never replayed.
-        conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
-                     "AND owner_epoch!=?", (STEERING, epoch))
+        for row in conn.execute("SELECT admission_id,target_session_id FROM session_admissions WHERE status='terminal' "
+                                "AND outcome=? AND owner_epoch!=?", (STEERING, epoch)).fetchall():
+            _recover_steer(conn, row['admission_id'], row['target_session_id'])
         conn.execute(
             """UPDATE session_admissions SET status='queued', owner_epoch=NULL, generation=NULL
                WHERE status='started' AND owner_epoch!=? AND principal_id LIKE 'automation:%'

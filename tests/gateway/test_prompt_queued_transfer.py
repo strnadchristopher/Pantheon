@@ -361,8 +361,8 @@ async def test_a_turn_that_ends_between_the_steer_commit_and_delivery_gets_its_p
     assert _ledger(authority.persistence) == [('running', 'terminal', 'completed'), ('follow-up', 'terminal', 'completed')]
 
 
-def test_an_owner_restart_mid_transfer_settles_the_steered_admission_interrupted(tmp_path, monkeypatch):
-    """Committed but not confirmed consumed when the owner died: interrupted, never auto-replayed."""
+def test_an_owner_killed_mid_transfer_queues_the_unread_steer_again(tmp_path, monkeypatch):
+    """No saved steer row names it, so the dead turn never read it: it waits in its own place."""
     db, authority = _authority(tmp_path, monkeypatch)
     store = authority.persistence
     with db:
@@ -375,7 +375,7 @@ def test_an_owner_restart_mid_transfer_settles_the_steered_admission_interrupted
                                generation=running.generation)
         epoch = store.runtime.begin_epoch(instance_id='next')
         store.admissions.recover(epoch=epoch)
-    assert _ledger(authority.persistence) == [('running', 'unknown', None), ('follow-up', 'terminal', 'interrupted')]
+    assert _ledger(authority.persistence) == [('running', 'unknown', None), ('follow-up', 'queued', None)]
 
 
 @pytest.mark.asyncio

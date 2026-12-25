@@ -395,7 +395,7 @@ class AdmissionRepository(Protocol):
         ...
 
     def recover(self, *, epoch: int) -> int:
-        """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, foreign-epoch in-flight steers settle ``interrupted``, and foreign-epoch started admissions go ``unknown``; returns how many admissions it marked."""
+        """Boot recovery: stale child workers retire, foreign-epoch live workers go ``unknown``, a foreign-epoch in-flight steer settles ``steered`` when a saved user row names it in ``display_metadata.steer_admissions`` and is queued again in its FIFO place otherwise, and foreign-epoch started admissions go ``unknown``; returns how many admissions it marked."""
         ...
 
     def resolve_unknown(self, *, epoch: int, admission_id: str, generation: int, notice: str | None = None, captured: CapturedResult | None = None, owner_settle: bool = False) -> AdmissionRecord:
