@@ -3,6 +3,7 @@
 import os
 import re
 import sys
+import time
 
 import pytest
 
@@ -26,7 +27,14 @@ def _foreground(command, tmp_path, monkeypatch):
 def _background(command, tmp_path, monkeypatch, use_pty=False):
     from terminal_backends.process_registry import process_registry
 
-    session = process_registry.spawn_local(f"{command}; exit 7", cwd=str(tmp_path), use_pty=use_pty)
+    # The PTY reader drops output left unread when the command exits, so hold the command until it is read.
+    hold = "read _; " if use_pty else ""
+    session = process_registry.spawn_local(f"{command}; {hold}exit 7", cwd=str(tmp_path), use_pty=use_pty)
+    if use_pty:
+        deadline = time.monotonic() + 60
+        while "NICE=" not in session.output_buffer and time.monotonic() < deadline:
+            time.sleep(0.02)
+        process_registry.submit_stdin(session.id, "")
     result = process_registry.wait(session.id, timeout=60)
     assert (result["exit_code"], session.pty_fallback or "") == (7, "")
     return result["output"]
