@@ -15,11 +15,12 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
+from agent.compression_marker import elide
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import _sanitize_tool_error
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
@@ -274,7 +275,10 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
+            # hook's instruction to the agent.
+            block_message = elide(block_message, DEFAULT_RESULT_SIZE_CHARS)
+            return function_args, (json.dumps({"error": block_message}, ensure_ascii=False), "plugin_block", block_message)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
