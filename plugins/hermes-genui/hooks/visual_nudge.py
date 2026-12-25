@@ -12,10 +12,13 @@ from ..core.guide import GUIDE
 # Surfaces that draw blocks: the Desktop app's local chat. Telegram, the CLI and the rest show tags as text.
 DRAWING_PLATFORMS = frozenset({"local", "desktop"})
 
+# An ask to draw, not a word that happens to be visual: "hows progress", "execute the plan" and "did the photo import
+# finish" are answered in words. So most nouns count only as the object of a request ("make me a budget dashboard").
 VISUAL = re.compile(
-    r"\b(dashboard|visual\w*|chart|graph|plot|compare|comparison|vs\.?|versus|itinerary|plan|trip|timeline|"
-    r"schedule|budget|breakdown|overview|report|interactive|rich|show me|photos?|pictures?|market|stocks?|"
-    r"trend|progress|checklist|calculat\w*|emi|sip)\b",
+    r"\b(compare|comparison|versus|itinerary|infographic|visuali[sz]e|chart|graph|plot|emi|sip)\b|"
+    r"\b(make|draw|build|create|give|show|get|want|need|see)\b[^.?!\n]{0,40}\b(dashboard|visuals?|timeline|schedule|"
+    r"budget|breakdown|overview|checklist|calculator|interactive|trends?|photos of|pictures of|market|stocks?)\b|"
+    r"\bplan\s+(me|us|a|an|my|our)\b[^.?!\n]{0,40}\b(trip|holiday|vacation|weekend|week|day|route|visit|party|meals?)\b",
     re.IGNORECASE,
 )
 
