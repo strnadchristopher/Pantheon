@@ -14,6 +14,7 @@ from typing import Any
 
 from tui_gateway import user_device_sidecar
 from session_rules.automation import DEFAULT_MAX_TURNS
+from gateway.response_filters import PRODUCER_NOTICE_DISPLAY_KINDS
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -819,7 +820,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
 def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
-    turn_author: dict | None = None, text: Any = None) -> None:
+    turn_author: dict | None = None, text: Any = None, wire_turn_id: str | None = None) -> None:
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
@@ -879,6 +880,11 @@ def _invoke_agent(
         run_kwargs["persist_user_display_kind"] = display_kind
     if display_metadata and "persist_user_display_metadata" in run_params:
         run_kwargs["persist_user_display_metadata"] = display_metadata
+    if (wire_turn_id and display_kind in PRODUCER_NOTICE_DISPLAY_KINDS
+            and "persist_user_message_uid" in run_params):
+        # A background completion's stored user row carries the wire turn id its
+        # message.start did, so Desktop's hydrate-then-replay finds one identity.
+        run_kwargs["persist_user_message_uid"] = wire_turn_id
     if turn_author and "turn_author" in run_params:
         run_kwargs["turn_author"] = turn_author
     if "prelude" in run_params:
@@ -1293,7 +1299,7 @@ def _run_prompt_submit(
             prompt, run_message, cols, streamer = prepared
             _invoke_agent(
                 sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text)
+                display_metadata, turn_author, text, wire_turn_id=segments.turn_id)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
