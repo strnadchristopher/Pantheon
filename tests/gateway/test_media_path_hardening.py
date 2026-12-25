@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from agent import file_safety
 from gateway.platforms import base
 from gateway.platforms.base import MEDIA_TAG_CLEANUP_RE, BasePlatformAdapter
 
@@ -175,3 +176,19 @@ def test_quoted_tilde_nul_tag_is_removed_from_the_caption():
         media, cleaned = BasePlatformAdapter.extract_media(text)
         assert media == []
         assert cleaned == "ok"
+
+
+@pytest.mark.parametrize("basename", file_safety.HOME_CREDENTIAL_FILES)
+def test_media_skips_home_credentials(tmp_path, monkeypatch, basename):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr("gateway.media_policy.media_delivery_strict", lambda: False)
+    project = tmp_path / "project"
+    project.mkdir()
+    for directory in (tmp_path, project):
+        (directory / basename).write_text("fixture")
+
+    media, _ = BasePlatformAdapter.extract_media(
+        f"MEDIA:{tmp_path / basename}\nMEDIA:{project / basename}\n"
+    )
+    assert [Path(path) for path, _ in media] == [(project / basename).resolve()]
