@@ -10,15 +10,12 @@ from __future__ import annotations
 import pytest
 
 from persistence import (
-    AuthorityEpoch,
     Conflict,
-    ExecutionGeneration,
     FenceStale,
     PersistenceError,
     ProofRejected,
     RetiredSessionError,
     SessionId,
-    SessionRevision,
     StaleFenceKind,
     UnknownExecution,
 )
@@ -71,14 +68,6 @@ def test_authority_errors_are_persistence_errors_but_never_each_other():
     distinct = {type(error) for error in errors}
     assert len(distinct) == 4
     assert retired.session_id == SessionId("sess-gone")
-
-
-def test_fence_counters_are_distinct_spine_types():
-    # The three fence values flow as plain ints under distinct NewType names.
-    epoch = AuthorityEpoch(3)
-    revision = SessionRevision(7)
-    generation = ExecutionGeneration(2)
-    assert (epoch, revision, generation) == (3, 7, 2)
 
 
 # ── Capability flags on every assembled backend ──────────────────

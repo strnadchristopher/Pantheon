@@ -96,13 +96,15 @@ class TestSafeWriteRoot:
 
     def test_safe_root_with_tilde_expansion(self, tmp_path: Path, monkeypatch):
         """~ in HERMES_WRITE_SAFE_ROOT should be expanded."""
-        # Use a real subdirectory of tmp_path so we can test tilde-style paths
         safe_root = tmp_path / "workspace"
         inside = safe_root / "file.txt"
         os.makedirs(safe_root, exist_ok=True)
 
-        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", str(safe_root))
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
+        monkeypatch.setenv("HERMES_WRITE_SAFE_ROOT", "~/workspace")
         assert _is_write_denied(str(inside)) is False
+        assert _is_write_denied(str(tmp_path / "outside.txt")) is True
 
     def test_safe_root_does_not_override_static_deny(self, tmp_path: Path, monkeypatch):
         """Even if a static-denied path is inside the safe root, it's still denied."""

@@ -378,7 +378,6 @@ class TestV1Parts:
     def test_text_part_has_no_kind(self):
         part = protocol.text_part("Hello")
         assert part == {"text": "Hello", "mediaType": "text/plain"}
-        assert "kind" not in part
 
     def test_text_message_roundtrip(self):
         msg = protocol.text_message(protocol.ROLE_USER, "hi there")

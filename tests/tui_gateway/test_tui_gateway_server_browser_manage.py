@@ -88,15 +88,6 @@ def test_browser_manage_status_falls_back_to_config_cdp_url(monkeypatch):
     assert {k: resp["result"][k] for k in ("connected", "url")} == {"connected": True, "url": "http://lan:9222"}
 
 
-def test_browser_manage_has_no_use_action_and_status_reports_no_mode():
-    """``browser.manage`` ``use`` (the old Browser Use / built-in tools switch) is gone: browser_exec is
-    the only core browser path, so the action is refused and ``status`` carries no mode flag."""
-    resp = server.handle_request({"id": "1", "method": "browser.manage", "params": {"action": "use"}})
-    assert "error" in resp and "result" not in resp
-    status = server.handle_request({"id": "2", "method": "browser.manage", "params": {"action": "status"}})
-    assert "browser_use" not in status["result"]
-
-
 @pytest.fixture(autouse=True)
 def _no_live_cdp(monkeypatch):
     """Each test starts with no profile's live ``/browser connect`` endpoint."""

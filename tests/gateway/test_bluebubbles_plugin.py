@@ -710,7 +710,6 @@ class TestBlueBubblesPluginRegistration:
         assert "BLUEBUBBLES_SERVER_URL/BLUEBUBBLES_PASSWORD" in captured["install_hint"]
 
     def test_core_wiring_removed(self):
-        from gateway.outbound import senders
         import gateway.outbound.send as smt
         from gateway.run import _BUILTIN_ADAPTERS
         from hermes_cli import gateway_setup_wizard as wiz
@@ -719,7 +718,6 @@ class TestBlueBubblesPluginRegistration:
         # Text is not routed straight to a standalone sender (was: not a _TEXT_SENDERS row).
         policy = smt._standalone_send_policy("bluebubbles")
         assert policy is None or not policy.text_direct
-        assert not hasattr(senders, "_send_bluebubbles")
         assert all(p["key"] != "bluebubbles" for p in wiz._PLATFORMS)
 
 

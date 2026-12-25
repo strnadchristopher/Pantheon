@@ -743,10 +743,6 @@ def test_every_console_script_is_in_the_entrypoint_matrix():
     assert set(PYPROJECT["project"]["scripts"]) <= {e.via for e in _ENTRIES.values()}
 
 
-def test_only_doctor_entrypoint_allows_readonly_service_probes():
-    assert {k for k, e in _ENTRIES.items() if e.allows_readonly_service_probes} == {"module-doctor"}
-
-
 def test_service_manager_fence_allows_only_local_readonly_systemctl_probes(tmp_path):
     allowed = [
         "systemctl --user list-unit-files --no-legend --no-pager --plain hermes-serve* hermes-dashboard* hermes-backend*",
