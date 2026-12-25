@@ -16,7 +16,7 @@ from gateway.session_contract import (
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
-from persistence.core.answering import answers_client, to_thread
+from persistence.core.answering import answers_client, awaited_task, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
 
 logger = logging.getLogger(__name__)
@@ -247,7 +247,7 @@ async def _titled_session_page(authority, actor, title: str) -> dict:
     from gateway.session_local_title import resolve_titled_session
     found = resolve_titled_session(authority, actor, title, missing_ok=True)
     from gateway.project_board_sessions import paused
-    if found is None or await asyncio.to_thread(paused, authority, found.session_id):
+    if found is None or await to_thread(paused, authority, found.session_id):
         return {'sessions': [], 'scope': 'stored'}
     store = authority_persistence(authority)
     row = store.sessions.get(found.session_id)
@@ -1049,10 +1049,10 @@ class AuthorityConnection:
             want_etags = (
                 display_only or compact_artifacts or if_none_match is not None or prefix_etag is not None
             )
-            transcript = asyncio.ensure_future(asyncio.to_thread(
+            transcript = asyncio.ensure_future(awaited_task(to_thread(
                 self._resume_rows_cached, ref.session_id, snapshot.history,
                 bool(params.get('display_projection')), display_only, omit,
-                compact_artifacts=compact_artifacts, want_etags=want_etags))
+                compact_artifacts=compact_artifacts, want_etags=want_etags)))
             try:
                 info = await self._resume_local_info(
                     snapshot.handle.ref, live, opening, live_reconnect=live_reconnect,
@@ -1096,7 +1096,7 @@ class AuthorityConnection:
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
                 'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
                 'prompts': list(snapshot.prompts), 'info': info,
-                'missed_approval': await asyncio.to_thread(missed, self.authority, ref.session_id),
+                'missed_approval': await to_thread(missed, self.authority, ref.session_id),
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
                 'open_requests': open_requests(self.authority.sessions[snapshot.handle.ref.session_id].event_stream,

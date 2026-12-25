@@ -269,18 +269,13 @@ async def test_a_waiting_client_never_waits_for_queued_token_totals(tmp_path, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('work', ['plugin-open-delivery', 'queue-drain', 'stale-inventory-rebuild'])
+@pytest.mark.parametrize('work', ['plugin-open-delivery', 'queue-drain'])
 async def test_work_a_resume_starts_but_does_not_await_reads_exact_totals(tmp_path, monkeypatch, work):
-    """The plugin delivery, the queue drain and the inventory rebuild behind a stale answer run on their own: a read
-    there, while the resume is still being answered, waits for the queued tokens. The resume's own reads do not."""
+    """The plugin delivery and the queue drain run on their own: a read there, while the resume is still being answered, waits for the queued tokens. The resume's own reads do not."""
     import asyncio
     import threading
-    from gateway import session_controls, session_deferred_pick, session_local_inventory, session_open
+    from gateway import session_controls, session_deferred_pick, session_open
     authority, actor, ref, physical = await _local_session(tmp_path, monkeypatch)
-    if work == 'stale-inventory-rebuild':
-        monkeypatch.setattr(session_local_inventory, 'session_inventory', lambda *_: {})
-        monkeypatch.setattr(session_local_inventory, '_FRESH_INVENTORY_TTL_S', 0)
-        await _resume(authority, actor, ref, omit_messages=True)  # caches the entry the next resume finds expired
     writer, totals, answering = _held_token_writer(authority, physical, monkeypatch), [], []
 
     def read():
@@ -294,8 +289,6 @@ async def test_work_a_resume_starts_but_does_not_await_reads_exact_totals(tmp_pa
 
     if work == 'plugin-open-delivery':
         monkeypatch.setattr(session_open._Open, '_deliver', lambda self, *_: read())
-    elif work == 'stale-inventory-rebuild':
-        monkeypatch.setattr(session_local_inventory, 'session_inventory', lambda *_: read() or {})
     else:
         async def reask(authority, ref, live):
             authority._schedule(ref)
@@ -306,10 +299,10 @@ async def test_work_a_resume_starts_but_does_not_await_reads_exact_totals(tmp_pa
         monkeypatch.setattr(authority, '_drain', drain)
     transcript = session_controls._resume_transcript
 
-    async def after_the_detached_read_began(*args):
+    async def after_the_detached_read_began(*args, **kwargs):
         assert await asyncio.to_thread(writer.waiting.wait, 10)
         answering.append(list(totals))
-        return await transcript(*args)
+        return await transcript(*args, **kwargs)
 
     monkeypatch.setattr(session_controls, '_resume_transcript', after_the_detached_read_began)
     try:
@@ -341,7 +334,7 @@ async def test_only_reads_skip_the_token_barrier_and_only_until_the_resume_is_an
     holder, loop, answered, done = raw_holder(authority.persistence), asyncio.get_running_loop(), threading.Event(), []
     transcript, budgets = session_controls._resume_transcript, []
 
-    async def probed(*args):
+    async def probed(*args, **kwargs):
         run = authority.persistence.aio.call
         with monkeypatch.context() as patch:
             seen = _budgets(holder, patch)
@@ -356,7 +349,7 @@ async def test_only_reads_skip_the_token_barrier_and_only_until_the_resume_is_an
                     holder.flush_for_read()
                     done.append(True)
                 await run(left_running)
-        return await transcript(*args)
+        return await transcript(*args, **kwargs)
 
     monkeypatch.setattr(session_controls, '_resume_transcript', probed)
     await _resume(authority, actor, ref, omit_messages=True)

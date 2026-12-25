@@ -391,8 +391,7 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
                 if inflight.get(key) is task:
                     inflight.pop(key, None)
 
-        # Nobody awaits the rebuild behind a stale answer: it is not answering this client.
-        task = loop.create_task(_build() if entry is not None and serve_stale else awaited_task(_build()))
+        task = loop.create_task(awaited_task(_build()))
         task.add_done_callback(_consume_unobserved)
         inflight[key] = task
     return _clone_inventory(await asyncio.shield(task)), False
@@ -429,7 +428,7 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, include
             }
             slim.setdefault('desktop_protocol', raw.get('desktop_protocol', 'hermes-gateway-v1'))
             return slim
-        return await asyncio.to_thread(_read_slim_info)
+        return await to_thread(_read_slim_info)
     policy = policy_for_source(authority.runner, live.source)
     agent = authority.agent(ref)
 
