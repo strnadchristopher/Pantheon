@@ -1,13 +1,10 @@
 #!/usr/bin/env python3
-"""Gate a reused skills-index snapshot before a docs deploy publishes it.
+"""Check that a reused skills-index snapshot is still fit to publish.
 
-Mirrors ``publicationIndex()`` in apps/docs/scripts/prepare-catalogs.mjs: a
-reused artifact or live index can predate a source retirement, so the shared
-minimum from scripts/ci/skills-index-policy.json applies to the rows that
-survive the retired-source filter, not to the raw count. A candidate that
-falls below the floor after filtering is rejected here so deploy-site.yml
-falls through to the next input or a fresh crawl instead of aborting at
-publication time (validateFeeds would refuse to ship it).
+A reused index can predate a source retirement, so the shared minimum from
+scripts/ci/skills-index-policy.json applies to the rows that survive the
+retired-source filter, not to the raw count. ``is_retired`` is also what the
+index builder, the freshness probe and website/scripts/extract-skills.py use.
 
 Exit codes: 0 = snapshot usable; non-zero = try the next input / crawl.
 """
@@ -47,7 +44,7 @@ def _is_retired_identifier(value):
 
 
 def is_retired(row):
-    """Match retiredSkill() in apps/docs/scripts/validate-feeds.mjs and source_refusal_notice()."""
+    """True when a row comes from a retired registry; matches source_refusal_notice()."""
     if not isinstance(row, dict):
         return False
     return (
@@ -79,7 +76,7 @@ def validate(path, min_generated_at=""):
             file=sys.stderr,
         )
         return 1
-    # prepare-catalogs.mjs rejects an index older than 26 hours; crawl instead of failing there.
+    # The freshness probe calls an index older than 26 hours degraded; crawl instead.
     try:
         generated = datetime.fromisoformat(data.get("generated_at"))
         age = datetime.now(UTC) - generated
