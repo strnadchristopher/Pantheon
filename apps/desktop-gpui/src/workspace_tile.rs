@@ -37,6 +37,15 @@ impl Tile {
             || !self.outbox.is_empty()
     }
 
+    /// A message this window still has to get to the gateway without the person's help.
+    pub(super) fn has_undelivered(&self) -> bool {
+        !self.outbox.is_empty()
+            || self
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.in_flight() || send.waiting())
+    }
+
     pub fn prevents_update_restart(&self) -> bool {
         self.running
             || self.submission.pending().is_some()
@@ -165,6 +174,7 @@ impl Tile {
             subscription_pinned: false,
             routing: false,
             routing_outbox: None,
+            send_attempts: 0,
             send_accepted: None,
             send_count: 0,
             strike: cx.new(|_| Default::default()),
@@ -469,12 +479,10 @@ impl Tile {
             has_updates: self.is_updates(),
             visible_len: self.visible_messages.len(),
             has_pending: self.has_pending_submission(),
-            pending_failed: self.optimistic.as_ref().is_some_and(|send| {
-                matches!(
-                    send.phase,
-                    hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
-                )
-            }),
+            pending_failed: self
+                .optimistic
+                .as_ref()
+                .is_some_and(|send| send.needs_person()),
             has_stream: self.has_stream_item(),
             outbox: self
                 .outbox

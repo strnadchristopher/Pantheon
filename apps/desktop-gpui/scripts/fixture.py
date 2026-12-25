@@ -132,8 +132,10 @@ def composer_before_request(fixture, method, params):
             time.sleep(0.02)
         failure = directory / ("composer-" + kind + "-fail")
         if failure.exists():
+            # The file may name the refusal it stands for, e.g. a passing "queue_full".
+            reason = failure.read_text(encoding="utf-8")
             failure.unlink()
-            raise ValueError("Synthetic composer save failed; retry is available")
+            raise ValueError(reason or "Synthetic composer save failed; retry is available")
     if method == "session.activity" and params.get("session_id") in fixture.sessions:
         running = fixture.sessions[params["session_id"]]["running"]
         tracker = fixture.activity and fixture.activity.get("tracker") and params["session_id"] == fixture.activity["session"]
@@ -1255,7 +1257,7 @@ class Fixture:
             self.r5_on = not self.r5_flag("r5-legacy")
             self.board_on = self.r5_on and not self.r5_flag("board-legacy")
             return {"instance_id": self.instance, "profile_id": PROFILE,
-                    "capabilities": ["durable-admission-v1", "event-replay-v1", "writing-style-v1"]
+                    "capabilities": ["durable-admission-v1", "durable-steer-v1", "event-replay-v1", "writing-style-v1"]
                     + (["pantheon-r5-v1"] if self.r5_on else [])
                     + (["project-board-v1", "project-board-delete-v1"] if self.board_on else [])
                     + (self.pm.capabilities() if self.board_on else [])
@@ -1367,7 +1369,7 @@ class Fixture:
                 if (self.studio or self.model_switch or self.home_dispatch_fixture) and method == "prompt.submit":
                     row = self.sessions.get(p["session_id"], {})
                     route.update(provider=row.get("provider"), model=row.get("model"), reasoning=row.get("effort"))
-                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id"), "attachments": len(p.get("attachments", [])), **{k: p[k] for k in ("cold_compaction",) if k in p}}) + "\n")
+                log.write(json.dumps({**route, "method": method, "session_id": p.get("session_id"), "queued": p.get("queued"), "input_id": p.get("input_id") or p.get("submission_id"), "attachments": len(p.get("attachments", [])), **{k: p[k] for k in ("cold_compaction",) if k in p}}) + "\n")
 
     def valid_choice(self, model, provider):
         return any(p["slug"] == provider and model in p["models"]

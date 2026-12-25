@@ -87,6 +87,14 @@ class Backend:
                 os.killpg(self.proc.pid, signal.SIGKILL)
                 self.proc.wait(timeout=10)
 
+    def signal(self, number):
+        os.killpg(self.proc.pid, number)
+
+    def kill(self):
+        """What a crash or the OOM killer does: no shutdown code runs."""
+        self.signal(signal.SIGKILL)
+        self.proc.wait(timeout=20)
+
     def calls(self, name):
         try:
             return [json.loads(line) for line in (self.control / name).read_text().splitlines() if line.strip()]
@@ -1203,6 +1211,120 @@ def session_links(j, check):
         shot(w, j.out, "session-links-streamed")
     finally:
         b.set_control("model.json", None)
+
+
+def stored_count(sid, text):
+    """How many saved user rows of the chat are exactly *text*."""
+    snapshot = gw("session.resume", session_id=sid, display_projection=False)
+    rows = [m for m in snapshot.get("messages", []) if m.get("role") == "user"]
+    return sum(_row_text(m).strip() == text for m in rows)
+
+
+def _row_text(message):
+    body = message.get("text") or message.get("content") or ""
+    return "".join(part.get("text", "") for part in body) if isinstance(body, list) else body
+
+
+def drop_connection(window):
+    """Kill the client's bridge, which is its whole connection to the gateway."""
+    children = subprocess.run(["pgrep", "-P", str(window.proc.pid), "-f", "real_pair_bridge|bridge.py"],
+                              capture_output=True, text=True, check=False, timeout=10).stdout.split()
+    assert children, "the client has no bridge process"
+    for pid in children:
+        subprocess.run(["pkill", "-KILL", "-P", pid], check=False, timeout=10)
+        os.kill(int(pid), signal.SIGKILL)
+
+
+@step
+def delivery(j, check):
+    """docs/delivery-contract.md with the real client and gateway: whatever breaks while a message or a
+    steer is on its way, it is saved once, shown once and reaches the model, and nobody presses Retry."""
+    w, b = j.window, j.backend
+
+    def landed(w, sid, text, how, seconds=90):
+        deadline = time.monotonic() + seconds
+        count = heard = shown = failed = 0
+        while time.monotonic() < deadline:
+            frame = w.read()
+            failed += "composer-send-failed" in frame["anchors"]
+            shown = sum(role == "user" and body == text for role, body in frame["state"]["messages"])
+            try:
+                count = stored_count(sid, text)
+            except (RuntimeError, queue.Empty, OSError):
+                count = 0
+            heard = any(any(text in user for user in call["users"]) for call in b.model_calls())
+            if count == 1 and heard and shown == 1 and not frame["state"]["running"]:
+                break
+            time.sleep(0.5)
+        time.sleep(4)  # a late second copy would land here
+        frame = w.read()
+        count = stored_count(sid, text)
+        shown = sum(role == "user" and body == text for role, body in frame["state"]["messages"])
+        check(f"{how}: saved exactly once", count == 1, f"{count} saved")
+        check(f"{how}: reached the model", heard)
+        check(f"{how}: shown exactly once", shown == 1, frame["state"]["messages"][-6:])
+        check(f"{how}: never asked for a manual Retry", not failed, failed)
+        check(f"{how}: nothing left waiting", not (frame["state"].get("optimisticSend") or {}).get("visible")
+              and all(tab["outbox"] == 0 for tab in frame["state"]["navigationTabs"]), frame["state"]["navigationTabs"])
+        shot(w, j.out, "delivery-" + how.replace(" ", "-"))
+
+    def frozen_send(w, text):
+        type_into_draft(w, text)
+        b.signal(signal.SIGSTOP)  # the send leaves the client and nobody reads it
+        press_send(w, text)
+        time.sleep(0.5)
+
+    new_chat(w)
+    sid = send(w, "Start the delivery chat")
+
+    text = "Sent as the connection dropped"
+    frozen_send(w, text)
+    drop_connection(w)
+    b.signal(signal.SIGCONT)
+    landed(w, sid, text, "connection dropped mid-send")
+
+    text = "Sent to a frozen gateway"
+    frozen_send(w, text)
+    time.sleep(25)
+    shot(w, j.out, "delivery-frozen-waiting")
+    b.signal(signal.SIGCONT)
+    landed(w, sid, text, "gateway frozen 25 s")
+
+    text = "Sent as the gateway was killed"
+    frozen_send(w, text)
+    b.kill()
+    time.sleep(2)
+    shot(w, j.out, "delivery-killed-waiting")
+    b.start()
+    landed(w, sid, text, "gateway killed mid-send")
+
+    for text, how, before in (("Steer just before the kill", "gateway killed after a steer", False),
+                              ("Steer into the kill", "gateway killed mid-steer", True)):
+        slow = f"Please take your time with this, {how}"
+        type_into_draft(w, slow)
+        press_send(w, slow)
+        w.wait(lambda f: f["state"]["running"], "the slow turn did not start")
+        time.sleep(1)
+        type_into_draft(w, text)
+        if before:
+            b.signal(signal.SIGSTOP)
+        press_send(w, text)
+        time.sleep(0.5 if before else 1.5)
+        b.kill()
+        b.start()
+        landed(w, sid, text, how)
+        check(f"{how}: the interrupted message is still saved once", stored_count(sid, slow) == 1,
+              stored_count(sid, slow))
+
+    text = "Sent as the app was killed"
+    frozen_send(w, text)
+    w.proc.kill()
+    w.proc.wait(timeout=10)
+    b.signal(signal.SIGCONT)
+    w = j.restart()
+    if w.read()["state"]["session"] != sid:
+        open_chat(w, sid)
+    landed(w, sid, text, "app killed mid-send")
 
 
 def main(binary, out):

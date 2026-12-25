@@ -169,6 +169,7 @@ mod tests {
             text: "Keep this prompt".into(),
             typed: true,
             attachments: Vec::new(),
+            busy: None,
             delivery: OutboxDelivery::Queued,
         };
         assert!(!app_restart_blocked(true, true, false, &[]));

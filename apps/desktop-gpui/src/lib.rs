@@ -56,6 +56,7 @@ pub mod voice_io;
 
 pub mod busy_attachments;
 pub mod card_motion;
+pub mod delivery;
 pub mod optimistic_send;
 pub mod pane_motion;
 pub mod praxis;

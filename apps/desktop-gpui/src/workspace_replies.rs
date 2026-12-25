@@ -406,9 +406,8 @@ impl Workspace {
                 tile,
                 session,
                 text,
-                queued,
                 attachments,
-            } => self.busy_input_written(tile, &session, text, queued, attachments, reply, cx),
+            } => self.busy_input_written(tile, &session, text, attachments, reply, cx),
             Operation::Transcribe(key) => self.transcribed(key, reply, cx),
             // Best effort, as in the CLI: the local cache already holds the prompt.
             Operation::PromptHistoryAdd => {}
@@ -603,14 +602,22 @@ impl Workspace {
                 if self.voice.creating(key) {
                     self.end_voice(Some("Could not open this chat for voice."));
                 }
+                let retry = hermes_desktop_gpui::delivery::retryable(&reason);
                 if let Some(tile) = self.tile_mut(key) {
                     tile.drop_preview();
                     tile.refreshing = false;
                     tile.creating = None;
-                    if let Some(send) = &mut tile.optimistic {
-                        send.fail(false);
+                    if retry && tile.has_undelivered() {
+                        if let Some(send) = &mut tile.optimistic {
+                            send.hold();
+                        }
+                        self.retry_delivery_later(key, cx);
+                    } else {
+                        if let Some(send) = &mut tile.optimistic {
+                            send.fail(false);
+                        }
+                        tile.notice = Some(reason);
                     }
-                    tile.notice = Some(reason);
                 }
                 if !self.tabs.iter().any(|tile| tile.refreshing) {
                     self.held.clear();
@@ -810,6 +817,7 @@ impl Workspace {
     pub(super) fn submitted(&mut self, key: u64, reply: Reply, cx: &mut Context<Self>) {
         self.schedule_save(cx);
         let refused = reply.declined_before_admission();
+        let retryable = reply.retryable();
         let owner = self
             .identity
             .as_ref()
@@ -853,6 +861,7 @@ impl Workspace {
                         tile.approvals.moved_on();
                     }
                     tile.images.clear();
+                    tile.send_attempts = 0;
                 }
                 if !completed && !already_reconciled {
                     tile.push_message(Message::plain("user", sent.text));
@@ -860,12 +869,15 @@ impl Workspace {
                     tile.flush_transcript_activity();
                 }
                 if tile.sequence <= sent.sequence {
-                    tile.running = ack.status == "started";
+                    // A resend can queue behind a turn that is still running.
+                    tile.running =
+                        ack.status == "started" || tile.running && ack.status == "queued";
                     if let Some(generation) = ack.execution_generation {
                         tile.generation = generation;
                     }
                 }
-                if (completed || spoken && ack.status == "terminal")
+                // "terminal" answers a retry whose turn already ran: the stored chat has the reply.
+                if (completed || ack.status == "terminal")
                     && !self.closing.iter().any(|tile| tile.key == key)
                 {
                     self.resume(key, cx);
@@ -878,6 +890,9 @@ impl Workspace {
                     send.acknowledge();
                 }
                 tile.notice = Some("The voice turn stopped".into());
+            }
+            _ if retryable && tile.optimistic.as_ref().is_some_and(|send| send.visible()) => {
+                self.hold_optimistic_send(key, cx);
             }
             other => {
                 tile.notice = Some(if refused {

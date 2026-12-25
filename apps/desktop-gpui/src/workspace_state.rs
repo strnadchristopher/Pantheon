@@ -142,14 +142,15 @@ impl Workspace {
         tile.subscription_pinned = saved.subscription_pinned;
         tile.outbox = saved.outbox;
         tile.optimistic = saved.optimistic.map(|mut send| {
-            send.fail(true);
+            send.restore();
             send
         });
+        let resending = tile.optimistic.as_ref().is_some_and(|send| send.waiting());
         if !saved.create_id.is_empty() {
             tile.create_id = saved.create_id;
             tile.create_pending = saved.create_pending && tile.stored.is_none();
         }
-        if let Some(text) = saved.unsettled {
+        if let Some(text) = saved.unsettled.filter(|_| !resending) {
             tile.transition_submission(Submission::Recovery(Recovery {
                 text,
                 uncertain: true,

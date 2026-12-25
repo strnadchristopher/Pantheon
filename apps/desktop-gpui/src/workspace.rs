@@ -404,6 +404,8 @@ pub struct Tile {
     /// A send is waiting on a fresh quota read to pick its subscription.
     pub(super) routing: bool,
     pub(super) routing_outbox: Option<String>,
+    /// Unanswered deliveries in a row, for the retry delay.
+    pub(super) send_attempts: u8,
     /// Send's release cue: when the gateway accepted this tile's last send.
     pub(crate) send_accepted: Option<Instant>,
     pub(crate) send_count: u64,
@@ -540,7 +542,6 @@ enum Operation {
         tile: u64,
         session: String,
         text: String,
-        queued: bool,
         attachments: Vec<Attachment>,
     },
     StageImage(u64, u64, Option<(String, bool)>),
@@ -2453,7 +2454,9 @@ The quick brown fox jumps over the lazy dog.
                         .as_ref()
                         .is_some_and(|owner| owner.session_create.allows("reasoning")))
                 && !tile.busy_input
-                && tile.outbox.is_empty()
+                // A steer still on its way does not stop the next one: they go in order.
+                && (tile.outbox.is_empty()
+                    || tile.running && tile.outbox.iter().all(|entry| entry.busy.is_some()))
                 && tile.submission.pending().is_none()
                 && tile.submission.recovery().is_none()
                 && !tile.optimistic.as_ref().is_some_and(|send| send.visible())
@@ -2644,6 +2647,8 @@ The quick brown fox jumps over the lazy dog.
         if let Some(send) = self.tile_mut(key).and_then(|tile| tile.optimistic.as_mut()) {
             send.phase = hermes_desktop_gpui::optimistic_send::Phase::Sending;
             send.text = shown_text.clone();
+            // A retry must repeat this payload exactly, or its id conflicts.
+            send.typed = typed;
             send.attachments = attachments.clone();
         }
         if self.call(
@@ -2685,7 +2690,7 @@ The quick brown fox jumps over the lazy dog.
             tile.scroll_to_bottom();
             true
         } else {
-            self.fail_optimistic_send(key, true, cx);
+            self.hold_optimistic_send(key, cx);
             false
         }
     }

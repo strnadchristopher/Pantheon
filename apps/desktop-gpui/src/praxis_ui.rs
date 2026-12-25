@@ -309,12 +309,10 @@ impl Workspace {
     /// Whether the composer's top edge shows the live turn's activity:
     /// from send until the turn ends, cancels or its send fails.
     pub(crate) fn turn_active(&self, tile: &crate::workspace::Tile) -> bool {
-        let failed_send = tile.optimistic.as_ref().is_some_and(|send| {
-            matches!(
-                send.phase,
-                hermes_desktop_gpui::optimistic_send::Phase::Failed { .. }
-            )
-        });
+        let failed_send = tile
+            .optimistic
+            .as_ref()
+            .is_some_and(|send| send.needs_person());
         praxis::activity_lit(tile.running, tile.has_pending_submission(), failed_send)
     }
 }

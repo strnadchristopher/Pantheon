@@ -98,7 +98,7 @@ impl Workspace {
                 || tile
                     .optimistic
                     .as_ref()
-                    .is_some_and(|send| send.in_flight())
+                    .is_some_and(|send| send.in_flight() || send.waiting())
                 || !tile.pending.is_empty()
                 || !tile.outbox.is_empty(),
             recovering: tile.submission.recovery().is_some(),
