@@ -509,3 +509,17 @@ def test_session_info_carries_the_mutation_fence(env):
         await rpc(env, 'session.mutate', session_id=sid, request_id='pin', operation='sidebar',
                   expected_revision=second['revision'], payload={'pinned': True})
     run(go(), env)
+
+
+def test_busy_board_database_does_not_refuse_an_admitted_prompt(monkeypatch):
+    """A locked projects.db used to answer "send failed" for a message the gateway had already taken."""
+    import sqlite3
+    from types import SimpleNamespace
+
+    from gateway import project_board_sessions, session_assist
+
+    def locked(*_args):
+        raise sqlite3.OperationalError('database is locked')
+
+    monkeypatch.setattr(project_board_sessions, 'sync_membership', locked)
+    session_assist.after_admission(SimpleNamespace(authority=None), SimpleNamespace(session_id='s'), 'hi')
