@@ -701,4 +701,7 @@ def after_admission(connection, ref, text='') -> None:
     with contextlib.suppress(Exception):
         authority_persistence(connection.authority).sessions.set_read(ref.session_id, True)
     from gateway.project_board_sessions import sync_membership
-    sync_membership(connection.authority, ref.session_id, text if isinstance(text, str) else '')
+    try:
+        sync_membership(connection.authority, ref.session_id, text if isinstance(text, str) else '')
+    except Exception:  # health: allow BLE001 -- the prompt is already admitted; board filing must not refuse it
+        logger.warning('board filing failed for admitted prompt in %s', ref.session_id, exc_info=True)
