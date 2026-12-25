@@ -794,7 +794,8 @@ class TestDirFileCount:
         monkeypatch.setattr(time, "time_ns", lambda: clock)
 
         def recorded(path):
-            listed.append(Path(path))
+            if not isinstance(path, int):  # removing the private index directory lists it by descriptor
+                listed.append(Path(path))
             return scandir(path)
 
         def take():
