@@ -42,6 +42,7 @@ from agent.idle_schedule import _owner_record
 from agent.janitor.ledger import record_created
 from agent.janitor.policy import Kind
 from agent.janitor.provenance import creator
+from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
@@ -735,7 +736,7 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     from hermes_cli.process_identity import spawn_owned
     try:
         kernel.proc = spawn_owned(
-            [child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
+            [*agent_job_prefix(program=child_python), child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
             # Strict mode passes an empty cwd: the kernel's staging dir plays the per-call tmpdir's role.
             cwd=child_cwd or kernel.tmpdir, env=child_env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE,

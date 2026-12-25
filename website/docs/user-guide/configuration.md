@@ -370,6 +370,27 @@ the operating system account home. This setting only controls the environment
 passed to subprocesses that Hermes launches through tools such as `terminal`,
 background terminal processes, `execute_code`, and ACP helper processes.
 
+#### Agent commands yield the CPU to Hermes
+
+On Linux and macOS, commands the agent runs on this machine (`terminal`, background
+commands, `execute_code`, file search, and cron scripts) start with `nice -n 10`. When
+builds or tests keep every core busy, the gateway that answers your chats is scheduled
+first. This is a lower share, not a limit: a command still uses every idle core.
+
+- Other programs you run at normal priority also go ahead of agent commands while the
+  machine is saturated.
+- A command cannot raise its own priority again. A `terminal` command that runs a Hermes
+  server itself (`hermes gateway`, `update`, `serve`, `dashboard`, `proxy`, a profile alias
+  such as `worker dashboard`, or `python -m gateway.run`) therefore starts at normal
+  priority.
+- A gateway installed as a systemd or launchd service is started by the service manager, not
+  by the command, so it does not inherit the lower priority.
+- Without a service, a gateway started or restarted from inside a cron script, an
+  `execute_code` cell or a shell script (`bash start.sh`) keeps the lower priority until it is
+  next started another way. Install the service (`hermes gateway install`), or restart the
+  gateway from your own shell.
+- Containers and remote backends are not affected, and neither is Windows.
+
 #### Foreground command isolation (systemd gateways)
 
 On Linux, when the gateway runs as a systemd service and the gateway user has a
@@ -403,6 +424,24 @@ scopes and stops each one whose PID is no longer alive, so a live gateway's comm
 never matched and no PID file has to survive the crash. Treat it as a best-effort backstop
 rather than a guarantee: an unreachable systemd manager or an unnameable unit means no stop
 at all, and the reaper enqueues the stop instead of waiting for it.
+
+#### Memory limits for commands and workers
+
+Background commands, cron workers and kanban workers may each use the machine's RAM minus a
+reserve of 2 GiB or 10%, whichever is larger; on hosts with less than 4 GiB the limit is half
+of RAM. That is about 6 GiB on an 8 GiB host, 14 GiB on 16 GiB and 115 GiB on 128 GiB. If the
+gateway itself, or a slice or container around it, has a lower cgroup v2 `MemoryMax`, that
+lower limit applies. Foreground commands have no limit of their own.
+
+The limit is per worker, so several at once can still fill the machine. For that case every
+command and worker started in its own scope is marked as the first thing the kernel should
+kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
+If `choom` is missing or refused, commands run normally and the gateway logs one warning.
+Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
+clear it for one of them, run `choom -n 200 -p <pid>`.
+
+To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
+least 64) in the `.env` file. It can only lower the limit, never raise it.
 
 #### `terminal.home_mode`
 
