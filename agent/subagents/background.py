@@ -35,6 +35,7 @@ from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.receipts import mark_shared_workspace
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
 logger = logging.getLogger(__name__)
@@ -243,7 +244,9 @@ def _recovered_results(task: dict[str, Any], stored: Any, error: str) -> Optiona
         return None
     recorded = {r["task_index"]: r for r in partial["results"] if isinstance(r.get("task_index"), int)}
     indexes = task.get("task_indexes") or list(range(len(task.get("goals") or [])))
-    return [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
+    results = [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
+    mark_shared_workspace(results)
+    return results
 
 
 def _owner_liveness() -> Optional[Callable[[Any, Any], bool]]:
@@ -1126,8 +1129,10 @@ def _keep_finished_children(record: dict[str, Any], result: Any, status: str) ->
     if not finished or result.get("results"):
         return result
     indexes = record.get("task_indexes") or range(len(record.get("goals") or []))
-    return {**result, "results": [finished.get(i) or {"task_index": i, "status": status, "summary": None,
-                                                      "error": result.get("error")} for i in indexes]}
+    results = [finished.get(i) or {"task_index": i, "status": status, "summary": None, "error": result.get("error")}
+               for i in indexes]
+    mark_shared_workspace(results)  # the unfinished ones may have edited: finished children's checks are not current
+    return {**result, "results": results}
 
 
 def _finalize(delegation_id: str, result: Any, status: str) -> None:
