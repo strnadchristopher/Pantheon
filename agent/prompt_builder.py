@@ -391,7 +391,10 @@ TASK_COMPLETION_GUIDANCE = (
     "If a tool, install, or network call fails and blocks the real path, say so directly and try an alternative "
     "(different package manager, different approach, ask the user). Don't substitute plausible-looking fabricated "
     "output (made-up data, invented file contents, synthesised API responses) for results you couldn't actually "
-    "produce: reporting a blocker honestly is always better than inventing a result."
+    "produce: reporting a blocker honestly is always better than inventing a result.\n"
+    "Size the final reply to the question. A yes/no, how-long, which-one or did-it-work question gets its answer in "
+    "the first words and one or two sentences in all. Add a caveat only if it changes what the user does next, and "
+    "leave out job ids, internals and what you checked unless asked. After a small change, say what changed and stop."
 )
 
 # Universal parallel-tool-call guidance (ALL models): the runtime already executes independent calls
