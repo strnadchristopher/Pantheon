@@ -19,6 +19,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
+from gateway.run_turn_setup_guard import end_if_stopped
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -874,9 +875,14 @@ class GatewayTurnPrepareMixin:
 
         await self._hmwa_acquire_turn_lease(_quick_key, run_generation, session_entry, _session_env_tokens)
 
+        # A stop that arrived before or during the marker write must not leave a crash marker behind.
+        end_if_stopped(self, event, _quick_key, run_generation)
         # A turn becomes durable recovery work only after it owns the per-session lease; marking
         # earlier would falsely recover a message that never began processing.
-        await self._mark_durable_active_turn(event, session_entry.session_key)
+        await self._mark_durable_active_turn(
+            event, session_entry.session_key, expected_session_id=session_entry.session_id,
+        )
+        end_if_stopped(self, event, _quick_key, run_generation)
 
         # An unreadable store is not an empty conversation: stop before the agent invents continuity
         # from []. Restore task-local context here (before the broad cleanup finally).
