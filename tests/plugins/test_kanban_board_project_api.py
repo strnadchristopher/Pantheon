@@ -94,6 +94,22 @@ def test_patch_board_set_and_clear_project(client, project):
     assert r.json()["board"]["project_id"] is None
 
 
+def test_board_whose_project_was_deleted_can_still_be_edited(client, project):
+    board = {"slug": "widget", "name": "Widget", "project_id": project["id"]}
+    client.post("/api/plugins/kanban/boards", json=board)
+    with pdb.connect_closing() as conn:
+        assert pdb.delete_project(conn, project["id"])
+
+    r = client.patch("/api/plugins/kanban/boards/widget", json={"name": "Renamed"})
+    assert r.status_code == 200, r.text
+    assert r.json()["board"]["name"] == "Renamed"
+    assert r.json()["board"]["project_name"] is None
+
+    # Creating a board that already exists returns it the same way.
+    r = client.post("/api/plugins/kanban/boards", json={"slug": "widget"})
+    assert r.status_code == 200, r.text
+
+
 def test_boards_list_surfaces_project(client, project):
     client.post(
         "/api/plugins/kanban/boards",

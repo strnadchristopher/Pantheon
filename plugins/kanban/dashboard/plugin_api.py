@@ -1394,7 +1394,9 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 def _annotate_board_meta(meta: dict) -> dict:
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
-    _, meta["project_name"], _ = _resolve_project(meta.get("project_id"))
+    # Display only: a board whose project was deleted must not 400 a write that already happened.
+    proj = _projects_by_id().get(meta.get("project_id"))
+    meta["project_name"] = proj.name if proj else None
     return meta
 
 
