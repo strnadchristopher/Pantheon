@@ -297,7 +297,7 @@ impl Workspace {
     /// What to say about the connection. Nothing for the first 2 seconds, so a blip is invisible, and
     /// then one steady word: redialling swings `boot` between two states several times a minute.
     pub(crate) fn connection_notice(&self) -> Option<&'static str> {
-        if !self.link_lost() {
+        if !self.link_lost() || self.update_explains_outage() {
             return None;
         }
         match self.outage_since {
