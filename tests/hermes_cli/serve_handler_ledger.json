@@ -5,7 +5,7 @@
    "undecided": 372
   },
   "rpc": {
-   "authority": 173,
+   "authority": 175,
    "keep-host-wide": 1,
    "undecided": 169
   },
@@ -725,6 +725,8 @@
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "upstream.decide", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "upstream.open", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "upstream.status", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "usage_hold.choose", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "usage_hold.get", "kind": "rpc", "ref": ""},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "vault.add", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "vault.list", "kind": "rpc", "ref": "D3"},
   {"current_path": "legacy fallback; standalone: legacy server.dispatch", "decision": "undecided", "handler": "vault.lock", "kind": "rpc", "ref": "D3"},

@@ -139,6 +139,8 @@ mod update_panel;
 mod updates;
 #[path = "updates_page.rs"]
 mod updates_page;
+#[path = "workspace_usage_hold.rs"]
+mod usage_hold_card;
 #[path = "workspace_voice.rs"]
 mod voice;
 #[path = "voice_settings.rs"]
@@ -384,6 +386,7 @@ pub struct Tile {
     /// muted while it is still the notice shown, so any later notice keeps the error colour.
     pub(crate) quiet_notice: Option<String>,
     turn_retry: Option<turn_retry::Offer>,
+    usage_hold: hermes_desktop_gpui::usage_hold::Held,
     pub stored: Option<String>,
     pub generation: u64,
     pub sequence: u64,
@@ -544,6 +547,12 @@ enum Operation {
     ReadStt,
     VoiceDefault(bool),
     RetryTurn(u64, String),
+    ReadUsageHold(u64, String),
+    ChooseUsageHold {
+        tile: u64,
+        session_id: String,
+        request_id: String,
+    },
     PickStt(String),
     BusyInput {
         tile: u64,
@@ -1035,6 +1044,14 @@ The quick brown fox jumps over the lazy dog.
         if event.kind == "gateway.ready" {
             self.gateway_features =
                 serde_json::from_value(event.payload["features"].clone()).unwrap_or_default();
+            if !self
+                .gateway_features
+                .contains(hermes_desktop_gpui::usage_hold::FEATURE)
+            {
+                for tile in &mut self.tabs {
+                    tile.usage_hold = Default::default();
+                }
+            }
             if self.boot == Boot::Ready {
                 self.read_active_chats(cx);
                 self.reconnect_routines(cx);
@@ -1139,6 +1156,11 @@ The quick brown fox jumps over the lazy dog.
             if event.payload["transcript_changed"].as_bool() == Some(true) {
                 self.resume(key, cx);
             }
+            return;
+        }
+        if event.kind == "usage_hold.changed" {
+            tile.usage_hold.apply_value(&event.payload["hold"]);
+            cx.notify();
             return;
         }
         if event.kind == "message.reaction" {

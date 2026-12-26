@@ -2,6 +2,7 @@
 import asyncio
 import logging
 
+from gateway import usage_hold
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
@@ -108,7 +109,7 @@ def completion_payload(row, settled, response, captured):
     return complete
 
 
-def _publish_completion(authority, live, ref, row, settled, response, captured, unsaved=None):
+def _publish_completion(authority, live, ref, row, settled, response, captured, unsaved=None, stop=None):
     """Thread-safe half of terminal publication; the caller holds the stream lock. No SQLite write
     happens here: loop-side readers wait on this lock, so it never spans storage I/O. ``unsaved`` is
     the notice of a reply the full disk would not let settlement store (``_settle_when_space_returns``)."""
@@ -130,9 +131,14 @@ def _publish_completion(authority, live, ref, row, settled, response, captured, 
     if isinstance(surface := complete.get('error_surface'), dict) and surface.get('kind'):
         # G4: the logins that could take this turn instead (a spent or signed-out subscription).
         from gateway.session_subscriptions import failure_alternatives
-        if alternatives := failure_alternatives(authority, surface):
+        if alternatives := failure_alternatives(authority, surface, spent=(stop or {}).get('spent')):
             complete['error_surface'] = {**surface, 'alternatives': alternatives}
+    hold = (stop or {}).get('hold')
+    if hold:
+        complete['error_surface'] = {**complete['error_surface'], 'usage_hold_id': hold['hold_id']}
     live.event_stream.publish(ref.session_id, complete)
+    if hold:
+        authority.usage_holds.publish(ref.session_id, hold)
     # G3: every client's row for this chat shows the reply's first line without re-listing.
     from gateway import session_latest
     session_latest.forget(authority, ref.session_id)
@@ -214,11 +220,15 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
         settlement['settled'], settlement['response'] = finish_result(
             authority_persistence(authority), epoch=authority.epoch, row=row, response=response, outcome=outcome,
             result=captured, prepared=prepared, transfers=transfers)
+        # A spent subscription opens its hold before the drain can claim the next input.
+        stop = None if settlement.get('shown') else usage_hold.after_settlement(
+            authority, live, ref, row, settlement['settled'], settlement['response'], captured)
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)
             live.shown.pop(admission_id, None)  # the committed row answers its readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
-                _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
+                _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured,
+                                    stop=stop)
     finally:
         with live.event_stream.lock:
             live.settling.pop(admission_id, None)

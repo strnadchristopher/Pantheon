@@ -33,6 +33,9 @@ pub struct TurnFailure {
     /// `compaction_held`: how large the held send is (`error_surface.tokens`).
     #[serde(default)]
     pub tokens: Option<u64>,
+    /// The gateway holds this chat (`usage_hold`): its card replaces the retry offer.
+    #[serde(default)]
+    pub usage_hold_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -46,6 +49,29 @@ pub struct RetryRoute {
 pub struct RetryReceipt {
     pub admission_id: String,
 }
+
+#[derive(Debug, Deserialize)]
+pub struct UsageHoldRead {
+    pub hold: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UsageHoldChoice {
+    pub outcome: String,
+    pub hold: Value,
+}
+
+method!(ReadUsageHold, "usage_hold.get", UsageHoldRead, {
+    pub session_id: String,
+});
+
+method!(ChooseUsageHold, "usage_hold.choose", UsageHoldChoice, {
+    pub session_id: String,
+    pub hold_id: String,
+    pub option_id: String,
+    pub expected_state: String,
+    pub request_id: String,
+});
 
 method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
     pub session_id: String,
@@ -1281,6 +1307,9 @@ pub struct Snapshot {
     pub prompts: Vec<PendingPrompt>,
     #[serde(default)]
     pub missed_approval: Option<crate::approvals::Missed>,
+    /// The open usage hold, or null (`crate::usage_hold`).
+    #[serde(default)]
+    pub usage_hold: Value,
     pub info: SessionInfo,
     #[serde(default)]
     pub transcript_etag: Option<String>,

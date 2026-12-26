@@ -12,6 +12,7 @@ import asyncio
 import logging
 import time
 
+from gateway import usage_hold
 from gateway.session_persistence import authority_persistence
 from persistence.conversation.messages import ConversationRequest
 
@@ -82,10 +83,17 @@ def _fold(items):
     return event, evt, first_identity
 
 
+def _blocked(authority, session_id):
+    """``quota_until``, and also while a usage hold is open: its continuation is the only thing that runs."""
+    if usage_hold.holding(authority, session_id):
+        return _now() + POLL_SECONDS, {}
+    return quota_until(authority_persistence(authority), session_id)
+
+
 async def _release(runner, authority, key, state, admit):
     failures = 0
     while state.items:
-        blocked = await asyncio.to_thread(quota_until, authority_persistence(authority), key)
+        blocked = await asyncio.to_thread(_blocked, authority, key)
         if blocked is not None:
             await asyncio.sleep(min(POLL_SECONDS, max(blocked[0] - _now(), 0.05)))
             continue
@@ -109,7 +117,7 @@ async def hold_if_exhausted(runner, authority, adapter, event, evt, identity, se
     held = runner.__dict__.setdefault('_quota_held', {})
     state = held.get(session_id)
     if state is None or not state.items:
-        blocked = await asyncio.to_thread(quota_until, authority_persistence(authority), session_id)
+        blocked = await asyncio.to_thread(_blocked, authority, session_id)
         if blocked is None:
             return False
     state = held.setdefault(session_id, _Held())

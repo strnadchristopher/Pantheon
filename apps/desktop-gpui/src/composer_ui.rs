@@ -195,6 +195,7 @@ impl Workspace {
             })
             .children(self.voice_panel(tile, palette, cx))
             .children(self.turn_retry_panel(tile, palette, cx))
+            .children(self.usage_hold_link(tile, palette, cx))
             .when_some(self.media_guidance(tile), |composer, guidance| {
                 composer.child(
                     muted(guidance, palette)

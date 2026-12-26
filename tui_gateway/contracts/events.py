@@ -296,6 +296,8 @@ class ErrorSurface(Payload):
     billing_url: str | None = None
     org_id: str | None = None
     usage_limit: UsageLimit | None = None
+    #: The usage hold this failure opened on the chat (``usage_hold.changed``).
+    usage_hold_id: str | None = None
     model_config = Payload.model_config | {"extra": "allow"}
 
 

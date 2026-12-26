@@ -29,6 +29,7 @@ from . import (
     tools_commands,
     tools_mcp_plugins,
     upstream,
+    usage_hold,
 )
 from . import canonical
 from .base import JsonValue, Params, Payload, Result, WireEnum

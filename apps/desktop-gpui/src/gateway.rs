@@ -67,6 +67,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/turn_retry_fixture.py"),
     "\n",
+    include_str!("../scripts/usage_hold_fixture.py"),
+    "\n",
     include_str!("../scripts/media_fixture.py"),
     "\n",
     include_str!("../scripts/chat_files_fixture.py"),

@@ -13,6 +13,8 @@ FEATURES = (
     'session_latest',
     # G4: every failed turn's error_surface has kind + sentence (+ alternatives); prompt.retry_with.
     'turn_failure_kind',
+    # A spent subscription opens a hold on the chat (docs/usage-hold-contract.md).
+    'usage_hold',
     'retry_with',
     # G5: routines.snapshot / routines.action, needs_you rows, routines.needs_you push, client.presence.
     'routines_needs_you',

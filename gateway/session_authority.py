@@ -19,6 +19,7 @@ import time
 from types import SimpleNamespace
 import uuid
 
+from gateway import usage_hold
 from gateway.config import Platform
 from gateway.session_boot_backfill import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_contract import (
@@ -32,6 +33,7 @@ from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.session_unattended_unknown import LOST_TURN_NOTICE, is_unattended
+from gateway.session_writing_style import observe_writing_style
 from gateway.user_device_bridge import note_connection as note_device_connection
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
@@ -870,6 +872,8 @@ class SessionAuthority:
                                                   resume_interrupted=LOST_TURN_NOTICE if human_send else None)
             if rewrite is not None:
                 rewrite.applied = created
+            if created and human_send:
+                usage_hold.message_arrived(self, session_id)
             return admission_row(row)
         except Exception:
             # A refused admission owns nothing it captured (unless another admission holds the same bytes).
@@ -1050,6 +1054,8 @@ class SessionAuthority:
             except Exception:
                 self._release_refused_capture(request, payload)
                 raise
+            if created and resumes_hold:
+                usage_hold.message_arrived(self, request.ref.session_id)
             if created and resumes_hold and source is not None and source.platform == Platform.LOCAL:
                 from gateway.project_board_sessions import retire_terminal_link
                 try:
@@ -1072,20 +1078,11 @@ class SessionAuthority:
                 from gateway.session_queue_hold import lift
                 lift(self, request.ref.session_id)
             if created and typed_style and own_source and source.platform == Platform.LOCAL:
-                self._observe_writing_style(payload["text"], row["admission_id"])
+                observe_writing_style(self.profile_id, payload["text"], row["admission_id"])
             return self._admitted(request.ref, None, row)
         from gateway.session_runtime_workers import tracked_write
         return await tracked_write(self, admit, then=admitted, ordered=True,
                                    after=partial(self._schedule_admitted, request.ref))
-
-    def _observe_writing_style(self, text, admission_id):
-        from agent.writing_style import observe
-        from gateway.run import _profile_runtime_scope
-        try:
-            with _profile_runtime_scope(Path(self.profile_id)):
-                observe(text, admission_id)
-        except Exception:
-            logger.debug("Writing style observation could not bind the owning profile", exc_info=True)
 
     def _release_refused_capture(self, request, payload):
         """A refused submission's captured bytes have no owner unless another admission holds the
@@ -1535,7 +1532,7 @@ class SessionAuthority:
             first = next((row for row in pending if row['status'] == 'queued'), None)
             from gateway.session_queue_hold import adopt, holds_head
             adopt(self, ref.session_id, live)
-            if holds_head(live, pending, first):
+            if holds_head(live, pending, first) or usage_hold.blocks(self, ref.session_id, first):
                 return 'held', first
             # A restart's continuation waiting for the backend to run turns keeps its place: what was
             # queued behind it waits too (``watch_waiting`` re-admits it at the head and reschedules).
@@ -1789,7 +1786,8 @@ class SessionAuthority:
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).
                 from gateway.session_queue_hold import holds_head
-                if holds_head(live, None, first) or live.backend_wait:
+                if (holds_head(live, None, first) or live.backend_wait
+                        or usage_hold.blocks(self, ref.session_id, first)):
                     return None
                 continue
             if row != 'classic_busy':
@@ -1979,6 +1977,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
                                  persistence=persistence)
     authority._loop = asyncio.get_running_loop()
     authority.boot_holds = boot_holds
+    await usage_hold.start(authority)  # holds gate their queues before any FIFO is scheduled
     from gateway.project_board_sessions import recover_routing
     await asyncio.to_thread(recover_routing, authority)
     # Prepare while private; publish and register in one loop step, with no intervening await.
@@ -1992,6 +1991,7 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await recover_board_archive(authority)
     from gateway.session_restart_resume import start_watch
     start_watch(authority)  # continuations that wait for the backend to run turns again
+    usage_hold.watch(authority)
     from gateway.one_off_archive import start as start_one_off_archive
     start_one_off_archive(authority)
     if register:

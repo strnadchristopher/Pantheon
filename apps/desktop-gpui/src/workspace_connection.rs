@@ -33,6 +33,7 @@ impl Workspace {
             if let Some(offer) = &mut tile.turn_retry {
                 offer.pending = false;
             }
+            tile.usage_hold.disconnected();
         }
         self.pantheon.disconnect_projects();
         self.native.host.disconnect();
@@ -540,6 +541,8 @@ impl Workspace {
                     | Operation::ReadStt
                     | Operation::VoiceDefault(_)
                     | Operation::RetryTurn(..)
+                    | Operation::ReadUsageHold(..)
+                    | Operation::ChooseUsageHold { .. }
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
                     | Operation::StageImage(..)
@@ -679,6 +682,8 @@ impl Workspace {
                         | Operation::ReadStt
                         | Operation::VoiceDefault(_)
                         | Operation::RetryTurn(..)
+                        | Operation::ReadUsageHold(..)
+                        | Operation::ChooseUsageHold { .. }
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.

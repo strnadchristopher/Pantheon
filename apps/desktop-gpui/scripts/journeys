@@ -195,6 +195,7 @@ src/ui_settings.rs logic
 src/update_panel.rs PARITY_APP_UPDATE_ONLY=1,PARITY_UPDATER_ONLY=1
 src/updates_page.rs PARITY_APP_UPDATE_ONLY=1
 src/updates_ui.rs PARITY_FIVE_ONLY=1
+src/usage_hold.rs logic
 src/user_echo.rs logic
 src/voice.rs logic
 src/voice/continuity.rs logic
@@ -271,6 +272,8 @@ assets/icons/pantheon/split.svg PARITY_SIDEBAR_GROUPS_ONLY=1
 scripts/r5_acceptance.py PARITY_R5_ONLY=1
 src/workspace_turn_retry.rs PARITY_TURN_RETRY_ONLY=1
 scripts/turn_retry_* PARITY_TURN_RETRY_ONLY=1
+src/workspace_usage_hold.rs PARITY_USAGE_HOLD_ONLY=1
+scripts/usage_hold_* PARITY_USAGE_HOLD_ONLY=1
 scripts/media_acceptance.py PARITY_MEDIA_ONLY=1
 scripts/chat_files_* PARITY_CHAT_FILES_ONLY=1
 scripts/media_fixture.py PARITY_MEDIA_ONLY=1

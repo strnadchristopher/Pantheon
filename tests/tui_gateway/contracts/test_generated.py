@@ -51,7 +51,7 @@ _DESKTOP_UI_EMIT = re.compile(r"desktop_ui\.(?:emit|emit_or_error)\(\s*\"([a-z_]
 _SETUP_READY = re.compile(r"^SETUP_READY_EVENT = \"([a-z_.]+)\"", re.MULTILINE)
 # Session-authority local-viewer turn projections (gateway/local_viewer_events.py).
 _LOCAL_VIEWER_PUBLISH = re.compile(r"\b(?:publish|_publish_execution)\(\s*\"([a-z_][a-z0-9_.]*)\"")
-# A note row's live event (gateway/session_completion_notes.py: plugin.card).
+# A note row's live event (plugin.card) and the usage hold's (gateway/usage_hold/state.py).
 _NOTE_PUBLISH = re.compile(r"event_type=\s*['\"]([a-z_][a-z0-9_.]*)['\"]")
 
 
@@ -79,7 +79,8 @@ def emitted_event_names() -> set[str]:
         names.update(_DESKTOP_UI_EMIT.findall(_read(src)))
     names.update(_SETUP_READY.findall(_read(REPO / current_path("hermes_cli/setup_bootstrap.py"))))
     names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / current_path("gateway/local_viewer_events.py"))))
-    names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path("gateway/session_completion_notes.py"))))
+    for publisher in ("gateway/session_completion_notes.py", "gateway/usage_hold/state.py"):
+        names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path(publisher))))
     # Profile-wide pushes the session authority writes to each of its sockets (G2/G3).
     for pusher in ("gateway/session_active_chats.py", "gateway/session_latest.py", "gateway/routine_attention.py",
                    "gateway/session_home_attention.py", "gateway/notifications.py"):
