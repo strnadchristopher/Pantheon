@@ -13,6 +13,7 @@ from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
                         SessionInventoryFields)
 from .registry import canonical_method, event
+from .usage_hold import UsageHold
 
 
 class CanonicalSessionParams(ProfileParams):
@@ -225,6 +226,8 @@ class CanonicalSnapshot(Result):
     # A person's Stop holds the queued rows (``session.interrupt hold_queue``). Absent from an owner
     # that predates the hold, whose clients must not send ``hold_queue``.
     queue_held: bool | None = None
+    # The open usage hold, or null; absent from an owner without the ``usage_hold`` feature.
+    usage_hold: UsageHold | None = None
     prompts: list[CanonicalPendingPrompt]
     info: CanonicalSnapshotInfo
     missed_approval: CanonicalMissedApproval | None = None

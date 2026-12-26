@@ -1522,7 +1522,9 @@ impl Workspace {
                                         ),
                                 )
                             })
-                            .child(if self.classic {
+                            .child(if let Some(held) = self.held_composer(tile, palette, cx) {
+                                held
+                            } else if self.classic {
                                 self.classic_composer(tile, palette, cx)
                             } else {
                                 self.composer(tile, palette, false, cx)

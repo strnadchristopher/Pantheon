@@ -1,3 +1,4 @@
+pub mod backend_update;
 pub mod frontend_switch;
 pub mod gateway;
 mod local_attach;
@@ -68,6 +69,7 @@ pub mod pane_motion;
 pub mod praxis;
 pub mod prompt_history;
 pub mod stt_settings;
+pub mod usage_hold;
 pub mod user_echo;
 
 pub mod context_usage;

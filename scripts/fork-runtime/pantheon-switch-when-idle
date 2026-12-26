@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# pantheon-switch-when-idle <release-id> -> wait until no chat has a live turn, then pantheon-switch.
+# Run it as its own unit so stopping the gateway cannot stop it:
+#   systemd-run --user --collect --unit=pantheon-flip-<id> ~/.local/bin/pantheon-switch-when-idle <id>
+#
+# The wait is reported as the "waiting" step (docs/backend-update-status.md); pantheon-switch then
+# continues the same run. Chats still busy after the cap: nothing is changed and it exits 4.
+#
+# Env: HERMES_FORK_RUNTIME_ROOT, HERMES_HOME, PANTHEON_SWITCH, PANTHEON_IDLE_CAP_S, PANTHEON_IDLE_POLL_S.
+set -uo pipefail
+TO=${1:?release id}
+RT=${HERMES_FORK_RUNTIME_ROOT:-$HOME/.local/share/hermes-fork-runtime}
+HERE=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+SWITCH=${PANTHEON_SWITCH:-$HERE/pantheon-switch}
+STATUS=$HERE/backend_update_status.py
+CAP=${PANTHEON_IDLE_CAP_S:-3600}
+POLL=${PANTHEON_IDLE_POLL_S:-10}
+report() {
+  local cmd=$1; shift
+  [ -f "$STATUS" ] && timeout 10 python3 -I "$STATUS" --root "$RT" "$cmd" --pid $$ "$@" >/dev/null 2>&1
+  return 0
+}
+running() {  # how many chats have a live turn; fails when the store cannot be read
+  python3 -I - "${HERMES_HOME:-$HOME/.hermes}/state.db" <<'EOF'
+import sqlite3, sys, time
+db = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=10)
+print(db.execute("SELECT COUNT(DISTINCT conversation_id) FROM session_turn_leases WHERE expires_at > ?",
+                 (time.time(),)).fetchone()[0])
+EOF
+}
+
+# Hold the stage lock so the stage timer cannot prune this release while we wait.
+exec 9>"$RT/beta-stage.lock"
+flock -w 600 9 || { echo "stage lock busy" >&2; exit 1; }
+
+report begin --target "$TO" --previous "$(tr -d '[:space:]' < "$RT/active" 2>/dev/null)"
+start=$(date +%s) quiet=0
+while :; do
+  if n=$(running); then
+    if [ "$n" -eq 0 ]; then quiet=$((quiet + 1)); detail=
+    else quiet=0; [ "$n" -eq 1 ] && detail="1 chat still running" || detail="$n chats still running"; fi
+  else
+    quiet=0 detail="Can't tell which chats are running"
+  fi
+  echo "$(date +%T) ${detail:-no chats running}"
+  report step waiting --detail "$detail" --limit $((CAP + 300))
+  [ "$quiet" -ge 2 ] && break  # twice in a row, so a gap between two turns does not count
+  if [ $(( $(date +%s) - start )) -ge "$CAP" ]; then
+    report finish failed --code busy_timeout
+    echo "not switched: chats never went idle" >&2; exit 4
+  fi
+  sleep "$POLL"
+done
+"$SWITCH" "$TO" 9>&-

@@ -83,7 +83,7 @@ impl Tile {
                     "The gateway ended this turn without a reply.".into()
                 }
             });
-        if can_retry && let Some(failure) = failure.as_ref() {
+        if can_retry && let Some(failure) = failure.as_ref().filter(|f| f.usage_hold_id.is_none()) {
             self.turn_retry = match failure.kind.as_str() {
                 "subscription_exhausted" | "auth_expired" => failure
                     .alternatives

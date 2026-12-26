@@ -126,6 +126,7 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
                                'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
+                               'usage_hold.get', 'usage_hold.choose',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
@@ -460,6 +461,8 @@ class AuthorityConnection:
         handlers.update(oneshot_handlers(self))
         from gateway.session_teammate_waits import handlers as teammate_wait_handlers
         handlers.update(teammate_wait_handlers(self))
+        from gateway.usage_hold.rpc import handlers as usage_hold_handlers
+        handlers.update(usage_hold_handlers(self))
         from gateway.session_images import attach_bytes
         from functools import partial
         handlers['image.attach_bytes'] = partial(attach_bytes, self)
@@ -1074,6 +1077,7 @@ class AuthorityConnection:
                 opening.release()
         from gateway.session_connections import pending_connection
         from gateway.session_queue_hold import adopted, queue_held
+        from gateway.usage_hold import service as usage_hold_service
         from gateway.session_server_requests import open_requests
         from gateway.session_waiting import missed
         history, shown, todo_state, slim_msgs, compact_msgs, cur_prefix, cur_etag = await transcript
@@ -1104,6 +1108,7 @@ class AuthorityConnection:
                 'execution_generation': snapshot.handle.execution_generation,
                 'pending': (pending := [asdict(r) for r in snapshot.pending]),
                 'queue_held': queue_held(adopted(self.authority, snapshot.handle.ref.session_id), pending),
+                'usage_hold': (await to_thread(usage_hold_service, self.authority)).open_view(ref.session_id),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'missed_approval': await to_thread(missed, self.authority, ref.session_id),
                 'pending_connection': pending_connection(self.authority, ref.session_id),

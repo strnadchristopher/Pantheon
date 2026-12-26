@@ -12260,6 +12260,17 @@
             "default": null,
             "title": "Queue Held"
           },
+          "usage_hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "prompts": {
             "items": {
               "$ref": "#/components/schemas/CanonicalPendingPrompt"
@@ -21338,6 +21349,18 @@
               }
             ],
             "default": null
+          },
+          "usage_hold_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Usage Hold Id"
           }
         },
         "required": [
@@ -54074,6 +54097,535 @@
         "title": "Usage",
         "type": "object"
       },
+      "UsageHold": {
+        "additionalProperties": false,
+        "description": "The whole hold, never a patch. Replace a local one only with a higher ``revision``.",
+        "properties": {
+          "hold_id": {
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "offered",
+              "waiting",
+              "switching",
+              "resolved"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "reason": {
+            "const": "usage_limit",
+            "title": "Reason",
+            "type": "string"
+          },
+          "sentence": {
+            "title": "Sentence",
+            "type": "string"
+          },
+          "exhausted": {
+            "$ref": "#/components/schemas/UsageHoldExhausted"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resets At"
+          },
+          "opened_at": {
+            "title": "Opened At",
+            "type": "number"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/UsageHoldOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHoldSelection"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "phase": {
+            "anyOf": [
+              {
+                "enum": [
+                  "compacting",
+                  "starting",
+                  "new_chat"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Phase"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHoldResolution"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "hold_id",
+          "session_id",
+          "revision",
+          "state",
+          "reason",
+          "sentence",
+          "exhausted",
+          "opened_at",
+          "options"
+        ],
+        "title": "UsageHold",
+        "type": "object"
+      },
+      "UsageHoldChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "$ref": "#/components/schemas/UsageHold"
+          }
+        },
+        "required": [
+          "hold"
+        ],
+        "title": "UsageHoldChangedPayload",
+        "type": "object"
+      },
+      "UsageHoldChooseParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "hold_id": {
+            "title": "Hold Id",
+            "type": "string"
+          },
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "expected_state": {
+            "enum": [
+              "offered",
+              "waiting"
+            ],
+            "title": "Expected State",
+            "type": "string"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "hold_id",
+          "option_id",
+          "expected_state",
+          "request_id"
+        ],
+        "title": "UsageHoldChooseParams",
+        "type": "object"
+      },
+      "UsageHoldChooseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "accepted",
+              "already_chosen",
+              "already_resolved",
+              "option_unavailable"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "hold": {
+            "$ref": "#/components/schemas/UsageHold"
+          }
+        },
+        "required": [
+          "outcome",
+          "hold"
+        ],
+        "title": "UsageHoldChooseResult",
+        "type": "object"
+      },
+      "UsageHoldExhausted": {
+        "additionalProperties": false,
+        "properties": {
+          "route": {
+            "title": "Route",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "model_label": {
+            "title": "Model Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "route",
+          "label",
+          "model",
+          "model_label"
+        ],
+        "title": "UsageHoldExhausted",
+        "type": "object"
+      },
+      "UsageHoldGetParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "UsageHoldGetParams",
+        "type": "object"
+      },
+      "UsageHoldGetResult": {
+        "additionalProperties": false,
+        "properties": {
+          "hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UsageHold"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "UsageHoldGetResult",
+        "type": "object"
+      },
+      "UsageHoldOption": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "switch",
+              "wait"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Label"
+          },
+          "remaining_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Remaining Pct"
+          },
+          "resets_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resets At"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "label"
+        ],
+        "title": "UsageHoldOption",
+        "type": "object"
+      },
+      "UsageHoldResolution": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "continued",
+              "continued_in_new_chat",
+              "superseded",
+              "dismissed"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "resolved_by": {
+            "enum": [
+              "choice",
+              "reset",
+              "new_message",
+              "model_change",
+              "dismiss"
+            ],
+            "title": "Resolved By",
+            "type": "string"
+          },
+          "resolved_at": {
+            "title": "Resolved At",
+            "type": "number"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Label"
+          },
+          "continued_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Continued Session Id"
+          }
+        },
+        "required": [
+          "outcome",
+          "resolved_by",
+          "resolved_at"
+        ],
+        "title": "UsageHoldResolution",
+        "type": "object"
+      },
+      "UsageHoldSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "option_id": {
+            "title": "Option Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "switch",
+              "wait"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "route": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Route"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
+          },
+          "model_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Label"
+          },
+          "chosen_at": {
+            "title": "Chosen At",
+            "type": "number"
+          }
+        },
+        "required": [
+          "option_id",
+          "kind",
+          "label",
+          "chosen_at"
+        ],
+        "title": "UsageHoldSelection",
+        "type": "object"
+      },
       "UsageLimit": {
         "additionalProperties": false,
         "description": "``agent/plan_limits.py::LimitHit`` \u2014 a usage-window plan's limit: what ran out, when it resets, and\nthe one-click ways on (switch to a recommended model, use / add credits).",
@@ -58724,6 +59276,42 @@
       }
     },
     {
+      "name": "usage_hold.choose",
+      "summary": "Choose what a held chat does; the reply follows the stored choice, not the work.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/UsageHoldChooseParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UsageHoldChooseResult"
+        }
+      }
+    },
+    {
+      "name": "usage_hold.get",
+      "summary": "The chat's open usage hold, else the latest resolved one, else null.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/UsageHoldGetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/UsageHoldGetResult"
+        }
+      }
+    },
+    {
       "name": "voice.live_default",
       "summary": "The live voice engine one click tries first; open with auto_engine: true to let the gateway pick.",
       "params": [
@@ -60135,6 +60723,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "usage_hold.changed",
+      "summary": "A chat's usage hold started, changed or cleared (state resolved).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/UsageHoldChangedPayload"
           }
         }
       ]

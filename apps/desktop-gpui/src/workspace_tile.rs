@@ -155,6 +155,7 @@ impl Tile {
             notice: None,
             quiet_notice: None,
             turn_retry: None,
+            usage_hold: Default::default(),
             stored: None,
             generation: 0,
             sequence: 0,
@@ -221,6 +222,10 @@ impl Tile {
         if !same_session || snapshot.running || self.generation != snapshot.execution_generation {
             self.turn_retry = None;
         }
+        if !same_session {
+            self.usage_hold = Default::default();
+        }
+        self.usage_hold.resumed(&snapshot.usage_hold);
         if !same_session || home {
             self.live_activity = Default::default();
         }

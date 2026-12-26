@@ -1002,6 +1002,7 @@ FRESH_CHAT_LANES = {
     "PARITY_SIDEBAR_GROUPS_ONLY": "sidebar_groups_acceptance",
     "PARITY_NOTIFICATIONS_ONLY": "notifications_acceptance",
     "PARITY_TURN_RETRY_ONLY": "turn_retry_acceptance",
+    "PARITY_USAGE_HOLD_ONLY": "usage_hold_acceptance",
     "PARITY_MEDIA_ONLY": "media_acceptance",
     "PARITY_GENUI_ROUNDS_ONLY": "genui_rounds_acceptance",
     "PARITY_GENUI_APP_ONLY": "genui_app_acceptance",
@@ -1076,6 +1077,10 @@ def focused_chat_journey(window, out, log):
 def focused_update_journey(window, out):
     if os.environ.get("PARITY_UPDATE_REFRESH") == "1":
         from update_refresh_acceptance import exercise
+        exercise(window, out)
+        return True
+    if os.environ.get("PARITY_BACKEND_UPDATE_ONLY") == "1":
+        from backend_update_acceptance import exercise
         exercise(window, out)
         return True
     if os.environ.get("PARITY_APP_UPDATE_ONLY") == "1":
@@ -1525,7 +1530,7 @@ def main():
                  "PARITY_PLUGINS_INVENTORY_ONLY",
                  "PARITY_EMPTY_TAB_ONLY", "PARITY_SESSION_REF", "PARITY_HOME_ONLY", "PARITY_MODEL_SWITCH_ONLY",
                  "PARITY_GOAL_ONLY", "PARITY_GENUI_ROUNDS_ONLY", "PARITY_GENUI_APP_ONLY", "PARITY_GENUI_GALLERY_ONLY", "PARITY_VOICEUX_ONLY", "PARITY_SESSION_AGENT_TRACKER_ONLY",
-                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_SIDEBAR_GROUPS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_PAGES_ONLY", "PARITY_PAGES_BEFORE", "PARITY_PAGES_PART", "PARITY_TURN_RETRY_ONLY", "PARITY_MEDIA_ONLY", "PARITY_SCROLLBAR_ONLY"):
+                 "PARITY_FIVE_ONLY", "PARITY_REVIVE_ONLY", "PARITY_ACTIVE_CHATS_ONLY", "PARITY_SIDEBAR_GROUPS_ONLY", "PARITY_ROUTINES_ONLY", "PARITY_PAGES_ONLY", "PARITY_PAGES_BEFORE", "PARITY_PAGES_PART", "PARITY_TURN_RETRY_ONLY", "PARITY_USAGE_HOLD_ONLY", "PARITY_MEDIA_ONLY", "PARITY_SCROLLBAR_ONLY"):
         if os.environ.get(flag) == "1":
             env[flag] = "1"
     if os.environ.get("PARITY_SMOOTH_CARET_ONLY"):

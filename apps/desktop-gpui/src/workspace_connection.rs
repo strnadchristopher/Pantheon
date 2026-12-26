@@ -34,6 +34,7 @@ impl Workspace {
             if let Some(offer) = &mut tile.turn_retry {
                 offer.pending = false;
             }
+            tile.usage_hold.disconnected();
         }
         self.pantheon.disconnect_projects();
         self.native.host.disconnect();
@@ -300,7 +301,7 @@ impl Workspace {
     /// What to say about the connection. Nothing for the first 2 seconds, so a blip is invisible, and
     /// then one steady word: redialling swings `boot` between two states several times a minute.
     pub(crate) fn connection_notice(&self) -> Option<&'static str> {
-        if !self.link_lost() {
+        if !self.link_lost() || self.update_explains_outage() {
             return None;
         }
         match self.outage_since {
@@ -543,6 +544,8 @@ impl Workspace {
                     | Operation::ReadStt
                     | Operation::VoiceDefault(_)
                     | Operation::RetryTurn(..)
+                    | Operation::ReadUsageHold(..)
+                    | Operation::ChooseUsageHold { .. }
                     | Operation::PickStt(_)
                     | Operation::BusyInput { .. }
                     | Operation::StageImage(..)
@@ -683,6 +686,8 @@ impl Workspace {
                         | Operation::ReadStt
                         | Operation::VoiceDefault(_)
                         | Operation::RetryTurn(..)
+                        | Operation::ReadUsageHold(..)
+                        | Operation::ChooseUsageHold { .. }
                         | Operation::PickStt(_)
                         | Operation::Pantheon(pantheon_state::PantheonOp::Projects)
                         // The board shows its own refusals on the card or field.

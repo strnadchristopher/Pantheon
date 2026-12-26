@@ -18,6 +18,7 @@ from fastapi import APIRouter
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _display_system_platform
 from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse
 from fastapi import HTTPException, Request
 from gateway.status import (
     derive_gateway_busy, derive_gateway_drainable, normalize_updated_at, parse_active_agents,
@@ -25,7 +26,7 @@ from gateway.status import (
     retained_gateway_state,
     runtime_status_heartbeat_age_s, runtime_status_is_stale)
 from gateway.status_served import local_liveness_pid
-from hermes_cli import __release_date__
+from hermes_cli import __release_date__, backend_update_status
 from hermes_cli.browser_connect import real_profile_blocker
 from hermes_cli.config import get_config_path, get_env_path, is_managed
 from hermes_cli.config_backend import supports_file_tooling
@@ -166,6 +167,13 @@ async def get_health():
     return {"ok": True, "version": info.base_version, "displayVersion": info.display_version,
             "commit": info.commit,
             "auth_required": bool(getattr(app.state, "auth_required", False))}
+
+
+@router.get("/api/backend-update")
+def get_backend_update():
+    """Update status for an address with no proxy in front (docs/backend-update-status.md)."""
+    return JSONResponse(backend_update_status.payload(backend_update_status.default_root()),
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/host/identity")

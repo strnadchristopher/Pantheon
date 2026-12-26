@@ -176,7 +176,7 @@ def usable_routes(config, *, exclude=(), model=None):
     return out
 
 
-def failure_alternatives(authority, surface):
+def failure_alternatives(authority, surface, *, spent=None):
     """Other logins that could take a turn this failure stopped, for its card; [] when none or not relevant."""
     if not isinstance(surface, dict) or surface.get('kind') not in SWITCHABLE_KINDS:
         return []
@@ -184,6 +184,6 @@ def failure_alternatives(authority, surface):
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
         with _profile_runtime_scope(Path(authority.profile_id)):
-            return usable_routes(load_config(), exclude={surface.get('provider')}, model=surface.get('model'))
+            return usable_routes(load_config(), exclude={surface.get('provider'), spent}, model=surface.get('model'))
     except Exception:  # health: allow BLE001 -- the card still says what happened
         return []

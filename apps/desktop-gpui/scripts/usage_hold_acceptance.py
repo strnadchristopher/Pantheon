@@ -1,0 +1,75 @@
+"""The out-of-usage card in place of the text box: Wait then a changed mind, another client's choice clearing
+it, Dismiss, and the new chat linked when compaction failed. The unsent draft survives all of it, and the
+client never retries or continues a turn itself."""
+import json
+
+from parity_driver import require
+
+DRAFT = "keep this unsent draft"
+CARD = "usage-hold"
+
+
+def journey(window, out, log):
+    def run_out(text):
+        window.click("draft")
+        window.ids.key("End")  # no modifier keys here: the build host's test display can drop them
+        for _ in window.read()["state"]["draft"]:
+            window.ids.key("BackSpace")
+        window.state(draft="")
+        window.ids.type_ascii(text)
+        window.state(draft=text)
+        window.ids.key("Return")
+        window.wait(lambda f: f["state"]["running"] and f["state"]["draft"] == "", "the turn did not start")
+        window.ids.type_ascii(DRAFT)
+        window.state(draft=DRAFT)
+        window.wait(lambda f: f"{CARD}/switch:claude-1" in f["anchors"] and "draft" not in f["anchors"]
+                    and "turn-retry-yes" not in f["anchors"], "the card did not replace the text box")
+
+    def cleared(why):
+        return window.wait(lambda f: CARD not in f["anchors"] and "draft" in f["anchors"]
+                           and f["state"]["draft"] == DRAFT, why)
+
+    def choices():
+        rows = [json.loads(line) for line in log.with_name("composer-calls.jsonl").read_text().splitlines()]
+        require(not [r for r in rows if r["method"] == "prompt.retry_with"], "the client retried the turn itself")
+        return log.with_name("usage-hold-calls").read_text().split()
+
+    run_out("run out of usage once")
+    window.png(out / "usage-hold-offered-wide.png")
+    window.click(f"{CARD}/wait")
+    window.wait(lambda f: f"{CARD}/wait" not in f["anchors"] and f"{CARD}/switch:claude-1" in f["anchors"],
+                "Wait did not quiet the card")
+    window.png(out / "usage-hold-waiting-wide.png")
+    window.click(f"{CARD}/switch:claude-1")
+    window.wait(lambda f: CARD in f["anchors"] and f"{CARD}/dismiss" not in f["anchors"], "no switching progress")
+    window.png(out / "usage-hold-switching-wide.png")
+    cleared("the finished switch did not give the text box back")
+    require(choices() == ["wait", "switch:claude-1"], f"choices sent: {choices()}")
+
+    run_out("run out again")
+    log.with_name("usage-hold-other").touch()
+    cleared("another client's choice did not clear the card")
+    require(len(choices()) == 2, "this window sent a choice of its own")
+
+    window.resize("narrow")
+    run_out("run out in a narrow window")
+    window.png(out / "usage-hold-offered-narrow.png")
+    window.click(f"{CARD}/dismiss")
+    cleared("Dismiss did not give the text box back")
+
+    window.resize("wide")
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("appearance-light")
+    window.wait(lambda f: f["state"]["shell"].get("appearance") == "Light", "Light did not apply")
+    window.ids.key("Escape")
+    window.ready()
+    run_out("run out in the light")
+    window.png(out / "usage-hold-offered-light.png")
+    window.click(f"{CARD}/switch:fork-openai")
+    cleared("the fallback did not give the text box back")
+    window.wait(lambda f: "usage-hold-open-chat" in f["anchors"], "the new chat is not linked")
+    window.png(out / "usage-hold-new-chat-light.png")
+    window.click("usage-hold-open-chat")
+    window.wait(lambda f: ["assistant", "Continuing from the earlier chat."]
+                in [list(m) for m in f["state"]["messages"]], "the link did not open the new chat")
