@@ -26,6 +26,8 @@ from persistence.core.errors import AuthorityRefusal
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import tracked_write
+from gateway.shared_reads import list_thread, shared_reads
+from tui_gateway.transport import send_to_all
 
 logger = logging.getLogger(__name__)
 
@@ -189,21 +191,18 @@ def _profile_name(store):
 
 
 async def publish(authority):
-    """Push the whole list to every client of this profile (each socket once)."""
+    """Push the whole list to every client of this profile (each socket once). Changes that land while one push is
+    being built share the next one: it carries them all."""
+    await shared_reads(authority).read('active_chats', partial(_publish, authority))
+
+
+async def _publish(authority):
     store = authority_persistence(authority)
-    listing = await asyncio.to_thread(rows, authority)
+    listing = await list_thread(rows, authority)
     payload = {**listing, 'profile_id': str(authority.profile_id), 'profile': _profile_name(store)}
     frame = {"jsonrpc": "2.0", "method": "event", "params": {"type": "active_chats.changed", "session_id": "",
                                                              "payload": payload}}
-    seen = set()
-    for transport in list(authority.events.values()):
-        if id(transport) in seen or transport is None:
-            continue
-        seen.add(id(transport))
-        try:
-            transport.write(frame)
-        except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
-            logger.debug('active chats: push failed', exc_info=True)
+    send_to_all(list(authority.events.values()), frame, logger)
 
 
 def _never_used(store, authority, session_id):
@@ -256,7 +255,7 @@ async def list_rpc(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     if 'session:read' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    return await asyncio.to_thread(rows, connection.authority)
+    return await list_thread(rows, connection.authority)
 
 
 async def add_rpc(connection, ref, params):

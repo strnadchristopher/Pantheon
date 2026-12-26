@@ -6,12 +6,11 @@ import time
 import pytest
 
 from persistence.sqlite import _schema
+from persistence.sqlite._fts_merge import _FTS_TABLES, _fts_table_exists, _merge_fts_incrementally
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema import (
     _fts_external_index_empty_with_messages,
-    _fts_table_exists,
     _has_fts_trash,
-    _merge_fts_incrementally,
 )
 from persistence.sqlite._schema_ddl import FTS_SQL, FTS_STORAGE_VERSION, SCHEMA_SQL, SCHEMA_VERSION
 from persistence.sqlite.admin import _maintenance
@@ -369,7 +368,7 @@ class TestOptimizeFts:
 
         # At least one merge command per present FTS index, and never more
         # than the per-pass command cap per index.
-        present = [t for t in _schema._FTS_TABLES if _fts_table_exists(db, t)]
+        present = [t for t in _FTS_TABLES if _fts_table_exists(db, t)]
         assert len(present) >= 2  # messages_fts + trigram on a fresh DB
         merge_sql = [sql for sql in statements if "VALUES('merge', 37)" in sql]
         assert len(merge_sql) == executed

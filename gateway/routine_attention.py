@@ -30,6 +30,7 @@ from persistence.core.errors import AuthorityRefusal
 from utils.env import is_truthy_value
 
 from gateway.session_persistence import authority_persistence
+from tui_gateway.transport import send_to_all
 
 logger = logging.getLogger(__name__)
 
@@ -230,15 +231,7 @@ def notify_phone(authority, title, why, group):
 def _push(authority, payload):
     frame = {"jsonrpc": "2.0", "method": "event", "params": {
         "type": "routines.needs_you", "session_id": "", "payload": payload}}
-    seen = set()
-    for transport in list(getattr(authority, 'events', {}).values()):
-        if transport is None or id(transport) in seen:
-            continue
-        seen.add(id(transport))
-        try:
-            transport.write(frame)
-        except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
-            logger.debug('routines.needs_you push failed', exc_info=True)
+    send_to_all(list(getattr(authority, 'events', {}).values()), frame, logger)
 
 
 def _remembered(store):

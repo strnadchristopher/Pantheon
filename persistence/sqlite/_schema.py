@@ -32,6 +32,7 @@ from persistence.sqlite._state.common import (
 from persistence.sqlite._state.holders import _read_proc_argv
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
+from ._fts_merge import _merge_fts_incrementally
 from ._schema_ddl import (
     DEFERRED_INDEX_SQL, FTS_REBUILD_DEFERRAL_KEY,
     FTS_SQL, FTS_STALE_KEY, FTS_STORAGE_VERSION, FTS_TRIGRAM_SQL, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL,
@@ -60,13 +61,6 @@ def _meta_row(conn, key: str) -> Optional[sqlite3.Row]:
 
 def _delete_meta(conn, *keys: str) -> None:
     conn.execute(f"DELETE FROM state_meta WHERE key IN ({','.join('?' for _ in keys)})", keys)
-
-
-def _positive_int(name: str, value: Any) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an integer")
-    if value <= 0:
-        raise ValueError(f"{name} must be greater than zero")
 
 
 _NUMBERED_TITLE_RE = re.compile(r'^(.*?) #(\d+)$')
@@ -1826,9 +1820,6 @@ def _stage_retired_cjk_index(cursor: sqlite3.Cursor) -> bool:
 
 
 # FTS5 tables merged on optimize; each is probed before touching (trigram may be disabled).
-_FTS_TABLES = ("messages_fts", "messages_fts_trigram")
-
-
 def _try_incremental_merge_fts(holder: StoreHolder) -> None:
     """One bounded FTS5 merge pass that never fails the already-committed write (a caller
     must never replay an ambiguous, possibly-durable write — even on the bare
@@ -1858,57 +1849,6 @@ def _fts_external_index_empty_with_messages(holder: StoreHolder, conn) -> bool:
 
 
 # ── FTS maintenance commands ───────────────────────────────────────────
-
-def _fts_table_exists(holder: StoreHolder, name: str) -> bool:
-    """True if an FTS5 virtual table is queryable ("no such table" and "vtable
-    constructor failed" — missing tokenizer / mid-teardown — both count as not)."""
-    conn = holder._conn
-    if conn is None:
-        return False
-    try:
-        conn.execute(f"SELECT 1 FROM {name} LIMIT 0")
-        return True
-    except sqlite3.DatabaseError:
-        return False
-
-
-def _present_fts_tables(holder: StoreHolder) -> list[str]:
-    """Queryable FTS tables (caller holds ``self._lock``)."""
-    return [tbl for tbl in _FTS_TABLES if _fts_table_exists(holder, tbl)]
-
-
-def _merge_fts_incrementally(holder: StoreHolder, *, max_pages: int, max_commands: Optional[int] = None) -> int:
-    """Run bounded FTS5 ``'merge'`` commands against each present index. A positive merge rank
-    stops after ~that many output pages, so each command holds the write lock for
-    milliseconds regardless of index size (``'optimize'`` takes 9-18 s per index on a
-    10 GB DB). ``usermerge`` is lowered to its minimum of 2 (persisted in ``%_config``,
-    once per instance) so a merge acts on ANY level with >= 2 segments; at the default
-    4 a fragmented index cannot converge. Up to *max_commands* per index, stopping on
-    the no-progress signal ``total_changes`` delta < 2 (the INSERT itself is 1). Each
-    command is its own implicit transaction, so processes interleave mid-pass. Missing
-    tables are skipped (optimize_fts_storage drops + backfills them live); other SQLite
-    errors propagate. Returns commands executed."""
-    _positive_int("max_pages", max_pages)
-    if max_commands is None:
-        max_commands = holder._FTS_MERGE_COMMANDS_PER_PASS
-    _positive_int("max_commands", max_commands)
-    executed = 0
-    with holder._lock:
-        conn = holder._conn
-        if conn is None:
-            return 0
-        for tbl in _present_fts_tables(holder):
-            if not holder._fts_usermerge_floor_applied:
-                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('usermerge', 2)")
-            for _ in range(max_commands):
-                before = conn.total_changes
-                conn.execute(f"INSERT INTO {tbl}({tbl}, rank) VALUES('merge', ?)", (max_pages,))
-                executed += 1
-                if conn.total_changes - before < 2:
-                    break
-        holder._fts_usermerge_floor_applied = True
-    return executed
-
 
 def _title_rank(source: Optional[str]) -> int:
     """Rank a stored title_source. NULL (pre-provenance rows) is indistinguishable from a

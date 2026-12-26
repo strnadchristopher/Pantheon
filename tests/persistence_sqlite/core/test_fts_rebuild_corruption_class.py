@@ -13,7 +13,7 @@ import sqlite3
 import pytest
 
 from persistence.sqlite._holder import StoreHolder
-from persistence.sqlite._schema import _present_fts_tables
+from persistence.sqlite._fts_merge import _present_fts_tables
 from persistence.sqlite.admin._maintenance import _optimize_fts
 from persistence.sqlite.conversation._store.messages import append_message
 from persistence.sqlite.conversation._store.search import rebuild_fts

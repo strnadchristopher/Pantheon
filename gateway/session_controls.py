@@ -15,6 +15,7 @@ from gateway.session_contract import (
 )
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
+from gateway.shared_reads import list_thread, shared_reads
 from hermes_constants import profile_name_for_home
 from persistence.core.answering import answers_client, awaited_task, to_thread
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, PersistenceError
@@ -878,13 +879,20 @@ class AuthorityConnection:
         check_page_params(params)
         from gateway.session_assist import decorate_rows
         if params.get('scope') == 'stored':
-            page = await to_thread(stored_picker_sessions, self.authority, self.actor,
-                limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
-                query=params.get('query'), cursor=params.get('cursor'), chats_only=chats_only, archived=archived)
-            page['sessions'] = await to_thread(decorate_rows, self.authority, page['sessions'])
-            if picker or params.get('query') is not None:
-                from gateway.session_latest import attach_latest
-                await to_thread(attach_latest, self.authority, page['sessions'])
+            from gateway.session_listing import stored_page_key
+            wanted = dict(limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace,
+                          picker=picker, query=params.get('query'), cursor=params.get('cursor'),
+                          chats_only=chats_only, archived=archived)
+
+            async def build():
+                page = await list_thread(stored_picker_sessions, self.authority, self.actor, **wanted)
+                page['sessions'] = await list_thread(decorate_rows, self.authority, page['sessions'])
+                if picker or wanted['query'] is not None:
+                    from gateway.session_latest import attach_latest
+                    await list_thread(attach_latest, self.authority, page['sessions'])
+                return page
+
+            page = dict(await shared_reads(self.authority).read(stored_page_key(self.authority, self.actor, wanted), build))
             if params.get('cursor') is None and params.get('query') is None:
                 self._read_ahead(page['sessions'])
             return _finalize_stored_list_page(

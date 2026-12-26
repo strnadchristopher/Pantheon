@@ -24,7 +24,9 @@ _LINEAGE_CTE_SQL = (
 _USER_MESSAGE_EXISTS_SQL = (
     f"(EXISTS (SELECT 1 FROM messages m WHERE m.session_id = s.id AND {_USER_MESSAGE_PREDICATE_SQL})"
     " OR (s.end_reason = 'compression' AND EXISTS ("
-    f"{_LINEAGE_CTE_SQL}) SELECT 1 FROM _lin JOIN messages m ON m.session_id = _lin.id WHERE {_USER_MESSAGE_PREDICATE_SQL})))"
+    # INDEXED BY: the planner has no statistics here and otherwise indexes every message in the store by role, per page.
+    f"{_LINEAGE_CTE_SQL}) SELECT 1 FROM _lin WHERE EXISTS (SELECT 1 FROM messages m INDEXED BY idx_messages_session "
+    f"WHERE m.session_id = _lin.id AND {_USER_MESSAGE_PREDICATE_SQL}))))"
 )
 
 
