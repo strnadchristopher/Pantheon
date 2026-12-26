@@ -7,7 +7,7 @@ import logging
 import sqlite3
 import time
 
-from gateway import project_board_closeout, project_board_rpc as rpc, project_board_sessions as sessions
+from gateway import notifications, project_board_closeout, project_board_rpc as rpc, project_board_sessions as sessions
 from gateway import session_home_projects as home_projects
 from gateway.owner_identity import host_owner_subject
 from gateway.session_authorities import async_owner_scope
@@ -235,6 +235,7 @@ async def _observe(authority):
         for row in rows:
             if card := await rpc._listed_card(authority, row, config):
                 cards.append(await asyncio.to_thread(sessions.named_card, authority, card))
+        notifications.cards_seen(authority, pid, cards, rows)
         current = {card['id']: _digest(card) for card in cards}
         old_config, old_cards, old_version, old_sid = previous.get(pid, (None, {}, None, None))
         if current != old_cards or config != old_config or version != old_version or sid != old_sid:

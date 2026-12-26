@@ -116,6 +116,9 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             answered(pending.session_id)
         except Exception:  # health: allow BLE001 -- observing an answer never changes its settlement
             logger.debug("answered() failed for %s", frame["id"], exc_info=True)
+    if "error" not in frame:
+        from gateway.notifications import note_answered
+        note_answered(frame["id"])
     pending.event.set()
     return True
 
@@ -199,6 +202,8 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
             _open.pop(request_id, None)
             pending.result = settle_batch(pending.locked, ended="submitted")
     if not remaining:
+        from gateway.notifications import note_answered
+        note_answered(request_id)
         pending.event.set()
     return remaining
 
