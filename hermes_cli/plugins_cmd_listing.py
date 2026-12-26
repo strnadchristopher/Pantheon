@@ -93,10 +93,11 @@ def cmd_list(args: Any | None = None) -> None:
     for name, status_name, version, description, source, removed in rows:
         klass = prov_classes.get(name)
         status = _STATUS_MARKUP.get(status_name, "[yellow]not enabled[/yellow]")
+        label = name
         if removed:
-            name = f"[red]{name} ✗[/red]"
+            label = f"[red]{name} ✗[/red]"
             removed_lines.append(f"[red]✗ {name}[/red] was removed from the plugin catalog: {removed}")
-        table.add_row(name, status, version, description, source)
+        table.add_row(label, status, version, description, source)
         # class line rides the Source column for user plugins
         if source in {"user", "git"}:
             if klass and klass != "git":
