@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Assemble the unified CI review comment for a pull request.
 
 Every CI job that wants to appear in the review comment emits a
@@ -39,17 +38,12 @@ grouped by severity in the comment. Jobs that failed (from the
 ``needs`` context) but didn't emit any status get synthesized ❌ Error
 items. Jobs that DID emit a status are excluded from the synthesized
 error list — their own output is the authority for their classification.
-
-Exits 0 always — comment posting is best-effort (fork PRs are read-only).
 """
 
 from __future__ import annotations
 
-import argparse
 import json
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 
 # Hidden marker the comment system uses to find-and-edit its
 # previous comment instead of stacking new ones on each run.
@@ -388,56 +382,3 @@ def assemble(
     _attach_job_urls(items, job_urls or {}, run_url)
 
     return render_comment(items, pending_jobs, commit_info, waiting=waiting)
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--needs-json",
-        default="",
-        help="JSON string of {job_name: result} from the all-checks-pass job.",
-    )
-    parser.add_argument(
-        "--run-url",
-        default="",
-        help="URL to the CI run summary page (for failed job links).",
-    )
-    parser.add_argument(
-        "--review-statuses-json",
-        default="",
-        help="JSON array of {source, results: [...]} objects from workflow_call jobs.",
-    )
-    parser.add_argument(
-        "--pending-jobs",
-        default="",
-        help="Comma-separated list of job names still running (shown in a dimmed footer).",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        required=True,
-        help="Output file for the assembled comment body.",
-    )
-    args = parser.parse_args()
-
-    pending = [j.strip() for j in args.pending_jobs.split(",") if j.strip()] if args.pending_jobs else None
-
-    body = assemble(
-        needs_json=args.needs_json,
-        run_url=args.run_url,
-        review_statuses_json=args.review_statuses_json,
-        pending_jobs=pending,
-    )
-
-    args.output.write_text(body, encoding="utf-8")
-    print(f"Wrote {len(body)} chars to {args.output}")
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

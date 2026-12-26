@@ -441,59 +441,6 @@ def _encode_address(addr: str) -> str:
     """Pad address to 32 bytes."""
     return addr.lower().replace("0x", "").zfill(64)
 
-def _keccak256(data: bytes) -> bytes:
-    """Pure Python Keccak-256 (Ethereum's hash, NOT SHA3-256)."""
-    # Keccak-256 round constants
-    RC = [
-        0x0000000000000001, 0x0000000000008082, 0x800000000000808A, 0x8000000080008000,
-        0x000000000000808B, 0x0000000080000001, 0x8000000080008081, 0x8000000000008009,
-        0x000000000000008A, 0x0000000000000088, 0x0000000080008009, 0x000000008000000A,
-        0x000000008000808B, 0x800000000000008B, 0x8000_0000_0000_8089, 0x8000000000008003,
-        0x8000000000008002, 0x8000000000000080, 0x000000000000800A, 0x800000008000000A,
-        0x8000000080008081, 0x8000000000008080, 0x0000000080000001, 0x8000000080008008,
-    ]
-    ROT = [
-        [0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61],
-        [28, 55, 25, 21, 56], [27, 20, 39, 8, 14],
-    ]
-    def rot64(x, n): return ((x << n) | (x >> (64 - n))) & 0xFFFFFFFFFFFFFFFF
-    rate = 136  # 1088 bits for keccak-256
-    # Padding
-    msg = bytearray(data)
-    msg.append(0x01)
-    while len(msg) % rate != 0:
-        msg.append(0x00)
-    msg[-1] |= 0x80
-    # Absorb
-    state = [0] * 25
-    for block_start in range(0, len(msg), rate):
-        block = msg[block_start:block_start + rate]
-        for i in range(rate // 8):
-            state[i] ^= int.from_bytes(block[i*8:(i+1)*8], "little")
-        # Keccak-f[1600]
-        for rnd in range(24):
-            # Theta
-            C = [state[x] ^ state[x+5] ^ state[x+10] ^ state[x+15] ^ state[x+20] for x in range(5)]
-            D = [C[(x-1) % 5] ^ rot64(C[(x+1) % 5], 1) for x in range(5)]
-            state = [state[i] ^ D[i % 5] for i in range(25)]
-            # Rho + Pi
-            B = [0] * 25
-            for x in range(5):
-                for y in range(5):
-                    B[y*5 + ((2*x+3*y) % 5)] = rot64(state[x + 5*y], ROT[x][y])
-            # Chi
-            state = [B[i] ^ ((~B[(i//5)*5 + (i%5+1)%5]) & B[(i//5)*5 + (i%5+2)%5]) for i in range(25)]
-            # Iota
-            state[0] ^= RC[rnd]
-    # Squeeze
-    out = b"".join(state[i].to_bytes(8, "little") for i in range(4))
-    return out
-
-
-def _selector(sig: str) -> str:
-    """Compute 4-byte function selector via keccak-256."""
-    return "0x" + _keccak256(sig.encode()).hex()[:8]
-
 # Precomputed selectors for ERC-20 functions
 ERC20_SELECTORS: dict[str, str] = {
     "name()":                  "0x06fdde03",

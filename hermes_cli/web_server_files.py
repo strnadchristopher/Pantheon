@@ -55,8 +55,7 @@ def _decoded_candidate(raw: str, *, cwd: str | None = None) -> Path | None:
 def _file_url_path(url: str) -> str:
     """The native path a ``file:`` URL names, percent-decoded once.
 
-    A URL that encodes a separator is refused (ValueError) as ``apps/shared/src/file-url.ts``
-    refuses it in the renderer and Electron: ``%2f``, and ``%5c`` on a Windows gateway or in a
+    A URL that encodes a separator is refused (ValueError): ``%2f``, and ``%5c`` on a Windows gateway or in a
     Windows URL (a UNC host or a drive letter). Decoding it would add a segment, so ``..%2f`` would
     name a file outside the folder the URL spells.
     """

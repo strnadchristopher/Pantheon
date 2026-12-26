@@ -2,11 +2,6 @@
  * ReasoningPicker — sets the main model's reasoning effort from the dashboard
  * Chat sidebar, mirroring the desktop app's composer effort radio.
  *
- * The dashboard previously only showed a read-only "Reasoning" capability
- * badge (see ModelInfoCard) with no way to actually choose the effort level —
- * unlike the desktop app, which exposes a radio in its model menu. This closes
- * that parity gap.
- *
  * Storage: the effort persists to config.yaml at `agent.reasoning_effort`
  * (the same key the TUI's `/reasoning <level>` command and the desktop radio
  * write). We read the whole config and write it back — the established
