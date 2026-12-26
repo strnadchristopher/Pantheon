@@ -409,6 +409,14 @@ impl Workspace {
             Operation::RetryTurn(key, request_id) => {
                 self.retry_turn_reply(key, request_id, reply, cx)
             }
+            Operation::ReadUsageHold(key, session_id) => {
+                self.usage_hold_read(key, &session_id, reply, cx)
+            }
+            Operation::ChooseUsageHold {
+                tile,
+                session_id,
+                request_id,
+            } => self.usage_hold_chosen(tile, &session_id, &request_id, reply, cx),
             Operation::VoiceDefault(writing) => self.live_default_reply(writing, reply, cx),
             Operation::PickStt(name) => self.stt_picked(name, reply, cx),
             Operation::MessageAction(pending) => self.message_action_reply(pending, reply, cx),
@@ -772,6 +780,7 @@ impl Workspace {
         self.home_snapshot(key, &stored_session_id);
         self.voice_attached(key, cx);
         self.read_media_modes(key, cx);
+        self.usage_hold_resumed(key, cx);
         if created
             && self
                 .tile_ref(key)
