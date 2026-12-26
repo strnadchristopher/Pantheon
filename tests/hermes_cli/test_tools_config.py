@@ -643,17 +643,16 @@ def test_kanban_checklist_reports_and_persists_explicit_removal():
 
 
 def test_vision_picker_custom_endpoint(tmp_path, monkeypatch):
-    """Custom endpoint writes base_url+model to config and the key to env."""
+    """Custom endpoint writes base_url+model to config and the key to the vision slot's env variable."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     import hermes_cli.tools_config as tc
     import hermes_cli.tools_config_providers as tcp
-    from hermes_cli.config import load_config
+    from hermes_cli.config import load_config, load_env
 
     seq = iter([2])  # Custom OpenAI-compatible endpoint
     prompts = iter(["https://my.endpoint/v1", "sk-secret", "my-vision-model"])
     with patch.object(tc, "_prompt_choice", side_effect=lambda *a, **k: next(seq)), \
          patch.object(tcp, "_prompt", side_effect=lambda *a, **k: next(prompts)), \
-         patch.object(tcp, "save_env_value") as save_env, \
          patch.object(tc, "_toolset_has_keys", return_value=False):
         tc._configure_vision_backend()
 
@@ -662,7 +661,8 @@ def test_vision_picker_custom_endpoint(tmp_path, monkeypatch):
     assert v.get("model") == "my-vision-model"
     # provider pinned to "custom" so the resolver routes through base_url.
     assert v.get("provider") == "custom"
-    save_env.assert_called_once_with("OPENAI_API_KEY", "sk-secret")
+    assert load_env().get("AUXILIARY_VISION_API_KEY") == "sk-secret"
+    assert "OPENAI_API_KEY" not in load_env()
 
 
 

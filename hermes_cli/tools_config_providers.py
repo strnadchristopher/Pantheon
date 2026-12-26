@@ -1066,17 +1066,25 @@ def _configure_vision_backend() -> None:
             return
         default_model = "gpt-4o-mini" if is_native_openai else ""
         model = _prompt(f"    Vision model{f' (blank for {default_model})' if default_model else ''}").strip() or default_model
-        save_env_value("OPENAI_API_KEY", api_key.strip())
-        # Only base_url + model go to config.yaml; the key is the secret. Pin provider="custom" so the resolver
+        # Another endpoint's key gets this slot's own variable: OPENAI_API_KEY is the user's OpenAI key, and it is
+        # sent only to an OpenAI host or the paired OPENAI_BASE_URL (#153681).
+        from hermes_cli.config_secret_refs import aux_api_key_env, secret_ref_for
+        key_ref = None
+        if is_native_openai:
+            save_env_value("OPENAI_API_KEY", api_key.strip())
+        else:
+            key_ref = secret_ref_for(aux_api_key_env("vision"), api_key.strip())
+        # The key is the secret: config.yaml gets base_url, model and at most a reference to it. Pin provider="custom" so the resolver
         # routes through this endpoint — at the "auto" default _resolve_task_provider_model ignores base_url
         # unless paired with a config api_key. Drop the block's api_key/key_env: they outrank OPENAI_API_KEY and
         # belong to the old endpoint; a moved route's api_mode is the old endpoint's wire mode (#141832).
-        # OPENAI_API_KEY itself reaches only an OpenAI host or the paired OPENAI_BASE_URL (#153681).
         from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
         clear_aux_credentials_on_route_change(vision_cfg, "custom", base_url)
         clear_model_endpoint_credentials(vision_cfg, clear_api_mode=False)
         vision_cfg["provider"] = "custom"
         vision_cfg["base_url"] = base_url
+        if key_ref:
+            vision_cfg["api_key"] = key_ref
         if model:
             vision_cfg["model"] = model
         else:
