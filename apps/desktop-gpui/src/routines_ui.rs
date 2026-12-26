@@ -170,18 +170,7 @@ impl Workspace {
                 .as_ref()
                 .and_then(|id| snapshot.routines.iter().find(|job| &job.id == id))
         }) {
-            return page
-                .child(self.routine_detail_header(job, palette, cx))
-                .child(
-                    page_ui::page_scroll(
-                        "routine-detail-scroll",
-                        column()
-                            .gap(px(page_ui::GAP))
-                            .children(self.routine_status(palette, cx))
-                            .child(self.routine_detail(job, width, palette, cx)),
-                    )
-                    .scrollbar(palette),
-                );
+            return self.job_page(job, width, palette, cx);
         }
         let jobs = hub
             .snapshot

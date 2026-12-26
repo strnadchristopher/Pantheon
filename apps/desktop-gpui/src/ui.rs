@@ -3095,6 +3095,7 @@ impl Workspace {
     ) -> DockMotion {
         self.advance_sidebar(size, window);
         self.advance_board(window, cx);
+        self.advance_job_chat(window, cx);
         let now = std::time::Instant::now();
         let animate = !self.classic && !crate::shell_widgets::reduced_motion();
         let plugin_moving = self.advance_native_pane(now, animate);
@@ -3166,6 +3167,8 @@ impl Workspace {
             tint_editor(&tile.clarify, palette, cx);
             let hint = if self.is_manager_tile(tile.key) {
                 SharedString::from(crate::workspace::MANAGER_HINT)
+            } else if self.is_job_chat(tile.key) {
+                SharedString::from(crate::workspace::JOB_HINT)
             } else {
                 draft_hint.clone()
             };
@@ -3269,7 +3272,7 @@ impl Workspace {
                 if a.close_image_viewer(w, cx)
                     || a.close_file_viewer(w, cx)
                     || a.cancel_routine_input(w, cx)
-                    || (a.current_overlay().is_none() && a.close_composer_menu(w, cx))
+                    || (a.chat_overlay().is_none() && a.close_composer_menu(w, cx))
                     // Escape in Oracle's attention panel: the keys go back to Oracle's composer.
                     || (a.current_overlay().is_none() && a.attention_cancel(w, cx))
                 {
@@ -3291,7 +3294,7 @@ impl Workspace {
                 }
             }))
             .on_action(cx.listener(|a, _: &Compose, w, cx| {
-                if a.current_overlay().is_none() && a.boot == Boot::Ready {
+                if a.chat_overlay().is_none() && a.boot == Boot::Ready {
                     a.focus_draft(w, cx);
                     cx.notify();
                 }

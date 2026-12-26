@@ -1482,6 +1482,85 @@ def quiet_notifications(j, check):
         scene.focus(True)
 
 
+def _cron(code):
+    """Run *code* against this run's own job store, in a fresh interpreter; it prints JSON."""
+    done = subprocess.run([os.environ["REAL_PAIR_PYTHON"], "-B", "-c", "import json\nfrom cron import jobs\n" + code],
+                          cwd=os.environ["REAL_PAIR_TREE"], capture_output=True, text=True, timeout=60, check=True,
+                          env={**os.environ, "PYTHONPATH": os.environ["REAL_PAIR_TREE"]})
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+@step
+def job_chat(j, check):
+    """A job's page has its own chat: it reads that job, changes it, is still there later, and is in no list."""
+    w = j.window
+    job = _cron("print(json.dumps(jobs.create_job(prompt='Collect the sample headlines.', schedule='every 2h',"
+                " name='Throwaway digest')['id']))")
+
+    def stored():
+        return _cron(f"print(json.dumps(jobs.get_job({job!r}), default=str))")
+
+    earlier = make_chat(w, "an ordinary chat")
+    before = stored()["schedule_display"]
+
+    def open_job():
+        w.click("sidebar-routines")
+        w.wait(lambda f: "routine-row" in f["anchors"], "the job is not listed")
+        w.click("routine-row")
+        return wait(w, lambda f: "job-chat" in f["anchors"] and "draft" in f["anchors"]
+                    and f["state"]["session"] not in (None, earlier), "the job's page has no chat")
+
+    def say(text):
+        w.click("draft")
+        w.ids.type_ascii(text)
+        w.state(draft=text)
+        press_send(w, text)
+        return wait(w, lambda f: ["user", text] in f["state"]["messages"] and not f["state"]["running"]
+                    and f["state"]["messages"][-1][0] == "assistant", f"no reply to: {text}", 60)
+
+    sid = open_job()["state"]["session"]
+    shot(w, j.out, "job-chat-new")
+    j.backend.set_control("model.json", {"reply": "It now runs every 6 hours.", "calls": [
+        ["this_job", {"action": "setup"}], ["cronjob_manage", {"action": "update", "job_id": job, "schedule": "every 6h"}]]})
+    say("run it every six hours")
+    read, changed = j.backend.model_calls("tools")[-1]["results"]
+    check("the chat read this job's setup", job in read and "sample headlines" in read, read[:400])
+    check("the chat changed this job", stored()["schedule_display"] != before and "360" in stored()["schedule_display"],
+          [stored()["schedule_display"], changed[:400]])
+    first = j.backend.chat_to("run it every six hours")["last_user"]
+    check("the model is told which job", job in first and "Throwaway digest" in first, first[-600:])
+    shot(w, j.out, "job-chat-changed")
+    j.backend.set_control("model.json", {})
+    say("thanks")
+    again = j.backend.chat_to("thanks")["last_user"]
+    check("and told once, not on every turn", job not in again, again[-600:])
+    check("it is in no chat list", sid not in gateway_rows(), sorted(gateway_rows()))
+    w.click("routine-back")
+    check("leaving gives the keys back", soft_wait(w, lambda f: f["state"]["session"] == earlier) is not None,
+          w.read()["state"]["session"])
+    w.click("close")
+    w = j.restart()
+    earlier = w.read()["state"]["session"]
+    found = open_job()["state"]["session"]
+    kept = soft_wait(w, lambda f: any("every six hours" in text for _, text in f["state"]["messages"]))
+    check("the same conversation is there after a restart", found == sid and kept is not None, [found, sid])
+    shot(w, j.out, "job-chat-kept")
+    w.click("draft")
+    w.ids.type_ascii("/new")
+    # Enter before the lookup settles is queued for the completion, not run.
+    wait(w, lambda f: f["state"]["draft"] == "/new" and f["state"]["slash"]["answered"] == "/new",
+         "the /new lookup did not settle")
+    w.ids.key("Return")
+    check("/new clears it in place", soft_wait(w, lambda f: not f["state"]["messages"] and "job-chat" in f["anchors"])
+          is not None, w.read()["state"]["messages"])
+    say("hello again")
+    check("the cleared chat still knows its job", job in j.backend.chat_to("hello again")["last_user"], None)
+    shot(w, j.out, "job-chat-reset")
+    w.click("routine-back")
+    w.click("close")
+    _cron(f"print(json.dumps(jobs.remove_job({job!r}), default=str))")
+
+
 def main(binary, out):
     from parity_driver import X11
     assert Path(os.environ["XDG_RUNTIME_DIR"]).is_relative_to(out)

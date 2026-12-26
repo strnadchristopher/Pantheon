@@ -6336,6 +6336,14 @@ export interface RoutinesActionParams {
   id: string
   value?: string | null
 }
+export interface RoutineChatParams {
+  profile?: string | null
+  id: string
+}
+export interface RoutineChatResult {
+  session_id: string
+  created: boolean
+}
 export interface ClientPresenceParams {
   profile?: string | null
   foreground: boolean
@@ -8355,6 +8363,8 @@ export interface CanonicalRpcMethods {
   'rollback.session_diff': { params: RollbackSessionDiffParams; result: RollbackSessionDiffResult }
   /** Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot. */
   'routines.action': { params: RoutinesActionParams; result: RoutinesSnapshotResult }
+  /** The routine's own ongoing chat, created on first use. Never listed as a chat; open it from the routine. */
+  'routines.chat.resolve': { params: RoutineChatParams; result: RoutineChatResult }
   /** Everything a Routines list and detail need in one read, with live needs-you state. */
   'routines.snapshot': { params: RoutinesSnapshotParams; result: RoutinesSnapshotResult }
   /** Owner identity and the canonical capabilities a client may rely on. */
@@ -8496,6 +8506,7 @@ export const CANONICAL_RPC_METHODS = [
   'results.days',
   'rollback.session_diff',
   'routines.action',
+  'routines.chat.resolve',
   'routines.snapshot',
   'runtime.describe',
   'session.account_usage',

@@ -525,6 +525,7 @@ impl Workspace {
     pub(crate) fn is_board_tile(&self, key: u64) -> bool {
         self.boards.tile == Some(key)
             || self.boards.pm.tile == Some(key)
+            || self.job_chat.owns(key)
             || self.boards.retired.contains(&key)
     }
 
@@ -556,9 +557,8 @@ impl Workspace {
         if let Some(key) = self.oracle_stage_key() {
             return key;
         }
-        if self.is_board_tile(self.active)
-            || (self.boards.open && self.boards.shown == Some(self.active))
-        {
+        let active = self.active_under_job_chat();
+        if self.is_board_tile(active) || (self.boards.open && self.boards.shown == Some(active)) {
             if let Some(saved) = &self.boards.saved
                 && self
                     .tabs
@@ -571,7 +571,7 @@ impl Workspace {
                 return *key;
             }
         }
-        self.active
+        active
     }
 
     pub(crate) fn stage_tile(&self) -> &Tile {
@@ -740,12 +740,13 @@ impl Workspace {
     }
 
     /// Keep the current panel or layout tile active if it still exists.
-    fn settle_active(&mut self) {
+    pub(super) fn settle_active(&mut self) {
         if self.tabs.iter().any(|tile| {
             tile.key == self.active
                 && (!self.is_board_tile(tile.key)
                     || self.boards.shown == Some(tile.key)
-                    || self.manager_key() == Some(tile.key))
+                    || self.manager_key() == Some(tile.key)
+                    || self.is_job_chat(tile.key))
         }) {
             return;
         }

@@ -14,6 +14,7 @@ __all__ = [
     "CRON_PRINCIPAL_ID",
     "CRON_REQUEST_PREFIX",
     "HOME_SESSION_KEY",
+    "JOB_CHAT_SESSION_PREFIX",
     "LEGACY_CREATION_SOURCES",
     "LEGACY_LOCAL_SOURCES",
     "NOT_CLIENT_LABELS",
@@ -41,6 +42,8 @@ CRON_REQUEST_PREFIX = "cron:"
 #: Durable logical session used by the profile's shared Home.
 HOME_SESSION_KEY = "desktop:home_session:v1"
 PROJECT_MANAGER_SESSION_PREFIX = "desktop:project-manager:v1:"
+#: A job's own conversation (``gateway/session_job_chat.py``), keyed by job id.
+JOB_CHAT_SESSION_PREFIX = "desktop:job-chat:v1:"
 
 #: Local surfaces whose unrouted rows are owner history the native resume adopts.
 LEGACY_LOCAL_SOURCES = frozenset({"cli", "tui", "gui", "desktop", "oneshot", "tool", "acp"})

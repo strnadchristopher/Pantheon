@@ -1342,7 +1342,7 @@ class Fixture:
                  **({"project_manager": row["project_manager"]}
                     if row.get("project_manager") and os.environ.get("PARITY_PROJECT_MANAGER_ONLY") != "1" else {})}
                 for index, (key, row) in enumerate(reversed(self.sessions.items()))
-                if (row["messages"] or row.get("navigation_fixture")) and not row.get("archived") and not row.get("board_shelved")
+                if (row["messages"] or row.get("navigation_fixture")) and not row.get("job_chat") and not row.get("archived") and not row.get("board_shelved")
                 and not (p.get("chats_only") and row.get("source") == "subagent")
                 and (query in key.casefold() or query in row["title"].casefold()
                      or any(msg.get("role") in ("user", "assistant") and not msg.get("display_kind")
@@ -1939,7 +1939,7 @@ def main():
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
     if routines_enabled():
-        features.append("routines_needs_you")
+        features.extend(("routines_needs_you", "routine_chat"))
     if turn_retry_enabled():
         features.append("retry_with")
     if usage_hold_enabled():

@@ -52,6 +52,7 @@ def _excerpt(text):
 def _due(authority, now):
     """``([chat to judge], {session id: activity})``, latest first, at most one call's worth."""
     from gateway.session_home import is_home
+    from gateway.session_job_chat import is_job_chat
     from gateway.session_project_manager import is_project_manager
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
     store = authority_persistence(authority)
@@ -67,7 +68,7 @@ def _due(authority, now):
         if (not at or at > now - _QUIET_SECONDS or judged.get(sid) == at or entry.unread or row.pinned or row.archived
                 or row.project_id or (row.message_count or 0) > _MAX_MESSAGES
                 or carded & {sid, entry.lineage_root_id, *entry.lineage_ids}
-                or is_home(store, sid) or is_project_manager(store, sid)):
+                or is_home(store, sid) or is_project_manager(store, sid) or is_job_chat(store, sid)):
             continue
         live = authority.sessions.get(sid)
         if (sid in authority.executing or (live is not None and live.controls.waiting_kinds())

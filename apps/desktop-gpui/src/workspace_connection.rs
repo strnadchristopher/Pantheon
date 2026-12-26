@@ -19,6 +19,7 @@ impl Workspace {
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
+        self.job_chat.disconnect();
         self.notices.disconnect();
         self.results.disconnect();
         self.screen.disconnect(cx);
@@ -160,6 +161,7 @@ impl Workspace {
         self.screen.disconnect(cx);
         self.system.disconnect();
         self.routines.disconnect();
+        self.job_chat.disconnect();
         self.notices.disconnect();
         self.results.disconnect();
         self.home_disconnected();

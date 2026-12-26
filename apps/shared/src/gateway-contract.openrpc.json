@@ -42000,6 +42000,51 @@
         "title": "RoomTombstone",
         "type": "object"
       },
+      "RoutineChatParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "RoutineChatParams",
+        "type": "object"
+      },
+      "RoutineChatResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "created"
+        ],
+        "title": "RoutineChatResult",
+        "type": "object"
+      },
       "RoutineNeedsYouPayload": {
         "additionalProperties": false,
         "description": "A routine newly needs the person (pushed once per need to every socket of the profile).",
@@ -58714,6 +58759,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/RoutinesSnapshotResult"
+        }
+      }
+    },
+    {
+      "name": "routines.chat.resolve",
+      "summary": "The routine's own ongoing chat, created on first use. Never listed as a chat; open it from the routine.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/RoutineChatParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RoutineChatResult"
         }
       }
     },

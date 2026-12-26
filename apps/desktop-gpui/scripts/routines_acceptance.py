@@ -234,6 +234,51 @@ def check_replaces_chat(window, out, shot):
     window.wait(lambda f: "routine-row" in f["anchors"], "Routines did not reopen after the glass check")
 
 
+def job_chat_journey(window, shot):
+    """Each job's page has its own full chat: it sends, keeps its words, and gives the keys back."""
+    window.resize("wide")
+    before = window.read()["state"]["session"]
+    window.click("sidebar-routines")
+    window.wait(lambda f: "routine-row" in f["anchors"], "No routine inventory")
+    window.click("routine-row")
+    frame = window.wait(lambda f: "job-chat-intro" in f["anchors"] and "composer" in f["anchors"],
+                        "the job's page has no chat")
+    require(frame["state"]["session"] == "job-chat-morning", "the wrong chat is on the job's page")
+    require("routine-toggle" in frame["anchors"], "the job's details left the page")
+    window.wait(lambda f: f["state"]["draftFocused"], "typing does not go to the job's chat")
+    shot("chat-new")
+    window.ids.type_ascii("why did it fail")
+    window.ids.key("Return")
+    said = lambda f: ["user", "why did it fail"] in f["state"]["messages"] and not f["state"]["running"]
+    window.wait(lambda f: said(f) and f["state"]["messages"][-1][0] == "assistant", "the job chat did not answer")
+    shot("chat-answered")
+    window.click("draft")
+    window.ids.type_ascii("half a thought")
+    window.click("routine-back")
+    window.wait(lambda f: f["state"]["session"] == before, "the earlier chat did not get the keys back")
+    # Another job has another chat; the first one is as it was left, unsent words included.
+    window.click("routine-row-1")
+    window.wait(lambda f: (f["state"]["session"] or "").startswith("job-chat-")
+                and f["state"]["session"] != "job-chat-morning" or "job-chat" not in f["anchors"],
+                "the second job shows the first job's chat")
+    window.click("routine-back")
+    window.click("routine-row")
+    window.wait(lambda f: said(f) and f["state"]["draft"] == "half a thought", "the job's chat was not kept")
+    shot("chat-kept")
+    window.resize("narrow")
+    window.wait(lambda f: "job-view-chat" in f["anchors"] and "composer" not in f["anchors"],
+                "a narrow page did not fold the chat away")
+    window.click("job-view-chat")
+    window.wait(lambda f: "composer" in f["anchors"], "the narrow page's Chat tab is empty")
+    shot("chat-narrow")
+    window.click("job-view-details")
+    window.wait(lambda f: "routine-toggle" in f["anchors"], "the narrow page's Details tab is empty")
+    window.click("routine-back")
+    window.click("close")
+    window.ready()
+    require(window.read()["state"]["session"] == before, "closing Jobs left the job's chat active")
+
+
 def journey(window, out, log):
     store = Path(log).with_name("routines.json")
     store.write_text(json.dumps(sample()), encoding="utf-8")
@@ -248,6 +293,7 @@ def journey(window, out, log):
         (out / f"routines-{name}.json").write_text(json.dumps(window.read()), encoding="utf-8")
 
     try:
+        job_chat_journey(window, shot)
         # The self-repair steps first: a later step (a refused schedule) is red on beta too.
         ask_notification_journey(window, store)
         repair_journey(window, out, store, shot)

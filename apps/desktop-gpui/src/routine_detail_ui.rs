@@ -672,6 +672,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.job_chat_escape(window, cx) {
+            return true;
+        }
         if self.routines.input.is_none() || !self.routines.editor.read(cx).focus.is_focused(window)
         {
             // Escape leaves the job for the list, and the list for the chats.

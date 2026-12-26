@@ -101,11 +101,23 @@ class RoutinesLane:
             return self.snapshot()
         if method == "routines.action":
             return self.snapshot(p)
+        if method == "routines.chat.resolve":
+            return self.chat(p["id"])
         if method == "results.days":
             return self.results_days(p)
         if method == "client.presence":
             return {"foreground": p["foreground"]}
         return None
+
+    def chat(self, job):
+        """The job's one chat, as gateway/session_job_chat.py binds it."""
+        sid = f"job-chat-{job}"
+        created = sid not in self.fixture.sessions
+        if created:
+            self.fixture.sessions[sid] = {
+                "title": "Job chat", "messages": [], "running": False, "seq": 0, "generation": 0,
+                "prompts": [], "model": "mock-model", "job_chat": True}
+        return {"session_id": sid, "created": created}
 
     def results_days(self, p):
         """The pages in ``results.json`` by cursor (the pages journey supplies it; None otherwise)."""

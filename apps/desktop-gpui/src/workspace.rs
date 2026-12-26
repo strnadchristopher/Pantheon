@@ -103,6 +103,10 @@ mod replies;
 mod results_ui;
 #[path = "routine_ask_ui.rs"]
 mod routine_ask_ui;
+#[path = "routine_chat.rs"]
+mod routine_chat;
+#[path = "routine_chat_ui.rs"]
+mod routine_chat_ui;
 #[path = "routine_detail_ui.rs"]
 mod routine_detail_ui;
 #[path = "routine_hub.rs"]
@@ -183,6 +187,7 @@ use workflow::WorkflowRead;
 /// The palette field's placeholder and its accessible name: one string, so they cannot drift.
 pub(crate) const PALETTE_SEARCH_LABEL: &str = "Search chats, views, and actions";
 pub(crate) use manager::MANAGER_HINT;
+pub(crate) use routine_chat::JOB_HINT;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overlay {
@@ -698,6 +703,7 @@ pub struct Workspace {
     pub page_data: crate::pages::PageData,
     workflow_revision: u64,
     routines: routine_hub::Hub,
+    job_chat: routine_chat::Chat,
     results: results_ui::ResultsPage,
     home: home::Home,
     pub probe: Option<crate::probe::Probe>,
@@ -863,6 +869,7 @@ impl Workspace {
             page_data: Default::default(),
             workflow_revision: 0,
             routines: routine_hub::Hub::new(cx),
+            job_chat: routine_chat::Chat::default(),
             results: Default::default(),
             home: home::Home::default(),
             probe,
@@ -2439,7 +2446,7 @@ The quick brown fox jumps over the lazy dog.
     fn can_queue_offline(&self, tile: &Tile) -> bool {
         self.opened_chat
             && matches!(self.boot, Boot::Offline | Boot::Reconnecting)
-            && self.current_overlay().is_none()
+            && self.chat_overlay().is_none()
             && tile.creating.is_none()
     }
 
@@ -2460,7 +2467,7 @@ The quick brown fox jumps over the lazy dog.
         }
         self.can_queue_offline(tile)
             || self.boot == Boot::Ready
-                && self.current_overlay().is_none()
+                && self.chat_overlay().is_none()
                 && !tile.refreshing
                 && (tile.editing_message.is_none() || !tile.editing_effort)
                 && !self.chrome.saving_approval
@@ -2489,7 +2496,11 @@ The quick brown fox jumps over the lazy dog.
             self.search_history(false, cx);
             return;
         }
-        if self.current_overlay().is_some() || self.activity_open.is_some() {
+        // Enter in a job's own fields is theirs, though its chat is on the page too.
+        if self.chat_overlay().is_some()
+            || self.activity_open.is_some()
+            || self.routines.editor.read(cx).focus.is_focused(window)
+        {
             return;
         }
         if let Some(key) = self.tabs.iter().find_map(|tile| {
@@ -2832,7 +2843,7 @@ The quick brown fox jumps over the lazy dog.
 
     pub fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.boot != Boot::Ready
-            || self.current_overlay().is_some()
+            || self.chat_overlay().is_some()
             || self.tile().child_session.is_some()
         {
             return;
@@ -2962,6 +2973,13 @@ The quick brown fox jumps over the lazy dog.
                 overlay,
                 background: page,
             },
+            // A menu of the chat on a job's page opens over that page.
+            _ if overlay.is_chrome_menu() && self.job_chat_key().is_some() => {
+                OverlayAction::ShowOver {
+                    overlay,
+                    background: Overlay::Page(crate::pages::Page::Routines),
+                }
+            }
             _ => OverlayAction::Show(overlay),
         };
         self.transition_overlay(action);
@@ -3045,7 +3063,7 @@ The quick brown fox jumps over the lazy dog.
             cx.notify();
             return;
         }
-        if self.current_overlay().is_none() && self.tile().child_session.is_some() {
+        if self.chat_overlay().is_none() && self.tile().child_session.is_some() {
             self.close_child_session(self.active, window, cx);
             return;
         }

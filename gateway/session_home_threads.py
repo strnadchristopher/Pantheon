@@ -16,6 +16,7 @@ from agent.prompt_cache_clock import event_from_json
 from gateway.response_filters import LIVE_GATEWAY_SILENT_MARKERS, MACHINERY_DISPLAY_KINDS
 from gateway.session_authorities import active_authority
 from gateway.session_home import is_home
+from gateway.session_job_chat import job_of
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import NOTE_PRODUCER, is_project_manager, short_line
 from gateway.session_runtime_workers import tracked_write
@@ -295,13 +296,15 @@ def _home_replay(history):
             yield row
 
 
-def _replay(history, project_manager):
+def _replay(history, project_manager, job_chat=False):
+    if job_chat:
+        return history  # an ordinary chat's rows; only the rollover applies
     rows = list(manager_replay(history) if project_manager else _home_replay(history))
     return history if len(rows) == len(history) and all(a is b for a, b in zip(rows, history)) else rows
 
 
 def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=None, tz=None,
-                    token_budget=0, project_manager=False):
+                    token_budget=0, project_manager=False, job_chat=False):
     """Called inside the owning turn lease. Reuse compaction's atomic archive and recall contract."""
     now = time.time() if now is None else now
     if not _should_compact(store, session_id, history, gap, now, daily_hour, tz, token_budget):
@@ -318,10 +321,10 @@ def compact_if_cold(store, session_id, history, gap, *, now=None, daily_hour=Non
         current = [row.as_openai_message() for row in store.messages.read_conversation(
             session_id, ConversationRequest(include_row_ids=True))
                    if row.row_id is not None and row.row_id <= watermark.last_active]
-        current = _replay(current, project_manager)
+        current = _replay(current, project_manager, job_chat)
         if not _should_compact(store, session_id, current, gap, now, daily_hour, tz, token_budget):
             return False
-        digest = _digest(session_id, current, label='Project Manager' if project_manager else 'Home',
+        digest = _digest(session_id, current, label='Project Manager' if project_manager else 'Job chat' if job_chat else 'Home',
                          allow_empty=bool(token_budget))
         if not digest:
             return False
@@ -350,7 +353,8 @@ async def prepare_home_history(runner, entry, history, config=None):
         return history
     store = authority_persistence(authority)
     project_manager = bool(await asyncio.to_thread(is_project_manager, store, entry.session_id))
-    if not project_manager and not await asyncio.to_thread(is_home, store, entry.session_id):
+    job_chat = not project_manager and await asyncio.to_thread(job_of, store, entry.session_id) is not None
+    if not project_manager and not job_chat and not await asyncio.to_thread(is_home, store, entry.session_id):
         return history
     if config is None:
         from gateway.run import _load_gateway_config
@@ -360,7 +364,9 @@ async def prepare_home_history(runner, entry, history, config=None):
     default_budget = DEFAULT_CONFIG['sessions']['coordinator_history_tokens']
     configured_budget = settings.get('coordinator_history_tokens') if isinstance(settings, dict) else None
     token_budget = max(0, parse_config_int(configured_budget, default_budget))
-    history = _replay(history, project_manager)
+    if job_chat:
+        token_budget = 0  # it does the work itself: only a cold chat rolls over, never one mid-fix
+    history = _replay(history, project_manager, job_chat)
     configured = settings.get('home_thread_idle_seconds') if isinstance(settings, dict) else None
     gap = max(0, parse_config_int(configured, default))
     daily_hour = _daily_hour(settings)
@@ -378,11 +384,11 @@ async def prepare_home_history(runner, entry, history, config=None):
                 live.event_stream.publish(session_id, {'transcript_changed': True}, event_type='session.updated')
                 break
         updated = await runner.async_session_store.load_transcript(entry.session_id)
-        return _replay(updated, project_manager)
+        return _replay(updated, project_manager, job_chat)
 
     try:
         return await tracked_write(authority, partial(
             compact_if_cold, store, entry.session_id, history, gap, daily_hour=daily_hour, tz=tz,
-            token_budget=token_budget, project_manager=project_manager), publish)
+            token_budget=token_budget, project_manager=project_manager, job_chat=job_chat), publish)
     except (*STORE_FAILURES, *MUTATION_GUARD_REFUSALS) as exc:
         raise TranscriptReadError(entry.session_id) from exc
