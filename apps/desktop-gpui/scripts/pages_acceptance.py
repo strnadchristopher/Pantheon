@@ -107,7 +107,7 @@ def artifacts_sample(root):
     (root / "report.html").write_text("<h1>Search is 4x faster</h1>", encoding="utf-8")
     (root / "notes.md").write_text("# Balcony notes\n\nThree beds fit.", encoding="utf-8")
     looks = [picture((70, 110, 190), (240, 190, 150)), picture((40, 120, 110), (220, 230, 190)),
-             picture((130, 70, 140), (250, 170, 140))]
+             picture((130, 70, 140), (250, 170, 140), height=900)]
     made = [("report", "Search is 4x faster", "Search recipes by ingredient", "report.html"),
             ("image", "Balcony at sunrise, final layout with the long planter", "Plan the balcony beds", "a.png"),
             ("web_app", "Seed calendar", "Plan the balcony beds", "calendar.html"),

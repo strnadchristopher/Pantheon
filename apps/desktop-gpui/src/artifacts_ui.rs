@@ -492,6 +492,8 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .justify_center()
+                    // A cover-fitted image paints past its box: without this a tall one hides the title.
+                    .overflow_hidden()
                     .rounded_t(px(11.))
                     .bg(palette.ink.opacity(if palette.dark { 0.04 } else { 0.03 }))
                     .child(match source {
