@@ -1078,7 +1078,7 @@ class Fixture:
     def append_message(self, sid, role, text):
         row_id = self.next_row_id
         self.next_row_id += 1
-        self.sessions[sid]["messages"].append({"role": role, "text": text, "row_id": row_id})
+        self.sessions[sid]["messages"].append({"role": role, "text": text, "row_id": row_id, "timestamp": time.time()})
         return row_id
 
     def finish_reply(self, sid, text, status, final_row_id):

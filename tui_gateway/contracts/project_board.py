@@ -70,7 +70,7 @@ class HomeProjectNote(Result):
     manager_session: str = Field(max_length=160)
     kind: Literal['reply', 'needs_you', 'finished']
     line: str = Field(max_length=280)
-    # The thread the note is about, when there is one: its live card follows this session.
+    # The thread the note is about, when there is one: its message links to this session.
     session: str | None = Field(default=None, max_length=160)
     title: str | None = Field(default=None, max_length=200)
 

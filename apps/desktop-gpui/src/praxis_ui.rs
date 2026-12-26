@@ -240,6 +240,11 @@ impl Workspace {
         let details =
             crate::activity_rows::tool_details(key, messages, message, palette, &presentation, cx);
         let ink = if failed { palette.error } else { palette.muted };
+        let hint = if open { "Hide details" } else { "Show details" };
+        let hint = messages[message]
+            .timestamp
+            .and_then(hermes_desktop_gpui::clock::came_through)
+            .map_or_else(|| hint.to_owned(), |at| format!("{at} · {hint}"));
         let line = row()
             .id(SharedString::from(format!("tool-line-{key}-{message}")))
             .group("tool-line")
@@ -290,10 +295,7 @@ impl Workspace {
                     })
                     .child(crate::activity_rows::disclosure(open, palette)),
             )
-            .tooltip(tooltip(
-                if open { "Hide details" } else { "Show details" },
-                palette,
-            ))
+            .tooltip(tooltip(hint, palette))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
                 app.toggle_transcript_row(details_id.clone(), cx);

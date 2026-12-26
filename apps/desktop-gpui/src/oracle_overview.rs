@@ -7,6 +7,7 @@
 use crate::approvals::WaitKind;
 use crate::oracle_attention::lenient;
 use crate::project_manager::{ACTIVITY_MAX, DETAIL_MAX, clip};
+use crate::transcript::{TaskNotice, TaskState};
 use crate::wire::{Message, Method};
 use serde::{Deserialize, Serialize};
 
@@ -422,27 +423,7 @@ pub struct ProjectNote {
 }
 
 impl ProjectNote {
-    /// The session the note's card follows: its thread, else the Project Manager.
-    pub fn target(&self) -> Option<&str> {
-        self.session.as_deref().or(self.manager_session.as_deref())
-    }
-
-    /// The card for this session already shows and nobody has spoken since: it updates in
-    /// place, so a second one would only repeat it.
-    pub fn repeats(&self, earlier: &[Message]) -> bool {
-        let Some(target) = self.target() else {
-            return false;
-        };
-        earlier
-            .iter()
-            .rev()
-            .take_while(|message| message.role != "user" || message.display_kind.is_some())
-            .any(|message| {
-                Self::from_message(message).is_some_and(|note| note.target() == Some(target))
-            })
-    }
-
-    /// The note's line without the thread's name, which its card already shows.
+    /// The note's line without the thread's name, which its link already shows.
     pub fn detail(&self) -> &str {
         self.title
             .as_deref()
@@ -457,12 +438,13 @@ impl ProjectNote {
             .unwrap_or(&self.line)
     }
 
-    /// What a repeated note still says as text. Oracle writes its own message about replies
-    /// and questions; finished work has only this one.
-    pub fn update(&self) -> Option<String> {
-        let session = self.session.as_deref()?;
-        (self.kind == NoteKind::Finished)
-            .then(|| format!("{}{session}: {}", crate::session_ref::PREFIX, self.detail()))
+    /// What the note says in Oracle's chat. Oracle writes its own message about replies and
+    /// questions; finished work has only this one.
+    pub fn words(&self) -> Option<String> {
+        (self.kind == NoteKind::Finished).then(|| match &self.session {
+            Some(session) => format!("{}{session}: {}", crate::session_ref::PREFIX, self.detail()),
+            None => format!("{}: {}", self.name, self.line),
+        })
     }
 
     pub fn from_message(message: &Message) -> Option<Self> {
@@ -511,6 +493,33 @@ impl ProjectNote {
             title: text("title"),
         })
     }
+}
+
+/// How a row reads in Oracle's chat, which holds only the person's messages and Oracle's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HomeRow {
+    /// A message, as it is.
+    Message,
+    /// A notice nobody else words: one plain line with its session link.
+    Words(String),
+    /// Said elsewhere: Oracle's own message, or its attention list.
+    Quiet,
+}
+
+pub fn home_row(message: &Message) -> HomeRow {
+    let words = if let Some(task) = TaskNotice::from_message(message) {
+        // Oracle writes about finished work itself; a question has only its notice.
+        (task.state == TaskState::Blocked).then(|| {
+            let text = message.text();
+            let body = text.split_once(" — ").map_or(&*text, |(_, body)| body);
+            format!("{}{}: {body}", crate::session_ref::PREFIX, task.session)
+        })
+    } else if let Some(note) = ProjectNote::from_message(message) {
+        note.words()
+    } else {
+        return HomeRow::Message;
+    };
+    words.map_or(HomeRow::Quiet, HomeRow::Words)
 }
 
 /// How the gateway records a message Oracle sent a Project Manager on the person's behalf.
@@ -794,28 +803,38 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_shows_one_card_until_the_person_speaks_again() {
-        let note = |session: &str, kind: &str| {
-            message(
+    fn oracles_chat_holds_messages_not_cards() {
+        let note = |kind: &str, session: Option<&str>| {
+            home_row(&message(
                 json!({"role": "assistant", "text": "x", "display_metadata": {"home_project": {
-                "project": "p", "manager_session": "pm", "kind": kind, "session": session,
-                "title": "Fix login", "line": "Fix login: PR opened."}}}),
-            )
+                "project": "p", "name": "Gimme", "manager_session": "pm", "kind": kind,
+                "session": session, "title": "Fix login", "line": "Fix login: PR opened."}}}),
+            ))
         };
-        let parsed = |message: &Message| ProjectNote::from_message(message).unwrap();
-        let said = message(json!({"role": "assistant", "text": "Fix login needs you."}));
-        let hidden = message(json!({"role": "user", "text": "facts", "display_kind": "hidden"}));
-        let person = message(json!({"role": "user", "text": "Thanks"}));
-        let first = note("a", "reply");
-        let next = parsed(&note("a", "finished"));
-        assert!(!next.repeats(&[]));
-        // Oracle's own words, its hidden update turn and another thread's card are not a reply.
-        assert!(next.repeats(&[first.clone(), hidden, said, note("b", "reply")]));
-        assert!(!next.repeats(&[first, person]));
-        assert!(!next.repeats(&[note("b", "reply")]));
-        assert_eq!(next.update().as_deref(), Some("@session:a: PR opened."));
-        assert_eq!(parsed(&note("a", "needs_you")).update(), None);
-        assert_eq!(next.detail(), "PR opened.");
+        // Oracle's own message covers a reply and a question.
+        assert_eq!(note("reply", Some("a")), HomeRow::Quiet);
+        assert_eq!(note("needs_you", Some("a")), HomeRow::Quiet);
+        assert_eq!(
+            note("finished", Some("a")),
+            HomeRow::Words("@session:a: PR opened.".into())
+        );
+        assert_eq!(
+            note("finished", None),
+            HomeRow::Words("Gimme: Fix login: PR opened.".into())
+        );
+        let task = |phase: &str, body: &str| {
+            home_row(&message(
+                json!({"role": "assistant", "text": format!("Pack it — {body}"),
+                "display_metadata": {"home_task": {"session": "t", "title": "Pack it", "phase": phase}}}),
+            ))
+        };
+        assert_eq!(task("finished", "Task completed. Done."), HomeRow::Quiet);
+        assert_eq!(
+            task("blocked", "The task needs your input."),
+            HomeRow::Words("@session:t: The task needs your input.".into())
+        );
+        let said = message(json!({"role": "assistant", "text": "Gotcha, sent this to Gimme."}));
+        assert_eq!(home_row(&said), HomeRow::Message);
     }
 
     #[test]

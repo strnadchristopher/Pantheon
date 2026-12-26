@@ -187,8 +187,9 @@ def submit_home_task(fixture, sid, text):
         return False
     fixture.home_dispatch_pending = True
     fixture.event(HOME, "reasoning.delta", {"text": "Synthetic private thinking"})
-    fixture.event(HOME, "tool.start", {"name": "session_search", "call_id": "home-recall"})
-    fixture.event(HOME, "tool.complete", {"name": "session_search", "call_id": "home-recall"})
+    fixture.event(HOME, "tool.start", {"name": "session_search", "tool_id": "home-recall", "args": {"query": "packaging"}})
+    fixture.event(HOME, "tool.complete", {"name": "session_search", "tool_id": "home-recall", "result_text": "Synthetic recall result"})
+    fixture.event(HOME, "tool.start", {"name": "read_file", "tool_id": "home-read", "args": {"path": "README.md"}})
     fixture.sessions[HOME]["messages"].extend([
         {"role": "assistant", "reasoning_content": "Synthetic private thinking"},
         {"role": "tool", "name": "session_search", "content": "Synthetic recall result"},

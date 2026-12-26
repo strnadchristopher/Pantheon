@@ -1435,6 +1435,9 @@ pub struct Message {
     /// `compact-wire-v2`: index into `display_messages` carrying this assistant row's text.
     #[serde(default)]
     pub display_ref: Option<usize>,
+    /// When it came through, in Unix seconds. Display only.
+    #[serde(default, deserialize_with = "lenient_seconds")]
+    pub timestamp: Option<f64>,
     /// When a live `message.reaction` put a new reaction here (client only): it pops in once.
     #[serde(skip)]
     pub reacted_at: Option<std::time::Instant>,
@@ -1442,6 +1445,11 @@ pub struct Message {
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
     Ok(Option::<Vec<Value>>::deserialize(de)?.unwrap_or_default())
+}
+
+/// Older rows carry other shapes here; a time that is not a number is no time.
+fn lenient_seconds<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Option<f64>, D::Error> {
+    Ok(Value::deserialize(de)?.as_f64())
 }
 
 impl Message {
@@ -1545,6 +1553,7 @@ impl Message {
             original_text: None,
             enhanced: None,
             display_ref: None,
+            timestamp: None,
             reacted_at: None,
         }
     }

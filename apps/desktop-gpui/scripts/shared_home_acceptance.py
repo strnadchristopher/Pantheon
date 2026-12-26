@@ -2,8 +2,8 @@
 import json
 import time
 
-from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_STOPPED, HOME_TASK,
-                                LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PR, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
+from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK,
+                                LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
 from parity_driver import apply_rect, require
 
 
@@ -65,31 +65,45 @@ def follow_up_on_task(window, calls_path, text, model, provider):
     require((submit['model'], submit['provider']) == (model, provider), 'the follow-up used a different route')
 
 
-def task_notice_cards(window, out, log):
-    """The outcome cards: the PR opens in the browser and Open session reaches the task."""
-    done, stopped = f'finished/{HOME_TASK}', f'finished/{HOME_STOPPED}'
-    # The cards may sit above the fold and need not fit the viewport together, so each is
-    # scrolled in (older one first, upward) and checked on its own.
-    reveal_in_transcript(window, f'task-notice/{stopped}')
+def message_time(window, out):
+    """Resting on a message shows when it came through, beside Copy, without moving anything."""
+    def timed(frame):
+        return sorted(name for name in frame['anchors'] if name.startswith('message-time/'))
+
+    frame = window.wait(lambda f: len(timed(f)) >= 2 and f, 'the new messages have no time')
+    name = timed(frame)[-1]
+    require(':' in frame['anchors'][name]['text']['text'], 'the time is not a clock time')
+    box = apply_rect(frame['anchors'][name])
+    window.ids.move_in_client(window.window, round((box[0] + box[2]) / 2), round((box[1] + box[3]) / 2))
+    time.sleep(0.4)
+    window.png(out / 'message-time-hover.png')
+    require(apply_rect(window.read()['anchors'][name]) == box, 'the hovered row moved')
+
+
+def working_row(window, out):
+    """One row while Oracle works; it names the step and opens the turn's tool calls."""
+    frame = window.wait(lambda f: f['anchors'].get('oracle-working', {}).get('text', {}).get('calls') == 2,
+                        'Oracle has no working row for its calls')
+    require('README.md' in frame['anchors']['oracle-working']['text']['label'],
+            f"the row does not name the step: {frame['anchors']['oracle-working']['text']}")
+    require('composer-activity-pill' not in frame['anchors'], 'a second working item paints by the composer')
+    window.png(out / 'oracle-working-row.png')
+    window.click('oracle-working')
+    window.wait(lambda f: {'tool-line/0', 'tool-line/1'} <= set(f['anchors']), 'the popup does not list the calls')
+    time.sleep(0.5)
+    window.png(out / 'oracle-tool-calls.png')
     anchors = window.read()['anchors']
-    require(f'task-notice-open/{stopped}' in anchors, 'the stopped task lost Open session')
-    require(f'task-notice-pr/{stopped}' not in anchors, 'the stopped task showed a PR it never opened')
-    window.png(out / 'task-notice-cards-stopped.png')
-    reveal_in_transcript(window, f'task-notice/{done}', unpainted_wheel=5)
-    window.png(out / 'task-notice-cards.png')
+    view, oldest = (apply_rect(anchors[name]) for name in ('activity-scroll', 'tool-line/0'))
+    require(oldest[3] <= view[3], f'two calls do not fit the popup: {oldest} in {view}')
+    window.ids.key('Escape')
+    window.wait(lambda f: 'composer-activity-popover' not in f['anchors'], 'Escape did not close the calls')
+
+
+def open_the_task(window, log):
+    """Outcomes paint no card in Home; the task opens from the list and keeps its own model."""
     anchors = window.read()['anchors']
-    for key in (f'task-notice-recap/{done}', f'task-notice-pr/{done}', f'task-notice-open/{done}'):
-        require(key in anchors, f'{key} did not paint')
-    recap_left, _t, recap_right, _b = anchors[f'task-notice-recap/{done}']['rect']
-    require(recap_right - recap_left > 64 * 40, 'the recap collapsed beside the PR link')
-    left, _top, right, _bottom = anchors[f'task-notice/{done}']['rect']
-    require((right - left) / 64 <= 461, f'the outcome card is not compact: {(right - left) / 64}px')
-    opened = out / 'opened-urls'
-    window.click(f'task-notice-pr/{done}')
-    window.wait(lambda _f: opened.exists() and HOME_TASK_PR in opened.read_text(),
-                'the PR link did not open in the browser')
-    reveal_in_transcript(window, f'task-notice-open/{done}', unpainted_wheel=5)
-    window.click(f'task-notice-open/{done}')
+    require(not any(key.startswith('task-notice') for key in anchors), 'an outcome card painted in Home')
+    window.click(f'stored:{HOME_TASK}')
     check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
     calls_path = log.with_name('composer-calls.jsonl')
     follow_up_on_task(window, calls_path, 'Check the packaging logs too.', HOME_TASK_MODEL, HOME_TASK_PROVIDER)
@@ -106,7 +120,7 @@ def task_notice_cards(window, out, log):
     window.state(overlay=None)
     follow_up_on_task(window, calls_path, 'Summarize the packaging logs.', 'second-model', 'mock')
     window.click('noah-home')
-    window.wait(lambda f: f'task-notice/{done}' in f['anchors'], 'Home did not return to the outcome cards')
+    window.state(home=True, session=HOME)
 
 
 def long_history(window, out, log):
@@ -149,7 +163,7 @@ def long_history(window, out, log):
     time.sleep(0.4)
     still = rows(window.read())
     shared = set(rows(before)) & set(still)
-    require(shared, 'the reader lost their place when older messages joined')
+    require(shared, f'the reader lost their place when older messages joined: {sorted(rows(before))} then {sorted(still)}')
     # One wheel notch may land between the two frames; a jump would be a page of rows.
     moved = {round(still[key] - rows(before)[key]) for key in shared}
     require(max(moved) - min(moved) <= 1 and max(map(abs, moved)) <= 200, f'the transcript jumped: {moved}')
@@ -222,6 +236,7 @@ def journey(window, out, log):
     require([c['session_id'] for c in calls if c.get('method') == 'prompt.submit'] == [HOME],
             'fixture did not submit exactly one reply to the canonical Home')
     window.png(out / 'shared-home-replied.png')
+    message_time(window, out)
 
     def quiet(frame):
         require(all(role != 'tool' and 'Synthetic private thinking' not in text
@@ -237,6 +252,7 @@ def journey(window, out, log):
                        and ['user', HOME_TASK_PROMPT] in f['state']['messages'],
                        'Home did not display the live user turn')
     quiet(live)
+    working_row(window, out)
     log.with_name('home-dispatch.release').touch()
     window.click('noah-home')
     active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['thralls'] == 1
@@ -275,7 +291,7 @@ def journey(window, out, log):
     require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
     window.png(out / 'shared-home-task-outcome.png')
-    task_notice_cards(window, out, log)
+    open_the_task(window, log)
     long_history(window, out, log)
 
     window.click('sidebar-settings')

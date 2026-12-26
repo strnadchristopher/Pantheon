@@ -11,6 +11,7 @@ pub mod windows_identity;
 pub mod wire;
 pub mod workflow_reads;
 
+pub mod clock;
 pub mod closed_chats;
 pub mod drafts;
 pub mod error_log;
@@ -29,6 +30,7 @@ pub mod model_routing;
 pub mod mvp;
 pub mod oracle_attention;
 pub mod oracle_overview;
+pub mod oracle_steps;
 pub mod project_board;
 pub mod project_manager;
 pub mod quota_view;

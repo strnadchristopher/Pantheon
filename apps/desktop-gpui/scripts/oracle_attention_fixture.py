@@ -282,24 +282,19 @@ class OracleAttentionLane:
         self.fixture.event(ORACLE_HOME, "session.updated", {"transcript_changed": True})
 
     def card_tick(self):
-        """A handoff's live card: sent, a new step, then a question that repeats its note."""
+        """A handoff: sent, then a question that repeats its note."""
         settings = self.rows.get("att-settings")  # the approvals journey seeds its own rows
         again = {"kind": "needs_you", "line": "Polish the settings page: Which accent should it use?"}
         if self.flag("attention-card"):
             self.say(("user", "Polish the settings page in Gimme.", None),
                      ("assistant", "Gotcha, sent this to Gimme.", None),
                      ("assistant", "Gimme: Started.", {"kind": "reply", "line": "Started @session:att-settings."}))
-        if self.flag("attention-card-step"):
-            settings["line"] = "Editing accent.rs"
-            self.latest("att-settings", settings["line"])
         if self.flag("attention-card-asks"):
             settings.update(state="needs_you", line="Which accent should it use, blue or green? Blue matches the rest of the app, and green stands out more on the dark theme.", line_kind="ask",
                             since=time.time())
             self.changed()
             self.say(("assistant", "Gimme: " + again["line"], again),
                      ("assistant", "@session:att-settings needs you: pick blue or green for the accent.", None))
-        if self.flag("attention-card-later"):
-            self.say(("user", "Blue, please. Anything else?", None), ("assistant", "Gimme: " + again["line"], again))
 
     def tick(self):
         if not self.on:

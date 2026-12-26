@@ -28,7 +28,6 @@ VENUE = "Book the offsite venue"
 NEWSLETTER = "Draft the March newsletter"
 STEP = "web search · community highlights"
 NEXT_STEP = "edit file · newsletter/march.md"
-NOTE = "oracle-card/pm-p_gimme/3"  # the fourth seeded row
 HANDOFF = "Keep the release to Friday. Anything that slips moves to the next one."
 
 
@@ -119,14 +118,12 @@ def open_oracle(window, out):
     shot(window, out, "oracle-default")
 
 
-def check_note(window, out):
-    from shared_home_acceptance import reveal_in_transcript
-    reveal_in_transcript(window, NOTE)
+def check_quiet_notes(window, out):
+    """A task that started and a project's question are in the overview, not in the conversation."""
     frame = window.read()
-    require(frame["anchors"][NOTE]["text"]["status"] == "Needs you", "the project note does not say it needs you")
-    note, stage = rect(frame, NOTE), rect(frame, "oracle-stage")
-    require(note[2] <= stage[2] + 1, "the project note spills out of the conversation")
-    shot(window, out, "oracle-project-note")
+    cards = [name for name in frame["anchors"] if name.startswith(("oracle-card", "task-notice"))]
+    require(not cards, f"a thread card painted in Oracle's chat: {cards}")
+    shot(window, out, "oracle-quiet-notes")
 
 
 def check_refresh(window, log):
@@ -218,14 +215,6 @@ def check_projects(window, out):
     window.wait(lambda f: not board(f)["open"] and board(f)["progress"] == 0 and back_on_oracle(f),
                 "closing the project view did not return to Oracle")
 
-    from shared_home_acceptance import reveal_in_transcript
-    reveal_in_transcript(window, NOTE)
-    window.click(NOTE, from_edge=(30, 14))
-    window.wait(lambda f: board(f)["open"] and board(f)["project"] == "p_gimme" and "pm-stage" in f["anchors"],
-                "the project note did not open its project")
-    window.ids.key("Escape")
-    window.wait(lambda f: not board(f)["open"] and back_on_oracle(f), "Escape did not return to Oracle")
-
 
 def check_states(window, out, log):
     """A failed refresh keeps the last answer and offers Try again; an empty overview is calm."""
@@ -314,7 +303,7 @@ class Diagnosed:
 def journey(window, out, log):
     window.wait = Diagnosed(window, out)
     open_oracle(window, out)
-    check_note(window, out)
+    check_quiet_notes(window, out)
     check_refresh(window, log)
     check_threads(window, out)
     check_pane(window, out)
