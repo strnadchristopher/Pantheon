@@ -73,30 +73,6 @@ impl SessionGrouping {
     }
 }
 
-/// Sort rank of each chat when grouped by project, for a list already in
-/// activity order: pinned chats first, then projects by their most recent
-/// chat, chats without a project last. Equal ranks keep list order (stable
-/// sort), so each group keeps the list's activity order.
-pub fn project_ranks(chats: &[(bool, Option<&str>)]) -> Vec<u32> {
-    let mut seen: Vec<&str> = Vec::new();
-    for &(pinned, project) in chats {
-        if let Some(id) = project
-            && !pinned
-            && !seen.contains(&id)
-        {
-            seen.push(id);
-        }
-    }
-    chats
-        .iter()
-        .map(|&(pinned, project)| match project {
-            _ if pinned => 0,
-            Some(id) => 1 + seen.iter().position(|known| *known == id).unwrap_or(0) as u32,
-            None => u32::MAX,
-        })
-        .collect()
-}
-
 /// What fills the window behind the UI. `Window` keeps the window look
 /// (glass over the wallpaper, or plain, per Transparent and Blur); the others
 /// are Pantheon's paintings, cover-fitted, softened and veiled.
@@ -464,19 +440,6 @@ mod tests {
         assert_eq!(UiSettings::from_value(value), settings);
         let future = UiSettings::from_value(serde_json::json!({"sessionGrouping": "folder"}));
         assert_eq!(future.session_grouping, SessionGrouping::Status);
-    }
-
-    #[test]
-    fn project_ranks_put_pinned_first_projects_by_recency_and_none_last() {
-        let chats = [
-            (false, None),
-            (false, Some("b")),
-            (true, Some("a")),
-            (false, Some("a")),
-            (false, Some("b")),
-        ];
-        assert_eq!(project_ranks(&chats), vec![u32::MAX, 1, 0, 2, 1]);
-        assert!(project_ranks(&[]).is_empty());
     }
 
     #[test]

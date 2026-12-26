@@ -26,6 +26,8 @@ FEATURES = (
     'media_input_modes',
     # Oracle's attention list: home.attention (+ .dismiss/.fold/.answer) and the home.attention.changed push.
     'home_attention',
+    # The one gate for Needs You / Done (docs/notifications-contract.md): notification.changed, notifications.*.
+    'notifications',
     # G8: a seat that cannot run the chat's model is moved (receipt / session.updated route_notice).
     'seat_authority',
     # G9: a cold long chat that could not be compacted fails as compaction_held; prompt.retry_with

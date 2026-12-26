@@ -18,6 +18,7 @@ from . import (
     i18n,
     liveness,
     machine,
+    notifications,
     profiles_vault_complete_foreign_subagents,
     projects_pets,
     project_board,

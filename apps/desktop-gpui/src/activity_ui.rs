@@ -14,13 +14,20 @@ use hermes_desktop_gpui::workspace_lifecycle::Boot;
 pub(crate) struct ActivityPanel {
     pub tile: u64,
     evidence: bool,
+    /// Opened from the transcript's working row, so it stays by that row, above
+    /// the textbox; the tracker's own panel hangs below its pill.
+    from_row: bool,
 }
+
+/// The tracker's row at the top of a chat's message area.
+const TRACKER_ROW: f32 = 32.;
 
 impl ActivityPanel {
     pub(crate) fn evidence(tile: u64) -> Self {
         Self {
             tile,
             evidence: true,
+            from_row: true,
         }
     }
 }
@@ -35,12 +42,24 @@ pub(crate) fn activity_color(state: ActivityState, palette: Palette) -> Hsla {
 }
 
 impl Workspace {
-    pub(crate) fn activity_bar(
+    /// The tracker at the top right of a chat's message area. The row keeps its
+    /// height while the tracker is away, so it never covers or moves a message.
+    pub(crate) fn activity_row(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        row()
+            .flex_none()
+            .w_full()
+            .h(px(TRACKER_ROW))
+            .px(px(8.))
+            .justify_end()
+            .child(self.activity_bar(tile, palette, cx))
+    }
+
+    fn activity_bar(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
         if let Some(label) = self.connection_notice() {
             let probe = self.probe.clone().filter(|_| tile.key == self.active);
             return row()
@@ -163,10 +182,13 @@ impl Workspace {
                 view.children(probe::region(&self.probe, "composer-activity-pill", None))
             })
             .child({
-                let top = tile.activity_top.clone();
-                canvas(move |bounds, _, _| top.set(bounds.top()), |_, _, _, _| ())
-                    .absolute()
-                    .inset_0()
+                let bottom = tile.activity_bottom.clone();
+                canvas(
+                    move |bounds, _, _| bottom.set(bounds.bottom()),
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0()
             })
             .children(label_probe)
             .child(
@@ -199,6 +221,7 @@ impl Workspace {
                         app.activity_open = Some(ActivityPanel {
                             tile: key,
                             evidence: children == 0,
+                            from_row: false,
                         });
                         app.refresh_status_stack(key, cx);
                         cx.notify();
@@ -311,6 +334,7 @@ impl Workspace {
                 app.activity_open = Some(ActivityPanel {
                     tile: key,
                     evidence: !panel.evidence,
+                    from_row: panel.from_row,
                 });
                 cx.notify();
             }))
@@ -405,7 +429,8 @@ impl Workspace {
             )
         };
         let input_top = tile.composer_top.clone();
-        let pill_top = tile.activity_top.clone();
+        let pill_bottom = tile.activity_bottom.clone();
+        let from_row = panel.from_row;
         let thralls = !panel.evidence;
         div()
             .absolute()
@@ -426,14 +451,14 @@ impl Workspace {
                         // The input and the pill are prepainted first, so this follows
                         // their actual layout even during composer growth and in
                         // independently sized panes.
-                        let input = input_top.get();
-                        let pill = pill_top.get();
-                        let bottom = if thralls && pill > pane.top() && pill < input {
-                            pill - px(8.)
+                        let bottom = input_top.get() - px(8.);
+                        let pill = pill_bottom.get();
+                        let top = if !from_row && pill > pane.top() && pill < bottom {
+                            pill + px(8.)
                         } else {
-                            input - px(8.)
+                            pane.top() + px(8.)
                         };
-                        let height = px(height).min(bottom - pane.top() - px(8.));
+                        let height = px(height).min(bottom - top);
                         let width = px(380.).min(pane.size.width - px(16.));
                         if height <= px(0.) || width <= px(0.) {
                             return None;
@@ -461,7 +486,10 @@ impl Workspace {
                             .child(content)
                             .into_any_element();
                         frame.prepaint_as_root(
-                            point(pane.right() - px(8.) - width, bottom - height),
+                            point(
+                                pane.right() - px(8.) - width,
+                                if from_row { bottom - height } else { top },
+                            ),
                             size(
                                 AvailableSpace::Definite(width),
                                 AvailableSpace::Definite(height),

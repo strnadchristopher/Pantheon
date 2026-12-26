@@ -22,15 +22,18 @@ def journey(window, out, log):
         return window.wait(lambda f: "activity-scroll" in f["anchors"], "tracker panel did not open")
 
     def roster_gap(frame):
-        # The Thralls roster has no panel: it stacks up from 8 px above the
-        # activity pill, which stays visible beneath it.
+        # The Thralls roster has no panel: it stacks down from 8 px below the
+        # activity pill, which stays visible at the message area's top right.
         panel = rect(frame, "composer-activity-popover")
         pill = rect(frame, "composer-activity-pill")
         textbox = rect(frame, "composer-input-surface")
-        gap = pill[1] - panel[3]
-        require(abs(gap - 8) <= 1 / 64, f"expected an 8 px gap above the activity pill, measured {gap} px")
-        require(pill[3] <= textbox[1], "activity pill fell below the textbox")
-        return textbox
+        gap = panel[1] - pill[3]
+        require(abs(gap - 8) <= 1 / 64, f"expected an 8 px gap below the activity pill, measured {gap} px")
+        pane, messages = rect(frame, "chat"), rect(frame, "transcript-viewport")
+        require(pill[1] >= pane[1] and pill[3] <= messages[1], f"the pill covers messages: {pill} vs {messages}")
+        require(abs(pane[2] - pill[2] - 8) <= 1, f"the pill is not at the pane's right: {pill} in {pane}")
+        require(panel[3] <= textbox[1], "the roster covers the textbox")
+        return textbox, panel
 
     def calls(filename, method):
         path = log.with_name(filename)
@@ -63,7 +66,7 @@ def journey(window, out, log):
 
     open_tracker(parent_key)
     frame = window.wait(lambda f: "session-card/worker-01" in f["anchors"], "first child pill did not paint")
-    original_textbox = roster_gap(frame)
+    original_textbox, original_panel = roster_gap(frame)
     capture("session-agent-tracker-roster")
     window.click("activity-switch")
     evidence = window.wait(lambda f: all(k in f["anchors"] for k in ("activity-process-passed", "activity-process-failed")),
@@ -81,7 +84,9 @@ def journey(window, out, log):
                 "multiline draft did not raise the textbox")
     capture("session-agent-tracker-multiline")
     grown = open_tracker(parent_key)
-    require(roster_gap(grown)[1] < original_textbox[1] - 20, "roster did not follow the growing composer")
+    textbox, panel = roster_gap(grown)
+    require(textbox[1] < original_textbox[1] - 20, "the draft did not stay grown")
+    require(abs(panel[1] - original_panel[1]) <= 1, "the growing composer moved the roster")
     capture("session-agent-tracker-grown")
     window.ids.key("Escape")
     window.wait(lambda f: "activity-scroll" not in f["anchors"] and f["state"]["draftFocused"],

@@ -83,7 +83,7 @@ def emitted_event_names() -> set[str]:
         names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path(publisher))))
     # Profile-wide pushes the session authority writes to each of its sockets (G2/G3).
     for pusher in ("gateway/session_active_chats.py", "gateway/session_latest.py", "gateway/routine_attention.py",
-                   "gateway/session_home_attention.py"):
+                   "gateway/session_home_attention.py", "gateway/notifications.py"):
         names.update(_LITERAL_FRAME.findall(_read(REPO / current_path(pusher))))
     return names
 

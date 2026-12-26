@@ -77,6 +77,7 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
     "layout-master",
     "layout-dwindle",
     "layout-columns",
+    "split",
     "sidebar-left",
     "sidebar-right",
     "sidebar-collapse",

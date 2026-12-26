@@ -161,6 +161,7 @@ src/settings_projects.rs PARITY_R5_ONLY=1
 src/settings_ui.rs PARITY_ERROR_TRAY_ONLY=settings
 src/shell_state.rs logic
 src/shell_widgets.rs full
+src/sidebar_groups.rs PARITY_SIDEBAR_GROUPS_ONLY=1
 src/sidebar_motion.rs logic
 src/sidebar_search.rs PARITY_REVIVE_ONLY=1
 src/sidebar_ui.rs full
@@ -237,6 +238,8 @@ scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
 scripts/genui_app* PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
 scripts/genui_gallery* PARITY_GENUI_GALLERY_ONLY=1
 scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
+scripts/composer_round3_acceptance.py full
+scripts/integration_acceptance.py PARITY_INTEGRATION_ONLY=1
 scripts/fixture.py full
 scripts/agent_settings_fixture.py full
 scripts/parity_driver.py full
@@ -260,6 +263,9 @@ src/card_ref.rs logic
 src/project_board_motion.rs PARITY_CARD_REFS_ONLY=1,PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 src/workspace_active_chats.rs PARITY_ACTIVE_CHATS_ONLY=1
 scripts/active_chats_* PARITY_ACTIVE_CHATS_ONLY=1
+scripts/sidebar_groups_* PARITY_SIDEBAR_GROUPS_ONLY=1
+assets/icons/pantheon/split.svg PARITY_SIDEBAR_GROUPS_ONLY=1
+scripts/r5_acceptance.py PARITY_R5_ONLY=1
 src/workspace_turn_retry.rs PARITY_TURN_RETRY_ONLY=1
 scripts/turn_retry_* PARITY_TURN_RETRY_ONLY=1
 scripts/media_acceptance.py PARITY_MEDIA_ONLY=1

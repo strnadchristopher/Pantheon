@@ -1,0 +1,61 @@
+"""The sidebar's groups: status only, with a mark on the chats open in this window."""
+
+import time
+
+from parity_driver import apply_rect, require
+from r5_acceptance import wheel
+
+GROUPS = ("Needs You", "In Progress", "Done")
+
+
+def group_of(frame, sid):
+    """The heading a sidebar row sits under, or None while it is not painted."""
+    anchors = frame["anchors"]
+    if f"stored:{sid}" not in anchors:
+        return None
+    top = apply_rect(anchors[f"stored:{sid}"])[1]
+    above = [(apply_rect(anchors[name])[1], name) for name in anchors
+             if name.startswith("group-") and name != "group-new" and apply_rect(anchors[name])[1] <= top]
+    return max(above)[1].removeprefix("group-") if above else None
+
+
+def journey(window, out, _log):
+    """A chat sits in its status group, open or not. Being open is a mark on its row, and closing it stops nothing."""
+    chat = next(row["id"] for row in window.read()["state"]["pantheon"]["rows"]
+                if f"stored:{row['id']}" in window.read()["anchors"])
+    window.click(f"stored:{chat}")
+    window.ids.move(0, 0)  # a hovered row shows its actions over the mark
+    frame = window.wait(lambda f: f["state"]["session"] == chat and f"open-here:{chat}" in f["anchors"],
+                        "the open chat's row has no mark")
+    require("group-Active" not in frame["anchors"] and "group-Pinned" not in frame["anchors"],
+            "the sidebar still has an Active or Pinned group")
+    sid = frame["state"]["session"]
+    require(group_of(frame, sid) in GROUPS, f"an open chat sits under {group_of(frame, sid)}")
+    others = [name for name in frame["anchors"] if name.startswith("open-here:") and name != f"open-here:{sid}"]
+    require(not others, f"chats that are not open here carry the mark: {others}")
+    rows = {row["id"]: row["unread"] for row in frame["state"]["pantheon"]["rows"]}
+    shown = {sid for sid in rows if f"stored:{sid}" in frame["anchors"] and group_of(frame, sid) == "Done"}
+    dots = {name.removeprefix("unread:") for name in frame["anchors"] if name.startswith("unread:")}
+    require(dots & shown == {sid for sid in shown if rows[sid]}, f"unread dots do not match the unread rows: {dots}")
+    require(any(rows[sid] for sid in shown), "the fixture lists no unread chat")
+    window.click("draft")
+    window.wait(lambda f: f["state"]["draftFocused"], "the composer did not take focus")
+    window.ids.type_ascii("fixture hold")
+    window.state(draft="fixture hold")
+    window.ids.key("Return")
+    window.wait(lambda f: group_of(f, sid) == "In Progress" and not f["state"]["motion"]["sidebarRows"],
+                "a chat that started working did not settle under In Progress")
+    window.png(out / "sidebar-open-running.png")
+    window.click(next(name for name in window.read()["anchors"] if name.startswith("tile-close-")))
+    window.ids.move(0, 0)
+    window.wait(lambda f: f["state"]["session"] != sid and f"open-here:{sid}" not in f["anchors"],
+                "closing the chat left its row marked open")
+    time.sleep(1)
+    frame = window.wait(lambda f: not f["state"]["motion"]["sidebarRows"], "the sidebar never came to rest")
+    require(group_of(frame, sid) == "In Progress", f"closing a working chat moved it to {group_of(frame, sid)}")
+    window.png(out / "sidebar-closed-running.png")
+    wheel(window, "sidebar", 3)
+    window.ids.move(0, 0)
+    time.sleep(0.5)
+    window.png(out / "sidebar-unread.png")
+    print("Sidebar groups passed", flush=True)

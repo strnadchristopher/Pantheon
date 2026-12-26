@@ -30,6 +30,11 @@ pub(crate) struct Shell {
     pub(crate) sidebar_shown: f32,
     /// The sidebar is still sliding.
     pub(crate) sidebar_moving: bool,
+    /// Chat rows gliding to a new place in the sidebar (`project_board_motion`).
+    pub(crate) row_motion:
+        std::rc::Rc<std::cell::RefCell<hermes_desktop_gpui::card_motion::CardMotion>>,
+    /// The last frame drew the sidebar's chat rows.
+    pub(crate) rows_drawn: std::cell::Cell<bool>,
     /// The tile at the stage's top-left corner, whose header carries the
     /// sidebar button while the sidebar is hidden.
     pub(crate) leading_tile: std::cell::Cell<Option<u64>>,

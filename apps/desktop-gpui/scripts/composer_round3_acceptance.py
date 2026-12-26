@@ -190,7 +190,7 @@ def journey(window, out, log):
     frame = window.wait(lambda f: "composer-activity-popover" in f["anchors"], "activity popover did not open")
     pill = apply_rect(frame["anchors"]["composer-activity-pill"])
     popover = apply_rect(frame["anchors"]["composer-activity-popover"])
-    require(popover[3] <= pill[1] + 2, "activity evidence did not open upward")
+    require(popover[1] >= pill[3] - 2, "activity evidence did not open below its pill")
     shot("activity-popover")
     window.click("composer-activity-pill")
 

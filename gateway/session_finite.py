@@ -85,6 +85,7 @@ def _may_run_unattended(connection, ref):
 
 
 async def execute_finite_admission(authority, ref, row):
+    from gateway.notifications import turn_ended
     from gateway.session_ingress import execute_admission
     from gateway.session_display import display_turn_scope, submission_turn_scope
     from gateway.session_restart_resume import submission_id
@@ -96,4 +97,7 @@ async def execute_finite_admission(authority, ref, row):
             display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
             submission_turn_scope(row['admission_id'], submission_id(row)), \
             cli_turn_scope(row['admission_id'], row['payload'].get('cli_turn_v1')):
-        return await execute_admission(authority, ref, row)
+        try:
+            return await execute_admission(authority, ref, row)
+        finally:
+            turn_ended(authority, ref.session_id)

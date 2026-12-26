@@ -5011,6 +5011,48 @@ export interface ApprovalMissedParams {
 export interface ApprovalMissedResult {
   status: 'asked' | 'dismissed' | 'already_handled'
 }
+export interface NotificationListParams {
+  profile?: string | null
+}
+export interface NotificationListResult {
+  notifications: Notification[]
+}
+export interface Notification {
+  id: string
+  kind: 'needs_you' | 'done'
+  session_id: string | null
+  routine_id: string | null
+  session_name: string
+  title: string
+  body: string
+  answers: NotificationAnswer[]
+  created_at: number
+  state: 'open' | 'cleared'
+  cleared_reason: 'answered' | 'opened' | 'dismissed' | 'resolved' | 'expired' | 'superseded' | null
+}
+export interface NotificationAnswer {
+  id: 'yes' | 'no'
+  label: string
+}
+export interface NotificationAnswerParams {
+  profile?: string | null
+  id: string
+  answer: 'yes' | 'no'
+  request_id: string
+}
+export interface NotificationAnswerResult {
+  outcome: 'accepted' | 'already_answered' | 'expired'
+  message: string
+  notification: Notification | null
+}
+export interface NotificationClearParams {
+  profile?: string | null
+  ids: string[]
+  reason: 'opened' | 'dismissed'
+}
+export interface NotificationClearResult {
+  cleared: number
+}
 export interface BoardProjectParams {
   profile?: string | null
   project_id: string
@@ -7357,6 +7399,9 @@ export interface AttentionChangedPayload {
   profile_id: string
   at: number
 }
+export interface NotificationChangedPayload {
+  notification: Notification
+}
 export interface UsageHoldChangedPayload {
   hold: UsageHold
 }
@@ -8256,6 +8301,12 @@ export interface CanonicalRpcMethods {
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
   /** Whether this chat's model takes attached audio/video natively (ask before sending). */
   'media.input_modes': { params: MediaInputModesParams; result: MediaInputModesResult }
+  /** Answer yes or no to the exact question a notification is about; repeating is safe. */
+  'notifications.answer': { params: NotificationAnswerParams; result: NotificationAnswerResult }
+  /** Clear notifications on every device (opened or dismissed); answers nothing. */
+  'notifications.clear': { params: NotificationClearParams; result: NotificationClearResult }
+  /** Every open notification, newest first: read after connecting and on return to the front. */
+  'notifications.list': { params: NotificationListParams; result: NotificationListResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   'projects.board.act': { params: BoardActParams; result: BoardCardResult }
   /** Add a file to a To Do card. Starting the task gives it to the chat. */
@@ -8414,6 +8465,9 @@ export const CANONICAL_RPC_METHODS = [
   'inbox.read',
   'kanban.run',
   'media.input_modes',
+  'notifications.answer',
+  'notifications.clear',
+  'notifications.list',
   'profiles.list',
   'projects.board.act',
   'projects.board.attach',
@@ -8615,6 +8669,8 @@ export interface BackendGatewayEventMap {
   'moa.reference': MoaReferencePayload
   /** Informational one-liner for the session (capabilities refreshed). */
   notice: NoticePayload
+  /** The whole notification: open means show it, cleared means remove it. The only event that notifies. */
+  'notification.changed': NotificationChangedPayload
   /** Withdraw the notice with this key. */
   'notification.clear': NotificationClearPayload
   /** Show / replace a keyed out-of-band notice (toast or status bar). */
@@ -8759,6 +8815,7 @@ export const GATEWAY_EVENT_TYPES = [
   'moa.progress',
   'moa.reference',
   'notice',
+  'notification.changed',
   'notification.clear',
   'notification.show',
   'onboarding.ended',
