@@ -65,8 +65,6 @@ def kind_of(surface: Optional[Mapping[str, Any]]) -> str:
         return 'network'
     if code in _MODEL:
         return 'model_unavailable'
-    if layer == 'disk':
-        return 'internal'
     return 'internal'
 
 

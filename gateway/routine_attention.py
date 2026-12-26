@@ -155,7 +155,6 @@ async def presence_rpc(connection, ref, params):
     transport = connection.transport
     try:
         transport.pantheon_foreground = params['foreground']
-        transport.pantheon_foreground_at = time.time()
     except AttributeError:
         raise AuthorityRefusal('invalid_params') from None
     ensure_watcher(connection.authority)

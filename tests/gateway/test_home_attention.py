@@ -10,7 +10,6 @@ import pytest
 from approval import gate
 from approval.gateway_wait import _ApprovalEntry
 from gateway import session_home_attention as attention, session_home_dispatch as dispatch
-from gateway import session_home_overview as overview
 from gateway.session_features import FEATURES
 from gateway.session_local import create_local_session
 from hermes_cli import project_board, projects_db
@@ -39,7 +38,7 @@ def _chat(env, request_id, **params):
 
 
 def _owner(monkeypatch, env):
-    for module in (attention, overview, dispatch):
+    for module in (attention, dispatch):
         monkeypatch.setattr(module, 'host_owner_subject', lambda: env.owner.subject)
 
 

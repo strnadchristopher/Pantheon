@@ -27,10 +27,10 @@ def cleanup_changes(params, current):
     return patch
 
 
-def _check_params(params, *, configure=False):
-    from tui_gateway.contracts.cleanup import CleanupUpdateParams, ProfileParams
+def _check_params(params):
+    from tui_gateway.contracts.cleanup import ProfileParams
 
-    (CleanupUpdateParams if configure else ProfileParams).model_validate(params)
+    ProfileParams.model_validate(params)
 
 
 async def read_cleanup(connection, ref, params):

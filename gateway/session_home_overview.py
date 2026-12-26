@@ -3,12 +3,10 @@ import asyncio
 import time
 
 from gateway import project_board_sessions as sessions
-from gateway.owner_identity import host_owner_subject, same_owner
-from gateway.session_authorities import require_serving
+from gateway.owner_identity import same_owner
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import managers, short_line
 from hermes_cli import project_board as board
-from persistence.core.errors import AuthorityRefusal
 
 CAPABILITY = 'home-overview-v1'
 _MAX_PROJECTS = 50
@@ -78,12 +76,8 @@ def snapshot(authority, principal, *, project_limit=_MAX_PROJECTS, thread_limit=
 
 
 async def overview_rpc(connection, ref, params):
-    authority, actor = connection.authority, connection.actor
-    require_serving(authority)
-    if actor.profile_id != authority.profile_id:
-        raise AuthorityRefusal('profile_mismatch')
-    if 'session:read' not in actor.capabilities or not same_owner(host_owner_subject(), actor.subject):
-        raise AuthorityRefusal('permission_denied')
+    from gateway.session_home_attention import _authorize
+    authority, actor = _authorize(connection)
     return await asyncio.to_thread(snapshot, authority, actor.subject)
 
 

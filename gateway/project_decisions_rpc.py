@@ -5,7 +5,7 @@ from typing import cast
 
 from pydantic import ValidationError
 
-from gateway import project_board_sessions as sessions
+from gateway.project_board_rpc import _read
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import require_serving
 from hermes_cli import project_decisions as ledger
@@ -16,11 +16,6 @@ from tui_gateway.contracts.registry import CANONICAL_METHODS
 
 def handlers(connection):
     return {f'projects.decisions.{name}': partial(_handle, connection, name) for name in ('list', 'save', 'act')}
-
-
-def _read(authority, operation, *args):
-    with sessions.database(authority) as db:
-        return operation(db, *args)
 
 
 async def _handle(connection, name, ref, params):

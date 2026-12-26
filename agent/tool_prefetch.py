@@ -55,10 +55,6 @@ _MAX_PREFETCH_WORKERS = 4
 _MAX_PREFETCH_PER_STREAM = 16
 
 
-def _prefetch_disabled(agent: Any) -> bool:
-    return bool(getattr(agent, "_tool_prefetch_disabled", False))
-
-
 def _hooks_or_middleware_active() -> bool:
     try:
         from hermes_cli import plugins as plugin_mod
@@ -223,11 +219,6 @@ class ToolPrefetcher:
         res, duration_ms = future.result()
         return True, res, duration_ms
 
-    def take(self, name: str, args: dict[str, Any], *, task_id: str) -> tuple[bool, Any]:
-        """Harvest a matching prefetched call, waiting if it is still in flight."""
-        hit, res, _duration_ms = self.take_with_duration(name, args, task_id=task_id)
-        return hit, res
-
     def clear(self) -> None:
         """Cancel unstarted prefetches and release the bounded worker pool."""
         with self._lock:
@@ -248,21 +239,11 @@ class ToolPrefetcher:
 def begin_stream_prefetch(agent: Any) -> Optional[ToolPrefetcher]:
     """Reset any prior prefetch state and return a fresh :class:`ToolPrefetcher` when eligible."""
     clear_tool_prefetch(agent)
-    if agent is None or _prefetch_disabled(agent) or _hooks_or_middleware_active():
+    if agent is None or _hooks_or_middleware_active():
         return None
     prefetcher = ToolPrefetcher(agent, _resolve_task_id(agent))
     agent._tool_prefetch = prefetcher
     return prefetcher
-
-
-def take_prefetched_tool_result(
-    agent: Any, function_name: str, function_args: dict[str, Any], effective_task_id: str
-) -> tuple[bool, Any]:
-    """Return ``(True, result)`` if a speculative prefetch exists for this exact call, else ``(False, None)``."""
-    prefetcher = getattr(agent, "_tool_prefetch", None)
-    if prefetcher is None:
-        return False, None
-    return prefetcher.take(function_name, function_args, task_id=effective_task_id)
 
 
 def clear_tool_prefetch(agent: Any) -> None:

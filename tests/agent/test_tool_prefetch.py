@@ -15,7 +15,6 @@ from agent.tool_prefetch import (
     PREFETCH_SAFE_TOOLS,
     begin_stream_prefetch,
     clear_tool_prefetch,
-    take_prefetched_tool_result,
 )
 
 
@@ -30,6 +29,10 @@ def _fake_agent(valid_tools=None, task_id="task-1"):
         enabled_toolsets=["file", "web", "terminal"],
         disabled_toolsets=None,
     )
+
+
+def _take(agent, name, args, task_id):
+    return agent._tool_prefetch.take_with_duration(name, args, task_id=task_id)[:2]
 
 
 def test_accumulator_pop_completed_calls_emits_once_on_balanced_json():
@@ -69,24 +72,20 @@ def test_prefix_purity_barrier_blocks_reads_after_mutation():
         assert pf.on_tool_call_ready("write_file", '{"path": "before.py", "content": "new"}', call_id="c2") is False
         assert pf.on_tool_call_ready("read_file", '{"path": "before.py"}', call_id="c3") is False
 
-        hit1, res1 = take_prefetched_tool_result(agent, "read_file", {"path": "before.py"}, "task-1")
+        hit1, res1 = _take(agent, "read_file", {"path": "before.py"}, "task-1")
         assert hit1 is True
         assert json.loads(res1)["content"] == "data:before.py"
 
         # Second read was never prefetched (barrier held).
-        hit2, res2 = take_prefetched_tool_result(agent, "read_file", {"path": "before.py"}, "task-1")
+        hit2, res2 = _take(agent, "read_file", {"path": "before.py"}, "task-1")
         assert hit2 is False and res2 is None
         assert calls == [("read_file", "before.py")]
         clear_tool_prefetch(agent)
 
 
-def test_hooks_or_flag_disable_prefetch():
+def test_hooks_disable_prefetch():
     agent = _fake_agent()
     with patch("agent.tool_prefetch._hooks_or_middleware_active", return_value=True):
-        assert begin_stream_prefetch(agent) is None
-
-    agent._tool_prefetch_disabled = True
-    with patch("agent.tool_prefetch._hooks_or_middleware_active", return_value=False):
         assert begin_stream_prefetch(agent) is None
 
 
@@ -112,12 +111,12 @@ def test_mismatch_task_id_or_args_and_duplicate_calls():
         assert pf.on_tool_call_ready("read_file", '{"path": "x.py"}', call_id="c2") is True
 
         # Wrong task_id or wrong args never consume.
-        assert take_prefetched_tool_result(agent, "read_file", {"path": "x.py"}, "other-task") == (False, None)
-        assert take_prefetched_tool_result(agent, "read_file", {"path": "y.py"}, "task-1") == (False, None)
+        assert _take(agent, "read_file", {"path": "x.py"}, "other-task") == (False, None)
+        assert _take(agent, "read_file", {"path": "y.py"}, "task-1") == (False, None)
 
-        hit1, r1 = take_prefetched_tool_result(agent, "read_file", {"path": "x.py"}, "task-1")
-        hit2, r2 = take_prefetched_tool_result(agent, "read_file", {"path": "x.py"}, "task-1")
-        hit3, r3 = take_prefetched_tool_result(agent, "read_file", {"path": "x.py"}, "task-1")
+        hit1, r1 = _take(agent, "read_file", {"path": "x.py"}, "task-1")
+        hit2, r2 = _take(agent, "read_file", {"path": "x.py"}, "task-1")
+        hit3, r3 = _take(agent, "read_file", {"path": "x.py"}, "task-1")
         assert hit1 is True and hit2 is True and hit3 is False and r3 is None
         assert {r1, r2} == {"res-1-x.py", "res-2-x.py"}
         clear_tool_prefetch(agent)
@@ -137,7 +136,7 @@ def test_prefetched_exception_propagates_on_harvest():
         assert pf is not None
         assert pf.on_tool_call_ready("read_file", '{"path": "missing.py"}') is True
         with pytest.raises(ValueError, match="disk read failed"):
-            take_prefetched_tool_result(agent, "read_file", {"path": "missing.py"}, "task-1")
+            _take(agent, "read_file", {"path": "missing.py"}, "task-1")
         clear_tool_prefetch(agent)
 
 

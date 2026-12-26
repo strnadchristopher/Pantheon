@@ -150,7 +150,6 @@ def model_only(row):
 from gateway.session_wire_compact import (
     apply_resume_compact_v2,
     artifact_scan_row as _artifact_scan_row,
-    artifact_scan_text as _artifact_scan_text,
     parse_resume_delta_params,
     poll_activity as _poll_activity,
     wire_etag as _wire_etag,
@@ -1113,16 +1112,6 @@ class AuthorityConnection:
             self.authority, session_id, history,
             display_projection_wanted=display_projection_wanted, display_only=display_only,
             compact_artifacts=compact_artifacts, want_etags=want_etags)
-
-    def _resume_rows(self, session_id, history, display_projection_wanted):
-        """Worker: a resume's ``(messages, display_messages or None)``. User rows whose stored text is not what
-        was typed carry ``original_text``; the prompt submissions are read once for both lists. A
-        micro-compaction merge stays in ``messages`` (an undo target); its originals are what shows."""
-        from gateway.session_assist import annotate_history_and_display
-        return annotate_history_and_display(
-            self.authority, session_id, history,
-            (lambda rows: display_projection([row for row in rows if not model_only(row)], self.authority.profile_id))
-            if display_projection_wanted else None)
 
     def _read_ahead(self, rows):
         """The sidebar's first chats are the ones opened next: read their resume history now, off the reply's

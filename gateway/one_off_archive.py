@@ -12,6 +12,7 @@ import time
 
 from agent import one_off
 from gateway import project_board_sessions as board_sessions
+from gateway.daily_results import _failed
 from gateway.session_active_chats import archived_quietly
 from gateway.session_authorities import async_owner_scope
 from gateway.session_persistence import authority_persistence
@@ -43,13 +44,6 @@ def _carded(authority, store):
                 db.execute('SELECT session_id FROM project_cards WHERE session_id IS NOT NULL')}
 
 
-def _answered(store, sid):
-    """The last turn, when the gateway ran it, completed."""
-    latest = store.admissions.latest_admission(session_id=sid, payload_marker='text')
-    return latest is None or (latest.status == 'terminal' and latest.outcome == 'completed'
-                              and not board_sessions._settled(store, latest).get('failed'))
-
-
 def _excerpt(text):
     text = text.strip()
     return text if len(text) <= 2 * _REPLY_CHARS else f'{text[:_REPLY_CHARS]}\n[...]\n{text[-_REPLY_CHARS:]}'
@@ -77,7 +71,7 @@ def _due(authority, now):
             continue
         live = authority.sessions.get(sid)
         if (sid in authority.executing or (live is not None and live.controls.waiting_kinds())
-                or missed(authority, sid) or not _answered(store, sid)):
+                or missed(authority, sid) or _failed(store, sid)):
             continue
         reply = store.messages.latest_dialogue_message(sid)
         if not reply or store.messages.latest_conversation_role(sid) != 'assistant':

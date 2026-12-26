@@ -22,18 +22,16 @@ from typing import Any, Optional
 
 
 def immediate_results(messages, start):
-    """Return the matching keys and length of the contiguous tool run only."""
+    """Return the matching keys of the contiguous tool run only."""
     from session_rules.turns import tool_result_id_variants
 
     answered = set()
-    end = start
-    while end < len(messages):
-        row = messages[end]
+    for index in range(start, len(messages)):
+        row = messages[index]
         if not isinstance(row, dict) or row.get("role") != "tool":
             break
         answered.update(tool_result_id_variants(row.get("tool_call_id")))
-        end += 1
-    return answered, end - start
+    return answered
 
 
 def drop_stray_tool_results(messages: list[dict]) -> tuple[list[dict], int]:
@@ -102,7 +100,7 @@ def prune_unanswered_tool_calls(messages: list[dict]) -> tuple[list[dict], int]:
         ):
             pruned.append(msg)
             continue
-        answered, _ = immediate_results(messages, i + 1)
+        answered = immediate_results(messages, i + 1)
         kept_calls = [tc for tc in msg["tool_calls"] if tool_call_id_variants(tc) & answered]
         if len(kept_calls) != len(msg["tool_calls"]):
             repairs += 1

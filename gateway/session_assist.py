@@ -241,15 +241,11 @@ def _apply_annotations(history: list, saved: dict) -> list:
     return out
 
 
-def annotate_history(authority, session_id: str, history: list) -> list:
-    """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed."""
-    return _apply_annotations(history, _load_submissions(authority, _lineage(session_id, history)))
-
-
 def annotate_history_and_display(authority, session_id: str, history: list,
                                  build_display) -> tuple[list, Optional[list]]:
-    """``annotate_history`` of *history*, and of ``build_display(annotated history)`` when *build_display* is
-    given (else ``None``). The submissions are read once when the display rows name the same lineage."""
+    """``original_text``/``enhanced`` on user rows whose stored text is not what the user typed: in *history*,
+    and in ``build_display(annotated history)`` when *build_display* is given (else ``None``). The
+    submissions are read once when the display rows name the same lineage."""
     lineage = _lineage(session_id, history)
     saved = _load_submissions(authority, lineage)
     annotated = _apply_annotations(history, saved)

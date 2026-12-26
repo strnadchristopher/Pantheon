@@ -426,7 +426,6 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, include
                 k: v for k, v in raw.items()
                 if k != 'launch_request' and v is not None
             }
-            slim.setdefault('desktop_protocol', raw.get('desktop_protocol', 'hermes-gateway-v1'))
             return slim
         return await to_thread(_read_slim_info)
     policy = policy_for_source(authority.runner, live.source)

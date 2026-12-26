@@ -110,11 +110,6 @@ def from_script_output(output: str | None, *, title: str | None = None) -> tuple
     return asks, "\n".join(rest).strip()
 
 
-def raise_asks(home: Path, routine_id: str, asks: list[dict], *, source: str, note: str | None = None) -> None:
-    with store.ledger(home, write=True) as conn:
-        upsert(conn, routine_id, asks, source=source, note=note)
-
-
 def upsert(conn, routine_id: str, asks: list[dict], *, source: str, note: str | None = None) -> None:
     """Open (or refresh) ``asks`` inside the caller's ledger transaction."""
     if source not in SOURCES:
@@ -211,7 +206,8 @@ def observe_script_run(job: dict, ok: bool, output: str | None) -> str | None:
         asks, rest = from_script_output(output, title=job.get("title") or job.get("name"))
         home = get_hermes_home()
         if asks:
-            raise_asks(home, job["id"], asks, source="script")
+            with store.ledger(home, write=True) as conn:
+                upsert(conn, job["id"], asks, source="script")
             clear(home, job["id"], source="script", keep=[ask["key"] for ask in asks])
             return "\n".join([*(f"Asked: {ask['subject']} ({ask['body']})" for ask in asks), rest]).strip()
         if ok:

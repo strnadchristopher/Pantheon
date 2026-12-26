@@ -216,9 +216,6 @@ def run_tool_round(
         _turn_exit_reason = "session_persistence_failed"
         final_response = render_exit_explanation(agent, _turn_exit_reason)
         failed = True
-        from agent.tool_prefetch import clear_tool_prefetch
-
-        clear_tool_prefetch(agent)
         return _verdict("break")
 
     if agent._tool_guardrail_halt_decision is not None:

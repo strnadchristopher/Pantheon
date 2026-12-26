@@ -165,9 +165,8 @@ def _install_connection_hook() -> None:
 
 def project_session(task_id):
     """The canonical chat that owns this tool call, including after transcript compression."""
-    with _lock:
-        route = _workspace_routes.get(str(task_id or ""))
-        return route[1] if route else None
+    turn = project_turn(task_id)
+    return turn[1] if turn else None
 
 
 def project_turn(task_id):
