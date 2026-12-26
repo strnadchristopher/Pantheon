@@ -9,7 +9,7 @@ pub(crate) use hermes_desktop_gpui::wire::Project;
 use hermes_desktop_gpui::{
     gateway::Reply,
     project_board::short as short_reason,
-    wire::{ListProjects, Method, ProjectPage, ProjectRef, SessionRow},
+    wire::{ActivityState, ListProjects, Method, ProjectPage, ProjectRef, SessionRow},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -575,6 +575,21 @@ impl Workspace {
         if self.pantheon.supported {
             self.call(Operation::Pantheon(PantheonOp::Helper), ReadHelper {}, cx);
         }
+    }
+
+    /// What a chat is doing now: its live activity, else what the listed page said. The row's dot
+    /// and its group both read this, so a chat with a live dot never sits under Done.
+    pub(crate) fn row_activity(&self, row: &SessionRow) -> ActivityState {
+        let sid = super::shell_state::session_id(row);
+        self.activity
+            .get(&sid)
+            .map(|(activity, _)| activity.summary.state)
+            .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
+            .unwrap_or(if row.running {
+                ActivityState::Working
+            } else {
+                ActivityState::Idle
+            })
     }
 
     /// What a chat row shows right now.
@@ -2021,9 +2036,7 @@ impl Workspace {
             "rows": self.rows.iter().take(60).map(|row| {
                 let view = self.row_view(row);
                 let sid = super::shell_state::session_id(row);
-                let working = self.activity.get(&sid).map(|(activity, _)| activity.summary.state)
-                    .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
-                    .map_or(row.running, |state| state != hermes_desktop_gpui::wire::ActivityState::Idle);
+                let working = self.row_activity(row) != ActivityState::Idle;
                 serde_json::json!({"id": sid, "title": view.title,
                     "project": view.project.map(|p| p.name), "pinned": view.pinned,
                     "unread": view.unread, "running": working})

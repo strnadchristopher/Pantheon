@@ -88,12 +88,8 @@ pub(crate) fn project_fill(project: Option<&ProjectRef>, fallback: Hsla) -> Hsla
         .map_or(fallback, |rgb| Hsla::from(gpui::rgb(rgb)))
 }
 
-/// A session-list label. Every row keeps the same leading slot so titles line
-/// up; the slot shows a dot only while the chat has something unseen (in the
-/// project's colour, or the brand ink for a chat without one). Unread titles
-/// are full ink and medium weight; read ones step back.
+/// A session-list label. Unread titles are full ink and semibold; read ones step back.
 pub(crate) fn session_name(
-    project: Option<&ProjectRef>,
     title: impl Into<SharedString>,
     unread: bool,
     selected: bool,
@@ -109,13 +105,8 @@ pub(crate) fn session_name(
     } else {
         FontWeight::NORMAL
     };
-    let slot = div()
-        .flex_none()
-        .size(px(7.))
-        .rounded_full()
-        .when(unread, |dot| {
-            dot.bg(project_fill(project, palette.brand_ink))
-        });
+    // Titles line up with their group's label. The unread dot is at the row's other end.
+    let slot = div().flex_none().size(px(7.));
     let title = row_title(title.into()).text_color(ink).font_weight(weight);
     row()
         .flex_1()
@@ -480,13 +471,6 @@ impl Workspace {
                 .child(renaming.editor.clone())
                 .into_any_element();
         }
-        session_name(
-            view.project.as_ref(),
-            view.title.clone(),
-            view.unread,
-            selected,
-            palette,
-        )
-        .into_any_element()
+        session_name(view.title.clone(), view.unread, selected, palette).into_any_element()
     }
 }

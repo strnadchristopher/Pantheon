@@ -125,8 +125,22 @@ fn slug(text: &str) -> String {
 
 impl Workspace {
     /// The same heading over the sidebar's chats.
+    /// `count` is how many chats the group holds, or for Done how many of them are unread.
     pub(crate) fn chat_group_name(&self, key: GroupKey, count: usize, palette: Palette) -> Div {
-        group_name(key, count, palette)
+        if key != GroupKey::Done {
+            return group_name(key, count, palette);
+        }
+        group_name(key, 0, palette).when(count > 0, |name| {
+            name.child(
+                div()
+                    .relative()
+                    .ml_auto()
+                    .text_size(scaled(12.))
+                    .text_color(palette.muted)
+                    .children(probe::region(&self.probe, "group-new", None))
+                    .child(format!("{count} new")),
+            )
+        })
     }
 
     /// The pane's content when the gateway has the feed.

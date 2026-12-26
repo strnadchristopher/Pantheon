@@ -38,6 +38,7 @@ pub mod reveal;
 pub mod rfb;
 pub mod routines;
 pub mod session_ref;
+pub mod sidebar_groups;
 pub mod sidebar_motion;
 
 pub mod transcript;

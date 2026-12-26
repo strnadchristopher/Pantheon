@@ -328,19 +328,15 @@ def session_list(window, out):
     window.wait(lambda f: {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[gimme]["project"] == "Gimme",
                 "the chosen project did not show at once")
     shot(window, out, "sidebar-dark")
-    # Opening an unread chat marks it read (focused window, visible tile) and files it under Active.
+    # Opening an unread chat marks it read (focused window, visible tile) and marks its row open.
     window.click(f"stored:{unread}")
     window.wait(lambda f: f["state"].get("session") == unread, "unread chat did not open")
     window.wait(lambda f: not {r["id"]: r for r in f["state"]["pantheon"]["rows"]}[unread]["unread"],
                 "an open chat in a focused window stayed unread")
-    frame = window.wait(lambda f: "group-Active" in f["anchors"], "no Active group for the open chat")
-    anchors = frame["anchors"]
-    if "group-Today" in anchors:
-        require(apply_rect(anchors["group-Active"])[1] < apply_rect(anchors["group-Today"])[1],
-                "Active is not above Today")
-    if "group-Pinned" in anchors:
-        require(apply_rect(anchors["group-Pinned"])[1] < apply_rect(anchors["group-Active"])[1],
-                "Pinned is not above Active")
+    window.ids.move(0, 0)  # a hovered row shows its actions over the mark
+    frame = window.wait(lambda f: f"open-here:{unread}" in f["anchors"], "the open chat's row has no mark")
+    require("group-Active" not in frame["anchors"] and "group-Pinned" not in frame["anchors"],
+            "the sidebar still has an Active or Pinned group")
     shot(window, out, "sidebar-active")
 
     # The menu: Rename inline.
