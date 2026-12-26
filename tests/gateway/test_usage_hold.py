@@ -10,6 +10,10 @@ from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+import uvicorn
+from starlette.applications import Starlette
+from starlette.routing import WebSocketRoute
+from websockets.asyncio.client import connect
 
 from gateway import session_ingress, session_mutations, usage_hold
 from gateway.session_authority import SessionAuthority, initialize_session_authority
@@ -24,6 +28,7 @@ from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_manager import project_gateway
 from tests.gateway.test_shared_home import synthetic_owner
 from tests.waiting import async_wait_until
+from tui_gateway.ws import handle_ws
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 
@@ -246,7 +251,8 @@ async def test_one_choice_clears_every_client_and_continues_once_ahead_of_queued
                           option_id='switch:claude-max', expected_state='offered', request_id='tap-1')
         assert first['outcome'] == 'accepted' and first['hold']['state'] == 'switching'
         await async_wait_until(lambda: any(m[0] == 'compress' for m in env.mutations), what='compaction')
-        assert _holds_seen(other)[-1]['options'] == [] and _holds_seen(other)[-1]['phase'] == 'compacting'
+        await async_wait_until(lambda: _holds_seen(other)[-1]['phase'] == 'compacting', what='progress on the other client')
+        assert _holds_seen(other)[-1]['options'] == []
         late = await choose_raw(env, hold, 'switch:fork-openai', 'tap-2', second)
         assert late['outcome'] == 'already_chosen' and late['hold']['selection']['route'] == 'claude-max'
         again = await choose_raw(env, hold, 'switch:claude-max', 'tap-1', env.viewer)
@@ -273,6 +279,74 @@ async def test_one_choice_clears_every_client_and_continues_once_ahead_of_queued
 async def choose_raw(env, hold, option, request_id, viewer, expected='offered'):
     return await rpc(viewer, 'usage_hold.choose', session_id=hold['session_id'], hold_id=hold['hold_id'],
                      option_id=option, expected_state=expected, request_id=request_id)
+
+
+@asynccontextmanager
+async def served(env):
+    """The authority behind the production WebSocket handler, on a loopback port."""
+    identity = {'provider': 'local', 'user_id': env.owner.subject, 'profile_id': env.authority.profile_id,
+                'instance_id': env.authority.instance_id, 'capabilities': env.owner.capabilities,
+                'native_bootstrap': True}
+
+    async def endpoint(ws):
+        await handle_ws(ws, auth_identity=identity)
+
+    app = Starlette(routes=[WebSocketRoute('/api/ws', endpoint)])
+    app.state.session_authority = env.authority
+    server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=0, log_level='warning', lifespan='off'))
+    task = asyncio.create_task(server.serve())
+    await async_wait_until(lambda: server.started, what='the loopback server')
+    try:
+        yield f"ws://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}/api/ws"
+    finally:
+        server.should_exit = True
+        await task
+
+
+class SocketClient:
+    def __init__(self, ws):
+        self.ws, self.frames, self.next_id = ws, [], 0
+        self.reader = asyncio.create_task(self._read())
+
+    async def _read(self):
+        async for frame in self.ws:
+            self.frames.append(json.loads(frame))
+
+    async def call(self, method, **params):
+        self.next_id += 1
+        sent = self.next_id
+        await self.ws.send(json.dumps({'jsonrpc': '2.0', 'id': sent, 'method': method, 'params': params}))
+        reply = await async_wait_until(lambda: next((f for f in self.frames if f.get('id') == sent), None), what=method)
+        assert 'result' in reply, reply
+        return reply['result']
+
+
+@pytest.mark.asyncio
+async def test_over_real_sockets_one_client_chooses_and_the_other_clears(tmp_path, monkeypatch):
+    async with gateway(tmp_path, monkeypatch) as env, served(env) as url, connect(url) as a, connect(url) as b:
+        desktop, phone = SocketClient(a), SocketClient(b)
+        sid = chat(env)
+        for client in (desktop, phone):
+            await client.call('session.resume', session_id=sid)
+            ready = next(f for f in client.frames if f.get('params', {}).get('type') == 'gateway.ready')
+            assert 'usage_hold' in ready['params']['payload']['features']
+        await desktop.call('prompt.submit', session_id=sid, text=ASK, submission_id='ask')
+        for client in (desktop, phone):
+            await async_wait_until(lambda c=client: _holds_seen(c.frames), what='the hold on both clients')
+        hold = _holds_seen(phone.frames)[-1]
+        assert hold == _holds_seen(desktop.frames)[-1] and hold['state'] == 'offered'
+
+        tap = dict(session_id=sid, hold_id=hold['hold_id'], expected_state='offered')
+        assert (await phone.call('usage_hold.choose', option_id='switch:claude-max', request_id='phone',
+                                 **tap))['outcome'] == 'accepted'
+        for client in (desktop, phone):
+            await async_wait_until(lambda c=client: _holds_seen(c.frames)[-1]['state'] == 'resolved',
+                                   what='the card clearing on both clients')
+        late = await desktop.call('usage_hold.choose', option_id='switch:fork-openai', request_id='desktop', **tap)
+        assert late['outcome'] == 'already_resolved' and late['hold']['resolution']['route'] == 'claude-max'
+        await settle(env, sid)
+        assert [m[0] for m in env.mutations] == ['model', 'compress']
+        assert len(continuations(env, sid)) == 1 and len(env.turns) == 2
 
 
 @pytest.mark.asyncio
