@@ -11,7 +11,7 @@ from persistence import (
     CooldownRestoreRefused, PersistenceError, RewindRefused, RowVisibility, SessionRowMissing,
 )
 from persistence.conversation.messages import (
-    AnchoredView, AnchoredWindow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
+    ARTIFACT_TOOL_NAMES, AnchoredView, AnchoredWindow, ArtifactRow, BatchAppendProgress, BatchAppendResult, CompactionResult, CompressionCooldown, ConversationMessage,
     ConversationPeer, ConversationRequest, ConversationRevision, CooldownSnapshot, DelegationDelivery,
     HeldCoverage, HeldMessage, MarkerPurgeReport, MessageRecord, MessageStorageState, NewMessage, PagedMessage, PromptPage,
     PrUrlHit, PrunedRowChange, PruneRewriteResult, Reaction, ReadCheck, ReplaceMode, ReplaceResult, ResumeConversations,
@@ -851,6 +851,20 @@ class SQLiteMessageRepository:
                 )
                 while rows := cur.fetchmany(2000):
                     yield from (tuple(row) for row in rows)
+
+    def artifact_rows(self, *, after: MessageId) -> Iterator[ArtifactRow]:
+        holder = self._store.holder()
+        with _refusals(holder):
+            with holder._read_ctx() as conn:
+                tools = ",".join("?" * len(ARTIFACT_TOOL_NAMES))
+                cur = conn.execute(
+                    "SELECT id, session_id, role, tool_name, content, tool_calls, timestamp FROM messages WHERE id > ? AND ("
+                    "(role='assistant' AND (content LIKE '%MEDIA:%' OR content LIKE '%::preview{%' "
+                    f"OR tool_calls LIKE '%desktop\\_preview%' ESCAPE '\\')) OR (role='tool' AND tool_name IN ({tools}))) ORDER BY id",
+                    (after, *ARTIFACT_TOOL_NAMES),
+                )
+                while rows := cur.fetchmany(2000):
+                    yield from (ArtifactRow(*row) for row in rows)
 
     def has_any_message(self) -> bool:
         holder = self._store.holder()

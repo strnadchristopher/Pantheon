@@ -15,6 +15,8 @@ _formats = {
     '.mkv': 'matroska', '.avi': 'avi', '.png': 'png_pipe', '.jpg': 'jpeg_pipe',
     '.jpeg': 'jpeg_pipe', '.gif': 'gif', '.webp': 'webp_pipe', '.bmp': 'bmp_pipe',
 }
+# A list's thumbnail, a gallery card, and the video that plays.
+_edges = {'thumb': 128, 'card': 640, 'video': 480}
 
 
 def _jpeg(frame: bytes) -> str:
@@ -39,8 +41,8 @@ def render(data: bytes, path: str, preview: str, second: int) -> dict:
             if movie:
                 args += ['-ss', str(second)]
             args += ['-i', str(source)]
-            thumb = preview == 'thumb'
-            edge = 128 if thumb else 480
+            thumb = preview != 'video'
+            edge = _edges[preview]
             scale = f'scale={edge}:{edge}:force_original_aspect_ratio=decrease:force_divisible_by=2'
             # Scale before buffering candidate poster frames, even for 4K inputs.
             filters = scale + (',thumbnail=12' if movie else '') if thumb else 'fps=15,' + scale

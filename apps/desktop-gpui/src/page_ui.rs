@@ -1,4 +1,4 @@
-//! What the pages that take the sessions' place (Jobs, Results) are built from: one scrolling
+//! What the pages that take the sessions' place (Jobs, Artifacts) are built from: one scrolling
 //! column on the sessions' own surface, cards in a grid, and the states before there are any.
 use super::{
     Workspace,
@@ -62,6 +62,14 @@ pub(super) fn page_title(title: &'static str) -> Div {
         .text_size(scaled(24.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(title)
+}
+
+/// One line of a page whose lines are drawn as they come into view, on the header's edges.
+pub(super) fn page_line(line: Div) -> Div {
+    row()
+        .w_full()
+        .justify_center()
+        .child(line.w_full().max_w(px(MAX_WIDTH)).px(px(PAD)))
 }
 
 /// The page's scroller. It spans the page, so the wheel works beside the cards too.
@@ -202,7 +210,7 @@ pub(super) fn notice(
 }
 
 impl Workspace {
-    /// Jobs or Results is in the sessions' place, so what is under it is not drawn: the surface is
+    /// Jobs or Artifacts is in the sessions' place, so what is under it is not drawn: the surface is
     /// clear in glass themes and would show it.
     pub(crate) fn page_covers(&self) -> bool {
         !self.classic

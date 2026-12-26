@@ -1524,6 +1524,8 @@ class Fixture:
             return voice_settings
         if self.chat_files and (files := ChatFilesLane.http_get(route, params)) is not None:
             return files
+        if route.startswith("/api/fs/read-") and (made := self.routine_lane.artifact_file(route, params)) is not None:
+            return made
         if self.session_canvas and route == "/api/fs/read-data-url":
             return self.session_canvas_image(params)
         if self.pane_paste and route == "/api/fs/read-data-url":

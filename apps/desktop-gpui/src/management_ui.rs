@@ -315,6 +315,10 @@ impl Workspace {
                 self.open_routines(cx);
                 return;
             }
+            Page::Artifacts => {
+                self.open_artifacts(cx);
+                return;
+            }
             Page::Results => {
                 self.open_results(cx);
                 return;
@@ -640,6 +644,7 @@ impl Workspace {
             Page::Connections => self.connection_inventory(palette, cx),
             Page::Agents => self.agent_inventory(palette, cx),
             Page::Routines => self.routines_panel(width, palette, cx),
+            Page::Artifacts => self.artifacts_panel(width, palette, cx),
             Page::Results => self.results_panel(width, palette, cx),
             Page::Library | Page::Machines => unreachable!(),
         };

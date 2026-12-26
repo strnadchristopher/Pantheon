@@ -1,7 +1,10 @@
-"""Jobs and Results over the session area: populated, empty, loading and failed, in each look."""
+"""Jobs, Artifacts and the Daily recap over the session area: populated, empty, loading and failed, in each look."""
+import base64
 import json
 import os
+import struct
 import time
+import zlib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -79,7 +82,47 @@ def results_sample():
     ]
 
 
+def picture(top, bottom, width=640, height=400):
+    """A small landscape as a PNG data URL: a sky, a sun and two hills."""
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        sky = [round(a + (b - a) * y / height) for a, b in zip(top, bottom)]
+        for x in range(width):
+            near, far = y > 300 + (x - 180) ** 2 / 900, y > 250 + (x - 470) ** 2 / 700
+            sun = (x - 450) ** 2 + (y - 110) ** 2 < 1600
+            rows += bytes([c // 3 for c in top] if near else [c // 2 for c in top] if far
+                          else (255, 244, 214) if sun else sky)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
+    return "data:image/png;base64," + base64.b64encode(png).decode()
+
+
+def artifacts_sample(root):
+    """Two pages of what threads made; the report and the notes are files that open."""
+    root.mkdir(exist_ok=True)
+    (root / "report.html").write_text("<h1>Search is 4x faster</h1>", encoding="utf-8")
+    (root / "notes.md").write_text("# Balcony notes\n\nThree beds fit.", encoding="utf-8")
+    looks = [picture((70, 110, 190), (240, 190, 150)), picture((40, 120, 110), (220, 230, 190)),
+             picture((130, 70, 140), (250, 170, 140))]
+    made = [("report", "Search is 4x faster", "Search recipes by ingredient", "report.html"),
+            ("image", "Balcony at sunrise, final layout with the long planter", "Plan the balcony beds", "a.png"),
+            ("web_app", "Seed calendar", "Plan the balcony beds", "calendar.html"),
+            ("image", "Recipe card, second look", "Import the handwritten cards", "b.png"),
+            ("file", "Balcony notes", "Plan the balcony beds", "notes.md"),
+            ("image", "Reading nook", "Compare e-reader sizes", "c.png"),
+            *(("image", f"Study {n}", "Import the handwritten cards", f"s{n}.png") for n in range(8))]
+    return [{"id": f"made-{at}", "kind": kind, "title": title, "thread": thread, "path": str(root / name),
+             "session_id": "synthetic-096", "size": 2048, "created_at": time.time() - 5400 * (at + 1),
+             "picture": looks[at % 3]} for at, (kind, title, thread, name) in enumerate(made)]
+
+
 def journey(window, out, log):
+    made = Path(log).with_name("artifacts.json")
+    sample = artifacts_sample(Path(log).with_name("made"))
     jobs = Path(log).with_name("routines.json")
     results = Path(log).with_name("results.json")
     window.runner.contract["viewports"].update({"pages": [1440, 900], "pages-large": [1600, 1000]})
@@ -93,9 +136,14 @@ def journey(window, out, log):
     def seed(full):
         jobs.write_text(json.dumps(jobs_sample() if full else {"routines": [], "items": []}), encoding="utf-8")
         results.write_text(json.dumps(results_sample() if full else [{"next": None, "days": []}]), encoding="utf-8")
+        made.write_text(json.dumps(sample if full else []), encoding="utf-8")
 
     def show(page, anchor=None):
-        window.click(f"sidebar-{page}")
+        window.click("sidebar-artifacts" if page == "results" else f"sidebar-{page}")
+        if page == "results":
+            window.wait(lambda f: "artifacts-recap" in f["anchors"], "Artifacts did not open")
+            window.click("artifacts-recap")
+            window.wait(lambda f: "results-artifacts" in f["anchors"], "the daily recap did not open")
         window.wait(lambda f: "page" in f["anchors"] and (anchor is None or anchor in f["anchors"]),
                     f"{page} did not open")
         time.sleep(.5)  # The read this opening starts replaces what the last one left.
@@ -126,16 +174,71 @@ def journey(window, out, log):
                     time.sleep(.5)
                     shot(f"jobs-{state}-{size}-{name}")
                     leave()
+                    show("artifacts", "artifact-card-0" if full else None)
+                    time.sleep(1)  # The pictures arrive after the cards.
+                    shot(f"artifacts-{state}-{size}-{name}")
+                    leave()
                     show("results")
                     if full:
                         window.wait(lambda f: "result-row-0" in f["anchors"], "no results")
                     shot(f"results-{state}-{size}-{name}")
                     leave()
         if part != "looks" and os.environ.get("PARITY_PAGES_BEFORE") != "1":
+            artifacts(window, made, sample, seed, show, leave, look, shot)
             states(window, jobs, results, seed, show, leave, look, shot)
     except Exception:
         shot("failure")
         raise
+
+
+def artifacts(window, made, sample, seed, show, leave, look, shot):
+    """Open what threads made, go to the thread, narrow the list, and recover from a failure."""
+    window.resize("pages")
+    look("dark")
+    seed(True)
+    cards = lambda f: [key for key in f["anchors"] if key.startswith("artifact-card-")]
+    show("artifacts", "artifact-card-0")
+    window.click("artifact-card-0")
+    window.wait(lambda f: f["state"]["files"]["opened"] == [sample[0]["path"], False], "the report did not open")
+    window.click("artifact-card-4")
+    window.wait(lambda f: "file-viewer" in f["anchors"], "the notes did not open")
+    time.sleep(.5)
+    shot("artifact-notes")
+    window.ids.key("Escape")
+    window.wait(lambda f: "file-viewer" not in f["anchors"] and "page" in f["anchors"],
+                "closing the file did not return to Artifacts")
+    window.click("artifact-card-1")
+    window.wait(lambda f: "file-viewer" in f["anchors"], "the image did not open")
+    time.sleep(.5)
+    shot("artifact-image")
+    window.ids.key("Escape")
+    window.wait(lambda f: "file-viewer" not in f["anchors"], "the image did not close")
+    window.click("artifacts-kind-3")
+    window.wait(lambda f: len(cards(f)) == 1, "Reports did not narrow to the one report")
+    shot("artifacts-reports")
+    window.click("artifacts-kind-0")
+    window.wait(lambda f: len(cards(f)) > 1, "All did not bring the rest back")
+    window.click("artifacts-search")
+    window.ids.type_ascii("nook")
+    window.wait(lambda f: len(cards(f)) == 1, "search did not find the one match")
+    window.ids.key("a", "Control_L")
+    window.ids.type_ascii("zzz")
+    window.wait(lambda f: not cards(f), "search kept what does not match")
+    shot("artifacts-no-match")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.wait(lambda f: len(cards(f)) > 1, "clearing the search did not bring the rest back")
+    leave()
+    made.write_text("fail", encoding="utf-8")
+    show("artifacts", "artifacts-retry")
+    require("artifact-card-0" in window.read()["anchors"], "a failed read dropped the artifacts it had")
+    shot("artifacts-failed")
+    seed(True)
+    window.click("artifacts-retry")
+    window.wait(lambda f: "artifacts-retry" not in f["anchors"], "Try again did not recover")
+    window.click("artifact-thread-0")
+    window.wait(lambda f: "page" not in f["anchors"] and f["state"].get("session") == "synthetic-096",
+                "an artifact did not open its thread")
 
 
 def states(window, jobs, results, seed, show, leave, look, shot):
@@ -198,7 +301,7 @@ def states(window, jobs, results, seed, show, leave, look, shot):
     window.click("result-row-0")
     window.wait(lambda f: "page" not in f["anchors"] and f["state"].get("session") == "synthetic-096",
                 "a result did not open its chat")
-    require("page" not in window.read()["anchors"], "Results stayed over the chat it opened")
+    require("page" not in window.read()["anchors"], "the recap stayed over the chat it opened")
 
 
 def settings(window, jobs, row, shot):

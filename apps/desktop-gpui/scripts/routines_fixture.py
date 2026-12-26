@@ -7,6 +7,7 @@ once as a ``routines.needs_you`` event, as the gateway's watcher pushes a routin
 """
 import json
 import os
+from pathlib import Path
 
 
 def routines_enabled():
@@ -105,6 +106,8 @@ class RoutinesLane:
             return self.chat(p["id"])
         if method == "results.days":
             return self.results_days(p)
+        if method == "artifacts.list":
+            return self.artifacts_list(p)
         if method == "client.presence":
             return {"foreground": p["foreground"]}
         return None
@@ -131,6 +134,44 @@ class RoutinesLane:
             raise ValueError("Results are unavailable") from None
         cursors = [None, *(page["next"] for page in pages)]
         return pages[cursors.index(p.get("before"))]
+
+    def artifacts(self):
+        """What ``artifacts.json`` holds (the pages journey writes it), or None."""
+        path = self.fixture.quota_log_path
+        file = path.with_name("artifacts.json") if path else None
+        if file is None or not file.exists():
+            return None
+        try:
+            return json.loads(file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            raise ValueError("Artifacts are unavailable") from None
+
+    def artifacts_list(self, p):
+        """As gateway/artifacts.py answers, nine to a page."""
+        found, query = self.artifacts(), (p.get("query") or "").lower()
+        if found is None:
+            return None
+        found = [row for row in found if query in row["title"].lower() or query in row["thread"].lower()]
+        counts = {}
+        for row in found:
+            counts[row["kind"]] = counts.get(row["kind"], 0) + 1
+        found = [row for row in found if p.get("kind") in (None, row["kind"])]
+        start = next((at + 1 for at, row in enumerate(found) if row["id"] == p.get("before")), 0)
+        page = found[start:start + 9]
+        return {"artifacts": [{k: v for k, v in row.items() if k != "picture"} for row in page], "counts": counts,
+                "next": page[-1]["id"] if start + 9 < len(found) else None, "indexing": False}
+
+    def artifact_file(self, route, p):
+        """A stored artifact read through the thread that made it; None for any other file."""
+        row = next((row for row in (routines_enabled() and self.artifacts()) or []
+                    if row["path"] == p.get("path") and row["session_id"] == p.get("session_id")), None)
+        if row is None:
+            return None
+        if route == "/api/fs/read-data-url":
+            return {"dataUrl": row["picture"]}
+        text = Path(row["path"]).read_text(encoding="utf-8")
+        return {"text": text, "binary": False, "language": "markdown", "byteSize": len(text), "truncated": False,
+                "path": row["path"]}
 
     def push_needs(self, write):
         """Push the journey's ``routine-needs-event.json`` once, as the gateway's watcher does."""

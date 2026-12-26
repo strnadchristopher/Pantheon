@@ -527,6 +527,8 @@ class AuthorityConnection:
         handlers.update(decision_handlers(self))
         from gateway.daily_results import handlers as result_handlers
         handlers.update(result_handlers(self))
+        from gateway.artifacts import handlers as artifact_handlers
+        handlers.update(artifact_handlers(self))
         from gateway.session_suggest import handlers as suggest_handlers
         handlers.update(suggest_handlers(self))
         self._handlers_cache = handlers

@@ -72,6 +72,7 @@ pub mod stt_settings;
 pub mod usage_hold;
 pub mod user_echo;
 
+pub mod artifacts;
 pub mod context_usage;
 pub mod daily_results;
 pub mod next_prompt;

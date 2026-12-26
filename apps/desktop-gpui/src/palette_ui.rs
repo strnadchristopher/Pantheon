@@ -87,6 +87,8 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("Capabilities", page(Page::Capabilities)),
             ("Messaging", page(Page::Connections)),
             ("Library", page(Page::Library)),
+            ("Artifacts", page(Page::Artifacts)),
+            ("Daily recap", page(Page::Results)),
             ("Jobs", page(Page::Routines)),
             ("Agents", page(Page::Agents)),
             ("Spawn tree", None),

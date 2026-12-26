@@ -272,6 +272,7 @@ impl Workspace {
         self.tiling.fullscreen = None;
         self.routines = super::routine_hub::Hub::new(cx);
         self.results = Default::default();
+        self.artifacts = super::artifacts_ui::ArtifactsPage::new(cx);
         self.screen.disconnect(cx);
         self.screen = Default::default();
         self.system = Default::default();

@@ -1661,6 +1661,7 @@ impl Workspace {
                 Some(Overlay::Page(Page::Machines)) => true,
                 Some(Overlay::Page(Page::Library)) => matches!(self.page_data.0.get(&Page::Library), Some(Ok(content)) if content.warning.is_none()),
                 Some(Overlay::Page(Page::Routines)) => self.routines_loaded(),
+                Some(Overlay::Page(Page::Artifacts)) => self.artifacts_loaded(),
                 Some(Overlay::Page(Page::Results)) => self.results_loaded(),
                 Some(Overlay::Page(_)) => self.management.loaded,
                 _ => false,

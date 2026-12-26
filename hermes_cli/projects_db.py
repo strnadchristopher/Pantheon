@@ -164,6 +164,17 @@ CREATE TABLE IF NOT EXISTS daily_results (
     PRIMARY KEY(owner, day)
 );
 
+-- What threads made (hermes_cli/artifacts.py). ``path`` is the kept copy under ``<home>/artifacts``, or a URL.
+CREATE TABLE IF NOT EXISTS artifacts (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    path TEXT NOT NULL,
+    size INTEGER,
+    created_at REAL NOT NULL
+);
+
 -- Git repos found by scanning the filesystem (desktop "repo-first" discovery).
 -- Cached here so the overview is instant after the first scan instead of
 -- re-walking the disk every time the Projects view opens.

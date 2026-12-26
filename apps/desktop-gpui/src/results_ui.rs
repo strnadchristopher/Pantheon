@@ -1,7 +1,6 @@
-//! The Results page: days, newest first, and what came of them (`daily_results.rs`).
+//! The Daily recap page, reached from Artifacts: days, newest first, and what came of them (`daily_results.rs`).
 use super::{Boot, Operation, Workspace, page_ui};
 use crate::{
-    icons,
     pages::Page,
     probe,
     scrollbar::Scrolls,
@@ -30,27 +29,6 @@ impl ResultsPage {
 }
 
 impl Workspace {
-    pub(crate) fn results_navigation(
-        &self,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        button("sidebar-results", "", palette)
-            .relative()
-            .h(px(32.))
-            .gap(px(12.))
-            .px(px(12.))
-            .children(probe::region(&self.probe, "sidebar-results", None))
-            .child(icons::icon("circle-check", palette.muted, 16.))
-            .child(div().flex_1().child("Results"))
-            .when(self.visible_page() == Some(Page::Results), |row| {
-                row.bg(palette.selected)
-            })
-            .on_click(cx.listener(|app, _, window, cx| {
-                app.show(super::Overlay::Page(Page::Results), window, cx);
-            }))
-    }
-
     pub(crate) fn results_loaded(&self) -> bool {
         self.results.state.loaded()
     }
@@ -121,7 +99,7 @@ impl Workspace {
         };
         let body = column().gap(px(40.)).when(state.failed && !empty, |body| {
             body.child(page_ui::notice(
-                "Could not load newer results.",
+                "Could not load newer days.",
                 Some(retry(cx)),
                 palette,
             ))
@@ -134,7 +112,7 @@ impl Workspace {
                 })
         } else if state.failed {
             body.child(page_ui::blank(
-                "Could not load results",
+                "Could not load the recap",
                 None,
                 Some(retry(cx)),
                 palette,
@@ -143,7 +121,7 @@ impl Workspace {
             body.child(page_ui::skeleton(grid, palette))
         } else {
             body.child(page_ui::blank(
-                "No results yet",
+                "Nothing to recap yet",
                 Some("Work finished in your chats shows up here, day by day."),
                 None,
                 palette,
@@ -154,7 +132,18 @@ impl Workspace {
             .min_h_0()
             .min_w_0()
             .child(page_ui::page_header(
-                row().child(page_ui::page_title("Results")),
+                row()
+                    .child(page_ui::page_title("Daily recap"))
+                    .child(self.hub_button(
+                        "results-artifacts",
+                        "Artifacts",
+                        true,
+                        palette,
+                        |app, window, cx| {
+                            app.show(super::Overlay::Page(Page::Artifacts), window, cx)
+                        },
+                        cx,
+                    )),
             ))
             .child(
                 page_ui::page_scroll("results-page-scroll", body)

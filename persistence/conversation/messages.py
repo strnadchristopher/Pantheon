@@ -20,6 +20,7 @@ from ..core.errors import PersistenceError
 from ..core.identity import JsonValue, MessageId, SessionId
 
 __all__ = [
+    "ARTIFACT_TOOL_NAMES",
     "CONTENT_JSON_PREFIX",
     "CONTENT_REFUSED_DISPLAY_KIND",
     "CONTENT_REFUSED_METADATA_KEY",
@@ -31,6 +32,7 @@ __all__ = [
     "WHOLE_CARD_TOOL_NAMES",
     "AnchoredView",
     "AnchoredWindow",
+    "ArtifactRow",
     "BatchAppendProgress",
     "BatchAppendResult",
     "CompactionResult",
@@ -107,6 +109,9 @@ WHOLE_CARD_TOOL_NAMES: frozenset[str] = frozenset({
     "vision_analyze",
     "web_search",
 })
+
+#: Tools whose result names a file they made for the user (see ``MessageRepository.artifact_rows``).
+ARTIFACT_TOOL_NAMES: tuple[str, ...] = ("image_generate", "create-report")
 
 #: Tools whose long results are generic text or logs. A result from any other tool is kept whole when an
 #: assistant ``MEDIA:`` reply follows it in its turn, so plugin media renderers still find the producing call.
@@ -276,6 +281,19 @@ class NewMessage:
             merged_durable_rows=_count(get("_merged_durable_rows")), unnamed_durable_rows=_count(get("_unnamed_durable_rows")),
             absorbed_row_ids=tuple(MessageId(i) for i in absorbed_ids if _count(i)) if isinstance(absorbed_ids, (list, tuple)) else (),
             restored_from_store=get("_restored_from_store") is True, tool_write_retry=get("_tool_write_retry") is True)
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRow:
+    """One stored row that may deliver an artifact: its text content and its ``tool_calls`` JSON as stored."""
+
+    id: MessageId
+    session_id: SessionId
+    role: str
+    tool_name: Optional[str]
+    content: Optional[str]
+    tool_calls: Optional[str]
+    at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -1429,6 +1447,10 @@ class MessageRepository(Protocol):
 
     def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
+        ...
+
+    def artifact_rows(self, *, after: MessageId) -> Iterator[ArtifactRow]:
+        """The rows after ``after``, in id order, that may deliver an artifact: an assistant row whose text holds ``MEDIA:`` or ``::preview{`` or whose tool calls hold ``desktop_preview`` (any ASCII case), and the result row of a tool in ``ARTIFACT_TOOL_NAMES``. Streamed in batches inside one read that ends when the iterator is exhausted or closed."""
         ...
 
     def has_any_message(self) -> bool:

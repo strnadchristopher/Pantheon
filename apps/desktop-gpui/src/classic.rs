@@ -100,7 +100,7 @@ impl Workspace {
                     ("Capabilities", Overlay::Page(Page::Capabilities)),
                     ("Messaging", Overlay::Page(Page::Connections)),
                     ("Inbox", Overlay::Tray),
-                    ("Artifacts", Overlay::Page(Page::Library)),
+                    ("Artifacts", Overlay::Page(Page::Artifacts)),
                     ("Scheduled jobs", Overlay::Page(Page::Routines)),
                     ("Search sessions…", Overlay::History),
                 ]

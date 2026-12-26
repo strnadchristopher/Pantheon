@@ -470,6 +470,11 @@ pub fn file_view(path: &str) -> FileView {
     }
 }
 
+/// Whether a click hands the file to the computer: a page is for the browser, not its source.
+pub fn opens_in_app(path: &str) -> bool {
+    file_view(path) == FileView::External || matches!(extension(path).as_str(), "html" | "htm")
+}
+
 /// A file's kind in a few plain words, for its card.
 pub fn file_kind(path: &str) -> &'static str {
     let ext = extension(path);
@@ -598,6 +603,8 @@ get!(ReadMedia, "/api/fs/read-data-url", MediaReply, {
 #[serde(rename_all = "lowercase")]
 pub enum MediaPreview {
     Thumb,
+    /// A picture for a gallery card.
+    Card,
     Video,
 }
 /// `thumb` answers `dataUrl`; `video` answers `frames`/`audio`/`done`. Either may be
