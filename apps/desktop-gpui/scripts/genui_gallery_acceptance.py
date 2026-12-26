@@ -11,17 +11,9 @@ import time
 
 from genui_gallery_fixture import GALLERY
 from parity_driver import apply_rect, require
+from transcript_acceptance import wheel
 
 SIZES = {"narrow": [1024, 720], "largest": [1600, 1160]}
-
-
-def wheel(window, clicks, up):
-    for _ in range(clicks):
-        button = 4 if up else 5
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, True, 0)
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, False, 0)
-        window.ids.lib.XFlush(window.ids.display)
-        time.sleep(.03)
 
 
 def rect(frame, name):

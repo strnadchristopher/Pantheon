@@ -325,7 +325,6 @@ def check_keyboard(window):
     first = feed(frame)["selected"]
     window.ids.key("Down")
     frame = window.wait(lambda f: feed(f)["selected"] not in (None, first), "Down did not move to the next row")
-    second = feed(frame)["selected"]
     window.ids.key("Up")
     window.wait(lambda f: feed(f)["selected"] == first, "Up did not move back")
     _, _, row = where(window.read(), first)
@@ -338,7 +337,6 @@ def check_keyboard(window):
     window.ids.key("Escape")
     window.wait(lambda f: not feed(f)["focused"] and f["state"]["draftFocused"],
                 "Escape did not return the keys to Oracle's composer")
-    return second
 
 
 def check_arrivals(window, out, log):

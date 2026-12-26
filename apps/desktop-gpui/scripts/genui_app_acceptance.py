@@ -10,6 +10,7 @@ plot space lets it go.
 import json
 import time
 
+from genui_gallery_acceptance import send
 from genui_app_fixture import APP_BOARD, CHART_BOARD, KINDS_BOARD, PARTS_BOARD, STACKS_BOARD
 from parity_driver import apply_rect, require
 
@@ -31,12 +32,6 @@ def journey(window, out, log):
         time.sleep(settle)  # results tick and marks ease to rest before the capture
         window.png(out / name)
 
-    def send(text):
-        window.click("draft")
-        window.ids.type_ascii(text)
-        window.state(draft=text)
-        window.ids.key("Return")
-
     def click(name):
         frame = window.wait(lambda f: name in f["anchors"], f"{name} was not painted")
         top, bottom = apply_rect(frame["anchors"][name])[1::2]
@@ -47,7 +42,7 @@ def journey(window, out, log):
         return window.wait(lambda f: says(f, APP_BOARD, f"Each pays: {text}"), why)
 
     # The tool as the model wrote it.
-    send("fixture genui app")
+    send(window, "fixture genui app")
     window.wait(lambda f: says(f, APP_BOARD, "Each pays: $33.98") and not f["state"]["running"],
                 "the bill splitter did not draw its starting result")
     frame = window.read()
@@ -85,7 +80,7 @@ def journey(window, out, log):
     each_pays("$47.20", "Reset did not set people, tip and rounding back")
 
     def draw(prompt, address, what):
-        send(prompt)
+        send(window, prompt)
         window.wait(lambda f: view(f, address) is not None and not f["state"]["running"], f"{what} did not draw")
 
     def pin(mark, chart, what, from_edge=None):

@@ -79,7 +79,6 @@ def journey(window, out, log):
     window.state(draft="Keep this parent draft" + extra_lines)
     window.wait(lambda f: rect(f, "composer-input-surface")[1] < original_textbox[1] - 20,
                 "multiline draft did not raise the textbox")
-    window.state(draft="Keep this parent draft\nSecond line\nThird line\nFourth line")
     capture("session-agent-tracker-multiline")
     grown = open_tracker(parent_key)
     require(roster_gap(grown)[1] < original_textbox[1] - 20, "roster did not follow the growing composer")

@@ -81,7 +81,7 @@ class GenUiAppLane:
         self.fixture = fixture
         self.boards = {}
         self.state = {}
-        self.log = quota_log.with_name("genui-app-state.json") if quota_log else None
+        self.log = quota_log.with_name("genui-app-state.json")
         # PARITY_GENUI_GALLERY_ONLY=1 shares this lane: its boards are drawn the same way.
         self.gallery = os.environ.get("PARITY_GENUI_GALLERY_ONLY") == "1"
 
@@ -96,8 +96,7 @@ class GenUiAppLane:
             return self.boards[address]
         if route.get("verb") == "PUT":
             self.state[address] = route["body"]["state"]
-            if self.log is not None:
-                self.log.write_text(json.dumps(self.state))
+            self.log.write_text(json.dumps(self.state))
             return {"ok": True}
         return {"state": self.state.get(address, {})}
 

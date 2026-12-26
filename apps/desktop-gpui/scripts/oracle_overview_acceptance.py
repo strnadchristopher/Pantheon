@@ -17,7 +17,8 @@ import subprocess
 import time
 
 from frame_capture import CaptureError
-from parity_driver import Unavailable, apply_rect, require
+from oracle_attention_acceptance import oracle, rect, thread_open
+from parity_driver import Unavailable, require
 
 HOME = "fixture-shared-home"
 PROJECT = "Gimme"
@@ -31,16 +32,8 @@ NOTE = "oracle-card/pm-p_gimme/3"  # the fourth seeded row
 HANDOFF = "Keep the release to Friday. Anything that slips moves to the next one."
 
 
-def oracle(frame):
-    return frame["state"]["oracle"]
-
-
 def board(frame):
     return frame["state"]["board"]
-
-
-def rect(frame, name):
-    return apply_rect(frame["anchors"][name])
 
 
 def need(frame, title):
@@ -75,12 +68,6 @@ def overview_shown(frame):
     return (state["view"] and state["loaded"] and state["paneProgress"] == 1 and state["thread"] is None
             and state["threadProgress"] == 0 and "oracle-pane" in frame["anchors"]
             and "oracle-stage" in frame["anchors"] and "oracle-thread" not in frame["anchors"])
-
-
-def thread_open(frame, session):
-    state = oracle(frame)
-    return ((state["thread"] or {}).get("session") == session and state["threadProgress"] == 1
-            and "oracle-thread" in frame["anchors"] and frame["state"]["session"] == session)
 
 
 def back_on_oracle(frame):

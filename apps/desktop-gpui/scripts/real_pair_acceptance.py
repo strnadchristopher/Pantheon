@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
 RESULTS = []
@@ -54,7 +55,6 @@ def capture(out, shot):
 class Backend:
     def __init__(self, out):
         self.out = out
-        self.control = out
         self.home = Path(os.environ["HERMES_HOME"])
         self.proc = None
 
@@ -98,7 +98,7 @@ class Backend:
 
     def calls(self, name):
         try:
-            return [json.loads(line) for line in (self.control / name).read_text().splitlines() if line.strip()]
+            return [json.loads(line) for line in (self.out / name).read_text().splitlines() if line.strip()]
         except OSError:
             return []
 
@@ -114,7 +114,7 @@ class Backend:
         return next((c for c in reversed(self.model_calls()) if typed in c["last_user"]), None)
 
     def set_control(self, name, value):
-        path = self.control / name
+        path = self.out / name
         if value is None:
             path.unlink(missing_ok=True)
         else:
@@ -141,7 +141,6 @@ class Gateway:
         self.stdin.flush()
         self.frames = queue.Queue()
         threading.Thread(target=self._read, daemon=True).start()
-        self.events = []
         self.next = 0
         first = self.frames.get(timeout=30)
         if first.get("bridge") != "connected":
@@ -164,7 +163,6 @@ class Gateway:
                 if "error" in frame:
                     raise RuntimeError(f"{method}: {frame['error']}")
                 return frame["result"]
-            self.events.append(frame)
         raise RuntimeError(f"{method}: no reply")
 
     def rows(self, **params):
@@ -246,14 +244,6 @@ def soft_wait(window, accept, seconds=20):
         return None
 
 
-def r5(window):
-    return window.read()["state"]["pantheon"]
-
-
-def rows(window):
-    return {row["id"]: row for row in r5(window)["rows"]}
-
-
 def row_of(window, sid):
     return rows(window).get(sid)
 
@@ -264,14 +254,6 @@ def shot(window, out, name, settle=0.35, park=True):
     time.sleep(settle)
     window.png(out / f"pair-{name}.png")
     (out / f"pair-{name}.json").write_text(json.dumps(window.read(), indent=1), encoding="utf-8")
-
-
-def hover(window, name, settle=0.25):
-    from parity_driver import apply_rect
-    frame = window.wait(lambda f: name in f["anchors"], f"{name} not painted")
-    left, top, right, bottom = apply_rect(frame["anchors"][name])
-    window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    time.sleep(settle)
 
 
 def new_chat(window):
@@ -328,12 +310,6 @@ def send(window, text, reply=True, seconds=40):
              and f["state"]["messages"][-1][0] == "assistant" and len(f["state"]["messages"]) >= before + 2
              and f["state"]["session"], f"no finished reply to: {text}", seconds)
     return window.read()["state"]["session"]
-
-
-def open_menu(window, sid):
-    hover(window, f"stored:{sid}")
-    window.click(f"more:{sid}")
-    window.wait(lambda f: (f["state"]["pantheon"]["menu"] or {}).get("sid") == sid, "row menu did not open")
 
 
 def open_settings(window):

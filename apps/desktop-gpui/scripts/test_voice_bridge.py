@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gateway_bridge import AUDIO_PATHS, AUDIO_QUERY, AUDIO_STREAMS, AudioStreams, _DeflateCodec, audio_frame, receive_gateway, send_gateway_frame
+from gateway_bridge import AUDIO_PATHS, AUDIO_QUERY, AUDIO_STREAMS, AudioStreams, audio_frame, receive_gateway, send_gateway_frame
 from voice_fixture import VoiceFixture
 
 
@@ -188,12 +188,10 @@ class NativeLiveFixtureTests(unittest.TestCase):
                                                                     "engine": "gemini-live", "can_interrupt": True}},
                 {"audio_in": "closed", "stream": 7, "reason": "missing_credential"},
             ]
-            encoder, decoder = _DeflateCodec(), _DeflateCodec()
-            socket = FakeSocket([encoder.encode(json.dumps(frame)) for frame in incoming])
-            codec = _DeflateCodec()
+            socket = FakeSocket([json.dumps(frame) for frame in incoming])
             for frame in outgoing:
-                await send_gateway_frame(socket, (json.dumps(frame) + "\n").encode(), codec)
-            self.assertEqual([json.loads(decoder.decode(frame)) for frame in socket.sent], outgoing)
+                await send_gateway_frame(socket, (json.dumps(frame) + "\n").encode())
+            self.assertEqual([json.loads(frame) for frame in socket.sent], outgoing)
 
             class WireOutput:
                 frames = []
@@ -206,7 +204,7 @@ class NativeLiveFixtureTests(unittest.TestCase):
                     pass
 
             output = WireOutput()
-            await receive_gateway(socket, output, Stats(), codec)
+            await receive_gateway(socket, output, Stats())
             self.assertEqual(output.frames, incoming)
 
         run(scenario())

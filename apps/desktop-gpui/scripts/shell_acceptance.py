@@ -131,6 +131,14 @@ def quota_calls(log):
         return []
 
 
+def quota_refresh(window, out, log):
+    window.click(QUOTA_CHIPS[0])
+    window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
+    window.click("plugin-control/refresh")
+    window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
+    window.png(out / "shell-quota-refreshed.png")
+
+
 def set_appearance(window, appearance="Dark", glass=False):
     """Use the shell-owned controls for all lanes' look checks."""
     window.click("sidebar-settings")
@@ -146,15 +154,18 @@ def set_appearance(window, appearance="Dark", glass=False):
     time.sleep(0.2)
 
 
+def write_palette(out, colors):
+    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
+    require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
+    palette.parent.mkdir(parents=True, exist_ok=True)
+    palette.write_text(json.dumps(colors), encoding="utf-8")
+
+
 def activity_journey(window, out, log):
     """Activity lane: deterministic event stages, no real backend or private content."""
     # This is a disposable fixture HOME. Never read the desktop's wallpaper palette.
-    fixture_home = Path(os.environ["HOME"])
-    require(fixture_home.is_relative_to(out), "activity theme fixture escaped its private home")
-    palette_path = fixture_home / ".local/share/wal-glass/palette.json"
-    palette_path.parent.mkdir(parents=True, exist_ok=True)
-    palette_path.write_text(json.dumps({"background": "#151b1d", "surface": "#1d2528", "foreground": "#f3f4ef",
-        "accent": "#a9c8bb", "selection_text": "#101715", "selection_contrast": 9.0, "worst_case_body_contrast": 9.0}))
+    write_palette(out, {"background": "#151b1d", "surface": "#1d2528", "foreground": "#f3f4ef",
+        "accent": "#a9c8bb", "selection_text": "#101715", "selection_contrast": 9.0, "worst_case_body_contrast": 9.0})
 
     def capture(name):
         window.ids.move(0, 0)
@@ -375,10 +386,7 @@ def reset_journey_chat(window):
 
 
 def walglass_theme(window, out, glass):
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    require(palette.is_relative_to(out), "theme fixture must remain inside the acceptance home")
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps({"background":"#181515", "surface":"#292525", "foreground":"#f5f6f8", "accent":"#a8a8a8", "selection_text":"#06090a", "selection_contrast":8, "worst_case_body_contrast":14}))
+    write_palette(out, {"background":"#181515", "surface":"#292525", "foreground":"#f5f6f8", "accent":"#a8a8a8", "selection_text":"#06090a", "selection_contrast":8, "worst_case_body_contrast":14})
     set_appearance(window, "Walglass" if glass else "Dark", glass)
 
 
@@ -415,13 +423,8 @@ def click_setting(window, name):
         rect = apply_rect(frame["anchors"][name])
         if top <= rect[1] and rect[3] <= bottom - 4:
             break
-        window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
         wheel = 5 if rect[3] > bottom - 4 else 4  # X11 wheel: 5 scrolls down, 4 up
-        for _ in range(2):
-            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, wheel, True, 0)
-            window.ids.xtest.XTestFakeButtonEvent(window.ids.display, wheel, False, 0)
-            window.ids.lib.XFlush(window.ids.display)
-            time.sleep(0.05)
+        scroll_rows(window, (round((left + right) / 2), round((top + bottom) / 2)), 2, wheel)
         time.sleep(0.15)
     else:
         raise RuntimeError(f"{name} never scrolled into the Settings sheet")
@@ -458,9 +461,7 @@ def shell_lane(window, out):
     click_setting(window, "setting-blur")
     shell_look(window, blur=True, background="Blurred")
     # A real wallpaper palette appears: choosing Walglass re-reads it.
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps(SHELL_WALGLASS), encoding="utf-8")
+    write_palette(out, SHELL_WALGLASS)
     click_setting(window, "appearance-walglass")
     shell_look(window, appearance="Walglass", walglassMissing=False, transparent=True)
     require(window.read()["state"]["archieGlass"], "Walglass palette did not load")
@@ -608,10 +609,6 @@ def shell_tiles(window, out):
 SIDEBAR_FULL = 340  # theme::SIDEBAR at the default width
 
 
-def r3_shot(window, out, name, settle=0.35):
-    shell_shot(window, out, name, settle)
-
-
 def r3_look(window, appearance, glass):
     """Appearance and glass via Settings; any painting is put back to Glass/Plain first."""
     window.click("sidebar-settings")
@@ -625,21 +622,17 @@ def r3_look(window, appearance, glass):
     time.sleep(0.2)
 
 
-def r3_sidebar(window):
-    return window.read()["state"]["shell"]
-
-
 def r3_icons(window, out):
     sheet = window.observe.with_suffix(".icon-sheet")
     sheet.touch()
     try:
         window.wait(lambda f: "icon-sheet" in f["anchors"], "icon contact sheet did not paint")
-        r3_shot(window, out, "icons-sheet")
+        shell_shot(window, out, "icons-sheet")
         r3_look(window, "Dark", False)
         window.wait(lambda f: "icon-sheet" in f["anchors"], "icon contact sheet did not repaint")
-        r3_shot(window, out, "icons-sheet-dark")
+        shell_shot(window, out, "icons-sheet-dark")
         r3_look(window, "Light", False)
-        r3_shot(window, out, "icons-sheet-light")
+        shell_shot(window, out, "icons-sheet-light")
         r3_look(window, "Walglass", True)
     finally:
         sheet.unlink(missing_ok=True)
@@ -671,7 +664,7 @@ def r3_sidebar_push(window, out):
     require(sidebar and tiles, "sidebar or tiles missing")
     require(all(tile[0] >= sidebar[2] - 1 for tile in tiles), f"a tile sits under the sidebar: {sidebar} {tiles}")
     open_left = min(tile[0] for tile in tiles)
-    r3_shot(window, out, "sidebar-open")
+    shell_shot(window, out, "sidebar-open")
 
     window.ids.key("d", "Control_L")
     frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0 and not f["state"]["shell"]["sidebarMoving"],
@@ -679,7 +672,7 @@ def r3_sidebar_push(window, out):
     _, tiles = r3_layout(frame)
     require(min(tile[0] for tile in tiles) < open_left - SIDEBAR_FULL + 40, "tiles did not take the sidebar's room")
     require(not frame["state"]["shell"]["sidebarOpen"], "closed state not observed")
-    r3_shot(window, out, "sidebar-closed")
+    shell_shot(window, out, "sidebar-closed")
     # Persisted locally with the workspace (drafts state).
     def saved_closed(_frame):
         for path in (window.private / "state").rglob("*.json"):
@@ -704,17 +697,17 @@ def r3_sidebar_push(window, out):
         frame = window.read()
         sidebar, tiles = r3_layout(frame)
         require(all(tile[0] >= sidebar[2] - 1 for tile in tiles), "tiles overlap the sliding sidebar")
-        r3_shot(window, out, "sidebar-mid", settle=0.1)
+        shell_shot(window, out, "sidebar-mid", settle=0.1)
     finally:
         hold.unlink(missing_ok=True)
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL and not f["state"]["shell"]["sidebarMoving"],
                 "sidebar did not finish opening")
     # Dark (plain) too.
     r3_look(window, "Dark", False)
-    r3_shot(window, out, "sidebar-open-dark")
+    shell_shot(window, out, "sidebar-open-dark")
     window.ids.key("d", "Control_L")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "dark sidebar did not close")
-    r3_shot(window, out, "sidebar-closed-dark")
+    shell_shot(window, out, "sidebar-closed-dark")
     window.ids.key("d", "Control_L")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == SIDEBAR_FULL, "dark sidebar did not reopen")
     r3_look(window, "Walglass", True)
@@ -730,14 +723,14 @@ def r3_sidebar_push(window, out):
     frame = window.read()
     sidebar, tiles = r3_layout(frame)
     require(760 - sidebar[2] >= 399, f"sessions narrower than 400px: {sidebar}")
-    r3_shot(window, out, "sidebar-760")
+    shell_shot(window, out, "sidebar-760")
     # Below that the sidebar slides over the sessions, without dimming them.
     window.resize("shell-narrow")
     window.wait(lambda f: not f["state"]["shell"]["sidebarPushes"], "600px window still pushes")
     window.ids.key("d", "Control_L")
     frame = window.wait(lambda f: f["state"]["shell"]["sidebarShown"] > 280 and not f["state"]["shell"]["sidebarMoving"],
                         "narrow sidebar did not slide over")
-    r3_shot(window, out, "sidebar-narrow")
+    shell_shot(window, out, "sidebar-narrow")
     window.ids.key("Escape")
     window.wait(lambda f: f["state"]["shell"]["sidebarShown"] == 0, "Escape did not close the narrow sidebar")
     window.resize("wide")
@@ -751,7 +744,7 @@ def r3_brand(window, out):
     button, label = (apply_rect(frame["anchors"][name]) for name in ("new-chat", "new-chat-label"))
     # 10px padding + 16px icon + 10px space (the probe sits inside the 1px border).
     require(label[0] - button[0] >= 35, f"New chat label crowds its icon: {button} {label}")
-    r3_shot(window, out, "brand")
+    shell_shot(window, out, "brand")
     shell_hover(window, "new-chat" if "new-chat" in window.read()["anchors"] else "sidebar-settings", settle=0.6)
     window.png(out / "shell-newchat.png")
     window.ids.move(0, 0)
@@ -765,14 +758,14 @@ def r3_backgrounds(window, out):
                               ("glass", "plain", "hero", "conclave", "liveness", "janitor", "talk-like-me", "measured")),
                 "background tiles missing")
     time.sleep(0.4)
-    r3_shot(window, out, "settings-backgrounds")
+    shell_shot(window, out, "settings-backgrounds")
     window.click("backdrop-conclave")
     # Applies in the frame after the click, before any reply could matter.
     shell_look(window, backdrop="Conclave", background="Opaque")
     window.wait(lambda f: "backdrop-veil" in f["anchors"] and "setting-transparent" not in f["anchors"],
                 "Veil control did not replace the window switches")
     time.sleep(0.4)
-    r3_shot(window, out, "settings-backgrounds-chosen")
+    shell_shot(window, out, "settings-backgrounds-chosen")
     window.click("backdrop-veil-48")
     shell_look(window, backdropVeil=48)
     window.ids.key("Escape")
@@ -797,7 +790,7 @@ def r3_backgrounds(window, out):
         window.ids.key("Escape")
         window.ready()
         time.sleep(0.6)
-        r3_shot(window, out, f"bg-{key}")
+        shell_shot(window, out, f"bg-{key}")
         window.click("sidebar-settings")
         window.state(overlay="appearance")
         window.click("appearance-dark")
@@ -805,7 +798,7 @@ def r3_backgrounds(window, out):
         window.ids.key("Escape")
         window.ready()
         time.sleep(0.4)
-        r3_shot(window, out, f"bg-{key}-dark")
+        shell_shot(window, out, f"bg-{key}-dark")
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     window.click("appearance-light")
@@ -813,7 +806,7 @@ def r3_backgrounds(window, out):
     window.ids.key("Escape")
     window.ready()
     time.sleep(0.4)
-    r3_shot(window, out, "bg-liveness-light")
+    shell_shot(window, out, "bg-liveness-light")
     # A live turn: its duration carries the clock icon.
     tabs = window.read()["state"]["tabs"]
     window.ids.key("Return", "Control_L", "Alt_L")
@@ -829,9 +822,9 @@ def r3_backgrounds(window, out):
     window.wait(lambda f: bool(f["state"]["session"]) and not f["state"]["running"]
                 and "turn-duration" in f["anchors"], "the live turn did not finish with a duration")
     time.sleep(0.3)
-    r3_shot(window, out, "bg-turn-duration-light")
+    shell_shot(window, out, "bg-turn-duration-light")
     r3_look(window, "Walglass", True)
-    r3_shot(window, out, "turn-duration-glass")
+    shell_shot(window, out, "turn-duration-glass")
 
 
 def shell_r3_journey(window, out):
@@ -915,10 +908,7 @@ def send_journey(window, out):
     reset_journey_chat(window)
     window.resize("wide")
     set_appearance(window, "Dark", True)
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    require(palette.is_relative_to(out), "palette must stay inside the fixture")
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps(SHELL_WALGLASS), encoding="utf-8")
+    write_palette(out, SHELL_WALGLASS)
     window.click("sidebar-settings")
     window.state(overlay="appearance")
     slider = "walglass-transparency"
@@ -1020,6 +1010,15 @@ FRESH_CHAT_LANES = {
     "PARITY_VOICEUX_ONLY": "voiceux_acceptance",
     "PARITY_MODEL_SWITCH_ONLY": "model_switch_acceptance",
 }
+# The same, but the journey starts on the chat the client opened with.
+SAME_CHAT_LANES = {
+    "PARITY_EMPTY_TAB_ONLY": "empty_tab_acceptance",
+    "PARITY_HOME_ONLY": "shared_home_acceptance",
+    "PARITY_SESSION_CANVAS": "session_canvas_acceptance",
+    "PARITY_SESSION_REF": "session_ref_acceptance",
+    "PARITY_PANE_PASTE": "pane_paste_acceptance",
+    "PARITY_PRAXIS_VOICE": "praxis_voice_acceptance",
+}
 
 
 def focused_chat_journey(window, out, log):
@@ -1044,36 +1043,11 @@ def focused_chat_journey(window, out, log):
             importlib.import_module(module).journey(window, out, log)
             window.png(out / "shell-quota-refreshed.png")
             return True
-    if os.environ.get("PARITY_EMPTY_TAB_ONLY") == "1":
-        from empty_tab_acceptance import journey as empty_tab
-        empty_tab(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_HOME_ONLY") == "1":
-        from shared_home_acceptance import journey as shared_home
-        shared_home(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_SESSION_CANVAS") == "1":
-        from session_canvas_acceptance import journey as session_canvas
-        session_canvas(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_SESSION_REF") == "1":
-        from session_ref_acceptance import journey as session_ref
-        session_ref(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_PANE_PASTE") == "1":
-        from pane_paste_acceptance import journey as pane_paste
-        pane_paste(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
-    if os.environ.get("PARITY_PRAXIS_VOICE") == "1":
-        from praxis_voice_acceptance import journey as praxis_voice
-        praxis_voice(window, out, log)
-        window.png(out / "shell-quota-refreshed.png")
-        return True
+    for flag, module in SAME_CHAT_LANES.items():
+        if os.environ.get(flag) == "1":
+            importlib.import_module(module).journey(window, out, log)
+            window.png(out / "shell-quota-refreshed.png")
+            return True
     if os.environ.get("PARITY_SEND_ONLY") == "1":
         send_journey(window, out)
         window.png(out / "shell-quota-refreshed.png")
@@ -1147,7 +1121,6 @@ PROJECT_JOURNEYS = {
 
 def focused_project_journey(window, out, log):
     """Run the one project journey its flag selects; false when none is selected."""
-    import importlib
     for flag, (module, reset) in PROJECT_JOURNEYS.items():
         if os.environ.get(flag) == "1":
             if reset:
@@ -1230,20 +1203,12 @@ def journey(window, out, log):
     if os.environ.get("PARITY_INTEGRATION_ONLY") == "1":
         from integration_acceptance import journey as integration_journey
         integration_journey(window, out, log)
-        window.click(QUOTA_CHIPS[0])
-        window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
-        window.click("plugin-control/refresh")
-        window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
-        window.png(out / "shell-quota-refreshed.png")
+        quota_refresh(window, out, log)
         return
     if os.environ.get("PARITY_PLUGIN_FOCUS") == "1":
         from plugins_acceptance import plugins_journey
         plugins_journey(window, out, log)
-        window.click(QUOTA_CHIPS[0])
-        window.wait(lambda f: "native-pane/quota/pane" in f["anchors"], "quota pane absent")
-        window.click("plugin-control/refresh")
-        window.wait(lambda f: quota_calls(log).count("refresh") == 1 and quota_calls(log)[-1] == "cached", "quota did not refresh")
-        window.png(out / "shell-quota-refreshed.png")
+        quota_refresh(window, out, log)
         return
 
     for view in ("wide", "narrow"):
@@ -1514,10 +1479,8 @@ def composer_journey(window, out, quota_log):
         terminal.unlink(missing_ok=True)
     window.state(running=False, interrupting=False)
     # These themes use synthetic colors only; the user's wallpaper is never read.
-    palette = Path(os.environ["HOME"]) / ".local/share/wal-glass/palette.json"
-    palette.parent.mkdir(parents=True, exist_ok=True)
-    palette.write_text(json.dumps({"background": "#141619", "surface": "#1b1e22", "foreground": "#f5f5f5", "accent": "#9fc5dc",
-                                   "selection_text": "#101418", "selection_contrast": 9.0, "worst_case_body_contrast": 12.0}))
+    write_palette(out, {"background": "#141619", "surface": "#1b1e22", "foreground": "#f5f5f5", "accent": "#9fc5dc",
+                        "selection_text": "#101418", "selection_contrast": 9.0, "worst_case_body_contrast": 12.0})
     set_appearance(window, "Walglass", True)
     shot("archie-glass")
     set_appearance(window)

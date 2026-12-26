@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from parity_driver import apply_rect, require
+from transcript_acceptance import wheel as wheel_clicks
 
 SESSION = "chat-files"
 OTHER = "chat-files-other"
@@ -60,12 +61,7 @@ def cards(frame):
 def wheel(window, up, count=3):
     left, top, right, bottom = rect(window.read(), "transcript-viewport")
     window.ids.move_in_client(window.window, round((left + right) / 2), round((top + bottom) / 2))
-    for _ in range(count):
-        button = 4 if up else 5
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, True, 0)
-        window.ids.xtest.XTestFakeButtonEvent(window.ids.display, button, False, 0)
-        window.ids.lib.XFlush(window.ids.display)
-        time.sleep(.03)
+    wheel_clicks(window, count, up)
     time.sleep(.2)
 
 

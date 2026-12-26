@@ -94,7 +94,6 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
     if [ "$cmd" = perf ]; then
       runner="$base/perf-runner.py"
       sed "s/import_module('shell_acceptance')/import_module('perf_bench')/" "$r/gamescope-shell-runner.py" > "$runner"
-      sed -i "s|^def capture|sys.path.insert(0, '$r')\ndef capture|" "$runner"
       export PARITY_LONG=1 PANTHEON_FRAME_LOG=1
     fi
     # The cached runner predates the parity fixtures moving into this app.

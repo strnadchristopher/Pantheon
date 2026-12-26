@@ -74,14 +74,12 @@ def plugins_journey(window, out, log):
     # Keep the 320px tile floor while exercising three side-by-side tiles.
     window.runner.contract["viewports"]["plugins-three"] = [1600, 900]
     window.resize("plugins-three")
-    for _ in range(1):
-        window.ids.key("Return", "Control_L", "Alt_L")
+    window.ids.key("Return", "Control_L", "Alt_L")
     window.click("layout-columns")
     window.wait(lambda f: f["state"]["layout"] == "columns", "column layout did not apply")
     time.sleep(.2)
     window.png(out / "plugins-genui-blocks-three-tiles.png")
-    for _ in range(1):
-        window.ids.key("w", "Control_L", "Alt_L")
+    window.ids.key("w", "Control_L", "Alt_L")
     window.wait(lambda f: f["state"]["session"] == "fixture-seed", "fixture tile did not regain focus")
     window.click("layout-grid")
     window.wait(lambda f: f["state"]["layout"] == "grid", "grid layout did not restore")

@@ -2,7 +2,7 @@
 
 All content is synthetic. A fake routing agent moves cards one step per board
 read; a fake pull request waits for an explicit merge. Flag files beside the
-private quota log steer it: `board-save-hold` (hold saves), `board-save-fail`
+private quota log steer it: `board-save-fail`
 (refuse the next save), `board-pr-push` (new commits on open PRs) and
 `board-external-merge` (PRs merged elsewhere). Board state persists beside the
 quota log so a relaunch with the same private directory keeps it.
@@ -298,9 +298,6 @@ class ProjectBoardLane:
 
     def save_card(self, p):
         pid = self.project(p)
-        deadline = time.monotonic() + 20
-        while self.flag("board-save-hold") and time.monotonic() < deadline:
-            time.sleep(0.02)
         if self.flag("board-save-fail", True):
             raise ValueError("Synthetic save failed")
         body = p.get("body")
