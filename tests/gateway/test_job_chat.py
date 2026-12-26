@@ -17,7 +17,7 @@ from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages
 from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_manager import project_gateway
-from tests.gateway.test_shared_home import synthetic_owner  # noqa: F401
+from tests.gateway.test_shared_home import synthetic_owner
 from tests.waiting import async_wait_until
 from tools.registry import registry
 from tools.schemas import get_tool_definitions
