@@ -213,7 +213,7 @@ class _Handler(BaseHTTPRequestHandler):
     server: _Server
     timeout = 5
 
-    def do_GET(self):  # noqa: N802 - http.server's name
+    def do_GET(self):
         found = self.path.partition("?")[0] == ROUTE
         body = json.dumps(payload(self.server.root) if found else {"detail": "Not Found"}).encode()
         self.send_response(200 if found else 404)
@@ -223,7 +223,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def log_message(self, format, *args):  # noqa: A002 - the base signature
+    def log_message(self, format, *args):
         """Clients poll every second; an access log would only be noise."""
 
 

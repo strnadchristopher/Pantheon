@@ -1,5 +1,5 @@
-//! The backend update bar: a slim strip on the composer's top edge. It paints inside the composer's
-//! fixed-height footer, so it never moves the transcript. What it says comes from `backend_update`.
+//! The backend update bar: a slim strip on the composer's top edge. It floats over the clear space
+//! under the last message, so it never moves the transcript. What it says comes from `backend_update`.
 
 use super::Workspace;
 use crate::{
@@ -18,6 +18,7 @@ const TICK: Duration = Duration::from_secs(1);
 /// A connected client with no update running asks on every fifth tick.
 const IDLE_TICKS: u32 = 5;
 const TRACK: f32 = 72.;
+const HEIGHT: f32 = 24.;
 
 #[derive(Default)]
 pub(crate) struct BackendUpdate {
@@ -62,7 +63,7 @@ impl Workspace {
                         .spawn(async move { backend_update::fetch(&agent, &url) })
                         .await;
                     let _ = app.update(cx, |app, cx| {
-                        let update = &mut app.backend_update;
+                        let update = &mut app.update_status;
                         // The person moved to another machine while this one was being asked.
                         if update.origin.as_ref() != Some(&origin) {
                             return;
@@ -94,7 +95,7 @@ impl Workspace {
             .as_ref()
             .map(|remote| remote.base.clone());
         let connected = self.boot == Boot::Ready;
-        let update = &mut self.backend_update;
+        let update = &mut self.update_status;
         if update.remote != remote {
             *update = BackendUpdate {
                 remote: remote.clone(),
@@ -117,9 +118,9 @@ impl Workspace {
         Some((update.origin.clone()?, self.connection))
     }
 
-    /// An update explains the lost connection, so the footer's own notice gives way to it.
+    /// An update explains the lost connection, so the tracker's "Reconnecting" gives way to it.
     pub(crate) fn update_explains_outage(&self) -> bool {
-        self.link_lost() && self.backend_update.tracker.active()
+        self.link_lost() && self.update_status.tracker.active()
     }
 
     pub(crate) fn backend_update_bar(
@@ -128,7 +129,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let shown = self.backend_update.shown.as_ref()?;
+        let shown = self.update_status.shown.as_ref()?;
         let failed = shown.state == State::Failed;
         let tone = match shown.state {
             State::Failed | State::Stalled => palette.error,
@@ -149,11 +150,16 @@ impl Workspace {
             .inset_0()
         });
         let bar = row()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .absolute()
+            .bottom_full()
+            .left_0()
+            .right_0()
+            .h(px(HEIGHT))
+            .px(px(12.))
             .gap(px(8.))
+            .bg(palette.elevated)
+            .border_t_1()
+            .border_color(palette.hairline)
             .children(mark)
             .child(
                 div()
@@ -196,8 +202,8 @@ impl Workspace {
                         .tooltip(crate::shell_widgets::tooltip("Dismiss", palette))
                         .children(probe::region(&probe, "backend-update-dismiss", None))
                         .on_click(cx.listener(|app, _, _, cx| {
-                            app.backend_update.tracker.dismiss();
-                            app.backend_update.refresh();
+                            app.update_status.tracker.dismiss();
+                            app.update_status.refresh();
                             cx.notify();
                         })),
                 )
@@ -216,7 +222,7 @@ impl Workspace {
     }
 
     fn backend_update_progress(&self, shown: &Shown, tone: Hsla, palette: Palette) -> Div {
-        let (from, to) = (self.backend_update.from, shown.progress);
+        let (from, to) = (self.update_status.from, shown.progress);
         let fill = div().h_full().rounded_full().bg(tone);
         let fill = if crate::shell_widgets::reduced_motion() || from == to {
             fill.w(relative(to)).into_any_element()
