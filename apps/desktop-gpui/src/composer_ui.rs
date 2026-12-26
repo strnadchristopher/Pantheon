@@ -274,17 +274,6 @@ impl Workspace {
                     }),
             )
             .children(self.prompt_cards(tile, palette, cx))
-            // A fixed-height footer keeps activity changes from moving the transcript.
-            .child(
-                div().relative().w_full().h(px(32.)).flex_none().child(
-                    div()
-                        .absolute()
-                        .right(px(8.))
-                        .max_w(relative(1.))
-                        .bottom(px(2.))
-                        .child(self.activity_bar(tile, palette, cx)),
-                ),
-            )
             .child(
                 // The textbox is just a textbox: Thralls live in the activity roster.
                 column().w_full().child(

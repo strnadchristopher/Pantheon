@@ -34,7 +34,7 @@ def journey(window, out, log):
         if 'composer-activity-pill' in frame['anchors']:
             pill = apply_rect(frame['anchors']['composer-activity-pill'])
             require(pill[2] <= surface[2] and pill[3] <= surface[1] + 1,
-                    'activity pill overlaps or escapes the composer')
+                    'activity pill overlaps the composer or escapes its chat')
         tiles = r3_layout(frame)[1] or ([chat] if count == 1 else [])
         require(len(tiles) == count and len({round(t[1]) for t in tiles}) == 1,
                 'integration specimen is not the requested number of side-by-side tiles')

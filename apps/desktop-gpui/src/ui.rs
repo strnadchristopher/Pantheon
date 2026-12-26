@@ -1189,6 +1189,9 @@ impl Workspace {
             .when_some(header.and_then(|(index, _, _)| index), |body, index| {
                 body.children(probe::region(&self.probe, format!("tile{index}"), None))
             })
+            .when(tile.child_session.is_none(), |body| {
+                body.child(self.activity_row(tile, palette, cx))
+            })
             .child(if let Some(child) = &tile.child_session {
                 self.child_session_body(tile, child, palette, cx)
                     .into_any_element()

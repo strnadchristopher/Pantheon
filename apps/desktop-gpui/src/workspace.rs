@@ -367,9 +367,9 @@ pub struct Tile {
     pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
     pub(crate) composer_top: Rc<Cell<Pixels>>,
-    /// Top edge of the activity pill above the composer; the Thralls roster
-    /// stacks up from just above it.
-    pub(crate) activity_top: Rc<Cell<Pixels>>,
+    /// Bottom edge of the activity pill at the top of the message area; its
+    /// panel opens just below it.
+    pub(crate) activity_bottom: Rc<Cell<Pixels>>,
     turn_clock: TurnClock,
     pub refreshing: bool,
     pub pending: Vec<PendingAdmission>,

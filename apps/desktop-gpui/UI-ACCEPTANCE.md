@@ -98,7 +98,8 @@ apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_AGENT_TRACKER_ONLY=1
 The same selector works with the standalone Xvfb `shell_acceptance.py` runner.
 The fixture seeds a stalled parent session, two exited processes, 18 live
 children, one completed child, and one queued spawn. The journey opens Activity
-evidence, dismisses the tracker with Escape and an outside click, verifies the
+evidence, checks the tracker sits above the messages at the pane's top right with
+its panel below it, dismisses the tracker with Escape and an outside click, verifies the
 roster stays within a narrow parent pane beside an unrelated session, scrolls
 to the last child, and sends it a synthetic message. It checks paged transcript
 reads and the steering receipt on the parent-scoped routes. It then verifies

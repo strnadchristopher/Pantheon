@@ -90,7 +90,7 @@ def check_chat(window, out, log, look):
 def check_keys(window, out):
     """Shift+Tab from the composer reaches the buttons; Enter presses the one with the ring."""
     ask(window, "Tidy the agent notes", "Write to AGENTS.md?")
-    for _ in range(3):  # past the activity pill and Deny
+    for _ in range(2):  # past Deny
         window.ids.key("Tab", "Shift_L")
         time.sleep(0.15)
     shot(window, out, "keyboard-focus-dark")
