@@ -9,6 +9,8 @@
 # updater's service journal so the next one-click update does not stop the services and then refuse
 # ("Service definitions changed outside this command", 2026-12-15).
 #
+# Each step is reported through backend_update_status.py (docs/backend-update-status.md), best effort.
+#
 # Env (for tests and other hosts): HERMES_FORK_RUNTIME_ROOT, PANTHEON_GATEWAY_HEALTH_URL,
 # PANTHEON_DASHBOARD_URL, PANTHEON_PREFLIGHT, XDG_CONFIG_HOME, PANTHEON_SWITCH_WAIT_S.
 set -uo pipefail
@@ -24,6 +26,12 @@ WAIT_S=${PANTHEON_SWITCH_WAIT_S:-120}
 drop() { echo "$SYSD/$1.service.d/90-hermes-fork-runtime.conf"; }
 active() { grep -oE 'releases/[^/"]+' "$(drop hermes-gateway)" 2>/dev/null | head -1 | cut -d/ -f2; }
 readf() { cat "$1" 2>/dev/null | tr -d '[:space:]'; }
+STATUS=$HERE/backend_update_status.py
+report() {  # begin|step|finish ...; a reporting failure never affects the switch
+  local cmd=$1; shift
+  [ -f "$STATUS" ] && HERMES_FORK_RUNTIME_ROOT=$RT timeout 10 python3 -I "$STATUS" "$cmd" --pid $$ "$@" >/dev/null 2>&1
+  return 0
+}
 alert() { logger -t pantheon-switch "$*" 2>/dev/null; echo "$*" >&2; }
 
 process_up() {
@@ -86,14 +94,25 @@ point() {  # point both drop-ins at release $1 and restart
     cp "$f" "$f.prev" && sed -i "s#releases/$from/#releases/$to/#g" "$f"
   done
   systemctl --user daemon-reload
-  systemctl --user restart "${UNITS[@]}"
+  # One restart job, so systemd still brings the services back if this script dies half way.
+  local old job; old=$(systemctl --user show hermes-gateway -p MainPID --value 2>/dev/null)
+  report step stopping
+  systemctl --user restart "${UNITS[@]}" & job=$!
+  while kill -0 "$job" 2>/dev/null; do
+    [ "${old:-0}" -gt 0 ] 2>/dev/null && kill -0 "$old" 2>/dev/null || break
+    sleep 0.5
+  done
+  report step starting
+  wait "$job"
   [ "$from" != "$to" ] && echo "$from" > "$RT/previous"; echo "$to" > "$RT/active"
   rebaseline "$to"
 }
 wait_healthy() {  # $1 = release; process up then turn-ready
   local deadline=$(( $(date +%s) + WAIT_S ))
   while [ "$(date +%s)" -lt "$deadline" ]; do process_up && break; sleep 3; done
-  process_up && preflight "$1" >/dev/null
+  process_up || return 1
+  report step verifying
+  preflight "$1" >/dev/null
 }
 done_switching() { rm -f "$RT/switching"; }
 
@@ -120,14 +139,19 @@ case "${1:-status}" in
   back)
     cur=$(active)
     to=$(choose_target "$cur") || { alert "no rollback target can run the current config; staying on $cur"; exit 3; }
-    echo "switching Noah back $cur -> $to"; point "$to" || { done_switching; exit 2; }
-    if wait_healthy "$to"; then done_switching; echo "healthy on $to"; exit 0; fi
-    done_switching
+    report begin --target "$to" --previous "$cur"
+    echo "switching Noah back $cur -> $to"; point "$to" || { done_switching; report finish failed; exit 2; }
+    if wait_healthy "$to"; then done_switching; report finish succeeded; echo "healthy on $to"; exit 0; fi
+    done_switching; report finish failed --code restore_failed
     echo "restarted on $to but health still failing; check: journalctl --user -u hermes-gateway -n 80" >&2; exit 1 ;;
   *)
     to=$1; from=$(active)
-    if ! p=$(preflight "$to"); then alert "refusing $to: it cannot run the current config: $p"; exit 3; fi
-    echo "switching Noah $from -> $to"; point "$to" || { done_switching; exit 2; }
-    if wait_healthy "$to"; then done_switching; echo "healthy on $to"; exit 0; fi
-    echo "unhealthy after ${WAIT_S}s, reverting to $from" >&2; point "$from"; wait_healthy "$from"; done_switching; exit 1 ;;
+    report begin --target "$to" --previous "$from"; report step checking
+    if ! p=$(preflight "$to"); then report finish failed --code incompatible; alert "refusing $to: it cannot run the current config: $p"; exit 3; fi
+    echo "switching Noah $from -> $to"; point "$to" || { done_switching; report finish failed; exit 2; }
+    if wait_healthy "$to"; then done_switching; report finish succeeded; echo "healthy on $to"; exit 0; fi
+    echo "unhealthy after ${WAIT_S}s, reverting to $from" >&2; report step restoring --code unhealthy
+    point "$from"
+    if wait_healthy "$from"; then code=unhealthy; else code=restore_failed; fi
+    done_switching; report finish failed --code "$code"; exit 1 ;;
 esac

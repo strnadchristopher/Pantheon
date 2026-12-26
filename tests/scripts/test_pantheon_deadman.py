@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import stat
 import subprocess
 import time
@@ -212,3 +213,56 @@ def test_switch_rebaselines_updater_journal(sb: Sandbox) -> None:
     assert record["after"] == record["before"] == [p.read_text() for p in drops]
     assert record["build"] == GOOD and record["external_switch"] is True
     assert all(f"releases/{GOOD}/" in argv[0] for argv in record["after_argv"])
+
+
+def _status(sb: Sandbox) -> dict:
+    out = subprocess.run(["python3", "-I", str(REPO / "hermes_cli" / "backend_update_status.py"), "show"],
+                         env=sb.env(), capture_output=True, text=True, timeout=30, check=True)
+    return json.loads(out.stdout)
+
+
+def _install(sb: Sandbox) -> Path:
+    """The scripts and the status module side by side, as they are in ~/.local/bin."""
+    home = sb.tmp / "installed"
+    home.mkdir()
+    for name in ("pantheon-switch", "pantheon-switch-when-idle", "release_preflight.py"):
+        (home / name).write_bytes((SCRIPTS / name).read_bytes())
+        (home / name).chmod(0o755)
+    (home / "backend_update_status.py").write_bytes((REPO / "hermes_cli" / "backend_update_status.py").read_bytes())
+    return home
+
+
+@pytest.mark.parametrize(("args", "heals", "state", "code"), [
+    ([GOOD], True, "succeeded", None),
+    ([BROKEN], False, "failed", "incompatible"),
+    ([GOOD], False, "failed", "restore_failed"),
+])
+def test_switch_reports_its_outcome(sb: Sandbox, args: list[str], heals: bool, state: str, code: str | None) -> None:
+    if heals:
+        sb.set(**{"heal-on-restart": "1"})
+    subprocess.run(["bash", str(_install(sb) / "pantheon-switch"), *args], env=sb.env(),
+                   capture_output=True, timeout=60, check=False)
+    body = _status(sb)
+    assert body["state"] == state and body["target"] == args[0] and body["previous"] == CURRENT
+    assert (body["error"] or {}).get("code") == code
+
+
+@pytest.mark.parametrize("busy", [False, True])
+def test_switch_when_idle_waits_for_live_turns(sb: Sandbox, busy: bool) -> None:
+    db = sqlite3.connect(sb.tmp / "home" / "state.db")
+    db.execute("CREATE TABLE session_turn_leases (conversation_id TEXT, expires_at REAL)")
+    if busy:
+        db.execute("INSERT INTO session_turn_leases VALUES ('a', ?)", (time.time() + 600,))
+    db.commit()
+    db.close()
+    sb.set(**{"heal-on-restart": "1"})
+    home = _install(sb)
+    out = subprocess.run(["bash", str(home / "pantheon-switch-when-idle"), GOOD], capture_output=True, text=True,
+                         env=sb.env(PANTHEON_SWITCH=str(home / "pantheon-switch"), PANTHEON_IDLE_CAP_S="1",
+                                    PANTHEON_IDLE_POLL_S="1"), timeout=60, check=False)
+    body = _status(sb)
+    if busy:
+        assert out.returncode == 4 and "1 chat still running" in out.stdout
+        assert body["error"]["code"] == "busy_timeout" and not sb.restarted()
+    else:
+        assert out.returncode == 0 and body["state"] == "succeeded" and sb.gateway_release() == GOOD
