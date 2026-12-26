@@ -93,8 +93,6 @@ def borrowed_hook_python(project_root: Path, installs: Path | None = None) -> Pa
                     or selected.get("groups") != list(GROUPS)):
                 continue
             python = environment_python(NAME, root=record.parent)
-        except (OSError, ValueError, json.JSONDecodeError, RuntimeError):
-            continue
         except Exception:  # health: allow BLE001 -- a foreign install that cannot be read is not a candidate
             continue
         if python is not None and _runs(python):

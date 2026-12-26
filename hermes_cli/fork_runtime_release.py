@@ -25,7 +25,6 @@ FEEDS = {
     "stable": FORK + "/releases/latest/download/latest.json",
     "beta": "https://api.github.com/repos/strnadchristopher/Pantheon/git/ref/heads/beta",
 }
-FEED = FEEDS["stable"]
 BUILD = re.compile(r"(\d{8}\.\d{4})-([0-9a-f]{12})")
 SHA = re.compile(r"[0-9a-f]{40}")
 _FEED_LOCK = Lock()

@@ -354,10 +354,5 @@ def seed_cache_from_checkout(project_root: Path | str) -> bool:
         logger.debug("model catalog seed from checkout skipped: invalid manifest at %s", src)
         return False
     _write_disk_cache(data)
-    reset_cache()  # drop the in-process copy so the next read picks up the seed
+    clear_fetch_backoff()  # drop the in-process copy so the next read picks up the seed
     return True
-
-
-def reset_cache() -> None:
-    """Clear fetch-failure backoff for an explicit refresh."""
-    clear_fetch_backoff()

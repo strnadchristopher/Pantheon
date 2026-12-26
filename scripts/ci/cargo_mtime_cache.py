@@ -19,8 +19,6 @@ import json
 import os
 from pathlib import Path
 
-DEFAULT_STATE_NAME = ".cargo-source-mtimes.json"
-
 
 def _iter_files(repo: Path, roots: list[str]) -> list[tuple[str, Path]]:
     found: dict[str, Path] = {}

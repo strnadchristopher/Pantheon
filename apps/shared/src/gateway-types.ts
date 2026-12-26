@@ -687,5 +687,3 @@ export interface SpawnTreeLoadResponse {
   started_at?: null | number
   subagents?: unknown[]
 }
-
-export type { CleanupSettings, CleanupStatus, CleanupUpdateParams } from './gateway-contract.generated.js'

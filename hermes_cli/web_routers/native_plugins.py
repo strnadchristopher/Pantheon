@@ -44,9 +44,7 @@ async def invoke(plugin_id: str, payload: NativeCall, profile: str | None) -> di
         directory, spec = await asyncio.to_thread(resolve, plugin_id)
         home = Path(get_hermes_home())
         view = payload.view.model_dump()
-        if (not isinstance(view.get('surface'), str)
-                or not any(c['id'] == view['surface'] for c in spec['contributions'])
-                or not isinstance(view.get('local'), dict) or not isinstance(view.get('saved'), dict)):
+        if not any(c['id'] == view['surface'] for c in spec['contributions']):
             raise ValueError('invalid_plugin_view')
         # No plugin can choose another plugin/profile for an RPC. Auth and the
         # native ticket scope guard run before this route; only scoped View is passed.
