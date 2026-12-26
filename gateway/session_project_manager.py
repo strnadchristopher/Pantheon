@@ -14,7 +14,7 @@ from gateway.session_runtime_workers import track_mutation, tracked_write
 from hermes_cli import projects_db
 from hermes_cli.project_board import now
 from persistence.authority.bindings import local_session_id
-from persistence.authority.vocabulary import PROJECT_MANAGER_SESSION_PREFIX as _KEY
+from persistence.authority.vocabulary import JOB_CHAT_SESSION_PREFIX, PROJECT_MANAGER_SESSION_PREFIX as _KEY
 from persistence.core.errors import AuthorityRefusal
 from tui_gateway.contracts.project_board import ManagerResolveParams
 
@@ -28,10 +28,11 @@ def managers(store):
 
 
 def manager_ids(store):
-    """This profile's Project Manager session IDs: a chat list leaves them out (G1). A manager is
-    opened from its project, never listed as a chat, whatever flags the listing was asked for."""
+    """This profile's Project Manager and job chat session IDs: a chat list leaves them out (G1). Each is
+    opened from its project or job, never listed as a chat, whatever flags the listing was asked for."""
     try:
-        return frozenset(managers(store))
+        jobs = (entry.value for entry in store.state_meta.list_prefix(JOB_CHAT_SESSION_PREFIX))
+        return frozenset((*managers(store), *jobs))
     except Exception:  # health: allow BLE001 -- a store without state_meta has no managers
         return frozenset()
 
@@ -124,7 +125,7 @@ async def _resolve(authority, actor, project_id):
         saved = await asyncio.to_thread(store.state_meta.get, key)
         if saved:
             ref = resolve_local_target(authority, actor, store.lineage.tip(saved))
-            await _keep_out_of_chat_lists(authority, store, saved)
+            await keep_out_of_chat_lists(authority, store, saved)
             sync_workspace(authority, ref.session_id, project.primary_path)
             return {'session_id': ref.session_id, 'created': False}
         if 'session:create' not in actor.capabilities:
@@ -144,12 +145,12 @@ async def _resolve(authority, actor, project_id):
         title = await asyncio.to_thread(store.sessions.next_title_in_lineage, 'Project Manager')
         if not store.sessions.get(sid).title:
             await tracked_write(authority, partial(title_new_session, authority, ref, title))
-        await _keep_out_of_chat_lists(authority, store, sid)
+        await keep_out_of_chat_lists(authority, store, sid)
         await tracked_write(authority, partial(store.state_meta.set, key, sid))
         return {'session_id': ref.session_id, 'created': isinstance(staged, dict)}
 
 
-async def _keep_out_of_chat_lists(authority, store, sid):
+async def keep_out_of_chat_lists(authority, store, sid):
     """A manager's lineage is hidden: ``stage_local_session(hidden=True)`` only picks the launch policy,
     so a manager created before this fix (or pinned since) was an ordinary visible ``gui`` chat."""
     row = await asyncio.to_thread(store.sessions.get, sid)

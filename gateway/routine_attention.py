@@ -311,7 +311,9 @@ def start_watchers(runner):
 
 
 def handlers(connection):
+    from gateway.session_job_chat import resolve_rpc
     ensure_watcher(connection.authority)
-    return {'routines.snapshot': partial(snapshot_rpc, connection),
+    return {'routines.chat.resolve': partial(resolve_rpc, connection),
+            'routines.snapshot': partial(snapshot_rpc, connection),
             'routines.action': partial(action_rpc, connection),
             'client.presence': partial(presence_rpc, connection)}

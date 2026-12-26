@@ -264,6 +264,22 @@ impl Method for Presence {
     type Reply = serde_json::Value;
 }
 
+/// `routines.chat.resolve`: the job's one ongoing chat (made on first use, the same one after).
+#[derive(Serialize)]
+pub struct ResolveChat {
+    pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ChatSession {
+    pub session_id: String,
+}
+
+impl Method for ResolveChat {
+    const NAME: &'static str = "routines.chat.resolve";
+    type Reply = ChatSession;
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Outcome {
     pub at: String,

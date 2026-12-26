@@ -35,4 +35,6 @@ FEATURES = (
     'cold_compaction_hold',
     # push.register / push.unregister: routine alerts reach the iPhone app through Apple, open or closed.
     'routine_push',
+    # routines.chat.resolve: each job's own ongoing chat, opened from the job's details.
+    'routine_chat',
 )

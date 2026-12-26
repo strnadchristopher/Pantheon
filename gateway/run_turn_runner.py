@@ -653,6 +653,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if self._approval_owner is not None and ctx.source.platform == Platform.LOCAL:
             from gateway.project_board_sessions import project_guidance
             from gateway.session_home_dispatch import completion_turn, guidance as home_guidance
+            from gateway.session_job_chat import guidance as job_guidance
             from gateway.session_project_manager_tools import guidance as manager_guidance, update_turn
             authority, session_id, _ = self._approval_owner
             if update_turn() or completion_turn():
@@ -663,6 +664,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 if guidance := project_guidance(authority, session_id):
                     notes = [*notes, guidance]
                 if guidance := home_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
+                    notes = [*notes, guidance]
+                if guidance := job_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
                     notes = [*notes, guidance]
         arm_surface_turn(agent, notes, voice_turn=ctx.voice_turn,
                          spoken_reply=runner._reply_will_be_spoken(ctx.source, "voice" if ctx.voice_turn else "text"))
@@ -1491,10 +1494,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
                     from gateway.session_home_dispatch import tool_scope
+                    from gateway.session_job_chat import tool_scope as job_tool_scope
                     from gateway.session_project_manager_tools import tool_scope as manager_tool_scope
                     from gateway.session_coordinator_tools import reaction_scope
                     with (tool_scope(self._ctx, self._approval_owner, policy),
                           manager_tool_scope(self._ctx, self._approval_owner, policy),
+                          job_tool_scope(self._ctx, self._approval_owner, policy),
                           reaction_scope(self._ctx, self._approval_owner, policy)):
                         result = self._run_sync_scoped()
                 finally:

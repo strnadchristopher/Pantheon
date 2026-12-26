@@ -18,6 +18,8 @@ pub(super) enum Request {
     WriteShared,
     Presence,
     Create,
+    /// Open the selected job's chat; the token names the ask.
+    Chat(u64),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,7 +48,7 @@ pub(crate) struct Hub {
     pub(super) window: Option<WindowHandle<Workspace>>,
     foreground: Option<bool>,
     pub(super) needs_you_count: usize,
-    dirty: bool,
+    pub(super) dirty: bool,
 }
 
 impl Hub {
@@ -301,6 +303,10 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
+        if let Request::Chat(token) = request {
+            self.finish_job_chat(token, reply, cx);
+            return;
+        }
         if self.routines.pending.take() != Some(request) {
             return;
         }
@@ -358,7 +364,7 @@ impl Workspace {
                     });
                 }
             },
-            Request::Presence => return,
+            Request::Presence | Request::Chat(_) => return,
             Request::Create => match reply.decode::<CreateRoutine>() {
                 Ok(_) => {
                     self.close_routine_form();

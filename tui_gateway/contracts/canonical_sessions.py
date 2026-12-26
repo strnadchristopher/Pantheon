@@ -747,6 +747,16 @@ class RoutinesActionParams(ProfileParams):
     value: str | None = None
 
 
+class RoutineChatParams(ProfileParams):
+    # A routine row's id.
+    id: str
+
+
+class RoutineChatResult(Result):
+    session_id: str
+    created: bool
+
+
 class ClientPresenceParams(ProfileParams):
     # True while this client is in front of the person (app active / window focused).
     foreground: bool
@@ -794,6 +804,8 @@ canonical_method('routines.snapshot', params=RoutinesSnapshotParams, result=Rout
                  doc="Everything a Routines list and detail need in one read, with live needs-you state.")
 canonical_method('routines.action', params=RoutinesActionParams, result=RoutinesSnapshotResult,
                  doc="Run a routine action (pause, resume, run, edit, keep, notify, dismiss, …); answers the snapshot.")
+canonical_method('routines.chat.resolve', params=RoutineChatParams, result=RoutineChatResult,
+                 doc="The routine's own ongoing chat, created on first use. Never listed as a chat; open it from the routine.")
 canonical_method('client.presence', params=ClientPresenceParams, result=ClientPresenceResult,
                  doc="Whether this client is in the foreground; with none in front, routine needs reach the phone.")
 canonical_method('push.register', params=PushRegisterParams, result=PushRegisterResult,

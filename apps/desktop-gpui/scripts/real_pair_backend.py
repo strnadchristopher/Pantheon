@@ -118,7 +118,39 @@ class Model(BaseHTTPRequestHandler):
         # A scripted reply (``model.json`` ``reply``), streamed in ``chunk`` -character deltas when set.
         if settings.get("reply"):
             reply = settings["reply"]
+        # Scripted tool calls (``model.json`` ``calls``: ``[[name, arguments], ...]``), one a step, then the reply.
+        done = []
+        for message in reversed(messages):
+            if message.get("role") == "user":
+                break
+            if message.get("role") == "tool":
+                done.insert(0, _text(message.get("content")))
+        calls = settings.get("calls") or []
+        if len(done) < len(calls) and body.get("stream"):
+            return self._call(body, *calls[len(done)], len(done))
+        if done:
+            record("model-calls.jsonl", {"kind": "tools", "last_user": last, "results": done})
         return self._complete(body, reply, delay, int(settings.get("chunk") or 0))
+
+    def _call(self, body: dict, name: str, arguments: dict, index: int) -> None:
+        """Stream one tool call; a tool the request only lists in its catalog goes through ``tool_call``."""
+        offered = {(tool.get("function") or {}).get("name") for tool in body.get("tools") or []}
+        if name not in offered and "tool_call" in offered:
+            name, arguments = "tool_call", {"calls": [{"name": name, "arguments": arguments}]}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        call = {"index": 0, "id": f"call-{time.time_ns()}-{index}", "type": "function",
+                "function": {"name": name, "arguments": json.dumps(arguments)}}
+        for delta, finish in (({"role": "assistant", "content": None, "tool_calls": [call]}, None), ({}, "tool_calls")):
+            payload = {"id": "fake-1", "object": "chat.completion.chunk", "created": int(time.time()),
+                       "model": body.get("model") or "fake",
+                       "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+            self.wfile.write(f"data: {json.dumps(payload)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
 
     def _complete(self, body: dict, text: str, delay: float = 0.0, chunk_chars: int = 0) -> None:
         created, model = int(time.time()), body.get("model") or "fake"
