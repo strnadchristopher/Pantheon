@@ -2,7 +2,7 @@
 
 import re
 
-from .common import first_of, has_text, is_number, safe_text, with_unit
+from .common import first_of, has_text, is_number, safe_text, short_text, with_unit
 
 FIELD_KINDS = ("select", "radio", "checkbox", "slider", "text")
 # A field's id is a key in the answers the web side keeps (a plain object), so it is a short plain word, and never one
@@ -62,11 +62,6 @@ def _field_problem(field: object, seen: set[str]) -> str | None:
     return _extras_problem(field, kind)
 
 
-def _short_text(value: object, limit: int) -> bool:
-    """Whether an optional extra is absent or text of at most `limit` characters: None → yes;  "Beach" → yes;  5 → no"""
-    return value is None or (isinstance(value, str) and len(value) <= limit)
-
-
 def _extras_problem(field: dict, kind: str) -> str | None:
     """What is wrong with a field's optional extras, or None: a group heading, an option's note, a slider's two end
     words and a text field's placeholder are short texts, and multiline is true or false.
@@ -74,18 +69,18 @@ def _extras_problem(field: dict, kind: str) -> str | None:
     {"group": "The basics"} → None;  {"options": [{"value": "x", "note": 5}]} → "option note is text of ..."
     {"kind": "slider", "ends": ["slow"]} → "slider ends are two texts ...";  {"multiline": "yes"} → "multiline is ..."
     """
-    if not _short_text(field.get("group"), GROUP):
+    if not short_text(field.get("group"), GROUP):
         return f"group is text of at most {GROUP} characters"
     options = field.get("options") if isinstance(field.get("options"), list) else []
     notes = [o.get("note") for o in options if isinstance(o, dict)]
-    if not all(_short_text(note, NOTE) for note in notes):
+    if not all(short_text(note, NOTE) for note in notes):
         return f"option note is text of at most {NOTE} characters"
     ends = field.get("ends")
     if kind == "slider" and ends is not None and not (
-        isinstance(ends, list) and len(ends) == 2 and all(has_text(e) and _short_text(e, END) for e in ends)
+        isinstance(ends, list) and len(ends) == 2 and all(has_text(e) and short_text(e, END) for e in ends)
     ):
         return f"slider ends are two texts of at most {END} characters, [left, right]"
-    if not _short_text(field.get("placeholder"), PLACEHOLDER):
+    if not short_text(field.get("placeholder"), PLACEHOLDER):
         return f"placeholder is text of at most {PLACEHOLDER} characters"
     if field.get("multiline") not in (None, True, False):
         return "multiline is true or false"

@@ -42,12 +42,7 @@ REFRESH_ONLY_MINUTES = 525600  # "365d": the job waits for the Refresh button
 
 def job_schedule(home: Path, job_id: str) -> dict | None:
     """The schedule Hermes stored for a job: {"kind", "minutes" | "expr", "display"}, or None when unknown."""
-    try:
-        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return None
-    jobs = data.get("jobs") if isinstance(data, dict) else data
-    found = next((j for j in jobs or [] if isinstance(j, dict) and j.get("id") == job_id), None)
+    found = next((j for j in assistant._jobs(home) if isinstance(j, dict) and j.get("id") == job_id), None)
     return found.get("schedule") if found and isinstance(found.get("schedule"), dict) else None
 
 

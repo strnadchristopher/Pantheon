@@ -7,7 +7,6 @@ Loaded by path from the dashboard API (see the package docstring), so it imports
 import importlib.util
 import json
 import re
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -20,7 +19,7 @@ FORECAST = "https://api.open-meteo.com/v1/forecast"
 CHART = "https://query1.finance.yahoo.com/v8/finance/chart/{sym}"
 
 # How often each kind of source may be fetched, in seconds. Clocks need no fetching: the page computes the time.
-INTERVALS = {"system": 5, "tasks": 30, "stock": 60, "weather": 900}
+INTERVALS = {"system": 5, "stock": 60, "weather": 900}
 TIMEOUT = 4
 IOREG_TIMEOUT = 3
 MAX_JOBS = 20
@@ -97,24 +96,13 @@ def _gpu_used() -> int | None:
     return int(found.group(1)) if found else None
 
 
-def system(item: dict) -> dict:
-    """The machine running Hermes: only the parts the item shows (all four when it names none), and its name.
-
-    {"show": ["cpu"]} → {"host": "mac-mini", "cpu": 12.5}
-    """
-    parts = item.get("show") or ["cpu", "ram", "disk", "gpu"]
-    stats: dict = {"host": socket.gethostname().removesuffix(".local")}
-    if "cpu" in parts:
-        stats["cpu"] = float(psutil.cpu_percent(interval=None))
-    if "ram" in parts:
-        memory = psutil.virtual_memory()
-        stats["ram_used"], stats["ram_total"] = int(memory.total - memory.available), int(memory.total)
-    if "disk" in parts:
-        disk = psutil.disk_usage(Path.home().anchor or "/")
-        stats["disk_used"], stats["disk_total"] = int(disk.used), int(disk.total)
-    if "gpu" in parts:
-        stats["gpu_used"] = _gpu_used()
-    return stats
+def system() -> dict:
+    """The machine running Hermes: its CPU, memory, disk and GPU memory in use."""
+    memory = psutil.virtual_memory()
+    disk = psutil.disk_usage(Path.home().anchor or "/")
+    return {"cpu": float(psutil.cpu_percent(interval=None)),
+            "ram_used": int(memory.total - memory.available), "ram_total": int(memory.total),
+            "disk_used": int(disk.used), "disk_total": int(disk.total), "gpu_used": _gpu_used()}
 
 
 def _job_name(job: dict, index: int) -> str:
@@ -127,7 +115,7 @@ def _job_name(job: dict, index: int) -> str:
     return name
 
 
-def tasks(item: dict, home: Path) -> dict:
+def tasks(home: Path) -> dict:
     """The profile's scheduled Hermes tasks: name, on or off, how the last run went, when the next one is. Enabled ones
     first, then by next run; at most 20. Nothing else from the job list (prompts stay out).
 

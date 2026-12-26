@@ -5,14 +5,12 @@ Hermes freezes it into each new session's prompt (`register_system_prompt_sectio
 every other surface (Telegram, the CLI, …) is told to answer in text.
 """
 
+from ..core import surface
 from ..core.manifest import NAME
 from ..core.guide import GUIDE
 from ..core.recipes import Recipe, shipped
 
 MAX_CHARS = 1_500
-
-# Surfaces that draw blocks: the Desktop app's local chat.
-DRAWING_PLATFORMS = frozenset({"local", "desktop"})
 
 
 def draw_rule(recipes: list[Recipe], guide: str = GUIDE) -> str:
@@ -52,4 +50,4 @@ def drawing_rule(session: dict) -> str:
 
     {"platform": "local"} → DRAW;  {"platform": "telegram"} → TEXT;  {} → TEXT
     """
-    return DRAW if session.get("platform") in DRAWING_PLATFORMS else TEXT
+    return DRAW if session.get("platform") in surface.DRAWING else TEXT

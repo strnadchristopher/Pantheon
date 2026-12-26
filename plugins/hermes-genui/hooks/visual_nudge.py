@@ -9,9 +9,6 @@ import re
 from ..core import drawn, surface
 from ..core.guide import GUIDE
 
-# Surfaces that draw blocks: the Desktop app's local chat. Telegram, the CLI and the rest show tags as text.
-DRAWING_PLATFORMS = frozenset({"local", "desktop"})
-
 # An ask to draw, not a word that happens to be visual: "hows progress", "execute the plan" and "did the photo import
 # finish" are answered in words. So most nouns count only as the object of a request ("make me a budget dashboard").
 VISUAL = re.compile(
@@ -79,7 +76,7 @@ def visual_nudge(user_message: object = "", platform: str = "", **kwargs) -> str
     """
     surface.note_platform(str(kwargs.get("session_id") or ""), platform)  # so tools know this session's surface
     drawn.forget(str(kwargs.get("session_id") or ""))  # a new message: last turn's boards are settled
-    if platform not in DRAWING_PLATFORMS:
+    if platform not in surface.DRAWING:
         return None
     text = _text_of(user_message)
     if ASSISTANT.search(text):
