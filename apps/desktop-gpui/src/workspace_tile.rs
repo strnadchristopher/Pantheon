@@ -144,7 +144,7 @@ impl Tile {
             talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
             composer_top: Rc::new(Cell::new(px(0.))),
-            activity_top: Rc::new(Cell::new(px(0.))),
+            activity_bottom: Rc::new(Cell::new(px(0.))),
             turn_clock: TurnClock::default(),
             refreshing: false,
             pending: Vec::new(),

@@ -21,7 +21,7 @@ pub(crate) fn thrall_list_height(children: usize) -> f32 {
 }
 
 impl Workspace {
-    /// The Thralls list that floats above the activity pill: the controls row,
+    /// The Thralls list that hangs below the activity pill: the controls row,
     /// one slide-in card per Thrall, and the empty state.
     pub(crate) fn thrall_list(
         &self,
@@ -36,8 +36,8 @@ impl Workspace {
     ) -> AnyElement {
         let key = tile.key;
         // Thralls float over the transcript with no panel behind them,
-        // stacked up from just above the activity pill. Each card slides
-        // in from the session's right edge, a beat after the one below.
+        // stacked down from just below the activity pill. Each card slides
+        // in from the session's right edge, a beat after the one above.
         let rows = self.thrall_rows(tile, palette, cx);
         // Only the cards in view stagger: the one nearest the pill leads.
         let visible =
@@ -56,7 +56,7 @@ impl Workspace {
                 if reduced_motion {
                     return card.into_any_element();
                 }
-                let delay = THRALL_STAGGER_MS * visible.saturating_sub(index + 1) as f32;
+                let delay = THRALL_STAGGER_MS * index.min(visible - 1) as f32;
                 let total = delay + THRALL_SLIDE_MS;
                 card.with_animation(
                     SharedString::from(format!("thrall-enter-{key}-{id}")),

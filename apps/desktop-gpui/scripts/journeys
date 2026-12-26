@@ -238,6 +238,8 @@ scripts/genui_rounds* PARITY_GENUI_ROUNDS_ONLY=1
 scripts/genui_app* PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1
 scripts/genui_gallery* PARITY_GENUI_GALLERY_ONLY=1
 scripts/session_agent_tracker* PARITY_SESSION_AGENT_TRACKER_ONLY=1
+scripts/composer_round3_acceptance.py full
+scripts/integration_acceptance.py PARITY_INTEGRATION_ONLY=1
 scripts/fixture.py full
 scripts/agent_settings_fixture.py full
 scripts/parity_driver.py full
