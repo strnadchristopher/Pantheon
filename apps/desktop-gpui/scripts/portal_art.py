@@ -77,27 +77,6 @@ def default_orb(sheet):
     ], timeout=20)
 
 
-def usage_lattice(source):
-    # Usage-stats CSS puts a 291px image at -152.8px, centred vertically.
-    # The 300px card's mask holds through 4% and fades to zero at 22%.
-    width, height = 66, 291
-    rgb = subprocess.check_output([
-        "magick", source, "-resize", "291x291", "-crop", "66x291+153+0", "+repage",
-        "-depth", "8", "RGB:-",
-    ], timeout=20)
-    if len(rgb) != width * height * 3:
-        raise ValueError("Unexpected settings lattice dimensions")
-    rgba = bytearray()
-    for offset in range(0, len(rgb), 3):
-        x = (offset // 3) % width
-        strength = 0.8 * max(0, min(1, (66 - x) / (66 - 12)))
-        rgba.extend(max(channel, base) for channel, base in zip(rgb[offset:offset + 3], (18, 18, 42)))
-        rgba.append(round(strength * 255))
-    return subprocess.check_output([
-        "magick", "-size", f"{width}x{height}", "-depth", "8", "RGBA:-", "PNG32:-",
-    ], input=rgba, timeout=20)
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("desktop_source", type=Path)
@@ -112,9 +91,6 @@ def main():
     orb = default_orb(args.desktop_source / "assets/agent-avatars-sheet.avif")
     with (args.destination / "default-orb.png").open("xb") as output:
         output.write(orb)
-    lattice = usage_lattice(args.desktop_source / "assets/settings-agent-lattice.avif")
-    with (args.destination / "usage-lattice.png").open("xb") as output:
-        output.write(lattice)
 
 
 if __name__ == "__main__":

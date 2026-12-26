@@ -69,7 +69,6 @@ class OracleAttentionLane:
         self.collapsed = set()
         self.dismissed = {}
         self.answers = []
-        self.merges = []
         self.revision = 0
         self.streaming = []
         if self.on and os.environ.get("PARITY_APPROVALS_ONLY") != "1":
@@ -215,7 +214,6 @@ class OracleAttentionLane:
             if not pr.get("mergeable") or p.get("expected_head_sha") != pr.get("head_sha") \
                     or p.get("expected_base") != pr.get("base"):
                 raise ValueError("revision_conflict")
-            self.merges.append(row["key"])
             line = f"Added the export button · Merged PR #{pr['number']}"
         elif p.get("action") == "complete":
             line = "Reviewed and marked done"

@@ -737,12 +737,8 @@ def clear_tiles(window):
 
 
 def journey(window, out, log):
-    FLAGS["dir"] = str(Path(log).parent)
     print("r5 journey starts at " + time.strftime("%H:%M:%S"), flush=True)
-    for name, function in STEPS.items():
-        started = time.monotonic()
-        function(window, out)
-        print(f"r5 {name}: {time.monotonic() - started:.1f}s", flush=True)
+    focused(window, out, log, "1")
 
 
 def focused(window, out, log, names):

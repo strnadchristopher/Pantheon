@@ -7,6 +7,7 @@ newer intent hiding an offer, an unknown context window, a moved checkout) run b
 import json
 import time
 
+from genui_gallery_acceptance import send
 from parity_driver import apply_rect, require
 
 # What `fork_quota_stage` answers, as the popup words it.
@@ -38,12 +39,6 @@ def journey(window, out, log):
             {key: frame["state"].get(key) for key in ("checkpoint", "contextUse", "upstream", "session")},
             indent=2, sort_keys=True))
         return frame
-
-    def send(text):
-        window.click("draft")
-        window.ids.type_ascii(text)
-        window.state(draft=text)
-        window.ids.key("Return")
 
     def inside(frame, inner, outer=None, vertical=True, slack=1.0):
         """`inner` is painted inside `outer` (the window when None): nothing overflows sideways,
@@ -93,7 +88,7 @@ def journey(window, out, log):
     # ── 1. Context use and quota ──────────────────────────────────────────────────────────────
     open_row("stored:synthetic-096")
     need(lambda f: f["state"].get("session") == "synthetic-096", "release chat not open")
-    send("fixture usage")
+    send(window, "fixture usage")
     need(lambda f: context(f).get("chip") == "Context 75%" and not f["state"]["running"],
          "the turn did not update this chat's reading")
     stage = log.with_name("fork-quota-stage")
@@ -183,13 +178,13 @@ def journey(window, out, log):
                         and ["user", "Continue where you left off."] in f["state"]["messages"]
                         and f["state"]["messages"][-1][0] == "assistant", "Resume did not send one visible message")
     shot("checkpoint-resumed")
-    send("fixture interrupt")
+    send(window, "fixture interrupt")
     frame = need(lambda f: checkpoint(f).get("shown") == "Stopped before it finished",
                         "an interruption nobody asked for raised no checkpoint")
     shot("checkpoint-interrupted")
     window.click("checkpoint-leave")
     need(lambda f: checkpoint(f).get("shown") is None, "Leave did not hide the offer")
-    send("fixture stall")
+    send(window, "fixture stall")
     frame = need(lambda f: checkpoint(f).get("shown") == "No progress", "a stalled turn raised no checkpoint")
     require(frame["state"]["running"], "the stalled turn must still be running")
     inside(frame, "checkpoint")
@@ -203,7 +198,7 @@ def journey(window, out, log):
     window.click("checkpoint-leave")
     need(lambda f: checkpoint(f).get("shown") is None, "Leave did not hide the offer")
     # A Stop the person presses on an ordinary turn is their decision: no offer.
-    send("fixture hold")
+    send(window, "fixture hold")
     need(lambda f: f["state"]["running"], "the held turn did not start")
     window.ids.key("Escape")
     window.click("stop")

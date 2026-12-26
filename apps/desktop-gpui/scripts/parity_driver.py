@@ -403,7 +403,7 @@ class Window:
         self.ids.resize(self.window, *self.viewport)
         self.wait(lambda frame: frame["viewport"] == self.viewport, "client viewport did not resize")
 
-    def click(self, name, from_edge=None):
+    def click(self, name, from_edge=None, button=1):
         frame = self.wait(lambda frame: name in frame["anchors"] and at_rest(frame),
                           f"control {name} not painted at rest")
         left, top, right, bottom = apply_rect(frame["anchors"][name])
@@ -412,17 +412,11 @@ class Window:
         else:
             x, y = (left + right) / 2, (top + bottom) / 2
         self.ids.move_in_client(self.window, round(x), round(y))
-        self.ids.button(True)
-        self.ids.button(False)
+        self.ids.button(True, button)
+        self.ids.button(False, button)
 
     def right_click(self, name):
-        frame = self.wait(lambda frame: name in frame["anchors"] and at_rest(frame),
-                          f"control {name} not painted at rest")
-        left, top, right, bottom = apply_rect(frame["anchors"][name])
-        x, y = (left + right) / 2, (top + bottom) / 2
-        self.ids.move_in_client(self.window, round(x), round(y))
-        self.ids.button(True, 3)
-        self.ids.button(False, 3)
+        self.click(name, button=3)
 
     def ready(self):
         return self.state(boot="ready", overlay=None)

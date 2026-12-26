@@ -152,7 +152,7 @@ def home_request(fixture, method, p):
         release = fixture.quota_log_path.with_name("home-dispatch.release")
         if release.exists():
             release.unlink()
-            fixture.finish_home_dispatch()
+            finish_home_dispatch(fixture)
     if fixture.home_dispatch_fixture and fixture.quota_log_path and HOME_TASK in fixture.sessions:
         release = fixture.quota_log_path.with_name("home-task.release")
         if fixture.sessions[HOME_TASK]["running"] and release.exists():
@@ -172,7 +172,7 @@ def home_request(fixture, method, p):
         return None
     if p.get("home") is True:
         if HOME not in fixture.sessions:
-            fixture.seed_home(HOME, "Home")
+            seed_home(fixture, HOME, "Home")
         snapshot = fixture.snapshot(FORMER_HOME if fixture.home_migration else HOME)
         if p.get("omit_messages"):
             snapshot.update(messages=[], display_messages=[])

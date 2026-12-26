@@ -3,6 +3,7 @@ import json
 import time
 
 from parity_driver import apply_rect, require
+from session_canvas_acceptance import open_chat
 
 
 def shot(window, out, name, *, dragging=False):
@@ -44,11 +45,6 @@ def rows(frame):
             if sidebar_top <= top and bottom <= sidebar_bottom:
                 visible.append((top, name.removeprefix("stored:")))
     return [session for _, session in sorted(visible)]
-
-
-def open_chat(window, session):
-    window.click(f"stored:{session}", from_edge=(18, 18))
-    return window.state(session=session, refreshing=False)
 
 
 def centre(anchor):

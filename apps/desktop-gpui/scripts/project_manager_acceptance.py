@@ -77,11 +77,6 @@ def board_back(frame):
         and "pm-thread" not in frame["anchors"]
 
 
-def reveal_note(window, name):
-    from shared_home_acceptance import reveal_in_transcript
-    reveal_in_transcript(window, name)
-
-
 def open_project(window, out):
     window.resize("wide")
     before = window.read()["state"]
@@ -123,7 +118,8 @@ def open_project(window, out):
 
 
 def check_note(window, out):
-    reveal_note(window, f"pm-note-question/{QUESTION}")
+    from shared_home_acceptance import reveal_in_transcript
+    reveal_in_transcript(window, f"pm-note-question/{QUESTION}")
     frame = window.read()
     for name in (f"pm-note/{QUESTION}", f"pm-note-hint/{QUESTION}", f"task-notice-open/{QUESTION}"):
         require(name in frame["anchors"], f"{name} did not paint on the thread note")

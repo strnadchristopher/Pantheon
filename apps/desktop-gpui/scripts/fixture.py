@@ -18,7 +18,7 @@ from typing import Any, cast
 if "seed_transcript_details" not in globals():
     from transcript_fixture import (
         seed_transcript_details, seed_long_chat, seed_transcript_paragraphs, stream_transcript_thinking, release_transcript_thinking,
-        seed_home, home_request, home_page_request, submit_home_task, finish_home_dispatch,
+        seed_home, home_request, home_page_request, submit_home_task,
         HOME, FORMER_HOME, HOME_ATTENTION,
     )
 if "activity_tick" not in globals():
@@ -117,6 +117,14 @@ PANE_MEDIA = "/home/synthetic/.cache/pane/portrait.png"
 PANE_MEDIA_SIZE = (120, 200)
 
 
+def gate_released(gate, seconds=20):
+    """Wait while a journey's hold file exists; whether it was removed in time."""
+    deadline = time.monotonic() + seconds
+    while gate.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return not gate.exists()
+
+
 def composer_before_request(fixture, method, params):
     if not fixture.quota_log_path:
         return None
@@ -127,9 +135,7 @@ def composer_before_request(fixture, method, params):
         kind = {"reasoning": "effort", "model": "model"}.get(params.get("operation"))
     if kind:
         gate = directory / ("composer-" + kind + "-hold")
-        deadline = time.monotonic() + 20
-        while gate.exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
+        gate_released(gate)
         failure = directory / ("composer-" + kind + "-fail")
         if failure.exists():
             # The file may name the refusal it stands for, e.g. a passing "queue_full".
@@ -248,8 +254,8 @@ class Fixture:
         self.home_migration = self.home_dispatch_fixture
         self.home_dispatch_pending = False
         if self.home_migration:
-            self.seed_home(HOME, "Shared Home conversation", HOME_ATTENTION)
-            self.seed_home(FORMER_HOME, "Earlier Home conversation", "This is the earlier Home history.")
+            seed_home(self, HOME, "Shared Home conversation", HOME_ATTENTION)
+            seed_home(self, FORMER_HOME, "Earlier Home conversation", "This is the earlier Home history.")
             project = self.r5_project("Packaging", "#4f9dff", pid="p_home_fixture")
             self.sessions[HOME]["project_id"] = project["id"]
             self.sessions[FORMER_HOME]["project_id"] = project["id"]
@@ -1197,24 +1203,15 @@ class Fixture:
              "five_hour": window(35, -40 * 60, "stale"), "weekly": {"status": "unknown"}},
         ]}
 
-    def seed_home(self, sid, title, text=None):
-        seed_home(self, sid, title, text)
-
     def home_request(self, method, p):
         return home_request(self, method, p)
-
-    def finish_home_dispatch(self):
-        finish_home_dispatch(self)
 
     def hold_navigation_resume(self, sid):
         """Empty-tab journey: keep one chat's resume pending while its gate file exists."""
         if sid != "navigation-loading" or not self.quota_log_path or os.environ.get("PARITY_EMPTY_TAB_ONLY") != "1":
             return
         gate = self.quota_log_path.with_name("navigation-resume.hold")
-        deadline = time.monotonic() + 20
-        while gate.exists() and time.monotonic() < deadline:
-            time.sleep(.02)
-        if gate.exists():
+        if not gate_released(gate):
             raise ValueError("navigation resume gate timed out")
 
     def prompt_history_request(self, method, p):
@@ -1468,10 +1465,7 @@ class Fixture:
         if row["running"] or (p["expected_revision"], p["expected_generation"]) != (revision, row["generation"]):
             raise ValueError("stale compression")
         gate = self.quota_log_path.with_name("model-compaction.hold")
-        deadline = time.monotonic() + 20
-        while gate.exists() and time.monotonic() < deadline:
-            time.sleep(.02)
-        if gate.exists():
+        if not gate_released(gate):
             raise ValueError("compaction gate timed out")
         if not row.get("compression_failed_once"):
             row["compression_failed_once"] = True
@@ -1554,7 +1548,7 @@ class Fixture:
                 "limit": limit, "offset": offset, "order": params["order"], "returned": len(messages),
             }}
         if route == "/api/routines":
-            return self.routine_snapshot()
+            return self.routine_lane.snapshot()
         if route == "/api/cron/jobs":
             return self.routines
         if route == "/api/hermes/fork-runtime/check":
@@ -1602,14 +1596,10 @@ class Fixture:
                 "running_version": "0.14.2", "available": None, "handoff_required": True,
                 "message": "The release is selected.", "job": job}
 
-    def routine_snapshot(self, action=None):
-        return self.routine_lane.snapshot(action)
-
     def http_post(self, route, params):
         if route == "/api/routines/action":
-            return self.routine_snapshot(params)
+            return self.routine_lane.snapshot(params)
         if route == "/api/audio/transcribe":
-            import base64
             audio = base64.b64decode(params["data_url"].split(",", 1)[1], validate=True)
             if not audio.startswith(b"RIFF") or params["mime_type"] != "audio/wav":
                 raise ValueError("invalid audio")
@@ -1766,10 +1756,7 @@ class Fixture:
             self.canvas_pending = None
             self.canvas_media_delivered = False
             gate = self.quota_log_path.with_name("session-canvas-live.hold")
-            deadline = time.monotonic() + 20
-            while gate.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            if gate.exists():
+            if not gate_released(gate):
                 raise TimeoutError("session canvas stream gate was not released")
             rest = (f"\nThe preview is followed by these notes.\n\n"
                     f"MEDIA:{CANVAS_DENIED}\n\n```text\n{CANVAS_LITERAL}\n```")
@@ -1781,9 +1768,7 @@ class Fixture:
             sid, gate = self.held_stop
             self.held_stop = None
             gate.with_suffix(".received").touch()
-            deadline = time.monotonic() + 20
-            while gate.exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
+            gate_released(gate)
             self.complete(sid, "", "interrupted")
         if release_transcript_thinking(self):
             return
@@ -1801,10 +1786,7 @@ class Fixture:
                     hold = self.quota_log_path.with_name("transcript-settlement.hold")
                     if hold.exists():
                         hold.with_suffix(".paused").touch()
-                        deadline = time.monotonic() + 30
-                        while hold.exists() and time.monotonic() < deadline:
-                            time.sleep(0.03)
-                        if hold.exists():
+                        if not gate_released(hold, 30):
                             raise TimeoutError("transcript settlement gate was not released")
                 if start + chunk_size < len(text):
                     time.sleep(interval)

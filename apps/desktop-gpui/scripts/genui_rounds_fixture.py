@@ -31,8 +31,8 @@ def rounds_board(title, names, version=None):
 class GenUiRoundsLane:
     def __init__(self, fixture, quota_log):
         self.fixture = fixture
-        self.stage = quota_log.with_name("genui-rounds-stage") if quota_log else None
-        self.reads = quota_log.with_name("genui-rounds-reads.json") if quota_log else None
+        self.stage = quota_log.with_name("genui-rounds-stage")
+        self.reads = quota_log.with_name("genui-rounds-reads.json")
         self.boards = {}
         self.held = None
         self.phase = ""
@@ -42,10 +42,9 @@ class GenUiRoundsLane:
         address = path.removeprefix("/blocks/").removesuffix("/state")
         if address not in self.boards:
             return None
-        if self.reads is not None:
-            log = json.loads(self.reads.read_text()) if self.reads.exists() else []
-            log.append({"path": path, "at": time.time(), "version": self.boards[address].get("version", 1)})
-            self.reads.write_text(json.dumps(log))
+        log = json.loads(self.reads.read_text()) if self.reads.exists() else []
+        log.append({"path": path, "at": time.time(), "version": self.boards[address].get("version", 1)})
+        self.reads.write_text(json.dumps(log))
         return {"state": {}} if path.endswith("/state") else self.boards[address]
 
     def submit(self, sid, text):
@@ -67,7 +66,7 @@ class GenUiRoundsLane:
         return False
 
     def tick(self):
-        if not self.stage or not self.stage.exists():
+        if not self.stage.exists():
             return
         phase = self.stage.read_text().strip()
         if phase == self.phase:

@@ -62,9 +62,6 @@ class ReviveLane:
             with self.calls.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps({"method": method, "params": params}) + "\n")
 
-    def capabilities(self):
-        return []
-
     def request(self, method, p):
         if not self.on:
             return None

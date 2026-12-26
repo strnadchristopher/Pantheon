@@ -31,38 +31,25 @@ def draft(window, text):
     time.sleep(0.3)
 
 
-def editor_baseline(window, out, widths=(False,)):
+def editor_baseline(window, out):
     """Same real-input wheel regression on the unmodified release base."""
     results = []
-    for narrow in widths:
-        if narrow:
-            window.ids.key('Return', 'Control_L', 'Alt_L')
-            window.ids.key('Return', 'Control_L', 'Alt_L')
-            window.state(tabs=3)
-            window.click('layout-columns')
-            if window.read()['state']['flipped']:
-                window.click('flip')
-            window.state(layout='columns', flipped=False)
-            window.click('draft')
-            window.ids.key('d', 'Control_L')
-            window.wait(lambda f: 'show-sidebar' in f['anchors'], 'base sidebar did not hide')
-            window.resize('narrow')
-        for count in (1, 12, 40, 400):
-            text = '\n'.join(f'Line {n + 1}: A long draft at the editor wrapping boundary.' for n in range(count))
-            draft(window, text)
-            window.ids.type_ascii(' end')
-            time.sleep(0.3)
+    for count in (1, 12, 40, 400):
+        text = '\n'.join(f'Line {n + 1}: A long draft at the editor wrapping boundary.' for n in range(count))
+        draft(window, text)
+        window.ids.type_ascii(' end')
+        time.sleep(0.3)
+        anchor = window.read()['anchors']['draft']
+        frames = [{'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']}]
+        for _ in range(8):
+            previous = window.observe.stat().st_mtime_ns
+            window.ids.key('End')  # Already at the end: notify without changing source/caret.
+            window.wait(lambda f: window.observe.stat().st_mtime_ns > previous, 'base did not paint a fresh frame')
             anchor = window.read()['anchors']['draft']
-            frames = [{'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']}]
-            for _ in range(8):
-                previous = window.observe.stat().st_mtime_ns
-                window.ids.key('End')  # Already at the end: notify without changing source/caret.
-                window.wait(lambda f: window.observe.stat().st_mtime_ns > previous, 'base did not paint a fresh frame')
-                anchor = window.read()['anchors']['draft']
-                frames.append({'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']})
-            results.append({'lines': count, 'narrow': narrow, 'frames': frames})
-            (out / 'editor-baseline.json').write_text(json.dumps(results))
-        window.png(out / ('editor-baseline-narrow.png' if narrow else 'editor-baseline-long.png'))
+            frames.append({'bounds': anchor['rect'], 'lines': anchor['text']['lineRects']})
+        results.append({'lines': count, 'narrow': False, 'frames': frames})
+        (out / 'editor-baseline.json').write_text(json.dumps(results))
+    window.png(out / 'editor-baseline-long.png')
     (out / 'editor-baseline.json').write_text(json.dumps(results))
     before = window.read()['anchors']['draft']['text']['lineRects'][0][1]
     scroll_editor(window, True)

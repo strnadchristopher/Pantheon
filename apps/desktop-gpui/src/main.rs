@@ -96,7 +96,7 @@ impl DesktopAssets {
         let prepared = PORTAL_ICONS
             .iter()
             .map(|icon| format!("{icon}.svg"))
-            .chain(["default-orb.png", "usage-lattice.png"].map(str::to_owned))
+            .chain(["default-orb.png".to_owned()])
             .map(|name| std::fs::read(directory.join(&name)).map(|bytes| (name, bytes)))
             .collect::<std::io::Result<_>>()?;
         Ok(Self { prepared })

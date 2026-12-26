@@ -8,6 +8,7 @@ reply mounts the board rather than its raw tag, and both replies show v2. A thir
 import json
 import time
 
+from genui_gallery_acceptance import send
 from genui_rounds_fixture import ROUNDS_FIRST, ROUNDS_FRESH, ROUNDS
 from parity_driver import require
 
@@ -33,20 +34,14 @@ def journey(window, out, log):
         time.sleep(0.2)
         window.png(out / name)
 
-    def send(text):
-        window.click("draft")
-        window.ids.type_ascii(text)
-        window.state(draft=text)
-        window.ids.key("Return")
-
-    send("fixture rounds first")
+    send(window, "fixture rounds first")
     window.wait(lambda f: shows(f, ROUNDS_FIRST, ROUNDS["v1"]) and not f["state"]["running"],
                 "the first round did not draw")
     shot("genui-rounds-first.png")
 
     loaded = len([r for r in json.loads(reads.read_text()) if r["path"].endswith("/state")])
     sent = time.time()
-    send("fixture rounds update")
+    send(window, "fixture rounds update")
     # Still streaming, and well inside the 5 s poll interval: only a reload can show v2 this soon.
     frame = window.wait(lambda f: f["state"]["running"] and shows(f, ROUNDS_FIRST, ROUNDS["v2"]),
                         "the reply pasting the updated board still shows the old round while streaming")
@@ -65,7 +60,7 @@ def journey(window, out, log):
                 "the settled update reply lost the new round")
     shot("genui-rounds-update-settled.png")
 
-    send("fixture rounds fresh")
+    send(window, "fixture rounds fresh")
     frame = window.wait(lambda f: not f["state"]["running"] and shows(f, ROUNDS_FRESH, ROUNDS["fresh"]),
                         "the fresh round did not draw on its own board")
     require(shows(frame, ROUNDS_FIRST, ROUNDS["v2"]), "a fresh round disturbed the earlier board")
