@@ -2,11 +2,12 @@
 //! (`session_latest`, D4).
 //!
 //! The gateway owns Active: opening a chat here adds it, closing its tile removes it, and every
-//! change on any client arrives as `active_chats.changed` with the whole list. The sidebar's Active
-//! group is that list, so a chat closed on the phone leaves it here at once, and its tile closes
-//! with it (`closed`). A chat that left Active by being archived keeps its tile: someone may be
-//! reading it. What is opened or closed while the gateway is away is told on the next connection.
-//! An older gateway answers "unknown method" and Active stays "the chats open in a tile here".
+//! change on any client arrives as `active_chats.changed` with the whole list. The sidebar has no
+//! Active group: a chat sits in its status group whatever is open (`sidebar_groups`). The list
+//! closes a tile when its chat is closed on another client (`closed`), and keeps a chat listed that
+//! the loaded page does not reach. A chat that left Active by being archived keeps its tile: someone
+//! may be reading it. What is opened or closed while the gateway is away is told on the next
+//! connection. An older gateway answers "unknown method" and shares nothing.
 //!
 //! `session.latest` pushes the newest thing a chat did ("Editing workspace.rs", the last reply).
 //! The line is kept beside the listed rows, so a page served from the list cache never puts an
@@ -106,15 +107,6 @@ impl Shared {
             .flat_map(|row| [Some(row.session_id.clone()), row.resolved_id.clone()])
             .flatten()
             .collect()
-    }
-
-    pub(crate) fn rank(&self, session: &SessionRow) -> Option<usize> {
-        self.rows.iter().position(|row| {
-            row.session_id == session.session_id
-                || row.resolved_id.as_deref() == Some(session.session_id.as_str())
-                || session.resolved_id.as_deref() == Some(row.session_id.as_str())
-                || (row.resolved_id.is_some() && row.resolved_id == session.resolved_id)
-        })
     }
 
     fn update_line(&mut self, session: String, line: String, at: f64) -> bool {
@@ -254,7 +246,7 @@ impl Workspace {
                     }
                 }
             }
-            // An older gateway: Active stays the chats open here. A refused add or remove
+            // An older gateway shares no list. A refused add or remove
             // changes nothing; the next push or read says what is true.
             Err(_) if call == Call::Read => {
                 self.active_chats = Shared::default();
@@ -308,16 +300,6 @@ impl Workspace {
         }
     }
 
-    /// The chats the sidebar's Active group lists: the shared list, or (older gateway) the chats
-    /// open in a tile here.
-    pub(crate) fn active_group(&self) -> BTreeSet<String> {
-        if self.active_chats.supported {
-            self.active_chats.ids()
-        } else {
-            self.open_chats()
-        }
-    }
-
     /// What the journeys read: whether the list is shared, its order, and each row's line.
     pub(crate) fn active_chats_observation(&self) -> serde_json::Value {
         let lines: serde_json::Map<String, serde_json::Value> = self
@@ -332,7 +314,7 @@ impl Workspace {
         serde_json::json!({
             "shared": self.active_chats.supported,
             "revision": self.active_chats.revision,
-            "group": self.active_group(),
+            "group": self.active_chats.ids(),
             "lines": lines,
         })
     }

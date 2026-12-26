@@ -38,6 +38,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
 use hermes_desktop_gpui::oracle_attention::{GroupKey, chat_group};
+use hermes_desktop_gpui::sidebar_groups;
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::ui_settings::SessionGrouping;
@@ -855,17 +856,27 @@ impl Workspace {
                     .into_any_element()
             }));
         }
-        // Pinned chats first, then those open in a tile, then the rest as Oracle's list groups
-        // them; each group keeps the list's activity order (the sort is stable).
-        // The Active group: the list every client shares (or, on an older gateway, the chats
-        // open here), including active chats the listed page does not reach.
-        let open = self.active_group();
+        // Chats open on some client that the listed page does not reach are listed too.
         let beyond = if history {
             Vec::new()
         } else {
             self.active_rows_beyond(sessions)
         };
+        let open = self.open_chats();
         let board_supported = self.board_shown();
+        let placed = self.chat_groups();
+        let status_of = |session: &SessionRow| {
+            let sid = crate::workspace::shell_state::session_id(session);
+            chat_group(
+                placed
+                    .get(&sid)
+                    .or_else(|| placed.get(&session.session_id))
+                    .copied(),
+                self.waiting.contains_key(&sid),
+                self.row_activity(session) != ActivityState::Idle,
+            )
+        };
+        let on_screen = self.tile().stored.as_deref();
         let mut ordered: Vec<_> = sessions
             .iter()
             .chain(beyond.iter())
@@ -884,132 +895,89 @@ impl Workspace {
                         .shelved(&crate::workspace::shell_state::session_id(session))
                         || self.boards.shelved(&session.session_id))
             })
-            .map(|session| (session, self.row_view(session)))
+            // Chats with no title and no preview are noise ("Untitled"). Keep
+            // one only while it is the chat on screen.
+            .filter(|session| {
+                !crate::workspace::shell_state::is_blank(session)
+                    || on_screen
+                        == Some(crate::workspace::shell_state::session_id(session).as_str())
+            })
+            .map(|session| (session, self.row_view(session), status_of(session)))
             .collect();
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
-        let is_open = |session: &SessionRow| {
-            open.contains(&crate::workspace::shell_state::session_id(session))
-                || open.contains(&session.session_id)
-        };
-        let placed = self.chat_groups();
-        let status_of = |session: &SessionRow| {
-            let sid = crate::workspace::shell_state::session_id(session);
-            chat_group(
-                placed
-                    .get(&sid)
-                    .or_else(|| placed.get(&session.session_id))
-                    .copied(),
-                self.waiting.contains_key(&sid),
-                session.running,
-            )
-        };
         if !history {
-            if by_project {
-                // The list is in activity order: rank each project by its latest chat.
-                let ranks = hermes_desktop_gpui::ui_settings::project_ranks(
-                    &ordered
-                        .iter()
-                        .map(|(_, view)| {
-                            (view.pinned, view.project.as_ref().map(|p| p.id.as_str()))
-                        })
-                        .collect::<Vec<_>>(),
-                );
-                let mut ranked: Vec<_> = ranks.into_iter().zip(ordered).collect();
-                ranked.sort_by_key(|(rank, _)| *rank);
-                ordered = ranked.into_iter().map(|(_, item)| item).collect();
-            } else {
-                ordered.sort_by_key(|(session, view)| {
-                    if view.pinned {
-                        (0, None)
-                    } else if is_open(session) {
-                        (1, None)
-                    } else {
-                        (2, Some(status_of(session)))
-                    }
-                });
-            }
-            if self.active_chats.supported {
-                ordered.sort_by_key(|(session, _)| {
-                    self.active_chats.rank(session).unwrap_or(usize::MAX)
-                });
-            }
+            let order = {
+                let chats: Vec<_> = ordered
+                    .iter()
+                    .map(|(session, view, status)| sidebar_groups::Chat {
+                        status: *status,
+                        project: view.project.as_ref().map(|project| project.id.as_str()),
+                        pinned: view.pinned,
+                        last_active: session.last_active_at,
+                    })
+                    .collect();
+                sidebar_groups::order(&chats, by_project)
+            };
+            let mut unplaced: Vec<_> = ordered.into_iter().map(Some).collect();
+            ordered = order
+                .into_iter()
+                .filter_map(|index| unplaced[index].take())
+                .collect();
+            self.observe_row_motion(ordered.iter().map(|(session, view, status)| {
+                (
+                    crate::workspace::shell_state::session_id(session),
+                    status.id(),
+                    view.title.clone(),
+                )
+            }));
             rows.extend(self.undo_row(palette, cx));
         } else {
             // Search results: pinned matches first, then the gateway's order.
-            ordered.sort_by_key(|(_, view)| !view.pinned);
+            ordered.sort_by_key(|(_, view, _)| !view.pinned);
         }
-        // Done has no count: the list pages in, so it would only say how far it has scrolled.
         let mut counts = std::collections::HashMap::new();
-        for (session, view) in &ordered {
-            let of = status_of(session);
-            if of != GroupKey::Done && !view.pinned && !is_open(session) {
-                *counts.entry(of).or_insert(0) += 1;
+        for (_, view, status) in &ordered {
+            // Done counts what is unread, not its chats: the list pages in, so a total would only
+            // say how far it has scrolled. An older gateway can't say what is unread.
+            if *status != GroupKey::Done || (view.unread && self.pantheon_supported()) {
+                *counts.entry(*status).or_insert(0) += 1;
             }
         }
         let mut group = String::new();
-        for (session, view) in ordered {
-            // Chats with no title and no preview are noise ("Untitled"). Keep
-            // one only while it is the chat on screen.
-            if crate::workspace::shell_state::is_blank(session)
-                && self.tile().stored.as_deref()
-                    != Some(crate::workspace::shell_state::session_id(session).as_str())
-            {
-                continue;
-            }
+        for (session, view, of) in ordered {
             if !history {
-                let mut status = None;
-                let (key, label) = if self.active_chats.supported && is_open(session) {
-                    ("active".to_owned(), "Active".to_owned())
-                } else if view.pinned {
-                    ("pinned".to_owned(), "Pinned".to_owned())
-                } else if by_project {
-                    match &view.project {
-                        Some(project) => (format!("project:{}", project.id), project.name.clone()),
-                        None => ("none".to_owned(), "No project".to_owned()),
-                    }
-                } else if is_open(session) {
-                    ("active".to_owned(), "Active".to_owned())
-                } else {
-                    let of = status_of(session);
-                    status = Some(of);
+                let (key, label) = if !by_project {
                     (format!("status:{}", of.id()), of.label().to_owned())
+                } else if let Some(project) = &view.project {
+                    (format!("project:{}", project.id), project.name.clone())
+                } else {
+                    ("none".to_owned(), "No project".to_owned())
                 };
                 if key != group {
                     let first = group.is_empty() && !headed;
                     group = key;
                     // Groups breathe: more air above a heading than below it.
-                    let heading = match status {
-                        Some(of) => {
-                            self.chat_group_name(of, counts.get(&of).copied().unwrap_or(0), palette)
-                        }
-                        None => muted(label.clone(), palette).text_size(crate::theme::scaled(12.)),
+                    let heading = if by_project {
+                        muted(label.clone(), palette).text_size(crate::theme::scaled(12.))
+                    } else {
+                        self.chat_group_name(of, counts.get(&of).copied().unwrap_or(0), palette)
                     };
-                    rows.push(
-                        heading
-                            .relative()
-                            .children(probe::region(&self.probe, format!("group-{label}"), None))
-                            .flex_none()
-                            .h(px(if first { 26. } else { 38. }))
-                            .px(px(10.))
-                            .pt(px(if first { 4. } else { 16. }))
-                            .into_any_element(),
-                    );
+                    let heading = heading
+                        .relative()
+                        .children(probe::region(&self.probe, format!("group-{label}"), None))
+                        .flex_none()
+                        .h(px(if first { 26. } else { 38. }))
+                        .px(px(10.))
+                        .pt(px(if first { 4. } else { 16. }))
+                        .into_any_element();
+                    rows.push(self.moving_row(&group, heading));
                 }
             }
             let sid = session
                 .resolved_id
                 .clone()
                 .unwrap_or_else(|| session.session_id.clone());
-            let state = self
-                .activity
-                .get(&sid)
-                .map(|(activity, _)| activity.summary.state)
-                .or_else(|| self.activity_rows.get(&sid).map(|activity| activity.state))
-                .unwrap_or(if session.running {
-                    ActivityState::Working
-                } else {
-                    ActivityState::Idle
-                });
+            let state = self.row_activity(session);
             let waiting = self
                 .waiting
                 .get(&sid)
@@ -1036,9 +1004,49 @@ impl Workspace {
                             .bg(crate::activity_ui::activity_color(state, palette)),
                     )
                 })
+                // Finished and not read yet: the rows a Done heading counts as new.
+                .when(
+                    of == GroupKey::Done
+                        && state == ActivityState::Idle
+                        && view.unread
+                        && self.pantheon_supported(),
+                    |status| {
+                        status.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(palette.brand_ink)
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("unread:{sid}"),
+                                    None,
+                                )),
+                        )
+                    },
+                )
+                // Open in this window: a mark on the row, which stays in its group.
+                .when(
+                    open.contains(&sid) || open.contains(&session.session_id),
+                    |status| {
+                        status.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .children(probe::region(
+                                    &self.probe,
+                                    format!("open-here:{sid}"),
+                                    None,
+                                ))
+                                .child(crate::theme::icon("split", palette.muted, 14.)),
+                        )
+                    },
+                )
                 .into_any_element();
             let control = self.native_session_control(&sid, palette, cx);
-            rows.push(self.session_row(
+            let id = sid.clone();
+            let item = self.session_row(
                 sid,
                 view,
                 Some(status),
@@ -1046,7 +1054,12 @@ impl Workspace {
                 sidebar_ui::RowAction::Archive,
                 palette,
                 cx,
-            ));
+            );
+            rows.push(if history {
+                item
+            } else {
+                self.moving_row(&id, item)
+            });
         }
         if history && let Some(error) = &self.history.error {
             rows.push(
@@ -3697,6 +3710,7 @@ impl Render for Workspace {
         let shell = self.shell_geometry(size);
         self.follow_orientation(&shell);
         let motion = self.advance_motion(size, docks, window);
+        let rows_moving = self.advance_row_motion(window);
         if let Some(probe) = &self.probe {
             probe.begin();
         }
@@ -3709,6 +3723,7 @@ impl Render for Workspace {
             state["motion"] = motion;
             // Travelling board cards: their anchors are not where a click would land yet.
             state["motion"]["boardCards"] = self.boards.card_motion.borrow().moving().into();
+            state["motion"]["sidebarRows"] = rows_moving.into();
             (probe, state)
         });
         if self.current_overlay() == Some(Overlay::History) {
