@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ExternalLink, Loader2, Terminal, X } from "lucide-react";
 import { api } from "@/lib/api";
@@ -81,6 +81,19 @@ export function ToolsetConfigDrawer({ toolset, profile, onClose, onChanged }: Pr
     void loadConfig();
   }, [loadConfig]);
 
+  // An effect event, so the poll below does not depend on onChanged: the parent
+  // passes a new one on every render, and refreshing it would restart the poll.
+  const finishPostSetup = useEffectEvent((ok: boolean) => {
+    setPostSetupRunning(false);
+    showToast(
+      ok ? "Post-setup complete" : "Post-setup finished with errors",
+      ok ? "success" : "error",
+    );
+    // Refresh — a backend may now report itself configured/available.
+    void loadConfig();
+    onChanged();
+  });
+
   // Poll the post-setup action's log until it exits. Driven by
   // postSetupTrigger; the recursive timer + cleanup live entirely inside the
   // effect (matches the SkillsPage HubBrowser pattern — lint-clean).
@@ -96,15 +109,7 @@ export function ToolsetConfigDrawer({ toolset, profile, onClose, onChanged }: Pr
         if (st.running) {
           timer = setTimeout(() => void poll(), 1200);
         } else {
-          setPostSetupRunning(false);
-          const ok = st.exit_code === 0;
-          showToast(
-            ok ? "Post-setup complete" : "Post-setup finished with errors",
-            ok ? "success" : "error",
-          );
-          // Refresh — a backend may now report itself configured/available.
-          void loadConfig();
-          onChanged();
+          finishPostSetup(st.exit_code === 0);
         }
       } catch {
         if (!cancelled) {
@@ -119,7 +124,7 @@ export function ToolsetConfigDrawer({ toolset, profile, onClose, onChanged }: Pr
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [postSetupTrigger, showToast, loadConfig, onChanged]);
+  }, [postSetupTrigger, showToast]);
 
   const handleToggle = async (next: boolean) => {
     setToggling(true);
