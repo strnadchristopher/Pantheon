@@ -120,6 +120,7 @@ class PendingControls:
         return {**deepcopy(prompt), **left}
 
     def respond(self, session_id, generation, prompt_id, response, *, kind="approval"):
+        from gateway.notifications import note_answered
         with self.events.lock:
             self.snapshot(session_id, generation)
             entry = self.pending.get(prompt_id)
@@ -135,6 +136,7 @@ class PendingControls:
                         or (kind == 'approval' and response[field] not in prompt['choices'])):
                     raise AuthorityRefusal('invalid_params')
                 self.remote_responders[prompt_id](kind, prompt_id, response[field])
+                note_answered(prompt_id)
                 self.settle(session_id, prompt_id, _outcome(response['choice']) if kind == 'approval' else None)
                 return {'status': 'resolved', 'prompt_id': prompt_id}
             if kind == 'clarify':
@@ -144,6 +146,8 @@ class PendingControls:
                     raise AuthorityRefusal('invalid_params')
                 # An empty answer is the documented skip; the waiter reads a bare "" as a timeout.
                 resolved = resolve_gateway_clarify(prompt_id, response['answer'] if response['answer'].strip() else SKIPPED)
+                if resolved:
+                    note_answered(prompt_id)
                 self.snapshot(session_id, generation)
                 return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
             if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in prompt['choices']:
@@ -152,6 +156,7 @@ class PendingControls:
             # an exact request ID can never consume the next FIFO approval.
             resolved = resolve_gateway_approval(route, response['choice'], request_id=prompt_id)
             if resolved:
+                note_answered(prompt_id)
                 self.settle(session_id, prompt_id, _outcome(response['choice']))
             self.snapshot(session_id, generation)
             return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}

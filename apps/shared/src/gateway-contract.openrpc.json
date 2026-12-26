@@ -29545,6 +29545,268 @@
         "title": "NoticePayload",
         "type": "object"
       },
+      "Notification": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "maxLength": 64,
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "needs_you",
+              "done"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Id"
+          },
+          "routine_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Routine Id"
+          },
+          "session_name": {
+            "maxLength": 60,
+            "title": "Session Name",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "body": {
+            "maxLength": 140,
+            "title": "Body",
+            "type": "string"
+          },
+          "answers": {
+            "items": {
+              "$ref": "#/components/schemas/NotificationAnswer"
+            },
+            "maxItems": 2,
+            "title": "Answers",
+            "type": "array"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "number"
+          },
+          "state": {
+            "enum": [
+              "open",
+              "cleared"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "cleared_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "answered",
+                  "opened",
+                  "dismissed",
+                  "resolved",
+                  "expired",
+                  "superseded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleared Reason"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "session_id",
+          "routine_id",
+          "session_name",
+          "title",
+          "body",
+          "answers",
+          "created_at",
+          "state",
+          "cleared_reason"
+        ],
+        "title": "Notification",
+        "type": "object"
+      },
+      "NotificationAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "NotificationAnswer",
+        "type": "object"
+      },
+      "NotificationAnswerParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "answer": {
+            "enum": [
+              "yes",
+              "no"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "answer",
+          "request_id"
+        ],
+        "title": "NotificationAnswerParams",
+        "type": "object"
+      },
+      "NotificationAnswerResult": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "enum": [
+              "accepted",
+              "already_answered",
+              "expired"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "notification": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Notification"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "outcome",
+          "message",
+          "notification"
+        ],
+        "title": "NotificationAnswerResult",
+        "type": "object"
+      },
+      "NotificationChangedPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "notification": {
+            "$ref": "#/components/schemas/Notification"
+          }
+        },
+        "required": [
+          "notification"
+        ],
+        "title": "NotificationChangedPayload",
+        "type": "object"
+      },
+      "NotificationClearParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 200,
+            "title": "Ids",
+            "type": "array"
+          },
+          "reason": {
+            "enum": [
+              "opened",
+              "dismissed"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ids",
+          "reason"
+        ],
+        "title": "NotificationClearParams",
+        "type": "object"
+      },
       "NotificationClearPayload": {
         "additionalProperties": false,
         "description": "``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the\nNous route, or its free model suppresses the line). ``account``: the account recovered, for every session\nof this backend/profile. A client showing one notice per key for many sessions withdraws only those claims\nand dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright.",
@@ -29574,6 +29836,56 @@
           "key"
         ],
         "title": "NotificationClearPayload",
+        "type": "object"
+      },
+      "NotificationClearResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cleared": {
+            "title": "Cleared",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cleared"
+        ],
+        "title": "NotificationClearResult",
+        "type": "object"
+      },
+      "NotificationListParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "NotificationListParams",
+        "type": "object"
+      },
+      "NotificationListResult": {
+        "additionalProperties": false,
+        "properties": {
+          "notifications": {
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            },
+            "title": "Notifications",
+            "type": "array"
+          }
+        },
+        "required": [
+          "notifications"
+        ],
+        "title": "NotificationListResult",
         "type": "object"
       },
       "NotificationShowPayload": {
@@ -57296,6 +57608,60 @@
       }
     },
     {
+      "name": "notifications.answer",
+      "summary": "Answer yes or no to the exact question a notification is about; repeating is safe.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationAnswerParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NotificationAnswerResult"
+        }
+      }
+    },
+    {
+      "name": "notifications.clear",
+      "summary": "Clear notifications on every device (opened or dismissed); answers nothing.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationClearParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NotificationClearResult"
+        }
+      }
+    },
+    {
+      "name": "notifications.list",
+      "summary": "Every open notification, newest first: read after connecting and on return to the front.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationListParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/NotificationListResult"
+        }
+      }
+    },
+    {
       "name": "profiles.list",
       "summary": "",
       "params": [
@@ -59157,6 +59523,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/NoticePayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "notification.changed",
+      "summary": "The whole notification: open means show it, cleared means remove it. The only event that notifies.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/NotificationChangedPayload"
           }
         }
       ]
