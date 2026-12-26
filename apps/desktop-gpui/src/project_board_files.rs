@@ -17,10 +17,11 @@ use std::{
     sync::Arc,
 };
 
-/// The session composer's caps: a picked or dropped file, audio or video, a pasted image.
+/// A picked or dropped file.
 const MAX_FILE: u64 = 5 * 1024 * 1024;
-const MAX_MEDIA: u64 = 64 * 1024 * 1024;
-const MAX_PASTED: usize = 8 * 1024 * 1024;
+/// Audio, video and pasted images: room for base64 and JSON inside the gateway's 8 MiB frame.
+/// A file over it could never be sent, and would hold every file behind it.
+const MAX_MEDIA: u64 = 6 * 1024 * 1024 - 8192;
 /// Per task, as the gateway allows.
 pub(crate) const MAX_FILES: usize = 8;
 
@@ -79,6 +80,15 @@ impl BoardFiles {
             preview,
         });
         Some(self.next)
+    }
+
+    /// A pasted image, refused here when it could never be sent.
+    fn paste(&mut self, ext: &str, bytes: Vec<u8>) {
+        if bytes.len() as u64 > MAX_MEDIA {
+            self.notice = Some("Paste an image smaller than 6 MB".into());
+            return;
+        }
+        self.push(format!("Pasted image.{ext}"), Some(bytes));
     }
 
     /// The composer's ready files, now the new card's. Failed ones are left out.
@@ -205,13 +215,7 @@ impl Workspace {
     ) {
         let pasted = editor.update(cx, |editor, _| std::mem::take(&mut editor.pasted));
         for (ext, bytes) in pasted {
-            if bytes.len() > MAX_PASTED {
-                self.boards.files.notice = Some("Paste an image smaller than 8 MB".into());
-                continue;
-            }
-            self.boards
-                .files
-                .push(format!("Pasted image.{ext}"), Some(bytes));
+            self.boards.files.paste(&ext, bytes);
         }
         cx.notify();
     }
@@ -560,7 +564,7 @@ fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
     let (limit, label) = if is_media(&name) {
-        (MAX_MEDIA, "64 MB")
+        (MAX_MEDIA, "6 MB")
     } else {
         (MAX_FILE, "5 MB")
     };
@@ -581,7 +585,7 @@ fn read_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     // Not a glob: gpui's `test` macro would shadow `#[test]`.
-    use super::{BoardFiles, MAX_FILES, extension, is_media};
+    use super::{BoardFiles, MAX_FILES, extension, is_media, read_file};
 
     #[test]
     fn a_new_card_takes_only_the_files_that_were_read() {
@@ -615,6 +619,24 @@ mod tests {
         }
         assert!(files.push("one-more.txt".into(), Some(vec![1])).is_none());
         assert!(files.notice.is_some());
+    }
+
+    /// Base64 makes 7 MiB larger than the 8 MiB frame, so it is refused before it can join the queue.
+    #[test]
+    fn a_file_the_gateway_frame_cannot_carry_is_refused_in_the_composer() {
+        const TOO_LARGE: usize = 7 * 1024 * 1024;
+        let path = std::env::temp_dir().join(format!("board-file-{}.mp4", std::process::id()));
+        std::fs::write(&path, vec![1; TOO_LARGE]).unwrap();
+        let read = read_file(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(read.unwrap_err(), "Choose a file smaller than 6 MB");
+
+        let mut files = BoardFiles::default();
+        files.paste("png", vec![1; TOO_LARGE]);
+        assert!(files.composer.is_empty());
+        assert!(files.notice.is_some());
+        files.paste("png", vec![1; 1024]);
+        assert_eq!(files.composer.len(), 1);
     }
 
     #[test]
