@@ -137,6 +137,8 @@ def transcript_links(window, out):
             "a reference in code stays literal")
     for dead in ("missing-404", "synthetic-006", "synthetic-007"):
         require(f"session-link/{dead}" not in frame["anchors"], f"{dead} is not a link")
+    lines = [name for name in frame["anchors"] if name.startswith("chat-line/")]
+    require(not lines, f"a message about several chats names none above it: {lines}")
     shot(window, out, "transcript-links")
     from shared_home_acceptance import reveal_in_transcript
     reveal_in_transcript(window, "session-link/synthetic-005")

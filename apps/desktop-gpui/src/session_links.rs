@@ -2,10 +2,14 @@
 //! The workspace owns the lookups: it drains `wanted` and records what each
 //! token resolves to; the text element only reads the answers.
 use super::{Operation, Workspace};
-use gpui::{App, BorrowAppContext as _, Context, Global, Window};
+use crate::theme::Palette;
+use gpui::{
+    AnyElement, App, BorrowAppContext as _, Context, Global, PathBuilder, Window, canvas, div,
+    point, prelude::*, px,
+};
 use hermes_desktop_gpui::{
     gateway::Reply,
-    markdown::Style,
+    markdown::{MdBlock, Style, about},
     session_ref::{self, Shown},
     wire::List,
 };
@@ -155,6 +159,97 @@ pub(crate) fn plain(text: String, cx: &mut App) -> String {
         .map(|at| (at.clone(), text[at].to_owned()))
         .collect();
     present(&text, &[], &links, cx).map_or(text, |(line, ..)| line)
+}
+
+/// Height of the chat line; it fits the gap above every message.
+const LINE: f32 = 18.;
+/// Where the title starts, past the connector.
+const TITLE_INSET: f32 = 20.;
+
+/// The chat a message is about, as one quiet line that a small curve ties to the message.
+/// It hangs in the gap above, so neither its arrival nor its title moves the transcript.
+/// The message's own link asks for the title; this only reads the answer.
+pub(crate) fn chat_line(
+    blocks: &[MdBlock],
+    own: Option<&str>,
+    ix: usize,
+    palette: Palette,
+    probe: Option<&crate::probe::Probe>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let token = about(blocks, own)?;
+    let id = session_ref::parts(token)?.1.to_owned();
+    let shown = cx
+        .try_global::<SessionLinks>()
+        .and_then(|links| links.shown.get(token))
+        .cloned()
+        .unwrap_or(Shown::Pending);
+    let (label, opens) = match shown {
+        Shown::Open(title) => (title.split_whitespace().collect::<Vec<_>>().join(" "), true),
+        Shown::Pending => (session_ref::PENDING_LABEL.to_owned(), false),
+        Shown::Unavailable(label) => (label, false),
+    };
+    let record = probe.cloned().map(|probe| {
+        let (name, text) = (
+            format!("chat-line/{id}"),
+            serde_json::json!({"text": label}),
+        );
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| probe.record(name, bounds, None, Some(text)),
+        )
+        .absolute()
+        .inset_0()
+    });
+    let color = palette.muted.opacity(0.6);
+    let connector = canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            // Up from the message, one round corner, then right to the title.
+            let at = |x: f32, y: f32| point(bounds.left() + px(x), bounds.top() + px(y));
+            let mut path = PathBuilder::stroke(px(1.5));
+            path.move_to(at(3., LINE - 1.));
+            path.curve_to(at(11., LINE / 2.), at(3., LINE / 2.));
+            path.line_to(at(14., LINE / 2.));
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0();
+    let title = div()
+        .id(("chat-line", ix))
+        .relative()
+        .min_w_0()
+        .truncate()
+        .text_size(crate::theme::scaled(12.5))
+        .line_height(px(LINE))
+        .text_color(palette.muted)
+        .children(record)
+        .child(label)
+        .when(opens, |title| {
+            title
+                .cursor_pointer()
+                .hover(move |s| s.text_color(palette.ink))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    open(id.clone(), window, cx);
+                })
+        });
+    Some(
+        div()
+            .absolute()
+            .top(px(-LINE))
+            .left_0()
+            .right_0()
+            .h(px(LINE))
+            .flex()
+            .pl(px(TITLE_INSET))
+            .child(connector)
+            .child(title)
+            .into_any_element(),
+    )
 }
 
 /// Opens a clicked reference through the workspace's stored-chat path.
