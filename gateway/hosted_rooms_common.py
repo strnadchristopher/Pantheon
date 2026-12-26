@@ -82,10 +82,6 @@ def canonical_json(value: Any, *, error: type[Exception], label: str, max_bytes:
     return encoded
 
 
-def utf8_len(*parts: str) -> int:
-    return len("".join(parts).encode("utf-8"))
-
-
 def clock(now: float | None) -> float:
     """``now`` as a float, or the current wall clock when ``None``."""
     return time.time() if now is None else float(now)
