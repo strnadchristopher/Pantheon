@@ -703,6 +703,13 @@ def cmd_send_email(args) -> None:
         return
     kind = getattr(args, "kind", "generic") or "generic"
     _require_email_identity(d, kind, sending=True)
+    # Check the ledger will accept the result BEFORE sending: an email that cannot be recorded
+    # looks unsent, and the retry emails the broker twice. A forced re-send of an in-flight
+    # request keeps its state.
+    sent_state = current if current in ("verification_pending", "awaiting_processing") else "submitted"
+    if not ledger_mod.can_transition(current, sent_state):
+        sys.exit(f"error: case is {current!r}, which cannot move to {sent_state!r}; nothing was sent. "
+                 "Re-scan and `record` the listing as found first")
     fields, disclosed = _email_request(d, b, kind, args.listing, getattr(args, "identifier", None))
     body = legal.render_optout_email(b, fields) if kind == "generic" else legal.render_request(kind, b, fields)
 
@@ -711,8 +718,8 @@ def cmd_send_email(args) -> None:
         # operator's webmail via browser_exec. State still records deterministically here.
         payload = emailer.browser_send_payload(b, body, to=args.to)
         ledger_mod.log_disclosure(args.subject, args.broker, list(disclosed), f"email_browser:{kind}")
-        case = ledger_mod.transition(args.subject, args.broker, "submitted",
-                                     **ledger_mod.followup_fields("submitted", b, d))
+        case = ledger_mod.transition(args.subject, args.broker, sent_state,
+                                     **ledger_mod.followup_fields(sent_state, b, d))
         _out({"send_via": "browser", "compose": payload, "kind": kind, "disclosed_fields": disclosed,
               "state": case["state"], "next_recheck_at": case.get("next_recheck_at"),
               "instruction": "In the operator's logged-in webmail, compose a NEW email to compose.to "
@@ -724,8 +731,8 @@ def cmd_send_email(args) -> None:
     result = emailer.send(b, body, to=args.to,
                           min_interval=float(cfg.get("email_min_interval_seconds", 0) or 0))
     ledger_mod.log_disclosure(args.subject, args.broker, list(disclosed), f"email_sent:{kind}")
-    case = ledger_mod.transition(args.subject, args.broker, "submitted",
-                                 **ledger_mod.followup_fields("submitted", b, d))
+    case = ledger_mod.transition(args.subject, args.broker, sent_state,
+                                 **ledger_mod.followup_fields(sent_state, b, d))
     _out({"sent": result, "send_via": "smtp", "kind": kind, "disclosed_fields": disclosed,
           "state": case["state"], "next_recheck_at": case.get("next_recheck_at"),
           "note": "if this broker verifies by email, `poll-verification` will pick up the link"})
