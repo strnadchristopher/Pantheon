@@ -1412,6 +1412,76 @@ def calm_reconnect(j, check):
     check("a drop mid-turn: the message is saved once", stored_count(sid, slow) == 1, stored_count(sid, slow))
 
 
+@step
+def quiet_notifications(j, check):
+    """The gateway's own gate end to end: a finished turn is silent, a question it leaves shows once, Yes from
+    the toast and from the system's notification reaches that chat, and a clear elsewhere removes it here."""
+    from notifications_acceptance import Scene
+    try:
+        gw("notifications.list")
+    except RuntimeError as refused:
+        print(f"STEP quiet_notifications: skipped, no notification gate here ({refused})", flush=True)
+        return
+    w = j.window
+    scene = Scene(w, j.out, j.out / "notice.log")
+    park = make_chat(w, "a chat to park on while others ask")
+
+    def notices(system=False):
+        return w.read()["state"]["notices"]["system" if system else "toasts"]
+
+    def asks(text, reply):
+        j.backend.set_control("model.json", {"reply": reply, "delay": 6})
+        sid = finish_hidden(w, j, text, park)
+        gateway_until(lambda r: sid in r and not r[sid]["running"] and r[sid]["message_count"] >= 2, 40)
+        j.backend.set_control("model.json", {})
+        return sid
+
+    def heard(sid):
+        said = gw("session.resume", session_id=sid, display_projection=False)["messages"]
+        return [_row_text(row) for row in said if row.get("role") == "user" and _row_text(row).startswith("Yes")]
+
+    def shows(system=False):
+        return soft_wait(w, lambda f: len(f["state"]["notices"]["system" if system else "toasts"]) == 1, 30)
+
+    def empty():
+        return soft_wait(w, lambda f: not f["state"]["notices"]["toasts"] and not f["state"]["notices"]["system"], 15)
+
+    with scene.service():
+        asks("tidy the changelog", "The changelog is tidy.")
+        time.sleep(5)
+        check("a finished turn shows nothing", not notices() and not notices(True), w.read()["state"]["notices"])
+
+        sid = asks("prepare the merge", "The branch is ready. Should I merge PR #131 into beta?")
+        check("a question it leaves shows one toast", shows() is not None, w.read()["state"]["notices"])
+        found = notices()[0]
+        check("the toast carries the gateway's words", found["title"].startswith("Needs You: ")
+              and found["body"] == "Should I merge PR #131 into beta?" and found["answers"] == 2, found)
+        check("the system shows nothing while the window is focused", not scene.system()["notified"], scene.system())
+        shot(w, j.out, "notice-toast")
+        w.click(f"notice-yes/{found['id']}")
+        check("the answered toast leaves", empty() is not None, w.read()["state"]["notices"])
+        gateway_until(lambda r: r[sid]["message_count"] >= 4, 40)
+        check("Yes reached that chat once", len(heard(sid)) == 1, heard(sid))
+
+        asks("prepare the tag", "The tag is ready. Should I push tag v9?")
+        check("a second question shows", shows() is not None, w.read()["state"]["notices"])
+        gw("notifications.clear", ids=[notices()[0]["id"]], reason="dismissed")
+        check("a clear from another client removes it here", empty() is not None, w.read()["state"]["notices"])
+
+        j.backend.set_control("model.json", {"reply": "The export is ready. Should I send it?", "delay": 8})
+        sid = finish_hidden(w, j, "prepare the export", park)
+        scene.focus(False)
+        check("not focused, the system shows it", shows(True) is not None, w.read()["state"]["notices"])
+        j.backend.set_control("model.json", {})
+        shown = scene.system()["notified"]
+        check("and only the system, once", len(shown) == 1 and not notices(), shown)
+        scene.press(shown[0]["number"], action="choice:yes")
+        check("the answered system notification leaves", empty() is not None, w.read()["state"]["notices"])
+        gateway_until(lambda r: r[sid]["message_count"] >= 4, 40)
+        check("the system's Yes reached that chat once", len(heard(sid)) == 1, heard(sid))
+        scene.focus(True)
+
+
 def main(binary, out):
     from parity_driver import X11
     assert Path(os.environ["XDG_RUNTIME_DIR"]).is_relative_to(out)

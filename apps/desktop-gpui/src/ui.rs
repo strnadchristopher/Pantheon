@@ -1668,7 +1668,7 @@ impl Workspace {
             "composerTranscribing": tile.transcribing,
             "composerModel": tile.composer_route().0,
             "composerAttachments": tile.images.iter().map(|image| json!({"id": image.id, "tile": tile.key, "name": image.name, "thumbnail": image.preview.is_some(), "duration_s": image.duration_s, "uploading": image.uploading, "error": image.error.is_some(), "ready": image.staged.is_some() || image.reference.is_some()})).collect::<Vec<_>>(),
-            "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(),
+            "draftSelectionBytes": [selection.start, selection.end], "windowActive": window.is_window_active(), "notices": self.notices.observation(),
         });
         if let (Some(state), serde_json::Value::Object(fields)) = (state.as_object_mut(), composer)
         {
@@ -3695,6 +3695,7 @@ impl Render for Workspace {
         let _frame = crate::frame_stats::Frame::begin();
         self.begin_frame(window, cx);
         self.sync_routine_window(window, cx);
+        self.sync_notices(window, cx);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
@@ -3815,6 +3816,7 @@ impl Render for Workspace {
         let file_viewer = self.file_viewer_layer(palette, window, cx);
         let viewer = self.image_viewer_layer(palette, window, cx);
         let file_layer = self.file_layer(palette, cx);
+        let notice_layer = self.notice_layer(palette, cx);
         div()
             .size_full()
             .relative()
@@ -3823,6 +3825,7 @@ impl Render for Workspace {
             .children(file_viewer)
             .children(viewer)
             .children(file_layer)
+            .children(notice_layer)
             .when_some(observation, |root, (probe, state)| {
                 // Deferred at the highest priority: it paints after every popover drawn above
                 // the rest (also deferred), so their regions are in the same observation.

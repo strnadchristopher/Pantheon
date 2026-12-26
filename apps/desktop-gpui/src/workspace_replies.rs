@@ -96,6 +96,7 @@ impl Workspace {
             Operation::Shell(op) => self.finish_shell(op, reply, cx),
             Operation::Pantheon(op) => self.finish_pantheon(op, reply, cx),
             Operation::Board(op) => self.finish_board(op, reply, cx),
+            Operation::Notices(op) => self.finish_notices(op, reply, cx),
             Operation::Attention(op) => self.finish_attention(op, reply, cx),
             Operation::ContextUse(session) => self.finish_context_use(session, reply, cx),
             Operation::SuggestNext { session, after } => {
@@ -562,6 +563,7 @@ impl Workspace {
         // `profiles.list`, `plugins.manage`).
         self.refresh_list(false, cx);
         self.reconnect_routines(cx);
+        self.notices_connected(cx);
         if self.visible_page() == Some(crate::pages::Page::Results) {
             self.open_results(cx);
         }

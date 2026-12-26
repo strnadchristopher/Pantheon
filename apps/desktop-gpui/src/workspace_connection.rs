@@ -19,6 +19,7 @@ impl Workspace {
         self.connection += 1;
         let generation = self.connection;
         self.routines.disconnect();
+        self.notices.disconnect();
         self.results.disconnect();
         self.screen.disconnect(cx);
         self.system.disconnect();
@@ -158,6 +159,7 @@ impl Workspace {
         self.screen.disconnect(cx);
         self.system.disconnect();
         self.routines.disconnect();
+        self.notices.disconnect();
         self.results.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
@@ -280,6 +282,7 @@ impl Workspace {
         self.runtime = None;
         self.held_runtime = None;
         self.gateway_features.clear();
+        self.notices.forget();
         self.activity.clear();
         self.activity_rows.clear();
         self.waiting.clear();
@@ -556,6 +559,7 @@ impl Workspace {
                     | Operation::Pantheon(_)
                     | Operation::Board(_)
                     | Operation::Attention(_)
+                    | Operation::Notices(_)
                     | Operation::ContextUse(_)
                     | Operation::SuggestNext { .. }
                     | Operation::ActiveChats(_)
@@ -685,6 +689,8 @@ impl Workspace {
                         | Operation::Board(..)
                         // The attention panel shows its own refusals on the row.
                         | Operation::Attention(..)
+                        // A notification says itself what became of an answer.
+                        | Operation::Notices(..)
                         // The context view shows its own in place.
                         | Operation::ContextUse(..)
                         | Operation::ReadForkQuotas

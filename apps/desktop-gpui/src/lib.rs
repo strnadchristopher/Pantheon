@@ -4,6 +4,9 @@ mod local_attach;
 pub mod local_runtime;
 pub mod machines;
 pub mod native_update;
+pub mod notifications;
+#[cfg(feature = "desktop")]
+pub mod os_notice;
 pub mod patch_notes;
 pub mod remote;
 pub mod window_chrome;

@@ -235,20 +235,6 @@ pub struct NeedEvent {
     pub name: String,
     pub reason: String,
     pub needs_you_count: usize,
-    #[serde(default)]
-    pub subject: Option<String>,
-    #[serde(default)]
-    pub body: Option<String>,
-}
-
-impl NeedEvent {
-    /// The notification's title and text.
-    pub fn notice(&self) -> (&str, &str) {
-        (
-            self.subject.as_deref().unwrap_or(&self.name),
-            self.body.as_deref().unwrap_or(&self.reason),
-        )
-    }
 }
 
 #[derive(Serialize)]

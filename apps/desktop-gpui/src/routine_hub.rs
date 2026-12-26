@@ -167,6 +167,7 @@ impl Workspace {
         }
     }
 
+    /// Refreshes the Routines view. What notifies is `notification.changed` alone.
     pub(super) fn routine_attention(&mut self, event: Event, cx: &mut Context<Self>) {
         let Ok(need) = serde_json::from_value::<NeedEvent>(event.payload) else {
             return;
@@ -174,53 +175,6 @@ impl Workspace {
         self.routines.needs_you_count = need.needs_you_count;
         self.routines.dirty = true;
         self.refresh_routines(true, cx);
-        #[cfg(target_os = "linux")]
-        if let Some(handle) = self.routines.window {
-            use std::process::Command;
-            let profile = self
-                .identity
-                .as_ref()
-                .map(|identity| identity.profile_id.clone());
-            let (subject, body) = need.notice();
-            let title: String = subject.chars().take(160).collect();
-            let reason: String = body.chars().take(480).collect();
-            let id = need.routine_id;
-            let output = cx.background_executor().spawn(async move {
-                Command::new("notify-send")
-                    .args([
-                        "--app-name=Pantheon",
-                        "--icon=ai.nous.hermes.gpui",
-                        "--expire-time=15000",
-                        "--action=default=Open job",
-                        "--",
-                    ])
-                    .arg(title)
-                    .arg(reason)
-                    .output()
-            });
-            cx.spawn(async move |_, cx| {
-                if output.await.is_ok_and(|result| {
-                    result.status.success()
-                        && String::from_utf8_lossy(&result.stdout).trim() == "default"
-                }) {
-                    let _ = handle.update(cx, |app, window, cx| {
-                        if app.identity.as_ref().map(|identity| &identity.profile_id)
-                            == profile.as_ref()
-                        {
-                            cx.activate(true);
-                            window.activate_window();
-                            app.routines.select(Some(id));
-                            if app.visible_page() != Some(Page::Routines) {
-                                app.show(super::Overlay::Page(Page::Routines), window, cx);
-                            }
-                            app.refresh_routines(true, cx);
-                            cx.notify();
-                        }
-                    });
-                }
-            })
-            .detach();
-        }
         cx.notify();
     }
 

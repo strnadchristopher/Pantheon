@@ -35,6 +35,8 @@ if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "OracleAttentionLane" not in globals():
     from oracle_attention_fixture import OracleAttentionLane, attention_enabled
+if "NotificationsLane" not in globals():
+    from notifications_fixture import NotificationsLane, notifications_enabled
 if "ApprovalsLane" not in globals():
     from approvals_fixture import ApprovalsLane
 if "RoutinesLane" not in globals():
@@ -284,6 +286,7 @@ class Fixture:
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
         self.oracle = OracleOverviewLane(self)
         self.attention = OracleAttentionLane(self, write)
+        self.notices = NotificationsLane(self, write)
         self.approvals = ApprovalsLane(self)
         self.routine_lane, self.turn_retry, self.media = RoutinesLane(self), TurnRetryLane(self), MediaLane(self)
         self.agent_settings = AgentSettingsLane(self)
@@ -1239,7 +1242,7 @@ class Fixture:
             if handled is not None:
                 return handled
         for handler in (self.approvals.request, self.revive.request, self.five.request, self.turn_retry.request, self.composer_request, self.shell_request,
-                        self.r5_request, self.attention.request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
+                        self.r5_request, self.attention.request, self.notices.request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
                         self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
                         *((self.voice.default_engine_request,) if self.voice else ())):  # None: not theirs
@@ -1936,10 +1939,11 @@ def main():
     if media_enabled():
         features.append("media_input_modes")
     features.extend(fixture.attention.features())
+    features.extend(fixture.notices.features())
     if features:
         write({"jsonrpc": "2.0", "method": "event", "params": {
             "type": "gateway.ready", "payload": {"features": features}}})
-    if fixture.active_chats or routines_enabled() or attention_enabled():
+    if fixture.active_chats or routines_enabled() or attention_enabled() or notifications_enabled():
         pending = b""
         while True:
             if fixture.active_chats:
@@ -1947,6 +1951,7 @@ def main():
             elif routines_enabled():
                 fixture.routine_lane.push_needs(write)
             fixture.attention.tick()
+            fixture.notices.tick()
             fixture.approvals.tick()
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue

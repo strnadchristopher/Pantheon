@@ -65,6 +65,8 @@ mod model_picker;
 mod model_switch_confirm;
 #[path = "workspace_next_prompt.rs"]
 mod next_prompt;
+#[path = "notices_ui.rs"]
+mod notices;
 #[path = "older_messages.rs"]
 mod older_messages;
 #[path = "oracle_overview_state.rs"]
@@ -568,6 +570,7 @@ enum Operation {
     Board(board::BoardOp),
     /// Oracle's attention panel (`home_attention`).
     Attention(attention::Op),
+    Notices(notices::Op),
     /// `session.context_breakdown` for this tile's session id.
     ContextUse(String),
     /// `session.suggest_next` for the reply `after` in `session`.
@@ -674,6 +677,7 @@ pub struct Workspace {
     pub(crate) palette: crate::ui::PaletteState,
     pub(crate) error_scroll: ScrollHandle,
     return_focus: Option<FocusHandle>,
+    pub(crate) notices: notices::Notices,
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
     save_task: Option<Task<()>>,
@@ -837,6 +841,7 @@ impl Workspace {
             palette: crate::ui::PaletteState::new(cx),
             error_scroll: ScrollHandle::new(),
             return_focus: None,
+            notices: notices::Notices::new(state_dir.as_deref()),
             state_dir,
             state_store: None,
             save_task: None,
@@ -1034,6 +1039,7 @@ The quick brown fox jumps over the lazy dog.
                 self.read_active_chats(cx);
                 self.reconnect_routines(cx);
                 self.attention_connected(cx);
+                self.notices_connected(cx);
             }
             cx.notify();
             return;
@@ -1052,7 +1058,10 @@ The quick brown fox jumps over the lazy dog.
             self.refresh_upstream(cx);
             return;
         }
-        if self.attention_event(&event, cx) || self.shared_row_event(&event, cx) {
+        if self.notice_event(&event, cx)
+            || self.attention_event(&event, cx)
+            || self.shared_row_event(&event, cx)
+        {
             return;
         }
         let Some(sid) = event.session_id.as_deref() else {
