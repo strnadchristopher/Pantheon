@@ -130,6 +130,8 @@ class Model(BaseHTTPRequestHandler):
             return self._call(body, *calls[len(done)], len(done))
         if done:
             record("model-calls.jsonl", {"kind": "tools", "last_user": last, "results": done})
+            made = re.search(r'"report": "([^"]+)"', done[-1].replace('\\"', '"'))
+            reply = reply.replace("{report}", made.group(1) if made else "")
         return self._complete(body, reply, delay, int(settings.get("chunk") or 0))
 
     def _call(self, body: dict, name: str, arguments: dict, index: int) -> None:

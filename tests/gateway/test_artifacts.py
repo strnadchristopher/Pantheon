@@ -121,6 +121,19 @@ def test_credentials_and_quoted_paths_are_not_artifacts(env, tmp_path):
     run(go(), env)
 
 
+def test_text_finds_artifacts_by_title_and_by_thread(env, tmp_path):
+    async def go():
+        for name, title in (('hero', 'Mockups'), ('chart', 'Speed')):
+            (tmp_path / f'{name}.png').write_bytes(b'x')
+            persist_turn(env, await thread(env, title), 'draw', f'MEDIA:{tmp_path}/{name}.png', at=100)
+        for query, found in (('HERO', ['Hero']), ('speed', ['Chart']), ('nothing', [])):
+            page = await listing(env, query=query)
+            assert [a['title'] for a in page['artifacts']] == found
+            assert page['counts'] == ({'image': 1} if found else {})
+
+    run(go(), env)
+
+
 def test_older_artifacts_come_a_page_at_a_time(env, tmp_path, monkeypatch):
     monkeypatch.setattr(indexer, '_PAGE', 2)
 

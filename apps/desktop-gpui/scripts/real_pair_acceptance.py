@@ -13,6 +13,8 @@ import contextlib
 import json
 import os
 import queue
+import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -1559,6 +1561,73 @@ def job_chat(j, check):
     w.click("routine-back")
     w.click("close")
     _cron(f"print(json.dumps(jobs.remove_job({job!r}), default=str))")
+
+
+@step
+def artifacts(j, check):
+    """What several threads made is on one page, and a report asked for in a thread opens from both places."""
+    w, b = j.window, j.backend
+    made = j.out / "tmp" / "made"
+    made.mkdir(parents=True, exist_ok=True)
+    shutil.copy(Path(os.environ["REAL_PAIR_TREE"]) / "apps/desktop-gpui/assets/brand/pantheon-mark.png", made / "mockup.png")
+    (made / "tides.html").write_text("<title>Tide table</title><h1>Tides</h1>")
+    threads = []
+
+    def ask(text):
+        w.click("new-chat")
+        w.state(session=None)
+        return send(w, text)
+
+    for text, name in (("draw the mockup", "mockup.png"), ("build the tide page", "tides.html")):
+        b.set_control("model.json", {"reply": f"Here it is.\n\nMEDIA:{made / name}"})
+        threads.append(ask(text))
+    b.set_control("model.json", {"reply": "Here is the report.\n\nMEDIA:{report}", "calls": [["create-report", {
+        "title": "Search answers four times faster", "summary": "The index now fits in memory.",
+        "stats": [{"label": "Search time", "value": 40, "before": 160, "unit": "ms", "better": "lower"}],
+        "sections": [
+            {"heading": "What changed", "text": "The index is read once.", "chart": {
+                "type": "bar", "title": "Search time by run", "unit": "ms", "labels": ["Before", "After"],
+                "series": [{"name": "p50", "values": [160, 40]}], "source": "bench output in this thread"}},
+            {"heading": "How it looks", "images": [{"path": str(made / "mockup.png"), "caption": "The new page"}]}]}]]})
+    sid = ask("create a report")
+    threads.append(sid)
+    result = b.model_calls("tools")[-1]["results"][-1]
+    path = re.search(r'"report": "([^"]+)"', result.replace('\\\\"', '"'))
+    path = path.group(1) if path else ""
+    page = Path(path).read_text(encoding="utf-8") if path else ""
+    check("create-report wrote one page with the chart and the picture in it",
+          "Search answers four times faster" in page and "<svg" in page and "data:image/png;base64," in page, result[:400])
+    shot(w, j.out, "report-in-thread")
+    opened = lambda f: f["state"]["files"]["opened"] == [path, False]
+    link = next((k for k in w.read()["anchors"] if k.startswith("media-")), None)
+    if link:
+        w.click(link)
+    check("the report opens from its thread", link and soft_wait(w, opened, 5) is not None,
+          [link, w.read()["state"]["files"], sorted(k for k in w.read()["anchors"] if "media" in k)])
+    w.click("sidebar-artifacts")
+    cards = lambda f: sorted(k for k in f["anchors"] if k.startswith("artifact-card-"))
+    frame = soft_wait(w, lambda f: len(cards(f)) >= 3, 30)
+    check("the page shows what all three threads made", frame is not None, cards(w.read()))
+    shutil.rmtree(made)
+    shot(w, j.out, "artifacts", settle=2)
+    w.click("artifact-card-1")
+    kept = soft_wait(w, lambda f: (f["state"]["files"]["opened"] or [""])[0].endswith("tides.html"), 5)
+    kept = kept and kept["state"]["files"]["opened"][0]
+    check("a page opens from its kept copy after its file is gone", kept and Path(kept).is_file()
+          and str(made) not in kept, kept)
+    w.click("artifact-card-0")
+    check("the report opens from Artifacts", soft_wait(w, opened, 5) is not None, w.read()["state"]["files"])
+    w.click("artifact-card-2")
+    check("the picture opens in the app after its file is gone", soft_wait(
+        w, lambda f: f["state"]["files"]["preview"] == "image", 10) is not None, w.read()["state"]["files"])
+    shot(w, j.out, "artifact-picture")
+    w.ids.key("Escape")
+    soft_wait(w, lambda f: "file-viewer" not in f["anchors"], 5)
+    w.click("artifact-thread-1")
+    check("a card leads to its thread", soft_wait(w, lambda f: f["state"]["session"] == threads[1]
+                                                  and "page" not in f["anchors"]) is not None,
+          [w.read()["state"]["session"], threads])
+    b.set_control("model.json", {})
 
 
 def main(binary, out):
