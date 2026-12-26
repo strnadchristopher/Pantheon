@@ -22,18 +22,22 @@ Contract version: `schema: 1`.
 
 ## Who answers
 
-| Stretch | What is up | Who answers |
+The updater writes one file, `update-status.json`, in the release store. Everything that answers reads that file
+through the same code, so there is one source of truth.
+
+On Noah, clients reach the backend through nginx, which passes everything to a listener inside the gateway
+process. nginx itself stays up during an update. So one exact path goes elsewhere:
+
+| Path | nginx sends it to | During the restart |
 |---|---|---|
-| Waiting and checking | everything | the dashboard service, on the normal address |
-| Gateway stopping and starting | dashboard only | the dashboard service; it does not need the gateway |
-| Dashboard restarting | neither | the updater's stand-in, which holds the same address until the new dashboard is about to bind |
+| `/api/backend-update` | `hermes-update-status.service`, a small user service on loopback, outside every release | keeps answering |
+| everything else | the gateway | `502` until the new gateway is up |
 
-The updater writes one file, `update-status.json`, in the release store. Both answerers read that file through
-the same function, so there is one source of truth. The stand-in answers every other path with `503` and
-`Retry-After: 1`.
+An update never restarts the status service. It answers before, during and after, including when the gateway has crashed
+with no update running (`idle`).
 
-There can be a gap of a moment at each handover. The stand-in is skipped when the release being started predates
-it, because that release could not take the address back. The hold rule below covers both.
+The gateway and the dashboard also serve the same path themselves. That covers an address with no proxy in front,
+where the hold rule below bridges the restart.
 
 ## Payload
 
@@ -55,7 +59,7 @@ it, because that release could not take the address back. The hold rule below co
   "updated_at": 1798279130.4,
   "finished_at": null,
   "error": null,
-  "hold_s": 90,
+  "hold_s": 30,
   "now": 1798279141.0
 }
 ```
@@ -86,7 +90,7 @@ When `state` is `idle`, only `schema`, `state` and `now` are promised.
 | 5 | `verifying` | Making sure it works | the running build is confirmed |
 | none | `restoring` | Restoring the previous version | the old release is healthy again |
 
-An update may skip a step (a switch that does not wait starts at `checking`). `step_total` stays 5.
+Steps never go backwards, but an update may skip one (a switch that does not wait starts at `checking`). `step_total` stays 5.
 
 Downloading and building a release is not reported here. It happens in the background after every merge, stops
 nothing, and may never be activated.
@@ -121,12 +125,12 @@ The server works out `stalled`; clients do not time steps. An updater that dies 
 
 Keep the last payload and when it arrived on the device's monotonic clock.
 
-1. `200` with `schema` present: it replaces whatever was held. Always trust it over local guesses.
+1. `200` with `schema` present: it replaces whatever was held. Always trust it over local guesses. With the
+   socket down, an active state means **update in progress** and `idle` means **the gateway is just down**.
 2. No answer (refused, timeout, `502`, `503`, `504`, or a body that is not this JSON):
-   - **Last payload was active: update in progress.** Keep showing it for `hold_s` seconds. After that show
-     "Backend update stalled" with "Lost contact with the backend" until something answers.
-   - **Last payload was not active, or there is none: the gateway is just down.** Show the ordinary disconnected
-     state. Never infer an update from a dropped connection.
+   - **Last payload was active: still an update.** Keep showing it for `hold_s` seconds after it
+     arrived. After that drop it and show the ordinary disconnected state: the device has probably lost its network.
+   - **Last payload was not active, or there is none:** show the ordinary disconnected state. Never infer an update from a dropped connection.
 3. `401`, `403` or `404`: an older backend without this contract. Drop any held payload and show nothing.
    Check again after the next reconnect.
 4. `succeeded`: clear the bar. If the socket is still redialling, that is the ordinary reconnecting state.
@@ -137,6 +141,6 @@ A client opened in the middle of an update gets the current step from its first 
 ## Compatibility
 
 - New fields may be added without changing `schema`. Ignore fields you do not know.
-- Treat a missing optional field as `null`. If `hold_s` is missing use 90.
+- Treat a missing optional field as `null`. If `hold_s` is missing use 30.
 - For an unknown `step`, show `step_label`. For an unknown `error.code`, show `error.message`.
 - For an unknown `state`, or a `schema` above the one you support, show nothing.
