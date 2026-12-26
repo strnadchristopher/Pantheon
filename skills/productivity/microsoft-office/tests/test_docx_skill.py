@@ -43,7 +43,7 @@ def run(script: str, *args: str) -> dict:
     env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS / script), *map(str, args)],
-        capture_output=True, env=env, check=False)
+        capture_output=True, env=env, check=False, timeout=30)
     assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
     return json.loads(proc.stdout.decode("utf-8"))
 
@@ -177,6 +177,25 @@ class TestEdit:
         para = next(p for p in doc.paragraphs if "REPLACED" in p.text)
         run_ = next(r for r in para.runs if "REPLACED" in r.text)
         assert run_.bold is True  # formatting survived
+
+    @pytest.mark.parametrize("runs, find, new, expected, count", [
+        (["Acme"], "Acme", "Acme Corp", ["Acme Corp"], 1),  # replacement contains the match
+        (["Ac", "me, Acme"], "Acme", "Acme Corp", ["Acme Corp", ", Acme Corp"], 2),
+        (["a", "ab", "b"], "ab", "b", ["a", "b", "b"], 1),  # must not join up a new match
+    ])
+    def test_replace_never_rematches_its_own_output(
+            self, workdir: Path, runs, find, new, expected, count):
+        src, out = workdir / "rematch.docx", workdir / "rematch-out.docx"
+        doc = Document()
+        para = doc.add_paragraph()
+        for i, text in enumerate(runs):
+            para.add_run(text).bold = i == 0
+        doc.save(src)
+        res = run("docx_edit.py", "replace", src, "--find", find, "--replace", new, "-o", out)
+        assert res["replacements"] == count
+        got = Document(str(out)).paragraphs[0].runs
+        assert [r.text for r in got] == expected
+        assert got[0].bold is True
 
     def test_set_cell(self, created: Path, workdir: Path):
         out = workdir / "cell.docx"
