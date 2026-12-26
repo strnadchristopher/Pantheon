@@ -6,12 +6,14 @@ contracts (locale-independent file reads), not snapshots of skill content.
 
 from __future__ import annotations
 
+import importlib
 import json
 import os
 import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from types import SimpleNamespace
 
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -328,3 +330,44 @@ def test_run_cmd_redacts_supplied_token_from_output(monkeypatch):
     _record_subprocess(monkeypatch, mod, stdout=f"using token {secret}")
     _code, out = mod.run_cmd(["comfy"], env_overlay={"HF_API_TOKEN": secret})
     assert secret not in out
+
+
+# Output slot types and typed inputs of the core nodes the smoke workflow uses; ComfyUI
+# rejects a prompt whose links do not line up with these.
+_NODE_OUTPUTS = {
+    "CheckpointLoaderSimple": ("MODEL", "CLIP", "VAE"), "CLIPTextEncode": ("CONDITIONING",),
+    "EmptyLatentImage": ("LATENT",), "KSampler": ("LATENT",), "VAEDecode": ("IMAGE",), "SaveImage": (),
+}
+_NODE_LINK_INPUTS = {
+    "CheckpointLoaderSimple": {}, "EmptyLatentImage": {}, "CLIPTextEncode": {"clip": "CLIP"},
+    "KSampler": {"model": "MODEL", "positive": "CONDITIONING", "negative": "CONDITIONING",
+                 "latent_image": "LATENT"},
+    "VAEDecode": {"samples": "LATENT", "vae": "VAE"}, "SaveImage": {"images": "IMAGE"},
+}
+
+
+def test_smoke_workflow_links_match_node_types(monkeypatch):
+    """The submitted graph must be one ComfyUI accepts, or the smoke test can only fail."""
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    submitted = []
+
+    class FakeRunner:
+        def __init__(self, **_kwargs):
+            pass
+
+        def submit(self, workflow):
+            submitted.append(workflow)
+            return {"prompt_id": "p1"}
+
+        def cancel(self, _prompt_id):
+            return True
+
+    monkeypatch.setitem(sys.modules, "run_workflow", SimpleNamespace(ComfyRunner=FakeRunner))
+    health_check = importlib.import_module("health_check")
+    assert health_check.smoke_test("http://localhost:8188", {}, "made-up.safetensors")["submitted"]
+
+    (workflow,) = submitted
+    for node in workflow.values():
+        links = {name: _NODE_OUTPUTS[workflow[value[0]]["class_type"]][value[1]]
+                 for name, value in node["inputs"].items() if isinstance(value, list)}
+        assert links == _NODE_LINK_INPUTS[node["class_type"]], node["class_type"]

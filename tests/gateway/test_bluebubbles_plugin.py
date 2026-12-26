@@ -779,3 +779,47 @@ class TestBlueBubblesAttachmentAuthorization:
 
         assert response.status == 200
         assert mark_read.await_count == (1 if verdict is True else 0)
+
+
+class TestSendToNewContact:
+    """A multi-bubble message to an address with no chat yet must arrive whole."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("listed_after_create", [True, False])
+    async def test_every_paragraph_is_delivered_in_order(self, monkeypatch, listed_after_create):
+        adapter = _make_adapter(monkeypatch)
+        adapter._private_api_enabled = True
+        delivered, created = [], []
+
+        async def fake_api_post(path, payload):
+            if path == "/api/v1/chat/query":
+                listed = created and listed_after_create
+                return {"data": [{"guid": "iMessage;-;new@example.com",
+                                  "chatIdentifier": "new@example.com"}] if listed else []}
+            if path == "/api/v1/chat/new":
+                created.append(payload["addresses"])
+            delivered.append(payload["message"])
+            return {"data": {"guid": f"msg-{len(delivered)}"}}
+
+        monkeypatch.setattr(adapter, "_api_post", fake_api_post)
+        result = await adapter.send("new@example.com", "one\n\ntwo\n\nthree")
+        assert result.success and result.message_id == "msg-3"
+        assert delivered == ["one", "two", "three"]
+        assert len(created) == (1 if listed_after_create else 3)
+
+    @pytest.mark.asyncio
+    async def test_failed_chat_creation_stops_the_send(self, monkeypatch):
+        adapter = _make_adapter(monkeypatch)
+        adapter._private_api_enabled = True
+        attempts = []
+
+        async def fake_api_post(path, payload):
+            if path == "/api/v1/chat/query":
+                return {"data": []}
+            attempts.append(payload["message"])
+            raise RuntimeError("refused")
+
+        monkeypatch.setattr(adapter, "_api_post", fake_api_post)
+        result = await adapter.send("new@example.com", "one\n\ntwo")
+        assert not result.success
+        assert attempts == ["one"]

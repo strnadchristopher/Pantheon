@@ -33,8 +33,8 @@ comment / complete / block / unblock / archive / tail / dispatch / watch /
 stats / heartbeat / log / runs / context / gc`.
 
 The companion `scripts/monitor.py` polls the kanban via the CLI and surfaces
-common issues (stuck tasks, missing heartbeats, repeated retries, dependency
-deadlocks).
+common issues (stuck tasks, missing heartbeats, overlong runs, repeated
+failures).
 
 ## What to watch for
 

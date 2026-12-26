@@ -84,7 +84,7 @@ function parseBlocks(text: string): BlockNode[] {
     }
 
     // Heading
-    const headingMatch = line.match(/^(#{1,4})\s+(.+)/);
+    const headingMatch = line.match(/^(#{1,4})\s+(.*)/);
     if (headingMatch) {
       blocks.push({
         type: "heading",

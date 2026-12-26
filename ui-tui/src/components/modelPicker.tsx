@@ -283,15 +283,19 @@ export function ModelPicker({
     onCancel()
   }
 
-  // On the list stages we capture printable keys (including 'q') into the
-  // filter, so the shared overlay q/Esc handler must yield to our own handler.
-  const listStage = stage === 'provider' || stage === 'model' || stage === 'reasoning'
-  useOverlayKeys({ disabled: listStage, onBack: back, onClose: onCancel })
+  // The list stages type printable keys (including 'q') into the filter and the
+  // key stage types them into the API key, so the shared overlay q/Esc handler
+  // must yield to our own handler everywhere but the disconnect prompt.
+  useOverlayKeys({ disabled: stage !== 'disconnect', onBack: back, onClose: onCancel })
 
   // health: allow CC -- usage-window plans: the cursor starts on the current model inside its section; this key handler was over target on main
   useInput((ch, key) => {
     // Key entry stage handles its own input
     if (stage === 'key') {
+      if (key.escape) {
+        return back()
+      }
+
       if (keySaving) {
         return
       }
