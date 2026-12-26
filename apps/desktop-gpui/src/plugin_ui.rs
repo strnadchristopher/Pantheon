@@ -302,46 +302,7 @@ impl Workspace {
             .text_color(match node.kind {
                 Kind::Error => palette.brand_ink,
                 Kind::Muted => palette.muted,
-                Kind::Column
-                | Kind::Row
-                | Kind::Heading
-                | Kind::Text
-                | Kind::Json
-                | Kind::Callout
-                | Kind::Divider
-                | Kind::Metric
-                | Kind::Button
-                | Kind::Check(_)
-                | Kind::Swatch { .. }
-                | Kind::Input { .. }
-                | Kind::Image { .. }
-                | Kind::Progress { .. }
-                | Kind::Chart { .. }
-                | Kind::TableRow
-                | Kind::Cell
-                | Kind::Title
-                | Kind::Label
-                | Kind::Group
-                | Kind::Card
-                | Kind::TableHead
-                | Kind::Num
-                | Kind::Ghost
-                | Kind::Badge { .. }
-                | Kind::Note { .. }
-                | Kind::Stat { .. }
-                | Kind::Item { .. }
-                | Kind::Meter { .. }
-                | Kind::Streak { .. }
-                | Kind::Week { .. }
-                | Kind::Heat { .. }
-                | Kind::Weather { .. }
-                | Kind::Readout { .. }
-                | Kind::Tile { .. }
-                | Kind::Chips
-                | Kind::Table { .. }
-                | Kind::Tab(_)
-                | Kind::Primary
-                | Kind::Control { .. } => palette.ink,
+                _ => palette.ink,
             })
             .children(
                 node.icon
@@ -907,8 +868,7 @@ impl Workspace {
                     self.native.pane = Some(next);
                 }
                 Effect::External(url) => {
-                    if let Some(w) = window.as_deref_mut() {
-                        let _ = w;
+                    if window.is_some() {
                         cx.open_url(&url);
                     }
                 }
@@ -1380,9 +1340,10 @@ impl Workspace {
                 .w_full()
                 .min_w_0()
                 .flex_none()
-                .when(key.plugin == "hermes-genui", |board| {
-                    gimme_panel(board, palette)
-                })
+                // A GenUI board's blocks are cards of their own
+                // (`plugins/hermes-genui/DESIGN.md`), so the board adds no sheet around
+                // them: only the reply's measure.
+                .when(key.plugin == "hermes-genui", |board| board.py(px(4.)))
                 .children(probe.map(|p| p.region("plugin-block", None)))
                 .when(key.plugin == "parity-block", |node| {
                     node.children(probe.map(|p| p.region("block", None)))
@@ -1482,11 +1443,4 @@ fn number_field(kind: &Kind) -> Option<(String, bool)> {
         }
         _ => None,
     }
-}
-
-/// A GenUI board in the chat. Its blocks are cards of their own
-/// (`plugins/hermes-genui/DESIGN.md`), so the board adds no sheet around them:
-/// a box around the cards would be a box inside a box. Only the reply's measure.
-fn gimme_panel(board: Div, _palette: Palette) -> Div {
-    board.py(px(4.))
 }

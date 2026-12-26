@@ -481,9 +481,6 @@ impl<T: DeserializeOwned> TypedRequest<T> {
     pub fn erase(self) -> Request {
         self.request
     }
-    pub fn decode(value: Value) -> Result<T, String> {
-        serde_json::from_value(value).map_err(|e| e.to_string())
-    }
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Request {

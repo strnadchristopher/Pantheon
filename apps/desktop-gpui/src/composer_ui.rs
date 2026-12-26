@@ -145,11 +145,6 @@ impl Workspace {
         )
     }
 
-    pub(crate) fn composer_compact(&self, tile: &Tile, cx: &App) -> bool {
-        let _ = (tile, cx);
-        true
-    }
-
     pub(crate) fn composer(
         &self,
         tile: &Tile,
@@ -523,7 +518,6 @@ impl Workspace {
                                                 cx,
                                             )
                                         })
-                                        .relative()
                                         .track_focus(&tile.send_focus)
                                         .children(probe::region(
                                             &probe,

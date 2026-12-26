@@ -8,6 +8,7 @@ use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, Point, Window};
 pub(crate) use hermes_desktop_gpui::wire::Project;
 use hermes_desktop_gpui::{
     gateway::Reply,
+    project_board::short as short_reason,
     wire::{ListProjects, Method, ProjectPage, ProjectRef, SessionRow},
 };
 use serde::{Deserialize, Serialize};
@@ -1157,10 +1158,6 @@ impl Workspace {
         }
     }
 
-    fn deleted(&mut self, sid: &str) {
-        self.pantheon.sending_deletes.remove(sid);
-    }
-
     // --- projects in Settings -----------------------------------------------
 
     pub(crate) fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1932,7 +1929,7 @@ impl Workspace {
                 match reply.decode::<MutateRow>() {
                     Ok(_) => {
                         if change == RowChange::Delete {
-                            self.deleted(&sid);
+                            self.pantheon.sending_deletes.remove(&sid);
                         }
                         self.change_saved(&sid, &change, token, cx);
                     }
@@ -2073,20 +2070,6 @@ pub(crate) fn turns_changed(
         .keys()
         .chain(after.keys())
         .any(|sid| busy(before, sid) != busy(after, sid))
-}
-
-/// The first line of a refusal, short enough for a row note.
-fn short_reason(reason: &str) -> String {
-    let line = reason.lines().next().unwrap_or(reason).trim();
-    let mut short: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        short.push('…');
-    }
-    if short.is_empty() {
-        "refused".into()
-    } else {
-        short
-    }
 }
 
 fn next_project_name(projects: &[Project]) -> String {

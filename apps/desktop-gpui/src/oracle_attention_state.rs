@@ -84,7 +84,7 @@ impl Attention {
     }
 }
 
-fn now_secs() -> f64 {
+pub(crate) fn now_secs() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0., |since| since.as_secs_f64())
@@ -98,10 +98,6 @@ impl Workspace {
                 Some(_) => self.gateway_features.contains(model::FEATURE),
                 None => self.home.offered.attention,
             }
-    }
-
-    pub(crate) fn attention_now(&self) -> f64 {
-        now_secs()
     }
 
     // --- reading -----------------------------------------------------------------------------
@@ -358,6 +354,15 @@ impl Workspace {
         begun
     }
 
+    /// An action that could not be sent is refused on its row.
+    fn refuse_offline(&mut self, key: &str, act: &Act) {
+        let why = model::refusal(act, "offline");
+        self.home
+            .attention
+            .overlay
+            .refused(key, why, Instant::now());
+    }
+
     /// Approve, Deny, or one of a question's choices.
     pub(crate) fn attention_answer(
         &mut self,
@@ -400,11 +405,7 @@ impl Workspace {
             answer: (!approval).then(|| choice.id.clone()),
         };
         if !self.call(Operation::Attention(Op::Act(key.clone())), params, cx) {
-            self.home.attention.overlay.refused(
-                &key,
-                model::refusal(&act, "offline"),
-                Instant::now(),
-            );
+            self.refuse_offline(&key, &act);
         }
     }
 
@@ -469,11 +470,7 @@ impl Workspace {
             },
         };
         if !self.call(Operation::Attention(Op::Act(key.clone())), params, cx) {
-            self.home.attention.overlay.refused(
-                &key,
-                model::refusal(&act, "offline"),
-                Instant::now(),
-            );
+            self.refuse_offline(&key, &act);
         }
     }
 
@@ -501,11 +498,7 @@ impl Workspace {
             provider: None,
         };
         if !self.call(Operation::Attention(Op::Act(key.clone())), params, cx) {
-            self.home.attention.overlay.refused(
-                &key,
-                model::refusal(&act, "offline"),
-                Instant::now(),
-            );
+            self.refuse_offline(&key, &act);
         }
     }
 
@@ -548,11 +541,7 @@ impl Workspace {
             cx,
         ) {
             for key in keys {
-                self.home.attention.overlay.refused(
-                    &key,
-                    model::refusal(&Act::Dismiss, "offline"),
-                    Instant::now(),
-                );
+                self.refuse_offline(&key, &Act::Dismiss);
             }
         }
     }

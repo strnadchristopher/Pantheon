@@ -553,7 +553,7 @@ impl Method for ReadReview {
     type Reply = Review;
 }
 
-pub use crate::transcript::is_machine_notice as machine_notice;
+use crate::transcript::is_machine_notice;
 
 pub fn metadata(message: &Message) -> Value {
     match &message.display_metadata {
@@ -687,7 +687,7 @@ pub fn group_tools(messages: &[Message], index: usize, running: bool) -> bool {
     !running
         || messages
             .iter()
-            .rposition(|message| message.role == "user" || machine_notice(message))
+            .rposition(|message| message.role == "user" || is_machine_notice(message))
             .is_some_and(|start| index < start)
 }
 
@@ -1151,7 +1151,7 @@ mod tests {
             {"role":"tool", "name":"read_file", "content":"done"},
             {"role":"assistant", "content":"Finished"}
         ])).unwrap();
-        assert!(machine_notice(&messages[0]));
+        assert!(is_machine_notice(&messages[0]));
         assert_eq!(metadata(&messages[0])["duration_seconds"], 12);
         let call = tool_call(&messages, 2);
         assert_eq!(call.name, "terminal");

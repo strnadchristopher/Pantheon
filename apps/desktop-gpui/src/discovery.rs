@@ -2,6 +2,7 @@ use crate::{
     probe,
     scrollbar::{Scrollbar, Scrolls},
     theme::{self, Palette},
+    ui::column,
     workspace::Workspace,
 };
 use gpui::{prelude::*, *};
@@ -22,10 +23,6 @@ impl Step {
             Self::Style => "style",
         }
     }
-}
-
-fn column() -> Div {
-    div().flex().flex_col()
 }
 
 pub fn eyebrow(text: &'static str, palette: Palette) -> Div {
@@ -188,7 +185,7 @@ impl Workspace {
                             }))
                             .child(div().mt(px(2.5)).flex_none().child(theme::icon(
                                 copy.icon,
-                                copy.fallback,
+                                "",
                                 palette.ink.opacity(if chosen { 0.70 } else { 0.70 * 0.65 }),
                                 16.,
                                 self.portal_icons,

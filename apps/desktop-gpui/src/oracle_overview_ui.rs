@@ -634,7 +634,6 @@ impl Workspace {
         let project = id.to_owned();
         row()
             .id(SharedString::from(format!("oracle-working-project:{id}")))
-            .group("oracle-working-project")
             .relative()
             .h(px(36.))
             .pl(px(12.))

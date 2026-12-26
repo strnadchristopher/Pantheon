@@ -647,7 +647,6 @@ pub struct Workspace {
     pub(crate) settings_tab: usize,
     pub(crate) settings_focus: [FocusHandle; 9],
     footer_approval_focus: FocusHandle,
-    composer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
     chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub new_chat_focus: FocusHandle,
@@ -816,7 +815,6 @@ impl Workspace {
             settings_tab: 0,
             settings_focus: std::array::from_fn(|_| cx.focus_handle()),
             footer_approval_focus: cx.focus_handle(),
-            composer_approval_focus: cx.focus_handle(),
             chrome_choice_focus: std::array::from_fn(|_| cx.focus_handle()),
             chrome_menu_anchor: Rc::default(),
             // A tracked handle replaces the button's own, so it must be a Tab stop itself.
@@ -1290,7 +1288,7 @@ The quick brown fox jumps over the lazy dog.
                     notice.display_kind = Some(kind.into());
                     notice.display_metadata =
                         serde_json::json!({"display_text": event.text("display_text")});
-                    if hermes_desktop_gpui::activity_state::machine_notice(&notice)
+                    if hermes_desktop_gpui::transcript::is_machine_notice(&notice)
                         && !(home
                             && (kind == "auto_continue"
                                 || event.text("notification_category") == Some("diagnostic")))

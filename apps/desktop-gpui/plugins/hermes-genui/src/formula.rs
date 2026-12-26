@@ -324,6 +324,10 @@ pub(super) fn on_step(n: f64, min: f64, max: f64, step: f64) -> f64 {
     (snapped * factor).round() / factor
 }
 pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
+    let local_number = |key: &str| {
+        let v = view.local.get(key)?;
+        v.as_f64().or_else(|| v.as_str()?.parse().ok())
+    };
     let mut vars: BTreeMap<String, f64> = b["values"]
         .as_object()
         .into_iter()
@@ -340,13 +344,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
         let key = format!("{path}/input/{id}");
         let min = value(input, &["min"], 0.);
         let max = value(input, &["max"], 100.);
-        let n = view
-            .local
-            .get(&key)
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
+        let n = local_number(&key)
             .unwrap_or(value(input, &["value", "default"], min))
             .clamp(min, max.max(min));
         let n = on_step(n, min, max.max(min), slider_step(input, min, max));
@@ -366,16 +364,10 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
     if b["type"] == "simulate" {
         let name = word(&b["t"], &["name"]);
         let key = format!("{path}/time");
-        let t = view
-            .local
-            .get(&key)
-            .and_then(|v| {
-                v.as_f64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-            })
+        let t = local_number(&key)
             .unwrap_or(value(&b["t"], &["to"], 30.))
             .clamp(0., value(&b["t"], &["to"], 30.));
-        vars.insert(name, t);
+        vars.insert(name.clone(), t);
         root.children.push(
             Node::new(
                 format!("{path}/time"),
@@ -387,8 +379,7 @@ pub(super) fn draw(b: &Value, path: &str, view: &View) -> Node {
             )
             .action("select", json!({"key":key})),
         );
-        let time = word(&b["t"], &["name"]);
-        let curve = json!({"kind":"line","unit":b["unit"],"title":format!("{} over time",title(b)),"x":{"name":time,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
+        let curve = json!({"kind":"line","unit":b["unit"],"title":format!("{} over time",title(b)),"x":{"name":name,"from":0,"to":value(&b["t"],&["to"],30.),"step":value(&b["t"],&["step"],1.)},"series":list(&b["view"],&["piles"])});
         root.children
             .push(sample_chart(&curve, &format!("{path}/simulation"), &vars));
         for (i, pile) in list(&b["view"], &["piles"]).iter().enumerate() {

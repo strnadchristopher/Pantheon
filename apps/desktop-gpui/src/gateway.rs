@@ -131,7 +131,7 @@ impl HydratedSnapshot {
     pub fn with_page(mut self, page: crate::wire::TranscriptPage) -> Self {
         self.older = page.next_cursor.clone();
         self.messages = page.messages();
-        self.artifacts = collect_artifacts_with_display(&self.messages, &[], 0);
+        self.artifacts = collect_artifacts_with_display(&self.messages, &[]);
         self.parsed_tail = Vec::new();
         // These describe the whole transcript, which this client does not hold.
         self.snapshot.transcript_etag = None;
@@ -161,14 +161,8 @@ impl HydratedSnapshot {
         let digests_removed = stored_count - snapshot.messages.len();
         // The chat's files and outputs come from the stored rows (`messages`), the transcript from
         // the display rows when the reply has them; nothing reads the stored rows after this.
-        let index_offset = if snapshot.delta == Some(true) {
-            snapshot.base_message_count.unwrap_or(0)
-        } else {
-            0
-        };
         let display_slice = snapshot.display_messages.as_deref().unwrap_or(&[]);
-        let artifacts =
-            collect_artifacts_with_display(&snapshot.messages, display_slice, index_offset);
+        let artifacts = collect_artifacts_with_display(&snapshot.messages, display_slice);
         // Preserve evidence of stored history before dropping its rows. An empty
         // display projection must not make a meaningful session replaceable.
         snapshot.message_count = Some(
@@ -598,7 +592,7 @@ fn old_gateway_home_refusal_explains_how_to_open_home() {
     let hint = Mutex::new(HashMap::from([(1, ReplyHint::Snapshot("session.resume"))]));
     let expected = "This gateway does not support Oracle. Update the gateway to open it.";
     for hints in [None, Some(&hint)] {
-        assert!(matches!(decode_with_hints(frame, false, hints).unwrap(),
+        assert!(matches!(decode_with_hints(frame, hints).unwrap(),
             Some(Incoming::Reply { reply: Reply::Refused(reason), .. }) if reason == expected));
     }
     assert!(matches!(refused_from_error(&serde_json::json!({
@@ -645,7 +639,6 @@ pub(crate) fn decode(line: &[u8], fixture: bool) -> serde_json::Result<Option<In
 
 pub(crate) fn decode_with_hints(
     line: &[u8],
-    _fixture: bool,
     hints: Option<&Mutex<HashMap<u64, ReplyHint>>>,
 ) -> serde_json::Result<Option<Incoming>> {
     decode_frame(line, false, false, hints)
@@ -1492,8 +1485,8 @@ mod tests {
         })
         .to_string();
         assert_eq!(peek_jsonrpc_reply_id(snap_line.as_bytes()), Some(42));
-        let incoming = decode_with_hints(snap_line.as_bytes(), false, Some(&hints))
-            .expect("hydrated snapshot");
+        let incoming =
+            decode_with_hints(snap_line.as_bytes(), Some(&hints)).expect("hydrated snapshot");
         match incoming {
             Some(Incoming::Reply {
                 id: 42,
@@ -1523,7 +1516,7 @@ mod tests {
         map.insert(7u64, ReplyHint::Snapshot("session.resume"));
         let hints = Mutex::new(map);
         let bad = br#"{"jsonrpc":"2.0","id":7,"result":{"session_id":3}}"#;
-        match decode_with_hints(bad, false, Some(&hints)).expect("frame") {
+        match decode_with_hints(bad, Some(&hints)).expect("frame") {
             Some(Incoming::Reply {
                 id: 7,
                 reply: Reply::Refused(reason),

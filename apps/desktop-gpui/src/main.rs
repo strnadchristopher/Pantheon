@@ -124,11 +124,7 @@ impl AssetSource for DesktopAssets {
                 if let Some(bytes) = self.prepared.get(path) {
                     return Ok(Some(Cow::Owned(bytes.clone())));
                 }
-                // Pantheon's own icon set (`icons.rs`), by name, and the
-                // painted window backdrops.
-                return Ok(icons::asset(path)
-                    .or_else(|| portal_background::backdrop_asset(path))
-                    .map(Cow::Borrowed));
+                return Ok(portal_background::backdrop_asset(path).map(Cow::Borrowed));
             }
         };
         Ok(Some(Cow::Borrowed(bytes)))

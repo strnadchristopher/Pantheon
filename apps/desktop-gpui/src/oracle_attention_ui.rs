@@ -99,17 +99,16 @@ impl Workspace {
     /// The pane's content when the gateway has the feed.
     pub(crate) fn attention_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let attention = &self.home.attention;
-        let Some(feed) = &attention.feed else {
+        if attention.feed.is_none() {
             return match &attention.error {
                 Some(why) => self.attention_failed(why.clone(), palette, cx),
                 None => self.attention_loading(palette),
             };
-        };
+        }
         let groups = attention.groups();
         let offline = self.boot != super::Boot::Ready;
         let everything_quiet = groups.iter().all(|group| group.count() == 0);
         let focus = attention.focus.clone();
-        let _ = feed;
         let list = if everything_quiet {
             self.attention_all_clear(palette)
         } else {
@@ -187,7 +186,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let items = model::items(groups);
-        let now = self.attention_now();
+        let now = super::attention::now_secs();
         let mut first = true;
         let children: Vec<AnyElement> = items
             .iter()

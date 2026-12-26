@@ -3,7 +3,8 @@
 //! empty plot space or Esc lets it go. The chosen mark stays lit while the rest
 //! dim, easing over 150 ms (at once when motion is reduced). With the chart
 //! focused, the arrow keys walk the marks.
-use super::widgets::{card, compact, dot, fade, glow, mono, nice, paint_series, series_color};
+use super::design::card;
+use super::widgets::{compact, dot, fade, glow, mono, nice, paint_series, series_color};
 use crate::{
     probe::Probe,
     shell_widgets::{SWITCH_MOTION, ease_out, reduced_motion},

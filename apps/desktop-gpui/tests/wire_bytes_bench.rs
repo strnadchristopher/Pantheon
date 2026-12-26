@@ -361,7 +361,6 @@ impl ClientCache {
             // Keep cached display_messages, artifacts, and todo_state unchanged.
         } else if snap["delta"] == true {
             let base_disp = snap["base_display_count"].as_u64().unwrap_or(0) as usize;
-            let base_msg = snap["base_message_count"].as_u64().unwrap_or(0) as usize;
             assert_eq!(base_disp, updated.display_messages.len());
             if let Some(rows) = snap["display_messages"].as_array() {
                 updated.display_messages.extend(rows.iter().cloned());
@@ -379,7 +378,6 @@ impl ClientCache {
             let tail_artifacts = hermes_desktop_gpui::chat_files::collect_artifacts_with_display(
                 &tail_msgs,
                 &tail_disp_msgs,
-                base_msg,
             );
             hermes_desktop_gpui::chat_files::merge_artifacts(
                 &mut updated.artifacts,
@@ -398,9 +396,8 @@ impl ClientCache {
                 .collect();
             let rows: Vec<Message> =
                 serde_json::from_value(snap["messages"].clone()).unwrap_or_default();
-            updated.artifacts = hermes_desktop_gpui::chat_files::collect_artifacts_with_display(
-                &rows, &disp_msgs, 0,
-            );
+            updated.artifacts =
+                hermes_desktop_gpui::chat_files::collect_artifacts_with_display(&rows, &disp_msgs);
             updated.todo_state = snap["todo_state"].clone();
         }
         self.transcripts.insert(sid.to_owned(), updated.clone());

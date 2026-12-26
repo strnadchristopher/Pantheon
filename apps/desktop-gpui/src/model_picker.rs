@@ -541,7 +541,7 @@ impl Workspace {
             if snapshot.revision.is_none() {
                 return false;
             }
-            if !unchanged && !self.send_model(model, None, cx) {
+            if !unchanged && !self.send_model_for(self.active, model, None, cx) {
                 return false;
             }
         } else if self.model_choice_supported() {
@@ -596,17 +596,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Writes the active chat's model pick; `confirm` is the token a guarded pick handed out.
-    fn send_model(
-        &mut self,
-        model: Option<ModelChoice>,
-        confirm: Option<String>,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.send_model_for(self.active, model, confirm, cx)
-    }
-
-    /// Writes one tile's model pick through the existing fenced session switch.
+    /// Writes one tile's model pick through the existing fenced session switch; `confirm` is the
+    /// token a guarded pick handed out.
     pub(super) fn send_model_for(
         &mut self,
         key: u64,

@@ -1314,8 +1314,7 @@ impl Workspace {
         let floor = if crate::mvp::MVP {
             0.
         } else if tiled {
-            landing::conversation_dock_insets(self.composer_compact(tile, cx), self.tight_composer)
-                .1
+            landing::conversation_dock_insets(true, self.tight_composer).1
         } else {
             COMPOSER_FLOOR
         };
@@ -1454,11 +1453,10 @@ impl Workspace {
     }
 
     fn conversation(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let compact = self.composer_compact(tile, cx);
         let (fade, floor) = if self.classic {
             (0., 8.)
         } else {
-            landing::conversation_dock_insets(compact, self.tight_composer)
+            landing::conversation_dock_insets(true, self.tight_composer)
         };
         column()
             .min_h_0()
@@ -3134,8 +3132,8 @@ impl Workspace {
         serde_json::json!({"panes": panes_moving, "plugin": docks.plugin})
     }
 
-    /// Move keyboard focus where the last action asked for it: the composer, the notifications bell or the new-chat button.
-    fn run_focus_requests(&mut self, width: Pixels, window: &mut Window, cx: &mut Context<Self>) {
+    /// Move keyboard focus after switching chats or opening the landing surface.
+    fn run_focus_requests(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.active_chats.refocus) && window.focused(cx).is_none() {
             self.focus.focus(window);
         }
@@ -3143,19 +3141,6 @@ impl Workspace {
             self.focus_on_landing = false;
             let focus = if self.current_overlay() == Some(Overlay::NativePlugin) {
                 self.overlay_focus.clone()
-            } else {
-                self.tile().draft.read(cx).focus.clone()
-            };
-            window.on_next_frame(move |window, _| focus.focus(window));
-            window.request_animation_frame();
-        }
-        let notifications = std::mem::take(&mut self.chrome.focus_notifications);
-        let new_chat = std::mem::take(&mut self.chrome.focus_new_chat);
-        if self.current_overlay().is_none() && (notifications || new_chat) {
-            let focus = if notifications && (width >= px(COMPACT) || self.sidebar_sheet_open()) {
-                self.notifications_focus.clone()
-            } else if !notifications && (self.sidebar_docked(width) || self.sidebar_sheet_open()) {
-                self.new_chat_focus.clone()
             } else {
                 self.tile().draft.read(cx).focus.clone()
             };
@@ -3189,18 +3174,15 @@ impl Workspace {
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
-            let compact = self.composer_compact(tile, cx);
             let hint = if self.is_manager_tile(tile.key) {
                 SharedString::from(crate::workspace::MANAGER_HINT)
             } else {
                 draft_hint.clone()
             };
-            if tile.draft.read(cx).placeholder != hint
-                || tile.draft.read(cx).compact_landing != compact
-            {
+            if tile.draft.read(cx).placeholder != hint || !tile.draft.read(cx).compact_landing {
                 tile.draft.update(cx, |editor, cx| {
                     editor.placeholder = hint;
-                    editor.compact_landing = compact;
+                    editor.compact_landing = true;
                     cx.notify();
                 });
             }
@@ -3543,7 +3525,7 @@ impl Workspace {
                         }))
                     })
                     .when(self.ui_settings.shows(StatusItem::Approval), |bar| {
-                        bar.children(self.approval_chip(true, palette, cx))
+                        bar.children(self.approval_chip(palette, cx))
                     })
                     .when(self.ui_settings.shows(StatusItem::Quota), |bar| {
                         bar.children(self.fork_quota_row(palette, cx))
@@ -3740,7 +3722,7 @@ impl Render for Workspace {
         let status_available = !self.classic && width >= px(COMPACT) && size.height > px(480.);
         self.close_unavailable_footer_approval(status_available);
         let docks = self.advance_shell(size, width, window, cx);
-        self.run_focus_requests(width, window, cx);
+        self.run_focus_requests(window, cx);
         let shell = self.shell_geometry(size);
         self.follow_orientation(&shell);
         let motion = self.advance_motion(size, docks, window);

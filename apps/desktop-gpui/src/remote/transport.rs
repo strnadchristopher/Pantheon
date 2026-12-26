@@ -464,7 +464,7 @@ async fn run(
                                 if !line.contains("\"jsonrpc\"") {
                                     return Err(Failure::InvalidResponse);
                                 }
-                                let decoded = decode_with_hints(line.as_bytes(), false, Some(&hints))
+                                let decoded = decode_with_hints(line.as_bytes(), Some(&hints))
                                     .map_err(|_| Failure::InvalidResponse)?;
                                 if let Some(frame) = decoded {
                                     stats.lock().unwrap().observe_incoming(&frame);
@@ -507,7 +507,7 @@ async fn run(
                                 profile_id = id.profile_id.clone();
                                 enqueue(Incoming::Connected(id), line.len())?;
                                 for (frame, size) in early.drain(..) { enqueue(frame, size)?; }
-                            } else if let Some(frame) = decode_with_hints(line.as_bytes(), false, Some(&hints)).map_err(|_| Failure::InvalidResponse)? {
+                            } else if let Some(frame) = decode_with_hints(line.as_bytes(), Some(&hints)).map_err(|_| Failure::InvalidResponse)? {
                                 if identity { enqueue(frame, line.len())?; }
                                 else {
                                     early_bytes += line.len();

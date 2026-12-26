@@ -82,17 +82,13 @@ impl Highlighting {
     }
 
     /// Zero-allocation O(1) lookup by `(code, language, dark)`.
-    pub fn paint_str(&self, code: &str, language: &str, dark: bool) -> Option<Arc<CodePaint>> {
+    pub fn paint(&self, key: &HighlightRequest) -> Option<Arc<CodePaint>> {
+        let (code, language, dark) = (&key.code, key.language(), key.dark());
         let h = hash_request(code, language, dark);
         self.cache.get(&h).and_then(|(cached, paint, _)| {
-            (cached.dark() == dark && cached.language() == language && cached.code == code)
+            (cached.dark() == dark && cached.language() == language && &cached.code == code)
                 .then(|| paint.clone())
         })
-    }
-
-    #[allow(dead_code)]
-    pub fn paint(&self, key: &HighlightRequest) -> Option<Arc<CodePaint>> {
-        self.paint_str(&key.code, key.language(), key.dark())
     }
 
     pub fn request(&mut self, key: &HighlightRequest) {

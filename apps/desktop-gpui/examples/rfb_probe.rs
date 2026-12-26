@@ -92,9 +92,6 @@ fn unix(path: &str, seconds: f32) -> (rfb::Framebuffer, rfb::Stats) {
             }
         }
         let out = decoder.take_output();
-        if std::env::var_os("RFB_PROBE_DEBUG").is_some() {
-            eprintln!("read {n} wrote {}", out.len());
-        }
         socket.write_all(&out).expect("write");
     }
     let span = window_start.elapsed().as_secs_f32();
