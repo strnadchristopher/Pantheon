@@ -17,6 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.turns import sanitize_context
 
 from gateway.session_persistence import authority_persistence
+from gateway.usage_hold.rpc import claimed_retry
 
 _FIELDS = {'session_id', 'route', 'model', 'request_id', 'profile', 'cold_compaction'}
 
@@ -73,6 +74,14 @@ async def retry_with(connection, ref, params):
                 'replayed': True}
     if cold is not None:
         return await _resend_held(connection, ref, store, sid, route, request_id, cold)
+
+    async def run(offered_model):
+        return await _retry(connection, ref, store, sid, route, model or offered_model, request_id)
+    return await claimed_retry(connection, ref, route, request_id, run)
+
+
+async def _retry(connection, ref, store, sid, route, model, request_id):
+    authority = connection.authority
     if model is None:
         from gateway.run import _profile_runtime_scope
         from gateway.session_subscriptions import usable_routes

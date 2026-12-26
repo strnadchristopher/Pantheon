@@ -5227,6 +5227,76 @@ export interface UpstreamAction {
 export interface UpdatesSession {
   session_id: string
 }
+export interface UsageHoldGetParams {
+  profile?: string | null
+  session_id: string
+}
+export interface UsageHoldGetResult {
+  hold?: UsageHold | null
+}
+/** The whole hold, never a patch. Replace a local one only with a higher ``revision``. */
+export interface UsageHold {
+  hold_id: string
+  session_id: string
+  revision: number
+  state: 'offered' | 'waiting' | 'switching' | 'resolved'
+  reason: 'usage_limit'
+  sentence: string
+  exhausted: UsageHoldExhausted
+  resets_at?: number | null
+  opened_at: number
+  options: UsageHoldOption[]
+  selection?: UsageHoldSelection | null
+  phase?: 'compacting' | 'starting' | 'new_chat' | null
+  error?: string | null
+  resolution?: UsageHoldResolution | null
+}
+export interface UsageHoldExhausted {
+  route: string
+  label: string
+  model: string
+  model_label: string
+}
+export interface UsageHoldOption {
+  id: string
+  kind: 'switch' | 'wait'
+  label: string
+  route?: string | null
+  model?: string | null
+  model_label?: string | null
+  remaining_pct?: number | null
+  resets_at?: number | null
+}
+export interface UsageHoldSelection {
+  option_id: string
+  kind: 'switch' | 'wait'
+  route?: string | null
+  label: string
+  model?: string | null
+  model_label?: string | null
+  chosen_at: number
+}
+export interface UsageHoldResolution {
+  outcome: 'continued' | 'continued_in_new_chat' | 'superseded' | 'dismissed'
+  resolved_by: 'choice' | 'reset' | 'new_message' | 'model_change' | 'dismiss'
+  resolved_at: number
+  route?: string | null
+  model?: string | null
+  model_label?: string | null
+  continued_session_id?: string | null
+}
+export interface UsageHoldChooseParams {
+  profile?: string | null
+  session_id: string
+  hold_id: string
+  option_id: string
+  expected_state: 'offered' | 'waiting'
+  request_id: string
+}
+export interface UsageHoldChooseResult {
+  outcome: 'accepted' | 'already_chosen' | 'already_resolved' | 'option_unavailable'
+  hold: UsageHold
+}
 export interface PromptReceiptParams {
   session_id: string
   admission_id: string
@@ -5771,6 +5841,7 @@ export interface CanonicalSnapshot {
   execution_generation: number
   pending: CanonicalPendingAdmission[]
   queue_held?: boolean | null
+  usage_hold?: UsageHold | null
   prompts: CanonicalPendingPrompt[]
   info: CanonicalSnapshotInfo
   missed_approval?: CanonicalMissedApproval | null
@@ -6811,6 +6882,7 @@ export interface ErrorSurface {
   billing_url?: string | null
   org_id?: string | null
   usage_limit?: UsageLimit | null
+  usage_hold_id?: string | null
   [key: string]: unknown
 }
 /** A subscription that could take a failed turn now (``gateway/session_subscriptions.usable_routes``). */
@@ -7284,6 +7356,9 @@ export interface GroupsChangedPayload {
 export interface AttentionChangedPayload {
   profile_id: string
   at: number
+}
+export interface UsageHoldChangedPayload {
+  hold: UsageHold
 }
 /** The whole Active list after a change, pushed to every client of the profile within the change. */
 export interface ActiveChatsChangedPayload {
@@ -8284,6 +8359,10 @@ export interface CanonicalRpcMethods {
   'upstream.open': { params: ProfileParams; result: UpdatesSession }
   /** Read the profile's upstream briefing. */
   'upstream.status': { params: ProfileParams; result: UpstreamStatus }
+  /** Choose what a held chat does; the reply follows the stored choice, not the work. */
+  'usage_hold.choose': { params: UsageHoldChooseParams; result: UsageHoldChooseResult }
+  /** The chat's open usage hold, else the latest resolved one, else null. */
+  'usage_hold.get': { params: UsageHoldGetParams; result: UsageHoldGetResult }
   /** The live voice engine one click tries first; open with auto_engine: true to let the gateway pick. */
   'voice.live_default': { params: VoiceLiveDefaultParams; result: VoiceLiveDefaultResult }
   /** Adopt a registered execution after verifying the live producer claim. */
@@ -8394,6 +8473,8 @@ export const CANONICAL_RPC_METHODS = [
   'upstream.decide',
   'upstream.open',
   'upstream.status',
+  'usage_hold.choose',
+  'usage_hold.get',
   'voice.live_default',
   'worker.adopt',
   'worker.persist',
@@ -8634,6 +8715,8 @@ export interface BackendGatewayEventMap {
   'tool.start': ToolStartPayload
   /** The upstream briefing changed; refetch upstream.status. */
   'upstream.changed': ChangeSignalPayload
+  /** A chat's usage hold started, changed or cleared (state resolved). */
+  'usage_hold.changed': UsageHoldChangedPayload
   /** Barge-in: the spoken interjection interrupted the turn; no payload. */
   'voice.interrupted': Record<string, never>
   /** Live STT text so far while the user is still speaking. */
@@ -8726,6 +8809,7 @@ export const GATEWAY_EVENT_TYPES = [
   'tool.progress',
   'tool.start',
   'upstream.changed',
+  'usage_hold.changed',
   'voice.interrupted',
   'voice.partial',
   'voice.status',
