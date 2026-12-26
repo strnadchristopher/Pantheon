@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// `docs/delivery-contract.md` §6: a blip shorter than this shows nothing.
+const NOTICE_AFTER: Duration = Duration::from_secs(2);
+/// The redials are far enough apart by now that a person may want to press for one.
+const OFFER_AFTER: Duration = Duration::from_secs(15);
+
 impl Workspace {
     pub fn connect(&mut self, cx: &mut Context<Self>) {
         self.reconnect_attempts = 0;
@@ -20,8 +25,7 @@ impl Workspace {
         self.home_disconnected();
         self.gateway = None;
         self.hold_oracle();
-        self.runtime = None;
-        self.gateway_features.clear();
+        self.hold_runtime();
         self.active_chats.disconnect();
         self.disconnect_transcript_media(cx);
         self.requests.clear();
@@ -47,9 +51,6 @@ impl Workspace {
         self.board_disconnected();
         self.configured = false;
         self.pending_setup = None;
-        self.activity.clear();
-        self.activity_rows.clear();
-        self.waiting.clear();
         self.active_list_etag = None;
         self.poll_activity_etag = None;
         self.activity_open = None;
@@ -145,8 +146,7 @@ impl Workspace {
         self.connection += 1;
         self.gateway = None;
         self.hold_oracle();
-        self.runtime = None;
-        self.gateway_features.clear();
+        self.hold_runtime();
         self.active_chats.disconnect();
         self.pending_setup = None;
         self.disconnect_transcript_media(cx);
@@ -177,9 +177,6 @@ impl Workspace {
         self.history.loading = false;
         self.transition_boot(Boot::Offline);
         self.report_error(reason);
-        self.activity.clear();
-        self.activity_rows.clear();
-        self.waiting.clear();
         self.active_list_etag = None;
         self.poll_activity_etag = None;
         self.activity_open = None;
@@ -235,7 +232,7 @@ impl Workspace {
             tile.live_words = None;
             tile.talk_after_dictation = false;
             dictation::paint_live_words(tile, cx);
-            tile.session = None;
+            tile.hold_session();
             tile.refreshing = false;
             tile.running = false;
             tile.turn_clock = TurnClock::default();
@@ -258,26 +255,88 @@ impl Workspace {
             if tile.model_confirm.take().is_some() {
                 tile.notice = Some("Model change interrupted by a gateway disconnect".into());
             }
-            tile.prompts.clear();
         }
+        let held: BTreeSet<_> = self
+            .tabs
+            .iter()
+            .filter_map(|tile| tile.shown_session())
+            .map(|session| session.session_id.clone())
+            .collect();
+        self.activity.retain(|id, _| held.contains(id));
+        // Only a drop that is being redialled counts as an outage; `transport_lost` restores it.
+        self.outage_since = None;
+    }
+
+    /// The next connection may offer something else, so nothing is *called* on the strength of the
+    /// old one, but until it answers the screen keeps drawing what the old one offered.
+    fn hold_runtime(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            self.held_runtime = Some(runtime);
+        }
+    }
+
+    /// Another machine or profile: nothing the last one offered may stay on screen.
+    pub(super) fn forget_connection(&mut self) {
+        self.runtime = None;
+        self.held_runtime = None;
+        self.gateway_features.clear();
+        self.activity.clear();
+        self.activity_rows.clear();
+        self.waiting.clear();
+        self.chrome.approval = None;
+        self.chrome.default_effort = None;
+        self.models.quotas.clear();
+        self.outage_since = None;
+    }
+
+    /// An open chat whose gateway is not answering.
+    pub(crate) fn link_lost(&self) -> bool {
+        self.opened_chat && matches!(self.boot, Boot::Reconnecting | Boot::Offline)
+    }
+
+    /// What to say about the connection. Nothing for the first 2 seconds, so a blip is invisible, and
+    /// then one steady word: redialling swings `boot` between two states several times a minute.
+    pub(crate) fn connection_notice(&self) -> Option<&'static str> {
+        if !self.link_lost() {
+            return None;
+        }
+        match self.outage_since {
+            Some(since) => (since.elapsed() >= NOTICE_AFTER).then_some("Reconnecting"),
+            None if self.boot == Boot::Offline => Some("Disconnected"),
+            None => Some("Reconnecting"),
+        }
+    }
+
+    pub(crate) fn outage_is_long(&self) -> bool {
+        self.outage_since
+            .is_some_and(|since| since.elapsed() >= OFFER_AFTER)
+    }
+
+    /// A turn that was running when the link dropped is drawn as running until the chat is read again.
+    pub(crate) fn turn_shown(&self, tile: &Tile) -> bool {
+        tile.running
+            || tile.session.is_none() && tile.held_running && (self.link_lost() || tile.refreshing)
     }
 
     pub(super) fn transport_lost(&mut self, reason: String, cx: &mut Context<Self>) {
         // A reply can no longer arrive: park whatever a closed tile still held.
         self.finish_closing(true, cx);
+        let outage = self.outage_since;
         self.disconnected(reason, cx);
         if !self.opened_chat {
             return;
         }
-        if self.outage_since.is_none() {
-            self.outage_since = Some(Instant::now());
-            let timer = cx.background_executor().timer(Duration::from_secs(15));
-            cx.spawn(async move |app, cx| {
-                timer.await;
-                let _ = app.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
+        self.outage_since = outage.or_else(|| {
+            for after in [NOTICE_AFTER, OFFER_AFTER] {
+                let timer = cx.background_executor().timer(after);
+                cx.spawn(async move |app, cx| {
+                    timer.await;
+                    let _ = app.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            Some(Instant::now())
+        });
         let delay = reconnect_delay(self.reconnect_attempts, rand::random());
         self.reconnect_attempts = self.reconnect_attempts.saturating_add(1);
         self.banner = None;

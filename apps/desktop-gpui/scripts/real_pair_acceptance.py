@@ -9,6 +9,7 @@ client's probe state (``pair-*.json``) and a screenshot (``pair-*.png``); the ga
 read over a second, plain bridge connection, and what the fake models were sent is read from their
 call logs. A failed step is recorded and the journey moves on; ``results.json`` has every check.
 """
+import contextlib
 import json
 import os
 import queue
@@ -1232,7 +1233,8 @@ def drop_connection(window):
     assert children, "the client has no bridge process"
     for pid in children:
         subprocess.run(["pkill", "-KILL", "-P", pid], check=False, timeout=10)
-        os.kill(int(pid), signal.SIGKILL)
+        with contextlib.suppress(ProcessLookupError):  # it follows its bridge out
+            os.kill(int(pid), signal.SIGKILL)
 
 
 @step
@@ -1325,6 +1327,113 @@ def delivery(j, check):
     if w.read()["state"]["session"] != sid:
         open_chat(w, sid)
     landed(w, sid, text, "app killed mid-send")
+
+
+class Stillness:
+    """Every painted element's place, sampled while the connection breaks and comes back. A *move* is a
+    frame in which something on screen before and after it changed place or size by 1 px or more."""
+
+    def __init__(self, window):
+        self.window, self.frames, self.done = window, [], threading.Event()
+        self.thread = threading.Thread(target=self._sample, daemon=True)
+
+    def _sample(self):
+        last, began = None, time.monotonic()
+        while not self.done.wait(0.008):
+            try:
+                raw = self.window.observe.read_text(encoding="utf-8")
+                if raw == last:
+                    continue
+                frame = json.loads(raw)
+            except (OSError, ValueError):
+                continue
+            last = raw
+            self.frames.append((time.monotonic() - began, frame["state"]["boot"],
+                                {name: anchor["rect"] for name, anchor in frame["anchors"].items()},
+                                (frame["anchors"].get("connection-status") or {}).get("text")))
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join(timeout=5)
+
+    def report(self):
+        moves, gone, seen = [], set(), self.frames[0][2] if self.frames else {}
+        for (_, _, old, _), (at, boot, new, _) in zip(self.frames, self.frames[1:]):
+            moved = {name: [round((b - a) / 64, 1) for a, b in zip(old[name], new[name])]
+                     for name in old.keys() & new.keys()
+                     if name != "turn-progress-flow"  # the running light's own animation
+                     and any(abs(b - a) >= 64 for a, b in zip(old[name], new[name]))}
+            if moved:
+                moves.append({"at": round(at, 2), "boot": boot, "moved": moved})
+            gone |= seen.keys() - new.keys()
+        labels = [(round(at, 2), text["label"]) for at, _, _, text in self.frames if text]
+        return {"frames": len(self.frames), "moves": moves, "gone": sorted(gone), "labels": labels}
+
+
+@step
+def calm_reconnect(j, check):
+    """docs/delivery-contract.md §6: a blip shows nothing, a longer outage says so quietly, and the chat,
+    the draft and every control stay where they were until the gateway answers again."""
+    w, b = j.window, j.backend
+
+    def measured(how, broken, still):
+        held = w.read()["state"]["draft"]
+        with Stillness(w) as still_life:
+            time.sleep(0.3)
+            broken()
+            wait(w, lambda f: f["state"]["boot"] == "ready" and f["state"]["session"] == sid,
+                 f"{how}: the chat did not come back", 60)
+            time.sleep(3)
+        report = still_life.report()
+        (j.out / f"stillness-{how.replace(' ', '-')}.json").write_text(json.dumps(report, indent=1))
+        print(f"STEP {how}: {len(report['moves'])} moves, {len(report['gone'])} elements dropped out", flush=True)
+        if still:
+            # The notice stands in for the activity pill, in a row of fixed height, and grows its button.
+            moves = [move for move in report["moves"] if move["moved"].keys() - {"connection-status"}]
+            gone = [name for name in report["gone"]
+                    if name != "composer-activity-pill" and not name.startswith("session-activity/")]
+            check(f"{how}: nothing moved", not moves, moves[:3])
+            check(f"{how}: nothing dropped out", not gone, gone)
+        check(f"{how}: the draft is untouched", w.read()["state"]["draft"] == held)
+        return report
+
+    def outage():
+        b.kill()
+        for after, name in ((1.0, "blip"), (3.0, "reconnecting"), (14.0, "long")):
+            time.sleep(after)
+            shot(w, j.out, f"calm-{name}", settle=0, park=False)
+        b.start()
+
+    new_chat(w)
+    for text in ("Start the calm chat", "Tell me a little more", "And one last thing"):
+        sid = send(w, text)
+    type_into_draft(w, "A thought I have not sent")
+    w.ids.move(0, 0)
+    time.sleep(4)  # the last reply's own settling is not the outage's
+    shot(w, j.out, "calm-before")
+    report = measured("a dropped socket", lambda: drop_connection(w), True)
+    check("a dropped socket: no notice within the first 2 s", not report["labels"], report["labels"][:2])
+    report = measured("a gateway restart", outage, True)
+    first = report["labels"][0] if report["labels"] else None
+    check("a gateway restart: the notice waits 2 s", first is not None and first[0] >= 2, first)
+    check("a gateway restart: one steady notice", len({label for _, label in report["labels"]}) == 1,
+          sorted({label for _, label in report["labels"]}))
+    shot(w, j.out, "calm-after")
+
+    slow = "Please take your time with this calm one"
+    type_into_draft(w, slow)
+    press_send(w, slow)
+    w.wait(lambda f: f["state"]["running"], "the slow turn did not start")
+    type_into_draft(w, "Typed while it works")
+    time.sleep(1.5)
+    measured("a drop mid-turn", lambda: drop_connection(w), False)
+    shot(w, j.out, "calm-mid-turn")
+    wait(w, lambda f: not f["state"]["running"], "the slow turn did not finish", 60)
+    check("a drop mid-turn: the message is saved once", stored_count(sid, slow) == 1, stored_count(sid, slow))
 
 
 def main(binary, out):

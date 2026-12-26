@@ -279,7 +279,7 @@ impl Workspace {
         self.agent_name = None;
         self.save_task = None;
         self.identity = None;
-        self.runtime = None;
+        self.forget_connection();
         self.opened_chat = false;
         self.tabs = vec![Tile::new(1, cx)];
         Self::watch_draft(&self.tabs[0].draft.clone(), cx);

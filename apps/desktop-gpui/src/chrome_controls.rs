@@ -48,6 +48,9 @@ impl Controls {
     pub fn reset_connection(&mut self) {
         *self = Self {
             usage_offer: self.usage_offer,
+            // Drawn until the next connection reads them again.
+            approval: self.approval,
+            default_effort: self.default_effort,
             ..Self::default()
         };
     }

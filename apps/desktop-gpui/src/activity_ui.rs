@@ -32,25 +32,44 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some((label, color)) = match self.boot {
-            Boot::Offline => Some(("Disconnected", palette.error)),
-            Boot::Reconnecting => Some(("Reconnecting", palette.brand_ink)),
-            _ => None,
-        } {
+        if let Some(label) = self.connection_notice() {
+            let probe = self.probe.clone().filter(|_| tile.key == self.active);
             return row()
+                .relative()
+                .h(px(24.))
                 .px(px(8.))
-                .py(px(4.))
-                .child(muted(label, palette).text_color(color));
+                .gap(px(8.))
+                .child(muted(label, palette).text_size(crate::theme::scaled(12.)))
+                .when(self.outage_is_long(), |notice| {
+                    notice.child(
+                        button(("reconnect", tile.key), "Reconnect now", palette)
+                            .h(px(24.))
+                            .text_size(crate::theme::scaled(12.))
+                            .on_click(cx.listener(|app, _, _, cx| app.connect(cx))),
+                    )
+                })
+                .children(probe.map(|probe| {
+                    canvas(
+                        |_, _, _| (),
+                        move |bounds, _, _, _| {
+                            probe.record(
+                                "connection-status".into(),
+                                bounds,
+                                None,
+                                Some(serde_json::json!({"label": label})),
+                            )
+                        },
+                    )
+                    .absolute()
+                    .inset_0()
+                }));
         }
+        let running = self.turn_shown(tile);
         let sample = tile
-            .session
-            .as_ref()
+            .shown_session()
             .and_then(|session| self.activity.get(&session.session_id));
         let children = self.thrall_count(tile);
-        if sample.is_none()
-            && !tile.running
-            && children == 0
-            && tile.live_activity.processes.is_empty()
+        if sample.is_none() && !running && children == 0 && tile.live_activity.processes.is_empty()
         {
             return div();
         }
@@ -60,7 +79,7 @@ impl Workspace {
         let (state, label) = match sample {
             _ if tile.interrupting => (ActivityState::Working, "Stopping…".into()),
             Some((activity, observed))
-                if !tile.running || activity.summary.state != ActivityState::Idle =>
+                if !running || activity.summary.state != ActivityState::Idle =>
             {
                 let mut label = activity.summary.label();
                 if let Some(age) = activity.seconds_since_activity {
@@ -71,7 +90,7 @@ impl Workspace {
                 }
                 (activity.summary.state, label)
             }
-            _ if tile.running => (ActivityState::Working, "Working".into()),
+            _ if running => (ActivityState::Working, "Working".into()),
             _ if children > 0 => (
                 ActivityState::WaitingOnBackground,
                 "Waiting on background".into(),
@@ -177,8 +196,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Div {
         let sample = tile
-            .session
-            .as_ref()
+            .shown_session()
             .and_then(|session| self.activity.get(&session.session_id));
         let key = tile.key;
         let mut evidence = Vec::new();

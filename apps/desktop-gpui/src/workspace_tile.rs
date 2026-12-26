@@ -119,6 +119,8 @@ impl Tile {
             list_stream_dirty: false,
             thread: std::cell::OnceCell::new(),
             session: None,
+            held_session: None,
+            held_running: false,
             canonical_bot_chat: false,
             cwd: None,
             messages: Vec::new(),
@@ -385,6 +387,8 @@ impl Tile {
         self.cwd = snapshot.info.cwd.take();
         self.canonical_bot_chat = snapshot.info.canonical_bot_chat == Some(true);
         self.session = Some(snapshot);
+        self.held_session = None;
+        self.held_running = false;
         if !self.editing_effort {
             self.draft_effort = None;
         }
@@ -397,6 +401,18 @@ impl Tile {
                 self.list.scroll_to(position);
             }
         }
+    }
+
+    pub(super) fn hold_session(&mut self) {
+        if let Some(session) = self.session.take() {
+            self.held_session = Some(session);
+            self.held_running = self.running;
+        }
+    }
+
+    /// The session to draw. Anything that acts reads `session`, which is only ever a live one.
+    pub(crate) fn shown_session(&self) -> Option<&Snapshot> {
+        self.session.as_ref().or(self.held_session.as_ref())
     }
 
     /// Show a closed chat's last transcript while its resume runs (`ClosedTranscript`).
@@ -471,7 +487,9 @@ impl Tile {
     }
 
     pub(super) fn has_working_item(&self) -> bool {
-        self.running && (self.stream.is_empty() || self.tool.is_some())
+        // A lost connection leaves the row where it was until the chat is read again.
+        let held = self.session.is_none() && self.held_running;
+        (self.running || held) && (self.stream.is_empty() || self.tool.is_some())
     }
 
     pub(super) fn current_thread_tail(&self) -> ThreadTail {
