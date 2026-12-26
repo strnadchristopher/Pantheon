@@ -9,21 +9,15 @@ import json
 
 from ..blocks import PAGE_TYPES, TYPES
 from ..blocks.atoms import IMAGE_URL_FIELDS
-from ..blocks.calculator import FORMULA_HELPERS
-from ..blocks.chart import CHART_KINDS, chart_kind
-from ..blocks.include import ID_PATTERN
-from ..blocks.layout import CONTAINERS, LAYOUT_TYPES
+from ..blocks.chart import CHART_KINDS
+from ..blocks.layout import LAYOUT_TYPES
 from .catalog_text import CATALOG_PATH
 
 __all__ = [
     "CHECKERS",
-    "CONTAINERS",
-    "FORMULA_HELPERS",
-    "ID_PATTERN",
     "IMAGE_URL_FIELDS",
     "MAX_BLOCKS",
     "MAX_NESTING",
-    "chart_kind",
     "check_blocks",
     "child_lists",
     "too_deep",
@@ -151,17 +145,16 @@ def child_lists(block: dict) -> list[tuple[str, list]]:
             if isinstance(tab, dict) and isinstance(tab.get("children"), list)]
 
 
-def too_deep(blocks: list, path: str = "", level: int = 0) -> str | None:
+def too_deep(blocks: list) -> str | None:
     """The problem for the first block holding others that sits more than MAX_NESTING levels down, or None. Walked
-    with a list rather than recursion, so even a board nested hundreds deep gives a problem, not a crash. `path` and
-    `level` say where `blocks` itself sits (show_blocks checks a list found inside a board this way).
+    with a list rather than recursion, so even a board nested hundreds deep gives a problem, not a crash.
 
     [row > row > text] → None (2 levels)
     [9 rows, each inside the last] → "0.children.0.children.0.children.0.children.0.children.0.children.0.children.0
     .children.0: nested too deep (max 8)" (the 9th row)
     [tabs > 8 rows] → the 8th row (the tabs are the first level)
     """
-    stack = [(f"{path}{i}", block, level + 1) for i, block in reversed(list(enumerate(blocks)))]
+    stack = [(str(i), block, 1) for i, block in reversed(list(enumerate(blocks)))]
     while stack:
         here, block, depth = stack.pop()
         if not isinstance(block, dict):

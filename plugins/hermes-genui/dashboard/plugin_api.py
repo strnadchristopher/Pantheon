@@ -23,14 +23,6 @@ from agent.memory_provider import spawn_context_thread
 from hermes_cli.process_identity import release_process_group_once_empty, spawn_owned
 
 
-def _load_store():
-    path = Path(__file__).resolve().parent.parent / "core" / "store.py"
-    spec = importlib.util.spec_from_file_location("hermes_genui_store", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
 def _load_by_path(name: str, *parts: str):
     path = Path(__file__).resolve().parent.parent.joinpath(*parts)
     spec = importlib.util.spec_from_file_location(name, path)
@@ -39,7 +31,7 @@ def _load_by_path(name: str, *parts: str):
     return module
 
 
-store = _load_store()
+store = _load_by_path("hermes_genui_store", "core", "store.py")
 assistant_memory = _load_by_path("hermes_genui_assistant_memory", "core", "assistant", "memory.py")
 dashboard_spec = _load_by_path("hermes_genui_dashboard_spec", "core", "dashboard", "spec.py")
 dashboard_assemble = _load_by_path("hermes_genui_dashboard_assemble", "core", "dashboard", "assemble.py")

@@ -13,18 +13,11 @@ from pathlib import Path
 
 from ..core import store
 from ..core.assistant import memory, track
+from . import assistant
 from . import photos as photo_tool
 
 IDEAS_TOOLSET = "hermes_genui_ideas"
 PHOTO_LIMIT = 6
-
-
-def _blocks(home: Path) -> Path:
-    return home / store.STORE_DIR
-
-
-def _default_home() -> Path:
-    return store.default_root().parents[2]
 
 
 def _list(blocks: Path) -> str:
@@ -61,8 +54,7 @@ def _record(params: dict, blocks: Path, now: datetime) -> str:
     pay = track.safe_url(str(asked)) if asked else None
     site = track.sender_domain(str(item.get("from") or ""))
     if asked and not (pay and site and track.same_site(pay, site)):
-        pay = asked
-        notes.append(f"pay link {pay} refused: not the sender's site ({site or 'unknown'})")
+        notes.append(f"pay link {asked} refused: not the sender's site ({site or 'unknown'})")
         pay = None
     elif pay:
         notes.append("pay link kept")
@@ -74,9 +66,9 @@ def _record(params: dict, blocks: Path, now: datetime) -> str:
 
 def run(params: dict, home: Path | None = None, now: datetime | None = None, find=None) -> str:
     """One assistant_ideas call; home, now and the photo finder are injectable for tests."""
-    home = home or _default_home()
+    home = home or assistant._default_home()
     now = now or datetime.now().astimezone()
-    blocks = _blocks(home)
+    blocks = assistant._blocks(home)
     action = params.get("action")
     if action == "list":
         return _list(blocks)

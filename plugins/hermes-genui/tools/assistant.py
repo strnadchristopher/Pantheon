@@ -129,13 +129,17 @@ def ideas_job_arguments() -> dict:
             "deliver": "local"}
 
 
-def _job_id(home: Path, name: str) -> str | None:
+def _jobs(home: Path) -> list:
+    """The profile's stored Hermes jobs; [] when they can't be read."""
     try:
         data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
-        return None
-    jobs = data.get("jobs") if isinstance(data, dict) else data
-    return next((str(j.get("id")) for j in jobs or [] if isinstance(j, dict) and j.get("name") == name), None)
+        return []
+    return (data.get("jobs") if isinstance(data, dict) else data) or []
+
+
+def _job_id(home: Path, name: str) -> str | None:
+    return next((str(j.get("id")) for j in _jobs(home) if isinstance(j, dict) and j.get("name") == name), None)
 
 
 def _hermes() -> str:
@@ -170,17 +174,7 @@ IDEAS_RETRY_HOURS = 6
 
 def _scheduled(home: Path, name: str) -> bool:
     """Whether the profile's Hermes jobs include one with this name."""
-    try:
-        data = json.loads((home / "cron" / "jobs.json").read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return False
-    jobs = data.get("jobs") if isinstance(data, dict) else data
-    return any(isinstance(j, dict) and j.get("name") == name for j in jobs or [])
-
-
-def check_scheduled(home: Path) -> bool:
-    """Whether the profile's Hermes jobs include the assistant's check (by its name)."""
-    return _scheduled(home, JOB_NAME)
+    return _job_id(home, name) is not None
 
 
 def restore_note(home: Path) -> str:
@@ -193,7 +187,7 @@ def restore_note(home: Path) -> str:
         return ""
     source = config.get("source") or "demo"
     local = local_only()
-    check_missing = not check_scheduled(home)
+    check_missing = not _scheduled(home, JOB_NAME)
     ideas_missing = bool(config.get("ideas")) and not local and not _scheduled(home, IDEAS_JOB_NAME)
     if check_missing and local and source != "demo":
         return (f"The assistant's mail check isn't scheduled, and it stays off: {LOCAL_ONLY_NOTE}. Tell the user; the "

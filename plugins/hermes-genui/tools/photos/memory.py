@@ -40,7 +40,3 @@ class Memory:
             self._kept[key] = (self.clock() + self.ttl, value)
             while len(self._kept) > self.size:
                 self._kept.popitem(last=False)
-
-    def clear(self) -> None:
-        with self._lock:
-            self._kept.clear()

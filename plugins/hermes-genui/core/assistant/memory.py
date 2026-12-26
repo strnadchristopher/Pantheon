@@ -30,7 +30,6 @@ IDEAS_MAX = 4
 CLOSE_FIELDS = ("closed_verb", "closed_why", "closed_at", "evidence_ref")
 STATUSES = ("suggested", "pending", "done", "dismissed")
 TITLE_MAX, DETAIL_MAX, LINE_MAX = 80, 160, 120
-CALENDAR_MAX = 100  # events in the next 14 days
 CHECKS_KEPT = 50
 CALENDAR_MAX = 100  # events in the next 14 days, from a real source
 LOCK = threading.RLock()
@@ -158,16 +157,6 @@ def _calendar_problems(calendar: object) -> list[str]:
             if not (isinstance(event, dict) and _clean(event.get("title"), TITLE_MAX) and _when(event.get("start")))]
 
 
-def _problems(report: object) -> list[str]:
-    """Everything wrong with a report, item by item (for checking recipe examples): [] when all of it records."""
-    found = _report_problems(report)
-    if found:
-        return found
-    for n, item in enumerate(report.get("items", [])):
-        found += [f"items.{n}: {why}" for why in _item_problems(item)]
-    return found + _calendar_problems(report.get("calendar"))
-
-
 def _when(text: object) -> str | None:
     """An event time kept only when it parses: "2026-11-17T08:00:00-08:00" → as given; "tomorrow" → None."""
     value = _clean(text, 40)
@@ -186,11 +175,6 @@ def _event(event: dict) -> dict:
 def load_calendar(root: Path | None = None) -> list[dict]:
     """The calendar the last check saw (a real source; the demo reads its own)."""
     return _read(assistant_dir(root) / "calendar.json", [])
-
-
-def save_calendar(events: list[dict], root: Path | None = None) -> None:
-    with _locked(root):
-        _write(assistant_dir(root) / "calendar.json", [_event(e) for e in events])
 
 
 def _day(text: object) -> str | None:

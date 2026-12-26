@@ -6,6 +6,7 @@ This tool only saves the spec; the plugin puts the board together from live data
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -83,7 +84,7 @@ def apply(params: dict, root: Path | None = None, client: httpx.Client | None = 
         import httpx
         http_ctx = httpx.Client(timeout=10)
     else:
-        http_ctx = _Borrowed(client)
+        http_ctx = nullcontext(client)
     with http_ctx as http:
         problem = _resolve(spec["sections"], http)
     if problem:
@@ -107,17 +108,6 @@ def _uses_mail(sections: list) -> bool:
         elif str(section.get("from", "")).startswith(("assistant.", "calendar.")):
             return True
     return False
-
-
-class _Borrowed:
-    def __init__(self, client):
-        self.client = client
-
-    def __enter__(self):
-        return self.client
-
-    def __exit__(self, *exc):
-        return None
 
 
 def dashboard(params: dict, **kwargs) -> str:
