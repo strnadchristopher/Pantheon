@@ -490,21 +490,11 @@ impl Boards {
 impl Workspace {
     /// Older gateways have no `projects.board.delete`: they get no Delete.
     pub(crate) fn board_delete_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == "project-board-delete-v1")
-        })
+        self.has_capability("project-board-delete-v1")
     }
 
     pub(crate) fn board_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == "project-board-v1")
-        })
+        self.has_capability("project-board-v1")
     }
 
     /// Whether to draw boards: through an outage, what the lost connection offered.
@@ -650,7 +640,7 @@ impl Workspace {
             );
         }
         if self.boards.project.as_deref() != Some(project.as_str()) {
-            self.close_board_panel(window, cx);
+            self.close_board_panel(cx);
             // Each project has its own Project Manager.
             self.drop_manager_tile(cx);
             self.boards.pm.switch_project();
@@ -687,7 +677,7 @@ impl Workspace {
         if !self.boards.open {
             return;
         }
-        self.close_board_panel(window, cx);
+        self.close_board_panel(cx);
         self.drop_manager_tile(cx);
         self.boards.pm.split.leave();
         self.boards.closing = None;
@@ -776,12 +766,7 @@ impl Workspace {
     // --- the panel ---------------------------------------------------------------
 
     /// Show one card in the panel: its text (To Do) or its real chat.
-    pub(crate) fn open_board_card(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_board_card(&mut self, id: String, cx: &mut Context<Self>) {
         let Some(project) = self.boards.project.clone() else {
             return;
         };
@@ -819,7 +804,6 @@ impl Workspace {
         }
         self.sync_board_panel(cx);
         self.focus_board_panel();
-        let _ = window;
         cx.notify();
     }
 
@@ -833,9 +817,8 @@ impl Workspace {
         });
     }
 
-    /// A new To Do item at the top of To Do, open in the panel.
     /// Close the panel. Its text and chat draft are kept; the card keeps focus.
-    pub(crate) fn close_board_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_board_panel(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.boards.panel.take() else {
             return;
         };
@@ -861,7 +844,6 @@ impl Workspace {
             FocusNext::Card(panel.card.clone())
         });
         self.boards.closing = Some(panel);
-        let _ = window;
         cx.notify();
     }
 
@@ -1601,13 +1583,8 @@ impl Workspace {
     }
 
     /// A card's own Merge…: its panel opens on the same confirmation the panel's button shows.
-    pub(crate) fn merge_from_card(
-        &mut self,
-        id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_board_card(id.clone(), window, cx);
+    pub(crate) fn merge_from_card(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_board_card(id.clone(), cx);
         self.begin_merge(id, cx);
     }
 
@@ -2717,7 +2694,7 @@ impl Workspace {
             return true;
         }
         if self.boards.panel.is_some() {
-            self.close_board_panel(window, cx);
+            self.close_board_panel(cx);
         } else {
             self.close_board(window, cx);
         }

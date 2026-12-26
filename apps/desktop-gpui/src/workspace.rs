@@ -683,9 +683,6 @@ pub struct Workspace {
     results: results_ui::ResultsPage,
     home: home::Home,
     pub probe: Option<crate::probe::Probe>,
-    /// Bundled SVG icons are always available; kept for callers that still
-    /// accept a text fallback (e.g. a stripped asset source).
-    pub portal_icons: bool,
     /// Fixture-only raster Portal art (`--portal-assets`): the default orb.
     pub portal_art: bool,
     pub highlighting: Option<Entity<crate::highlighting::Highlighting>>,
@@ -849,7 +846,6 @@ impl Workspace {
             results: Default::default(),
             home: home::Home::default(),
             probe,
-            portal_icons: true,
             portal_art,
             highlighting,
             discovery_step: Default::default(),
@@ -1485,18 +1481,8 @@ The quick brown fox jumps over the lazy dog.
             }
             _ => {}
         }
-        if matches!(
-            event.kind.as_str(),
-            "agent.terminal.output"
-                | "terminal.close"
-                | "subagent.roster"
-                | "subagent.start"
-                | "subagent.complete"
-        ) {
+        if event.kind == "subagent.roster" {
             self.refresh_status_stack(key, cx);
-        }
-        if event.kind == "subagent.start" {
-            self.poll_child_session(key, cx);
         }
         if event.kind == "session.info" {
             self.read_media_modes(key, cx);
@@ -1619,21 +1605,11 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub(crate) fn compact_wire_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == COMPACT_WIRE_CAPABILITY)
-        })
+        self.has_capability(COMPACT_WIRE_CAPABILITY)
     }
 
     pub(crate) fn compact_wire_v2_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == COMPACT_WIRE_V2_CAPABILITY)
-        })
+        self.has_capability(COMPACT_WIRE_V2_CAPABILITY)
     }
 
     fn refresh_activity(&mut self, cx: &mut Context<Self>) {
@@ -1761,15 +1737,6 @@ The quick brown fox jumps over the lazy dog.
     /// One stored-chat search on the gateway: History's and the sidebar's share it (and its
     /// rows), so a result is the same row wherever it shows. `None` with `append` loads more.
     pub(crate) fn run_history_search(
-        &mut self,
-        query: Option<String>,
-        append: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.search_history_inner(query, append, cx)
-    }
-
-    fn search_history_inner(
         &mut self,
         query: Option<String>,
         append: bool,
@@ -2135,7 +2102,7 @@ The quick brown fox jumps over the lazy dog.
     pub fn close_tile(&mut self, key: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.board_open() && (self.is_board_tile(key) || self.boards.shown == Some(key)) {
             // The board's panel shows this chat: closing it closes the panel.
-            self.close_board_panel(window, cx);
+            self.close_board_panel(cx);
             return;
         }
         if !self.board_open()
@@ -2661,14 +2628,8 @@ The quick brown fox jumps over the lazy dog.
                 session_id,
                 input_id,
                 text: submitted_text.clone(),
-                typed_style: (typed
-                    && self.runtime.as_ref().is_some_and(|runtime| {
-                        runtime
-                            .capabilities
-                            .iter()
-                            .any(|capability| capability == WRITING_STYLE_CAPABILITY)
-                    }))
-                .then_some(true),
+                typed_style: (typed && self.has_capability(WRITING_STYLE_CAPABILITY))
+                    .then_some(true),
                 attachments,
                 queued: None,
                 enhance: self.enhance_flag(),
@@ -2844,7 +2805,7 @@ The quick brown fox jumps over the lazy dog.
         }
         if page != Page::Library {
             self.open_management(page, cx);
-        } else if !self.start_workflow(page, cx) {
+        } else if !self.start_workflow(cx) {
             self.page_data
                 .0
                 .insert(page, Err("Gateway unavailable".into()));

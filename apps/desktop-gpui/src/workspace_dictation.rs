@@ -392,13 +392,7 @@ impl Workspace {
                     .child(div().size(px(8.)).rounded(px(2.)).bg(palette.ink))
             })
             .when(!recording && !working, |button| {
-                button.child(crate::theme::icon(
-                    "mic",
-                    "",
-                    palette.muted,
-                    18.,
-                    self.portal_icons,
-                ))
+                button.child(crate::theme::icon("mic", palette.muted, 18.))
             })
             .when(working, |button| {
                 button.child(crate::ui::muted("Transcribing…", palette))

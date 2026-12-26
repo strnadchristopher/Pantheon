@@ -300,8 +300,8 @@ fn directive_parser_is_literal_and_fence_parser_keeps_examples_as_code() {
     );
     assert!(directive("::blocks{id=../config}").is_none());
     assert!(matches!(
-        crate::transcript::blocks("```\n::blocks{id=7f3a09bc}\n```")[0],
-        crate::transcript::Block::Code { .. }
+        crate::markdown::parse("```\n::blocks{id=7f3a09bc}\n```")[0],
+        crate::markdown::MdBlock::Code { .. }
     ));
 }
 

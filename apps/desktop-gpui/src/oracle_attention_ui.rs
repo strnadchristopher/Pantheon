@@ -186,7 +186,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let items = model::items(groups);
-        let now = super::attention::now_secs();
+        let now = crate::status_stack_ui::epoch_seconds();
         let mut first = true;
         let children: Vec<AnyElement> = items
             .iter()

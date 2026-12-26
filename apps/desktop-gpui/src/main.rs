@@ -423,7 +423,7 @@ fn main() -> ExitCode {
                         if let Some(Some(app)) = window.root::<Workspace>() {
                             app.update(cx, |app, cx| {
                                 app.end_voice(None);
-                                app.flush_workspace(cx);
+                                app.persist_workspace(cx);
                             });
                         }
                         true
@@ -450,7 +450,7 @@ fn main() -> ExitCode {
             cx.on_app_quit(move |cx| {
                 let _ = window.update(cx, |app, _, cx| {
                     app.end_voice(None);
-                    app.flush_workspace(cx);
+                    app.persist_workspace(cx);
                 });
                 std::future::ready(())
             })

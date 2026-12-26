@@ -374,13 +374,11 @@ impl Workspace {
                         .child(crate::icons::icon("wand", palette.muted, 11.)),
                 )
             })
-            .child(div().flex_none().child(theme::icon(
-                "chevron-down",
-                "⌄",
-                palette.muted,
-                12.,
-                self.portal_icons,
-            )))
+            .child(
+                div()
+                    .flex_none()
+                    .child(theme::icon("chevron-down", palette.muted, 12.)),
+            )
             .tooltip(move |_, cx| crate::composer_ui::hint(hint.clone(), palette, cx))
             .tab_stop(enabled)
             .when(tile.key == self.active, |pill| {

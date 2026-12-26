@@ -385,10 +385,7 @@ async fn run(
         .then(DeflateStreamCodec::new);
     let describe_req =
         json!({"jsonrpc":"2.0","id":0,"method":"runtime.describe","params":{}}).to_string();
-    let describe_msg = match codec.as_mut() {
-        Some(c) => Message::Binary(c.encode(&describe_req)?.into()),
-        None => Message::Text(describe_req.into()),
-    };
+    let describe_msg = wire_message(codec.as_mut(), describe_req)?;
     socket
         .send(describe_msg)
         .await
@@ -491,10 +488,7 @@ async fn run(
                                 cached_describe = Some(value["result"].clone());
                                 pending_identity = Some(id);
                                 let prof_req = json!({"jsonrpc":"2.0","id":"gpui-profile","method":"profiles.list","params":{"include_sessions":false}}).to_string();
-                                let prof_msg = match codec.as_mut() {
-                                    Some(c) => Message::Binary(c.encode(&prof_req)?.into()),
-                                    None => Message::Text(prof_req.into()),
-                                };
+                                let prof_msg = wire_message(codec.as_mut(), prof_req)?;
                                 socket.send(prof_msg).await.map_err(|_| Failure::Network)?;
                             } else if value["id"] == "gpui-profile" && !identity {
                                 let mut id = pending_identity.take().ok_or(Failure::InvalidResponse)?;
@@ -545,17 +539,13 @@ async fn run(
                         match plugin_frame(&value, &profile_name, &profile_id) {
                             Ok(Some(frame)) => {
                                 let text = frame.to_string();
-                                let msg = match codec.as_mut() {
-                                    Some(c) => Message::Binary(c.encode(&text)?.into()),
-                                    None => Message::Text(text.into()),
-                                };
+                                let msg = wire_message(codec.as_mut(), text)?;
                                 socket.send(msg).await.map_err(|_| Failure::Network)?;
                             }
                             Ok(None) if reads.len() < 4 => {
                                 let session = remote.session.clone();
                                 let profile = profile_name.clone();
-                                let owner = profile_id.clone();
-                                reads.spawn(async move { plugin_http(session, value, &profile, &owner).await });
+                                reads.spawn(async move { plugin_http(session, value, &profile).await });
                             }
                             Ok(None) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway_busy".into()) }, 64)?,
@@ -572,19 +562,15 @@ async fn run(
                             reads.spawn(async move { workflow(session, value, &profile).await });
                         }
                     } else {
-                        let msg = match codec.as_mut() {
-                            Some(c) => Message::Binary(c.encode(&frame)?.into()),
-                            None => Message::Text(frame.into()),
-                        };
+                        let msg = wire_message(codec.as_mut(), frame)?;
                         socket.send(msg).await.map_err(|_| Failure::Network)?;
                     }
                 }
                 reply = reads.join_next(), if !reads.is_empty() => {
-                    let (id, reply) = reply.ok_or(Failure::Network)?.map_err(|_| Failure::Network)??;
-                    let size = reply.to_string().len();
-                    if let Some(frame) = decode(reply.to_string().as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
-                        let _ = id;
-                        enqueue(frame, size)?;
+                    let (_, reply) = reply.ok_or(Failure::Network)?.map_err(|_| Failure::Network)??;
+                    let text = reply.to_string();
+                    if let Some(frame) = decode(text.as_bytes(), false).map_err(|_| Failure::InvalidResponse)? {
+                        enqueue(frame, text.len())?;
                     }
                 }
             }
@@ -689,14 +675,46 @@ pub(crate) fn plugin_route(
     ))
 }
 
+/// A frame as the socket sends it: compressed when a codec was negotiated.
+pub(crate) fn wire_message(
+    codec: Option<&mut DeflateStreamCodec>,
+    text: String,
+) -> Result<Message, Failure> {
+    Ok(match codec {
+        Some(codec) => Message::Binary(codec.encode(&text)?.into()),
+        None => Message::Text(text.into()),
+    })
+}
+
+/// The error code a plugin request reports, `fallback` for failures with none of their own.
+pub(crate) fn plugin_error_code(
+    error: &Failure,
+    frame: &Value,
+    fallback: &'static str,
+) -> &'static str {
+    let genui_board = || {
+        frame["native_plugin"]["plugin"] == "hermes-genui"
+            && frame["native_plugin"]["route"]["path"]
+                .as_str()
+                .is_some_and(|p| p.starts_with("/blocks/"))
+    };
+    match error {
+        Failure::Http(403) => "plugin_disabled",
+        Failure::Http(404) if genui_board() => "board_unavailable",
+        Failure::Http(404) => "plugin_unavailable",
+        Failure::Http(405) => "plugin_route_unavailable",
+        Failure::Http(502) => "plugin_failed",
+        Failure::Http(504) => "plugin_timeout",
+        _ => fallback,
+    }
+}
+
 async fn plugin_http(
     session: SharedSession,
     frame: Value,
     profile: &str,
-    owner: &str,
 ) -> Result<(u64, Value), Failure> {
     let id = frame["id"].as_u64().ok_or(Failure::InvalidResponse)?;
-    plugin_frame(&frame, profile, owner)?;
     let (method, path, body) = plugin_route(&frame, profile)?;
     let seconds = frame["native_plugin"]["timeout_secs"]
         .as_u64()
@@ -709,15 +727,8 @@ async fn plugin_http(
     let reply = match result {
         Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
         Err(Failure::SignInRequired) => return Err(Failure::SignInRequired),
-        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":match error {
-            Failure::Http(403) => "plugin_disabled",
-                    Failure::Http(404) if frame["native_plugin"]["plugin"] == "hermes-genui" && frame["native_plugin"]["route"]["path"].as_str().is_some_and(|p| p.starts_with("/blocks/")) => "board_unavailable",
-                    Failure::Http(404) => "plugin_unavailable",
-            Failure::Http(405) => "plugin_route_unavailable",
-                    Failure::Http(502) => "plugin_failed",
-                    Failure::Http(504) => "plugin_timeout",
-            Failure::SignInRequired | Failure::Network | Failure::Http(_) | Failure::ImageAccessDenied | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "plugin_load_failed",
-        }}}),
+        Err(error) => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,
+            "message":plugin_error_code(&error, &frame, "plugin_load_failed")}}),
     };
     Ok((id, reply))
 }

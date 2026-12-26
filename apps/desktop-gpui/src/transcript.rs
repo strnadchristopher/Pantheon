@@ -437,72 +437,7 @@ const MAX_FRAME: u64 = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block<'a> {
-    Paragraph(&'a str),
     Code { language: &'a str, text: &'a str },
-}
-
-pub fn blocks(text: &str) -> Vec<Block<'_>> {
-    let mut blocks = Vec::new();
-    let mut fence: Option<(char, usize, &str)> = None;
-    let mut start = 0;
-    let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let end = offset + line.len();
-        if let Some((marker, count, info)) = fence {
-            if fence_info(line).is_some_and(|(ch, len, tail)| {
-                ch == marker && len >= count && tail.trim().is_empty()
-            }) {
-                push_code(&mut blocks, info, &text[start..offset]);
-                fence = None;
-                start = end;
-            }
-        } else if let Some((marker, count, info)) = fence_info(line) {
-            if marker != '`' || !info.contains('`') {
-                push_prose(&mut blocks, &text[start..offset]);
-                fence = Some((marker, count, info));
-                start = end;
-            }
-        }
-        offset = end;
-    }
-    if let Some((_, _, info)) = fence {
-        push_code(&mut blocks, info, &text[start..]);
-    } else {
-        push_prose(&mut blocks, &text[start..]);
-    }
-    blocks
-}
-
-fn fence_info(line: &str) -> Option<(char, usize, &str)> {
-    let rest = line.trim_start_matches(' ');
-    if line.len() - rest.len() > 3 {
-        return None;
-    }
-    let marker = rest.chars().next().filter(|ch| matches!(ch, '`' | '~'))?;
-    let width = rest.bytes().take_while(|&ch| ch == marker as u8).count();
-    (width >= 3).then(|| (marker, width, &rest[width..]))
-}
-
-fn push_prose<'a>(blocks: &mut Vec<Block<'a>>, text: &'a str) {
-    blocks.extend(
-        text.split("\n\n")
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-            .map(Block::Paragraph),
-    );
-}
-
-fn push_code<'a>(blocks: &mut Vec<Block<'a>>, info: &'a str, text: &'a str) {
-    let text = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(text);
-    if !text.trim().is_empty() {
-        blocks.push(Block::Code {
-            language: info.split_whitespace().next().unwrap_or(""),
-            text,
-        });
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -698,9 +633,8 @@ pub fn fallback_paint(request: &HighlightRequest) -> CodePaint {
         } else {
             (first.len_utf8(), None)
         };
-        if let Some((previous_len, previous_color)) = runs.last_mut().filter(|(_, c)| *c == color) {
+        if let Some((previous_len, _)) = runs.last_mut().filter(|(_, c)| *c == color) {
             *previous_len += len;
-            let _ = previous_color;
         } else {
             runs.push((len, color));
         }
@@ -1290,28 +1224,6 @@ mod tests {
             "user",
             "My prompt".into()
         )));
-    }
-
-    #[test]
-    fn fences_keep_language_and_payload_without_eating_nested_markers() {
-        assert_eq!(
-            blocks("Intro\n\n````sh title\r\n  echo hi\r\n```\r\n\r\n````\n~~~\n \n~~~\nEnd"),
-            [
-                Block::Paragraph("Intro"),
-                Block::Code {
-                    language: "sh",
-                    text: "  echo hi\r\n```\r\n"
-                },
-                Block::Paragraph("End"),
-            ]
-        );
-        assert_eq!(
-            blocks("~~~python\nprint('é')"),
-            [Block::Code {
-                language: "python",
-                text: "print('é')"
-            }]
-        );
     }
 
     #[test]

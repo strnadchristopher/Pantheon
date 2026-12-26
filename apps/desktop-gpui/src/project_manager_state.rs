@@ -262,11 +262,7 @@ impl Tile {
 
 impl Workspace {
     pub(crate) fn manager_supported(&self) -> bool {
-        self.board_supported()
-            && self
-                .runtime
-                .as_ref()
-                .is_some_and(|runtime| runtime.capabilities.iter().any(|cap| cap == pm::CAPABILITY))
+        self.board_supported() && self.has_capability(pm::CAPABILITY)
     }
 
     /// The board shows as the project view: conversation left, board pane right.
@@ -566,7 +562,7 @@ impl Workspace {
                 .map(|view| view.card.id.clone())
         });
         match found {
-            Some(id) => self.open_board_card(id, window, cx),
+            Some(id) => self.open_board_card(id, cx),
             None => self.open_stored(session, title, window, cx),
         }
     }

@@ -12,41 +12,6 @@ pub fn raw(args: &str, result: &str) -> String {
     .unwrap_or_default()
 }
 
-pub fn summary(args: &str, result: &str) -> String {
-    let args = parse(args);
-    let result = parse(result);
-    let primary = ["command", "query", "pattern", "path", "file_path", "url"]
-        .iter()
-        .find_map(|key| args[*key].as_str())
-        .unwrap_or("");
-    let mut text = primary.split_whitespace().collect::<Vec<_>>().join(" ");
-    if let Some(code) = result["exit_code"].as_i64() {
-        text.push_str(&format!(" · exit {code}"));
-    } else if let Some(hits) = result["matches"]
-        .as_array()
-        .or_else(|| result["results"].as_array())
-        .or_else(|| result["hits"].as_array())
-    {
-        text.push_str(&format!(" · {} hits", hits.len()));
-    }
-    text.trim_start_matches(" · ").chars().take(180).collect()
-}
-
-pub fn error(result: &str) -> String {
-    let value = parse(result);
-    ["error", "stderr", "message"]
-        .iter()
-        .find_map(|key| value[*key].as_str())
-        .or_else(|| value.as_str())
-        .unwrap_or("Tool failed. Expand for details.")
-        .lines()
-        .next()
-        .unwrap_or("Tool failed")
-        .chars()
-        .take(200)
-        .collect()
-}
-
 pub fn language(key: &str, path: Option<&str>) -> Option<&'static str> {
     match key {
         "command" | "cmd" => Some("sh"),
@@ -145,21 +110,9 @@ mod tests {
         );
     }
     #[test]
-    fn summaries_and_languages_are_tool_specific() {
-        assert_eq!(
-            summary(r#"{"command":"cargo check"}"#, r#"{"exit_code":1}"#),
-            "cargo check · exit 1"
-        );
-        assert_eq!(
-            summary(r#"{"query":"needle","path":"src/"}"#, r#"{"hits":[{},{}]}"#),
-            "needle · 2 hits"
-        );
+    fn languages_are_tool_specific() {
         assert_eq!(language("content", Some("src/main.rs")), Some("rust"));
         assert_eq!(language("patch", None), Some("diff"));
-        assert_eq!(
-            error(r#"{"error":"Permission denied\nDetails"}"#),
-            "Permission denied"
-        );
     }
     #[test]
     fn bounded_output_retains_unicode_and_show_all_recovers_more() {

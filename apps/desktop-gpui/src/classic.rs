@@ -164,28 +164,22 @@ impl Workspace {
             .child(div().flex_1())
             .child(
                 button("classic-history", "", palette)
-                    .child(theme::icon("search", "", palette.ink, 14., true))
+                    .child(theme::icon("search", palette.ink, 14.))
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::History, w, cx))),
             )
             .child(
                 button("classic-notifications", "", palette)
-                    .child(theme::icon("bell", "", palette.ink, 14., true))
+                    .child(theme::icon("bell", palette.ink, 14.))
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Tray, w, cx))),
             )
             .child(
                 button("classic-tiling", "", palette)
-                    .child(theme::icon("layout", "", palette.ink, 14., true))
+                    .child(theme::icon("layout", palette.ink, 14.))
                     .on_click(cx.listener(|app, _, w, cx| app.show(Overlay::Workspaces, w, cx))),
             )
             .child(
                 button("classic-sidebar-toggle", "", palette)
-                    .child(theme::icon(
-                        "layout-sidebar-left",
-                        "",
-                        palette.ink,
-                        14.,
-                        true,
-                    ))
+                    .child(theme::icon("layout-sidebar-left", palette.ink, 14.))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.sidebar = !app.sidebar;
                         cx.notify();
@@ -224,25 +218,13 @@ impl Workspace {
                 .border_color(palette.brand_ink.opacity(0.75))
                 .bg(palette.composer)
                 .rounded(px(5.))
-                .child(theme::icon(
-                    "plus",
-                    "+",
-                    palette.muted,
-                    16.,
-                    self.portal_icons,
-                ))
+                .child(theme::icon("plus", palette.muted, 16.))
                 .child(div().flex_1().min_w_0().child(tile.draft.clone()))
                 .when_some(model, |header, model| {
                     header.child(muted(landing::model_label(model), palette))
                 })
                 .children(self.effort_chip(tile, palette, cx))
-                .child(theme::icon(
-                    "mic",
-                    "",
-                    palette.muted,
-                    16.,
-                    self.portal_icons,
-                ))
+                .child(theme::icon("mic", palette.muted, 16.))
                 .child(
                     button(("classic-send", key), "", palette)
                         .child(crate::icons::icon(

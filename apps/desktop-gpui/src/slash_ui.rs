@@ -1049,7 +1049,6 @@ impl Workspace {
         };
         let (name, arg) = (name.to_lowercase(), arg.to_owned());
         let session_id = tile.session.as_ref().map(|s| s.session_id.clone());
-        let running = tile.running;
         let clear = |cx: &mut Context<Self>| {
             draft.update(cx, |editor, cx| {
                 editor.last_sent = editor.text.clone();
@@ -1083,7 +1082,6 @@ impl Workspace {
         };
         // A running turn takes commands the way the gateway's busy contract allows; the
         // gateway answers with its own refusal otherwise, shown in place.
-        let _ = running;
         let sent = self.call(
             Operation::Command {
                 tile: key,

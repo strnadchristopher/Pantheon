@@ -209,14 +209,6 @@ pub const VEIL_MAX: u8 = 90;
 /// Five steps relative to the wallpaper palette's original glass opacity.
 pub const GLASS_DEFAULT: u8 = 3;
 
-fn veil() -> u8 {
-    VEIL_DEFAULT
-}
-
-fn yes() -> bool {
-    true
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct UiSettings {
@@ -224,55 +216,40 @@ pub struct UiSettings {
     pub status_open: bool,
     pub sidebar_width: Option<f32>,
     pub appearance: Appearance,
-    #[serde(default = "yes")]
     pub window_transparent: bool,
-    #[serde(default = "yes")]
     pub window_blur: bool,
-    #[serde(default)]
     pub backdrop: Backdrop,
-    #[serde(default = "veil")]
     pub backdrop_veil: u8,
     pub walglass_transparency: u8,
     /// The backend's auto-archiver reads this key from the profile's
     /// `desktop/ui-settings.json`, so it keeps its snake_case name on disk.
-    #[serde(
-        rename = "auto_archive_inactive",
-        alias = "autoArchiveInactive",
-        default = "yes"
-    )]
+    #[serde(rename = "auto_archive_inactive", alias = "autoArchiveInactive")]
     pub auto_archive_inactive: bool,
     /// Prompt enhancement (the model picker's toggle): sent as
     /// `prompt.submit { enhance }` when the backend offers it.
-    #[serde(default = "yes")]
     pub enhance_prompts: bool,
     /// Sessions show the model's thinking in full (each row can still be
     /// folded or opened on its own).
-    #[serde(default)]
     pub expand_thinking: bool,
     /// Sidebar grouping: by date (the original) or by project.
-    #[serde(default)]
     pub session_grouping: SessionGrouping,
     /// The app-wide text size.
-    #[serde(default)]
     pub text_size: TextSize,
     /// The release channel this app updates from. Unset follows the installed build's own
     /// channel (`native_update::installed_channel`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<Channel>,
     /// The release channel the backend's runtime follows. The backend reads this key from the
     /// profile's `desktop/ui-settings.json` (hermes_cli/fork_runtime_release.py). Unset means
     /// stable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub backend_update_channel: Option<Channel>,
     /// The status bar's optional context-use chip. Its own key, not a `statusItems` entry:
     /// builds that predate it ignore an unknown key but would reject an unknown item.
-    #[serde(default)]
     pub context_meter: bool,
     /// The composer's predicted next prompt after a reply (one small helper call per reply).
-    #[serde(default = "yes")]
     pub suggest_next: bool,
     /// The radial context meter beside Live voice in the composer.
-    #[serde(default = "yes")]
     pub composer_context_meter: bool,
 }
 

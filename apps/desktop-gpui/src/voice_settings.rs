@@ -192,12 +192,7 @@ impl Workspace {
     }
 
     pub(super) fn voice_accounts_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|advertised| advertised == CAPABILITY)
-        })
+        self.has_capability(CAPABILITY)
     }
 
     pub(crate) fn live_voice_account_rows(

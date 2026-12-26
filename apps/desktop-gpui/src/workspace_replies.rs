@@ -12,6 +12,20 @@ fn waiting(rows: &[ActiveSession]) -> BTreeMap<String, WaitKind> {
 }
 
 impl Workspace {
+    /// Take the gateway's running sessions, reading the list again when a turn changed.
+    fn apply_active_sessions(&mut self, sessions: Vec<ActiveSession>, cx: &mut Context<Self>) {
+        self.waiting = waiting(&sessions);
+        let next: BTreeMap<String, ActivitySummary> = sessions
+            .into_iter()
+            .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
+            .collect();
+        let changed = pantheon_state::turns_changed(&self.activity_rows, &next);
+        self.activity_rows = next;
+        if changed {
+            self.refresh_list(false, cx);
+        }
+    }
+
     pub(super) fn response(&mut self, operation: Operation, reply: Reply, cx: &mut Context<Self>) {
         self.route_response(operation, reply, cx);
         if !self.closing.is_empty() {
@@ -235,17 +249,7 @@ impl Workspace {
                     if page.not_modified == Some(true) {
                         return;
                     }
-                    self.waiting = waiting(&page.sessions);
-                    let next: BTreeMap<String, ActivitySummary> = page
-                        .sessions
-                        .into_iter()
-                        .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
-                        .collect();
-                    let changed = pantheon_state::turns_changed(&self.activity_rows, &next);
-                    self.activity_rows = next;
-                    if changed {
-                        self.refresh_list(false, cx);
-                    }
+                    self.apply_active_sessions(page.sessions, cx);
                 }
             }
             Operation::PollActivity => {
@@ -310,17 +314,7 @@ impl Workspace {
                             }
                         }
                     }
-                    self.waiting = waiting(&poll.active_sessions);
-                    let next: BTreeMap<String, ActivitySummary> = poll
-                        .active_sessions
-                        .into_iter()
-                        .filter_map(|row| row.activity.map(|activity| (row.session_key, activity)))
-                        .collect();
-                    let changed = pantheon_state::turns_changed(&self.activity_rows, &next);
-                    self.activity_rows = next;
-                    if changed {
-                        self.refresh_list(false, cx);
-                    }
+                    self.apply_active_sessions(poll.active_sessions, cx);
                 }
             }
             Operation::List(append) => {

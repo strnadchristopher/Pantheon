@@ -342,7 +342,7 @@ impl Workspace {
                 .size_full()
                 .object_fit(ObjectFit::Contain)
                 .into_any_element(),
-            (None, None) => theme::icon("file", "", white().opacity(0.5), 24., self.portal_icons),
+            (None, None) => theme::icon("file", white().opacity(0.5), 24.),
         };
         let mut screen = div()
             .id("file-viewer-video-screen")

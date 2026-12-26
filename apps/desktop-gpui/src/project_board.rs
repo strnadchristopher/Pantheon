@@ -798,7 +798,6 @@ impl Board {
             return None;
         }
         draft.in_flight = Some(draft.body.clone());
-        draft.failed = None;
         Some(Save {
             id: id.to_owned(),
             body: draft.body.clone(),
@@ -1053,10 +1052,6 @@ impl Board {
 
     pub fn note(&mut self, id: &str, text: impl Into<String>) {
         self.notes.insert(id.to_owned(), text.into());
-    }
-
-    pub fn clear_note(&mut self, id: &str) {
-        self.notes.remove(id);
     }
 
     /// Mark the start of a `projects.board.list` read.
