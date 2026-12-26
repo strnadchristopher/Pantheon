@@ -6,7 +6,8 @@ threads (the project named quietly) and Oracle's own thread that asked; Working 
 loose thread with its latest step and the project with threads running; Projects lists every
 project with count chips. A card opens its thread in the pane and Back (or Escape) returns to
 the overview; `overview_changed` re-reads it at once; the pane hides to a dot while something
-needs the person; the divider resizes and resets; a project note in the conversation and a
+needs the person; the divider resizes and resets; the sidebar's sash resizes with no chat
+tiled; a project note in the conversation and a
 project row open the project view, whose conversation labels Oracle's message as Oracle's; a
 failed refresh keeps the last answer; the empty overview says so calmly; and the narrow window
 slides the pane over the conversation.
@@ -189,6 +190,31 @@ def check_pane(window, out):
     check_divider(window, "oracle-divider", "oracle-stage", "oracle-pane", oracle,
                   log=out / "oracle-divider.json")
 
+
+def check_sidebar_sash(window):
+    """With Oracle the only chat open there are no tiles to arrange: the sidebar's sash still
+    resizes it both ways, and Ctrl+Alt+Arrow has nowhere to go."""
+    from project_manager_acceptance import drag_divider
+    chats = [tile["sid"] for tile in window.read()["state"]["pantheon"]["tiles"] if tile["sid"] not in (None, HOME)]
+    require(not chats, f"chats are open beside Oracle, so this proves nothing: {chats}")
+
+    def shown(frame):
+        left, _, right, _ = rect(frame, "sidebar")
+        return right - left
+
+    # The width stops at 280 and 380, so each way is measured from where it began.
+    start = shown(window.read())
+    drag_divider(window, "sidebar-sash", 60)
+    wide = shown(window.wait(lambda f: shown(f) >= start + 30 and not f["state"].get("motion", {}).get("panes"),
+                             "the sash did not widen the sidebar"))
+    drag_divider(window, "sidebar-sash", -60)
+    window.wait(lambda f: shown(f) <= wide - 50 and back_on_oracle(f), "the sash did not narrow the sidebar")
+    for arrow in ("Right", "Down"):
+        window.ids.key(arrow, "Control_L", "Alt_L")
+    time.sleep(0.2)
+    window.wait(back_on_oracle, "Ctrl+Alt+Arrow left Oracle")
+
+
 def check_projects(window, out):
     """A project row opens the project view; Oracle's message there is labelled as Oracle's;
     Escape comes back to Oracle. The project note opens the same view."""
@@ -305,6 +331,7 @@ def journey(window, out, log):
     check_refresh(window, log)
     check_threads(window, out)
     check_pane(window, out)
+    check_sidebar_sash(window)
     check_projects(window, out)
     check_states(window, out, log)
     check_narrow(window, out)
