@@ -385,10 +385,6 @@ def refresh_catalog(force: bool = False) -> bool:
     return False
 
 
-def refresh_catalog_soon() -> None:
-    """Compatibility entry point for callers of the former network refresh."""
-
-
 def catalog_by_id() -> dict[str, CatalogEntry]:
     return {entry.id: entry for entry in CATALOG}
 

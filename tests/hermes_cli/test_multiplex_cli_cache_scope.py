@@ -165,7 +165,7 @@ def test_model_catalog_in_process_copy_is_bound_to_its_cache_file(homes, monkeyp
     same_mtime = time.time() - 5  # identical mtimes: only the path can tell the two files apart
     _write_manifest(a, "vendor/a-model", same_mtime)
     _write_manifest(b, "vendor/b-model", same_mtime)
-    mc.reset_cache()
+    mc.clear_fetch_backoff()
     with _Scoped(a):
         assert [m["id"] for m in mc.get_catalog()["providers"]["openrouter"]["models"]] == ["vendor/a-model"]
     with _Scoped(b):

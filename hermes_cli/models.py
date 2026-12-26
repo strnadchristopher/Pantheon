@@ -68,8 +68,6 @@ from hermes_cli.models_local import (
 
 from hermes_cli.models_catalog_http import _get_json
 from hermes_cli.models_openrouter_cache import (
-    _openrouter_catalog_disk_path,
-    _openrouter_catalog_disk_ttl,
     _read_openrouter_catalog_disk, _write_openrouter_catalog_disk,
     openrouter_catalog_limits,
 )

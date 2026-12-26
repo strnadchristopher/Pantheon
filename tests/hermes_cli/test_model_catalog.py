@@ -23,7 +23,7 @@ def isolated_home(tmp_path, monkeypatch):
     from hermes_cli import model_catalog
     importlib.reload(model_catalog)
     yield home
-    model_catalog.reset_cache()
+    model_catalog.clear_fetch_backoff()
 
 
 def _valid_manifest() -> dict:
