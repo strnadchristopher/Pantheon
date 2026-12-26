@@ -178,14 +178,14 @@ def _has_note(text):
 
 @contextmanager
 def tool_scope(ctx, owner, policy):
-    store = getattr(owner[0], 'persistence', None) if owner is not None else None
-    if store is None or job_of(store, owner[1]) is None:
+    if owner is None:
         yield
         return
     authority, sid, generation = owner
     bound = (authority, SessionRef(authority.profile_id, sid),
              {'admission_id': f'{sid}-{generation}', 'generation': generation})
-    if not tool_turn(bound, owner, policy):
+    # The store is read last: every chat's turn passes through here.
+    if not tool_turn(bound, owner, policy) or job_of(authority_persistence(authority), sid) is None:
         yield
         return
     schema = {'name': _TOOL, 'parameters': JobRead.model_json_schema(),

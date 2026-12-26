@@ -5,7 +5,7 @@
    "undecided": 372
   },
   "rpc": {
-   "authority": 175,
+   "authority": 176,
    "keep-host-wide": 1,
    "undecided": 169
   },
@@ -637,6 +637,7 @@
   {"current_path": "authority; standalone: legacy server.dispatch", "decision": "authority", "handler": "rollback.restore", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "rollback.session_diff", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "routines.action", "kind": "rpc", "ref": ""},
+  {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "routines.chat.resolve", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "routines.snapshot", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "runtime.describe", "kind": "rpc", "ref": ""},
   {"current_path": "authority; standalone: unknown method", "decision": "authority", "handler": "session.account_usage", "kind": "rpc", "ref": ""},
