@@ -110,6 +110,15 @@ def _print_dry_run_preview(candidates, filters) -> None:
         print_truncated(len(candidates) - 100)
 
 
+def _print_one_dry_run_preview(store, args, session_id) -> None:
+    """``--dry-run`` for one session, any format: nothing is written, uploaded or deleted."""
+    resolved = store.sessions.resolve_id(session_id)
+    print(f"Would export session '{resolved}'.")
+    if args.delete_after_verified:
+        targets = list(store.sessions.delete_targets(resolved))
+        print(f"Would then delete {len(targets)} session(s): {', '.join(targets)}")
+
+
 _FILTER_ARGS = (
     "older_than", "newer_than", "before", "after", "source", "title", "end_reason", "cwd", "min_messages",
     "max_messages", "model", "provider", "user", "chat_id", "chat_type", "branch", "min_tokens", "max_tokens",
@@ -428,6 +437,8 @@ def _cmd_export(args, *, persistence=None):
         filters["include_pinned"] = True
     if args.session_id and not persistence.sessions.resolve_id(args.session_id):
         return _not_found(args.session_id)
+    if args.session_id and args.dry_run:
+        return _print_one_dry_run_preview(persistence, args, args.session_id)
 
     def _redact(data):
         if not args.redact or data is None:
@@ -560,6 +571,8 @@ def _export_trace(store, args, filters):
         if not session_id:
             print("No session found to export. Pass --session-id.")
             return 1
+    if session_id and args.dry_run:
+        return _print_one_dry_run_preview(store, args, session_id)
     from agent.trace_upload import TraceRedactionError, build_trace_jsonl, upload_session_trace
     redact_trace = not getattr(args, "no_redact", False)
     if getattr(args, "upload", False):
