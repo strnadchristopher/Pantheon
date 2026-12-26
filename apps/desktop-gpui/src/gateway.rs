@@ -41,6 +41,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/oracle_attention_fixture.py"),
     "\n",
+    include_str!("../scripts/notifications_fixture.py"),
+    "\n",
     include_str!("../scripts/approvals_fixture.py"),
     "\n",
     include_str!("../scripts/goal_fixture.py"),

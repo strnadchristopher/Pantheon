@@ -13,6 +13,7 @@
 #
 # src/ rows are exact paths, sorted, so a new file is never classified by accident of its name.
 # `lane journeys` prints the table as verify reads it and fails on any unclassified source file.
+Cargo.lock full
 Cargo.toml full
 src/activity_rows.rs PARITY_PRAXIS_ONLY=1
 src/activity_state.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
@@ -97,6 +98,8 @@ src/native_update_beta.rs logic
 src/native_update_lock.rs logic
 src/native_update_tests.rs logic
 src/next_prompt.rs logic
+src/notices_ui.rs PARITY_NOTIFICATIONS_ONLY=1
+src/notifications.rs logic
 src/older_messages.rs PARITY_HOME_ONLY=1
 src/optimistic_send.rs logic
 src/oracle_attention.rs logic
@@ -106,6 +109,7 @@ src/oracle_overview.rs logic
 src/oracle_overview_state.rs PARITY_ORACLE_OVERVIEW_ONLY=1
 src/oracle_overview_ui.rs PARITY_ORACLE_OVERVIEW_ONLY=1,PARITY_HOME_ONLY=1
 src/oracle_steps.rs logic
+src/os_notice.rs PARITY_NOTIFICATIONS_ONLY=1
 src/page_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/pages.rs logic
 src/paint_swatches.rs full
@@ -230,6 +234,8 @@ scripts/project_board* PARITY_PROJECT_BOARD_ONLY=1,PARITY_PROJECT_MANAGER_ONLY=1
 scripts/project_manager* PARITY_PROJECT_MANAGER_ONLY=1,PARITY_ORACLE_OVERVIEW_ONLY=1
 scripts/oracle_overview* PARITY_ORACLE_OVERVIEW_ONLY=1,PARITY_ORACLE_ATTENTION_ONLY=1
 scripts/oracle_attention* PARITY_ORACLE_ATTENTION_ONLY=1
+scripts/notifications_* PARITY_NOTIFICATIONS_ONLY=1
+scripts/notification_service.py PARITY_NOTIFICATIONS_ONLY=1
 scripts/approvals_* PARITY_APPROVALS_ONLY=1
 scripts/test_project_board_fixture.py PARITY_PROJECT_BOARD_ONLY=1
 plugins/hermes-genui/* PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1

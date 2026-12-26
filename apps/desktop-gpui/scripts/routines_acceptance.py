@@ -166,13 +166,12 @@ def ordered(snapshot):
 
 
 def ask_notification_journey(window, store):
-    """The desktop notification reads the ask's plain subject and body, and opens the routine."""
+    """`routines.needs_you` refreshes the Routines view. It raises nothing and opens nothing by itself."""
     notifier = store.parent.parent / "bin" / "notify-send"
     if not notifier.parent.is_dir():
         return
     marker = store.with_name("routine-needs-event.json")
     pending = marker.with_suffix(".writing")
-    # The notification reads the plain subject and body, never the slug or raw failure.
     said = store.with_name("notify-args.txt")
     notifier.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$@\" > {said}\nprintf 'default\\n'\n",
                         encoding="utf-8")
@@ -183,15 +182,11 @@ def ask_notification_journey(window, store):
         "title": "Keep the qBittorrent port open", "reason": "Get one from Windscribe.",
         "needs_you_count": 1}), encoding="utf-8")
     pending.replace(marker)
-    window.wait(lambda f: said.exists(), "the ask did not reach the desktop notifier")
-    args = said.read_text(encoding="utf-8").splitlines()
-    require(args[-2:] == ["Time for a new qBittorrent port", "Get one from Windscribe."],
-            f"the notification did not read the plain subject and body: {args}")
-    window.wait(lambda f: "routine-detail" in f["anchors"], "the ask notification did not open the routine")
+    window.wait(lambda f: not marker.exists(), "the fixture did not send the routine event")
+    time.sleep(1)
+    require(not said.exists(), "a routine event raised its own desktop notification")
+    require("routine-detail" not in window.read()["anchors"], "a routine event opened the routine by itself")
     notifier.unlink()
-    window.click("routine-back")
-    window.click("close")
-    window.ready()
 
 
 def save_refused(window):
@@ -330,25 +325,6 @@ def journey(window, out, log):
         shot("created")
         window.click("close")
         window.ready()
-        # The native notification bridge runs in the isolated runner's PATH.
-        notifier = store.parent.parent / "bin" / "notify-send"
-        if notifier.parent.is_dir():
-            notifier.write_text("#!/bin/sh\nprintf 'default\n'\n", encoding="utf-8")
-            notifier.chmod(0o700)
-            marker = store.with_name("routine-needs-event.json")
-            pending = marker.with_suffix(".writing")
-            pending.write_text(json.dumps({
-                "routine_id": "morning", "name": "Morning briefing",
-                "reason": "The morning briefing needs review.", "needs_you_count": 1,
-            }), encoding="utf-8")
-            pending.replace(marker)
-            window.wait(lambda f: "routine-detail" in f["anchors"],
-                        "opening the desktop notification did not select the routine")
-            notifier.unlink()
-            shot("notification-open")
-            window.click("routine-back")
-            window.click("close")
-            window.ready()
     except Exception:
         shot("failure")
         raise

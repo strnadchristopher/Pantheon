@@ -17,7 +17,7 @@ plugin-genui = ["dep:hermes-native-genui"]
 plugin-quota = ["dep:hermes-native-quota"]
 plugin-memory = ["dep:hermes-native-memory"]
 plugin-session-appearance = ["dep:hermes-native-session-appearance"]
-desktop = ["dep:cpal", "dep:gpui", "dep:image", "dep:objc", "dep:raw-window-handle", "dep:tray-icon", "dep:x11rb", "dep:uuid"]
+desktop = ["dep:cpal", "dep:gpui", "dep:image", "dep:objc", "dep:raw-window-handle", "dep:tray-icon", "dep:x11rb", "dep:uuid", "dep:zbus", "dep:windows"]
 
 [[bin]]
 name = "hermes-desktop-gpui"
@@ -63,6 +63,8 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "=0.13.2", optional = true }
+# Desktop notifications (already in the lock via gpui's portal client).
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"], optional = true }
 keyring = { version = "=3.6.3", default-features = false, features = ["async-secret-service", "async-io", "crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -71,6 +73,8 @@ keyring = { version = "=3.6.3", default-features = false, features = ["apple-nat
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "=3.6.3", default-features = false, features = ["windows-native"] }
+# Toasts (already in the lock via gpui).
+windows = { version = "=0.61.3", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"], optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 tray-icon = { version = "=0.24.2", default-features = false, optional = true }

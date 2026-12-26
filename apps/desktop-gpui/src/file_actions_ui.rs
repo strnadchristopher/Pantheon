@@ -113,6 +113,10 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn file_notice_shown(&self) -> bool {
+        self.file_viewer.file_notice.is_some()
+    }
+
     pub(crate) fn file_notice(
         &mut self,
         text: impl Into<String>,

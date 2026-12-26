@@ -680,7 +680,7 @@ impl Workspace {
     }
 
     /// Chats on screen: every tile, or only the fullscreen one.
-    fn visible_chats(&self) -> Vec<String> {
+    pub(super) fn visible_chats(&self) -> Vec<String> {
         self.tabs
             .iter()
             .filter(|tile| {
