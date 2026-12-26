@@ -158,14 +158,14 @@ def _self_contained(page: Path) -> str:
         budget -= size
         return f'{match[1]}{match[2]}{data_uri(asset)}{match[2]}'
 
-    text = page.read_text(encoding='utf-8', errors='replace')
+    text = page.read_text(encoding='utf-8-sig', errors='replace')
     return _LOADING_TAG.sub(lambda tag: _LINK.sub(written_in, tag[0]), text)
 
 
 def _title(title: str, source: str) -> str:
     title = ' '.join(title.split())
     if not title and not is_url(source) and Path(source).suffix.lower() in PAGES:
-        found = _PAGE_TITLE.search(Path(source).read_text(encoding='utf-8', errors='replace'))
+        found = _PAGE_TITLE.search(Path(source).read_text(encoding='utf-8-sig', errors='replace'))
         title = ' '.join(unescape(found[1]).split()) if found else ''
     if not title:
         name = Path(unquote(urlsplit(source).path) if is_url(source) else source)
