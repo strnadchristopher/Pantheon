@@ -160,8 +160,13 @@ impl Workspace {
         self.set_tile_layout(layouts[(index + 1) % layouts.len()], cx);
     }
 
-    fn tile_arrangement(&self, size: Size<Pixels>) -> (tiling::Node, Area) {
+    /// The open chats laid out on the stage, or `None` with no chat to lay out
+    /// (Oracle is not one, so a workspace holding only Oracle has none).
+    fn tile_arrangement(&self, size: Size<Pixels>) -> Option<(tiling::Node, Area)> {
         let ids = self.layout_keys();
+        if ids.is_empty() {
+            return None;
+        }
         let shell = self.shell_geometry(size);
         let area = Area {
             width: shell.stage_width.max(1.),
@@ -185,7 +190,7 @@ impl Workspace {
                 self.tiling.master_ratio,
             )
         };
-        (node, area)
+        Some((node, area))
     }
 
     pub(super) fn advance_panes(&mut self, size: Size<Pixels>, now: std::time::Instant) -> bool {
@@ -194,13 +199,12 @@ impl Workspace {
             || self.board_covers()
             || self.oracle_view()
             || self.screen.open
-            || self.layout_count() == 0
         {
-            self.shell.pane_layout = None;
-            self.shell.pane_reflow = Default::default();
-            return false;
+            return self.clear_panes();
         }
-        let (node, area) = self.tile_arrangement(size);
+        let Some((node, area)) = self.tile_arrangement(size) else {
+            return self.clear_panes();
+        };
         let mut target = Vec::new();
         node.rects(
             Rect {
@@ -222,6 +226,13 @@ impl Workspace {
         self.shell.pane_reflow.moving()
     }
 
+    /// No tiles on the stage, so nothing is moving.
+    fn clear_panes(&mut self) -> bool {
+        self.shell.pane_layout = None;
+        self.shell.pane_reflow = Default::default();
+        false
+    }
+
     pub(super) fn tile_area(
         &self,
         palette: Palette,
@@ -232,7 +243,10 @@ impl Workspace {
         let (node, area) = if let Some(layout) = &self.shell.pane_layout {
             layout
         } else {
-            fallback = self.tile_arrangement(size);
+            let Some(arranged) = self.tile_arrangement(size) else {
+                return div();
+            };
+            fallback = arranged;
             &fallback
         };
         let area = *area;
@@ -676,13 +690,15 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |app, event: &MouseDownEvent, _, cx| {
-                    let (node, area) = app.tile_arrangement(size);
-                    let master_width = match node {
-                        tiling::Node::Split {
-                            axis: tiling::Axis::Row,
-                            weights,
-                            ..
-                        } if app.tiling.layout == Layout::Master
+                    let master_width = match app.tile_arrangement(size) {
+                        Some((
+                            tiling::Node::Split {
+                                axis: tiling::Axis::Row,
+                                weights,
+                                ..
+                            },
+                            area,
+                        )) if app.tiling.layout == Layout::Master
                             && app.tiling.fullscreen.is_none()
                             && weights.len() == 2 =>
                         {
@@ -926,7 +942,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (node, area) = self.tile_arrangement(window.viewport_size());
+        let Some((node, area)) = self.tile_arrangement(window.viewport_size()) else {
+            return;
+        };
         let mut rects = Vec::new();
         node.rects(Rect { x: 0., y: 0., area }, &mut rects);
         let target = if swap {
