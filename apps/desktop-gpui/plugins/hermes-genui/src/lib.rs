@@ -382,9 +382,6 @@ fn draw(b: &Value, path: &str, view: &View, depth: usize) -> Node {
         "text" | "badge" => root.children.push(Node::new(
             format!("{path}/text"),
             match kind {
-                "callout" => Kind::Note {
-                    tone: word(b, &["tone", "kind"]),
-                },
                 "badge" => Kind::Badge {
                     tone: word(b, &["tone"]),
                 },
@@ -1191,13 +1188,17 @@ fn split_unit(unit: &str) -> (String, String) {
     }
 }
 pub(crate) fn amount(n: f64, unit: &str) -> String {
+    with_unit(&pretty(n), unit)
+}
+/// A printed number with its unit around it.
+fn with_unit(number: &str, unit: &str) -> String {
     let (prefix, suffix) = split_unit(unit);
     let gap = if suffix.is_empty() || suffix == "%" {
         ""
     } else {
         " "
     };
-    format!("{prefix}{}{gap}{suffix}", pretty(n))
+    format!("{prefix}{number}{gap}{suffix}")
 }
 const WEEKDAYS: [&str; 7] = [
     "Sunday",

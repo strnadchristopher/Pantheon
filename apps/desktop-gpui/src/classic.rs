@@ -66,7 +66,7 @@ impl Workspace {
                     )
                     .children(self.session_cwd_chip(self.tile(), palette))
                     .child(div().flex_1())
-                    .children(self.approval_chip(true, palette, cx)),
+                    .children(self.approval_chip(palette, cx)),
             )
     }
 

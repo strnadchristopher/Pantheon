@@ -29,9 +29,6 @@ fn option_value(o: &Value) -> Option<f64> {
         number(o)
     }
 }
-fn unit_of(c: &Value) -> String {
-    word(c, &["unit", "suffix"])
-}
 fn start(c: &Value) -> f64 {
     match c["kind"].as_str() {
         Some("choice") => list(c, &["options"])
@@ -98,13 +95,7 @@ fn places(o: &Value, unit: &str, n: Option<f64>) -> u8 {
 }
 /// A value with its unit at fixed places: ("$", 2) 33.984 → "$33.98"; ("%", 0) 18 → "18%".
 pub(crate) fn amount_at(n: f64, unit: &str, decimals: u8) -> String {
-    let (prefix, suffix) = split_unit(unit);
-    let gap = if suffix.is_empty() || suffix == "%" {
-        ""
-    } else {
-        " "
-    };
-    format!("{prefix}{}{gap}{suffix}", fixed(n, decimals))
+    with_unit(&fixed(n, decimals), unit)
 }
 /// A text with each `{formula}` hole worked out; "–" where one can't be.
 pub(super) fn fill(text: &str, vars: &BTreeMap<String, f64>) -> String {
@@ -233,7 +224,7 @@ fn control(c: &Value, path: &str, i: usize, vars: &BTreeMap<String, f64>) -> Opt
     }
     let bind = word(c, &["bind"]);
     let value = *vars.get(&bind)?;
-    let unit = unit_of(c);
+    let unit = word(c, &["unit", "suffix"]);
     let label = match word(c, &["label"]) {
         l if l.is_empty() => bind.clone(),
         l => l,

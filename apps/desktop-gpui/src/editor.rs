@@ -17,9 +17,10 @@ mod layout;
 mod markdown;
 #[path = "editor_smart.rs"]
 mod smart;
+use crate::shell_widgets::reduced_motion;
 use element::EditorElement;
 use gpui::{prelude::*, *};
-use layout::{CachedLine, Layout, reduced_motion, viewport_scroll};
+use layout::{CachedLine, Layout, viewport_scroll};
 use std::{
     cell::{Cell, RefCell},
     ops::Range,

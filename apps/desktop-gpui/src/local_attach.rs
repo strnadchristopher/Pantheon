@@ -598,7 +598,7 @@ mod unix_impl {
                 obj.insert("id".to_owned(), json!(id));
             }
             let text = framed.to_string();
-            decode_with_hints(text.as_bytes(), false, Some(hints))
+            decode_with_hints(text.as_bytes(), Some(hints))
                 .map_err(|_| "Invalid gateway frame".to_owned())
         };
 
@@ -690,7 +690,7 @@ mod unix_impl {
                                         _ => {}
                                     }
                                 }
-                                match decode_with_hints(line.as_bytes(), false, Some(&hints)) {
+                                match decode_with_hints(line.as_bytes(), Some(&hints)) {
                                     Ok(Some(Incoming::Disconnected(reason))) => return Err(reason),
                                     Ok(Some(decoded)) => enqueue(decoded, line.len())?,
                                     Ok(None) => {}
@@ -861,7 +861,7 @@ mod unix_impl {
                     reply = reads.join_next(), if !reads.is_empty() => {
                         if let Some(Ok((_id, reply_val))) = reply {
                             let text = reply_val.to_string();
-                            if let Ok(Some(decoded)) = decode_with_hints(text.as_bytes(), false, Some(&hints)) {
+                            if let Ok(Some(decoded)) = decode_with_hints(text.as_bytes(), Some(&hints)) {
                                 enqueue(decoded, text.len())?;
                             }
                         }
@@ -1126,6 +1126,13 @@ mod unix_impl {
         }
     }
 
+    async fn send_closed_frame(audio_tx: &Sender<(Incoming, usize)>, stream_id: u64, reason: &str) {
+        let v = json!({"audio_in":"closed","stream":stream_id,"reason":reason});
+        if let Some(a) = crate::voice::parse(&v) {
+            let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
+        }
+    }
+
     async fn run_audio_stream(
         endpoint: LocalEndpoint,
         stream_id: u64,
@@ -1141,10 +1148,7 @@ mod unix_impl {
                 .ok()
                 .flatten();
         let Some(ticket) = ticket else {
-            let v = json!({"audio_in":"closed","stream":stream_id,"reason":"ticket_unavailable"});
-            if let Some(a) = crate::voice::parse(&v) {
-                let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-            }
+            send_closed_frame(&audio_tx, stream_id, "ticket_unavailable").await;
             return;
         };
         let qs = {
@@ -1176,10 +1180,7 @@ mod unix_impl {
         )
         .await
         else {
-            let v = json!({"audio_in":"closed","stream":stream_id,"reason":"stream_failed"});
-            if let Some(a) = crate::voice::parse(&v) {
-                let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-            }
+            send_closed_frame(&audio_tx, stream_id, "stream_failed").await;
             return;
         };
         if resp
@@ -1188,10 +1189,7 @@ mod unix_impl {
             .and_then(|v| v.to_str().ok())
             != Some(PROTOCOL)
         {
-            let v = json!({"audio_in":"closed","stream":stream_id,"reason":"protocol_mismatch"});
-            if let Some(a) = crate::voice::parse(&v) {
-                let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-            }
+            send_closed_frame(&audio_tx, stream_id, "protocol_mismatch").await;
             return;
         }
         let mut reason = "closed";
@@ -1234,10 +1232,7 @@ mod unix_impl {
             }
         }
         let _ = ws.close(None).await;
-        let v = json!({"audio_in":"closed","stream":stream_id,"reason":reason});
-        if let Some(a) = crate::voice::parse(&v) {
-            let _ = audio_tx.send((Incoming::Audio(a), 64)).await;
-        }
+        send_closed_frame(&audio_tx, stream_id, reason).await;
     }
 
     #[cfg(test)]

@@ -420,10 +420,6 @@ impl Layout {
     }
 }
 
-pub(super) fn reduced_motion() -> bool {
-    crate::shell_widgets::reduced_motion()
-}
-
 /// Manual scroll survives idle paints. Only an explicit edit/navigation reveals
 /// the caret; clamp *after* reveal so a sub-line viewport cannot go negative.
 pub(super) fn viewport_scroll(

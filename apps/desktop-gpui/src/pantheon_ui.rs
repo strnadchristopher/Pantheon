@@ -313,9 +313,8 @@ impl Workspace {
                         .text_size(crate::theme::scaled(13.))
                         .text_color(palette.ink)
                         .children(probe::region(&self.probe, "row-menu", None))
-                        .on_mouse_down_out(cx.listener(|app, _, window, cx| {
+                        .on_mouse_down_out(cx.listener(|app, _, _, cx| {
                             if app.pantheon.menu.take().is_some() {
-                                let _ = window;
                                 cx.notify();
                             }
                         }))

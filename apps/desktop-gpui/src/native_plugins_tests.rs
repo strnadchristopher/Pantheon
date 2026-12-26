@@ -413,8 +413,11 @@ fn desktop_only_local_enable_cannot_override_gateway_disable() {
     let mut h = Host::default();
     h.bind(scope());
     h.inventory(Inventory::default());
-    h.frontend_enabled("better-session-appearance", true)
-        .unwrap();
+    h.storage
+        .entry("better-session-appearance".into())
+        .or_default()
+        .insert("host.enabled".into(), json!(true));
+    h.inventory(Inventory::default());
     assert!(h.plugin("better-session-appearance").is_some());
     h.inventory(
         serde_json::from_value(
@@ -423,10 +426,6 @@ fn desktop_only_local_enable_cannot_override_gateway_disable() {
         .unwrap(),
     );
     assert!(h.plugin("better-session-appearance").is_none());
-    assert!(
-        h.frontend_enabled("better-session-appearance", true)
-            .is_err()
-    );
 }
 
 #[test]

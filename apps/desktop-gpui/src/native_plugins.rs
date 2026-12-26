@@ -165,14 +165,8 @@ pub struct Host {
 }
 impl Host {
     pub fn bind(&mut self, scope: Scope) {
+        self.disconnect();
         self.scope = Some(scope);
-        self.inventory_ready = false;
-        self.python.clear();
-        self.enabled.clear();
-        self.inventory_rows.clear();
-        self.backend_keys.clear();
-        self.views.clear();
-        self.storage.clear();
     }
     pub fn disconnect(&mut self) {
         self.scope = None;
@@ -246,24 +240,6 @@ impl Host {
     /// The inventory row key that `plugins.manage toggle` expects for a port.
     pub fn backend_key(&self, id: &str) -> Option<&str> {
         self.backend_keys.get(id).map(String::as_str)
-    }
-    pub fn frontend_enabled(&mut self, id: &str, on: bool) -> Result<(), String> {
-        if self.backend_owned(id)
-            || !["hermes-memory-ui", "better-session-appearance"].contains(&id)
-        {
-            return Err("Enable this plugin through the gateway inventory".into());
-        }
-        self.storage
-            .entry(id.into())
-            .or_default()
-            .insert("host.enabled".into(), Value::Bool(on));
-        if on {
-            self.enabled.insert(id.into());
-        } else {
-            self.enabled.remove(id);
-            self.views.retain(|k, _| k.plugin != id);
-        }
-        Ok(())
     }
     pub fn is_python(&self, id: &str) -> bool {
         self.python.contains_key(id)

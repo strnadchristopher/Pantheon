@@ -5,9 +5,10 @@
 //! project notes Oracle posts in its conversation, and the Oracle label on a message it sent a
 //! Project Manager. Drawing lives in `oracle_overview_ui.rs`, state in `oracle_overview_state.rs`.
 use crate::approvals::WaitKind;
+use crate::oracle_attention::lenient;
 use crate::project_manager::{ACTIVITY_MAX, DETAIL_MAX, clip};
 use crate::wire::{Message, Method};
-use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 
 /// The gateway advertises this when Oracle can answer `home.overview`.
 pub const CAPABILITY: &str = "home-overview-v1";
@@ -27,19 +28,6 @@ pub struct ReadOverview {}
 impl Method for ReadOverview {
     const NAME: &'static str = "home.overview";
     type Reply = Overview;
-}
-
-/// One malformed entry is left out; it never costs the person the rest of the overview.
-fn lenient<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: DeserializeOwned,
-{
-    let raw = Option::<Vec<serde_json::Value>>::deserialize(de)?.unwrap_or_default();
-    Ok(raw
-        .into_iter()
-        .filter_map(|item| serde_json::from_value(item).ok())
-        .collect())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -123,10 +111,6 @@ impl Thread {
     }
 }
 
-fn clean_text(text: &str, max: usize) -> String {
-    clip(text, max)
-}
-
 fn clean_opt(text: Option<String>, max: usize) -> Option<String> {
     text.map(|text| clip(&text, max))
         .filter(|text| !text.is_empty())
@@ -140,7 +124,7 @@ impl Overview {
             .retain(|project| !project.id.trim().is_empty());
         self.projects.truncate(PROJECTS_MAX);
         for project in &mut self.projects {
-            project.name = clean_text(&project.name, TITLE_MAX);
+            project.name = clip(&project.name, TITLE_MAX);
             if project.name.is_empty() {
                 project.name = "Untitled project".into();
             }
@@ -151,8 +135,8 @@ impl Overview {
             project.needs.retain(|need| !need.title.trim().is_empty());
             project.needs.truncate(NEEDS_MAX);
             for need in &mut project.needs {
-                need.title = clean_text(&need.title, TITLE_MAX);
-                need.detail = clean_text(&need.detail, DETAIL_MAX);
+                need.title = clip(&need.title, TITLE_MAX);
+                need.detail = clip(&need.detail, DETAIL_MAX);
                 need.session = need.session.take().filter(|sid| !sid.trim().is_empty());
             }
             // A count never says less than the needs it lists.
@@ -162,7 +146,7 @@ impl Overview {
         self.threads
             .retain(|thread| !thread.session.trim().is_empty() && !thread.title.trim().is_empty());
         for thread in &mut self.threads {
-            thread.title = clean_text(&thread.title, TITLE_MAX);
+            thread.title = clip(&thread.title, TITLE_MAX);
             thread.activity = clean_opt(thread.activity.take(), ACTIVITY_MAX);
             thread.detail = clean_opt(thread.detail.take(), DETAIL_MAX);
         }
@@ -181,10 +165,6 @@ impl Overview {
                 .iter()
                 .filter(|thread| thread.needs_you())
                 .count()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.projects.is_empty() && self.threads.is_empty()
     }
 
     pub fn project(&self, id: &str) -> Option<&Project> {
@@ -396,10 +376,6 @@ impl Counts {
         .into_iter()
         .filter(|(_, count)| *count > 0)
         .collect()
-    }
-
-    pub fn is_quiet(&self) -> bool {
-        self.chips().is_empty()
     }
 }
 
@@ -666,7 +642,7 @@ mod tests {
             busy.counts.chips(),
             vec![(Chip::Running, 2), (Chip::PrOpen, 1), (Chip::Todo, 3)]
         );
-        assert!(read.project("p_quiet").unwrap().counts.is_quiet());
+        assert!(read.project("p_quiet").unwrap().counts.chips().is_empty());
         // A count never says less than the needs it lists.
         let short = overview(
             json!({"projects": [{"id": "p", "name": "P", "counts": {"needs_you": 0},
@@ -811,7 +787,8 @@ mod tests {
             {"card": "c", "title": "3"}, {"card": "d", "title": "4"}]}]}));
         assert_eq!(needs.projects[0].needs.len(), NEEDS_MAX);
         assert_eq!(needs.projects[0].name, "Untitled project");
-        assert!(overview(json!({})).is_empty());
+        let empty = overview(json!({}));
+        assert!(empty.projects.is_empty() && empty.threads.is_empty());
         assert_eq!(ReadOverview::NAME, "home.overview");
         assert_eq!(serde_json::to_value(ReadOverview {}).unwrap(), json!({}));
     }

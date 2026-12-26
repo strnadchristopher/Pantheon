@@ -80,10 +80,6 @@ fn media_directive(line: &str) -> Option<String> {
     (!value.is_empty() && !value.contains(['\n', '\r'])).then(|| value.to_owned())
 }
 
-pub fn parse(src: &str) -> Vec<MdBlock> {
-    parse_markdown(src)
-}
-
 pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
     parse_live(src, true)
 }
@@ -93,7 +89,7 @@ pub fn parse_assistant(src: &str) -> Vec<MdBlock> {
 /// reply still streams; a half-typed tag line is held back rather than shown raw.
 pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
     if !src.contains("MEDIA:") && !src.contains("::") {
-        return parse_markdown(src);
+        return parse(src);
     }
     let held = (!complete && !src.ends_with('\n'))
         .then(|| src.rfind('\n').map_or(0, |end| end + 1))
@@ -146,11 +142,11 @@ pub fn parse_live(src: &str, complete: bool) -> Vec<MdBlock> {
         } else {
             continue;
         };
-        out.extend(parse_markdown(&src[start..at]));
+        out.extend(parse(&src[start..at]));
         out.push(block);
         start = offset;
     }
-    out.extend(parse_markdown(&src[start..]));
+    out.extend(parse(&src[start..]));
     out
 }
 
@@ -158,7 +154,7 @@ fn markdown_options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES
 }
 
-fn parse_markdown(src: &str) -> Vec<MdBlock> {
+pub fn parse(src: &str) -> Vec<MdBlock> {
     let mut out = Vec::new();
     let mut inline = Inline {
         text: String::new(),

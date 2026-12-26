@@ -13,10 +13,6 @@ use hermes_desktop_gpui::native_plugins::{Day, Kind, Mark, Node, Segment};
 fn hue(palette: Palette, light: u32, dark: u32) -> Hsla {
     rgb(if palette.dark { dark } else { light }).into()
 }
-/// The one accent inside a board: the theme's (series 1, ticks, the active step).
-pub(super) fn accent(palette: Palette) -> Hsla {
-    design::accent(palette)
-}
 pub(super) fn good(palette: Palette) -> Hsla {
     hue(palette, 0x0f8a5f, 0x34d399)
 }
@@ -45,7 +41,7 @@ fn tone_color(tone: &str, palette: Palette) -> Option<Hsla> {
         "good" | "success" | "done" => good(palette),
         "warn" | "warning" | "tip" => warn(palette),
         "bad" | "error" | "danger" | "critical" => bad(palette),
-        "accent" | "info" | "note" => accent(palette),
+        "accent" | "info" | "note" => design::accent(palette),
         _ => return None,
     })
 }
@@ -66,10 +62,6 @@ pub(super) fn glow(color: Hsla, blur: f32) -> Vec<BoxShadow> {
         blur_radius: px(blur),
         spread_radius: px(0.),
     }]
-}
-/// The block card (charts and the self-drawn widgets share it).
-pub(super) fn card(palette: Palette) -> Div {
-    design::card(palette)
 }
 /// A chip: neutral fill; a tone (good, warn, bad, accent) colours only its text.
 pub(super) fn badge(text: &str, tone: &str, palette: Palette) -> Div {
@@ -181,7 +173,7 @@ fn stat(
         -1 => bad(palette),
         _ => palette.muted,
     };
-    card(palette)
+    design::card(palette)
         .gap(px(XS))
         .child(
             design::words(label.to_string(), Type::Caption, palette)
@@ -583,7 +575,7 @@ fn meter(
                 .rounded_full()
                 .bg(palette.ink.opacity(0.5))
         }));
-    card(palette)
+    design::card(palette)
         .child(
             column()
                 .gap(px(XS))
@@ -658,7 +650,7 @@ fn meter(
 
 /// The count big, the days as quiet dots: done filled in ink, today ringed.
 fn streak(count: &str, unit: &str, days: &[Day], palette: Palette) -> Div {
-    card(palette).child(
+    design::card(palette).child(
         row()
             .w_full()
             .justify_between()
@@ -846,7 +838,7 @@ fn weather(
     let clear = ["sun", "clear", "fair"].iter().any(|w| sky.contains(w)) && !sky.contains("cloud");
     // The bundled set has a cloud and no sun: a clear sky goes without a glyph.
     let glyph = (wet || !clear).then_some("cloud");
-    card(palette)
+    design::card(palette)
         .child(
             row()
                 .w_full()
@@ -919,7 +911,7 @@ pub(super) fn note(
     let surface = if in_card {
         design::tile(palette).w_full()
     } else {
-        card(palette)
+        design::card(palette)
     };
     surface.child(
         row()

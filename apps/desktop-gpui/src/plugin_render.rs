@@ -18,8 +18,8 @@ mod chart;
 mod design;
 #[path = "plugin_widgets.rs"]
 mod widgets;
-use design::{L, M, S, Type, XL, XS};
-use widgets::{accent, mono};
+use design::{L, M, S, Type, XL, XS, accent};
+use widgets::mono;
 
 /// Where a node sits, for the few kinds that draw differently by context.
 #[derive(Clone, Default)]
@@ -167,7 +167,7 @@ impl Workspace {
             | Kind::Heat { .. }
             | Kind::Weather { .. } => root = native_rich(root, &node, icon, palette),
             Kind::Badge { tone } => root = native_badge(root, &node, palette, tone),
-            Kind::Title => root = native_title(root, &node, palette),
+            Kind::Title | Kind::Metric => root = native_title(root, &node, palette, Type::Display),
             Kind::Label => root = native_label(root, &node, palette),
             Kind::Num => root = native_num(root, cell_text),
             Kind::Chart {
@@ -206,9 +206,8 @@ impl Workspace {
                 root = self.native_image(root, &node, palette, &node_id, url, cx)
             }
             Kind::Divider => root = native_divider(root, palette),
-            Kind::Heading => root = native_heading(root, &node, palette),
+            Kind::Heading => root = native_title(root, &node, palette, Type::Title),
             Kind::Check(on) => root = native_check(root, &node, palette, icon, on),
-            Kind::Metric => root = native_metric(root, &node, palette),
             Kind::Muted => root = native_muted(root, &node, palette),
             Kind::Error => root = native_error(root, &node, palette),
             Kind::Callout => root = native_callout(root, &node, palette),
@@ -707,7 +706,7 @@ impl Workspace {
                 .when(ghost && icon == Some("globe"), |g| g.ml(px(-S)))
                 .rounded(px(design::INNER))
                 .text_color(match node.kind {
-                    Kind::Primary => primary_text(palette),
+                    Kind::Primary => design::on_ink(palette),
                     Kind::Ghost if icon == Some("globe") => accent(palette),
                     _ => palette.ink,
                 })
@@ -718,7 +717,7 @@ impl Workspace {
                     crate::icons::icon(
                         name,
                         match node.kind {
-                            Kind::Primary => primary_text(palette),
+                            Kind::Primary => design::on_ink(palette),
                             Kind::Ghost if name == "globe" => accent(palette),
                             _ => palette.muted,
                         },
@@ -980,10 +979,6 @@ fn blank(node: &Node) -> bool {
         && node.children.is_empty()
 }
 
-fn primary_text(palette: Palette) -> Hsla {
-    design::on_ink(palette)
-}
-
 /// A selected tab: lifted off the bar.
 fn selected_tab(palette: Palette) -> Hsla {
     if palette.dark {
@@ -1108,9 +1103,9 @@ fn native_badge(mut root: Div, node: &Node, palette: Palette, tone: &String) -> 
     root
 }
 
-/// A board's own title.
-fn native_title(mut root: Div, node: &Node, palette: Palette) -> Div {
-    root = design::type_(root, Type::Display)
+/// A title, a heading between blocks, or the one reading that leads its block.
+fn native_title(mut root: Div, node: &Node, palette: Palette, step: Type) -> Div {
+    root = design::type_(root, step)
         .text_color(palette.ink)
         .child(node.text.clone());
     root
@@ -1146,14 +1141,6 @@ fn native_divider(mut root: Div, palette: Palette) -> Div {
     root
 }
 
-/// A block heading: a card's title, or a heading between blocks.
-fn native_heading(mut root: Div, node: &Node, palette: Palette) -> Div {
-    root = design::type_(root, Type::Title)
-        .text_color(palette.ink)
-        .child(node.text.clone());
-    root
-}
-
 /// A done/not-done line with no action.
 fn native_check(
     mut root: Div,
@@ -1170,14 +1157,6 @@ fn native_check(
         .child(widgets::check_box(*on, palette))
         .children(icon.map(|name| crate::icons::icon(name, palette.muted, 16.)))
         .when(*on, |row| row.text_color(palette.muted))
-        .child(node.text.clone());
-    root
-}
-
-/// One reading that leads its block.
-fn native_metric(mut root: Div, node: &Node, palette: Palette) -> Div {
-    root = design::type_(root, Type::Display)
-        .text_color(palette.ink)
         .child(node.text.clone());
     root
 }

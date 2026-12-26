@@ -3,7 +3,7 @@
 //! plugin; readouts tick to each new value. Every control row takes keyboard
 //! focus: ←/→ (and ↑/↓, +/−) step it, Space or Enter flips a toggle.
 use super::super::Workspace;
-use super::widgets::{accent, mono};
+use super::{design::accent, widgets::mono};
 use crate::{
     icons::icon,
     probe,
@@ -109,6 +109,12 @@ fn keyed(
 
 impl Workspace {
     /// The listener that sets a control to `n`: its action, with the number merged in.
+    fn with_control_value(action: &plugins::Action, n: f64) -> plugins::Action {
+        let mut action = action.clone();
+        action.value["value"] = json!(n);
+        action
+    }
+
     fn app_set<E: 'static>(
         &self,
         key: &ViewKey,
@@ -117,8 +123,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl Fn(&E, &mut Window, &mut App) + 'static {
         let key = key.clone();
-        let mut action = action.clone();
-        action.value["value"] = json!(n);
+        let action = Self::with_control_value(action, n);
         cx.listener(move |app, _: &E, window, cx| {
             app.native_action(&key, &action, window, cx);
             cx.stop_propagation();
@@ -196,9 +201,7 @@ impl Workspace {
             cx.listener(move |app, event: &KeyDownEvent, window, cx| {
                 let pressed = event.keystroke.key.as_str();
                 if let Some(n) = keyed(&style, value, range, step, &options, pressed) {
-                    let mut action = action.clone();
-                    action.value["value"] = json!(n);
-                    app.native_action(&key, &action, window, cx);
+                    app.native_action(&key, &Self::with_control_value(&action, n), window, cx);
                     cx.stop_propagation();
                 }
             })
@@ -413,16 +416,6 @@ impl Workspace {
                 lo + f64::from(f) * (hi - lo)
             })
         };
-        let set = |n: f64,
-                   app: &mut Workspace,
-                   window: &mut Window,
-                   cx: &mut Context<Workspace>,
-                   key: &ViewKey,
-                   action: &plugins::Action| {
-            let mut action = action.clone();
-            action.value["value"] = json!(n);
-            app.native_action(key, &action, window, cx);
-        };
         let (pressed, dragged, painted) = (bounds.clone(), bounds.clone(), bounds.clone());
         let (down_key, down_action, move_key, move_action) =
             (key.clone(), action.clone(), key.clone(), action.clone());
@@ -470,7 +463,8 @@ impl Workspace {
                         MouseButton::Left,
                         cx.listener(move |app, event: &MouseDownEvent, window, cx| {
                             if let Some(n) = at(&pressed, event.position.x) {
-                                set(n, app, window, cx, &down_key, &down_action);
+                                let action = Self::with_control_value(&down_action, n);
+                                app.native_action(&down_key, &action, window, cx);
                             }
                             cx.stop_propagation();
                         }),
@@ -478,7 +472,8 @@ impl Workspace {
                     .on_mouse_move(cx.listener(move |app, event: &MouseMoveEvent, window, cx| {
                         if event.pressed_button == Some(MouseButton::Left) {
                             if let Some(n) = at(&dragged, event.position.x) {
-                                set(n, app, window, cx, &move_key, &move_action);
+                                let action = Self::with_control_value(&move_action, n);
+                                app.native_action(&move_key, &action, window, cx);
                             }
                         }
                     }))

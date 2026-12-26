@@ -1,4 +1,3 @@
-use super::composer_effort::effort_label;
 use super::{Boot, Operation, Overlay, Workspace};
 use crate::{
     probe,
@@ -32,8 +31,6 @@ pub struct Controls {
     /// so the workspace file round-trips without inventing a decision.
     pub usage_offer: UsageOffer,
     pub saving_approval: bool,
-    pub focus_new_chat: bool,
-    pub focus_notifications: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -114,66 +111,42 @@ impl Workspace {
         }
     }
 
-    pub fn approval_chip(
-        &self,
-        footer: bool,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    pub fn approval_chip(&self, palette: Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.chrome.approval?;
         let label = approval_label(mode);
         let disabled = self.boot != Boot::Ready || self.chrome.saving_approval;
-        let id = if footer {
-            "footer-approval"
-        } else {
-            "composer-approval"
-        };
-        let (overlay, focus) = if footer {
-            (Overlay::FooterApproval, &self.footer_approval_focus)
-        } else {
-            (Overlay::Approval, &self.composer_approval_focus)
-        };
-        let zap = || crate::theme::icon("zap", "", palette.ink, 12., self.portal_icons);
+        let id = "footer-approval";
+        let (overlay, focus) = (Overlay::FooterApproval, &self.footer_approval_focus);
         let chip = button(id, "", palette)
             .relative()
-            .h(px(24.))
             .text_size(crate::theme::scaled(12.))
-            .when(!footer, |chip| {
-                chip.px(px(4.))
-                    .gap(px(4.))
-                    .child(zap())
-                    .child(div().child(label))
-                    .child(crate::theme::icon(
-                        "chevron-down",
-                        "⌄",
-                        palette.ink.opacity(0.5),
-                        12.,
-                        self.portal_icons,
-                    ))
-            })
             // The footer chip paints 20px tall but takes clicks across 24px
             // inside its 1px focus border, and names what it controls instead
             // of a bare "Off". The negative margin keeps the strip's height.
-            .when(footer, |chip| {
-                chip.h(px(26.))
-                    .my(px(-3.))
-                    .px(px(0.))
-                    .bg(gpui::transparent_black())
-                    .font_family("JetBrains Mono")
-                    .tooltip(crate::shell_widgets::tooltip(approval_hint(mode), palette))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(20.))
-                            .px(px(4.))
-                            .gap(px(4.))
-                            .rounded(px(4.))
-                            .bg(palette.chip())
-                            .child(zap())
-                            .child(format!("Approvals: {label}")),
-                    )
-            })
+            .h(px(26.))
+            .my(px(-3.))
+            .px(px(0.))
+            .bg(gpui::transparent_black())
+            .font_family("JetBrains Mono")
+            .tooltip(crate::shell_widgets::tooltip(approval_hint(mode), palette))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(20.))
+                    .px(px(4.))
+                    .gap(px(4.))
+                    .rounded(px(4.))
+                    .bg(palette.chip())
+                    .child(crate::theme::icon(
+                        "zap",
+                        "",
+                        palette.ink,
+                        12.,
+                        self.portal_icons,
+                    ))
+                    .child(format!("Approvals: {label}")),
+            )
             .track_focus(focus)
             .children(probe::region(
                 &self.probe,
@@ -296,13 +269,12 @@ impl Workspace {
         viewport: Size<Pixels>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let reasoning = mode == Overlay::Reasoning;
         let tiling = mode == Overlay::TilingMenu;
         let models = mode == Overlay::ModelPicker;
         let padding = px(landing::DROPDOWN_PADDING);
         let width = px(if models {
             336.
-        } else if reasoning || tiling {
+        } else if tiling {
             208.
         } else {
             288.
@@ -324,15 +296,7 @@ impl Workspace {
                 if models {
                     return;
                 }
-                let choices = if reasoning {
-                    app.supported_efforts(app.tile()).len()
-                } else {
-                    APPROVAL_CHOICES.len()
-                };
-                if choices == 0 {
-                    return;
-                }
-                let choices = &app.chrome_choice_focus[..choices];
+                let choices = &app.chrome_choice_focus[..APPROVAL_CHOICES.len()];
                 let focused = choices.iter().position(|focus| focus.is_focused(window));
                 let last = choices.len() - 1;
                 let next = match event.keystroke.key.as_str() {
@@ -344,17 +308,13 @@ impl Workspace {
                 };
                 choices[next].focus(window);
             }))
-            .when(reasoning, |menu| {
-                menu.child(muted("Effort", palette).px(px(9.)).py(px(4.)))
-                    .children(self.effort_rows(palette, cx))
-            })
             .when(tiling, |menu| {
                 menu.p(px(4.)).children(self.tiling_menu_rows(palette, cx))
             })
             .when(models, |menu| {
                 menu.child(self.model_picker_contents(palette, viewport.height, cx))
             })
-            .when(!reasoning && !tiling && !models, |menu| {
+            .when(!tiling && !models, |menu| {
                 menu.p(px(4.)).children(self.approval_rows(palette, cx))
             });
 
@@ -453,28 +413,6 @@ impl Workspace {
         )
         .chain(choices)
         .collect()
-    }
-
-    fn effort_rows(&self, palette: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let key = self.active;
-        let selected = self.shown_effort(self.tile());
-        self.supported_efforts(self.tile())
-            .into_iter()
-            .enumerate()
-            .map(|(index, effort)| {
-                let label = effort_label(effort);
-                self.menu_choice(
-                    index,
-                    format!("effort-choice-{label}"),
-                    label,
-                    selected == Some(effort),
-                    palette,
-                )
-                .h(px(24.))
-                .on_click(cx.listener(move |app, _, _, cx| app.choose_effort(key, effort, cx)))
-                .into_any_element()
-            })
-            .collect()
     }
 
     fn menu_choice(

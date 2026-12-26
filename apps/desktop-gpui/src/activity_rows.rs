@@ -63,13 +63,10 @@ mod failed_turn_tests {
     }
 }
 
-fn expanded(id: &str, cx: &App) -> bool {
+/// Whether the reader opened (or, for thinking, flipped) this row.
+pub(crate) fn expanded(id: &str, cx: &App) -> bool {
     cx.try_global::<ExpandedRows>()
         .is_some_and(|state| state.0.contains(id))
-}
-
-pub(super) fn reduced_motion() -> bool {
-    crate::shell_widgets::reduced_motion()
 }
 
 fn transition(id: &str, cx: &App) -> Option<bool> {
@@ -78,7 +75,7 @@ fn transition(id: &str, cx: &App) -> Option<bool> {
         .try_global::<ExpandedRows>()
         .and_then(|s| s.1.get(id))
         .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(180));
-    (open || (closing && !reduced_motion())).then_some(open)
+    (open || (closing && !crate::shell_widgets::reduced_motion())).then_some(open)
 }
 
 fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
@@ -88,7 +85,6 @@ fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
     format!("activity-result-{:?}-{}", cx.entity_id(), hasher.finish())
 }
 
-/// Stable integration contract for the transcript lane.
 pub fn render_background_result(
     msg: &Message,
     palette: &Palette,
@@ -270,11 +266,6 @@ pub(crate) fn tool_details_id(scope: u64, messages: &[Message], index: usize) ->
     format!("tool-{scope}-{call}")
 }
 
-/// Whether the reader opened (or, for thinking, flipped) this row.
-pub(crate) fn is_open(id: &str, cx: &App) -> bool {
-    expanded(id, cx)
-}
-
 /// A tool line's details, inline under it while open (and while it folds
 /// away): the call's arguments and its output, in the transcript's
 /// inspectable tool view.
@@ -299,7 +290,7 @@ pub(crate) fn tool_details(
         cx,
     );
     let frame = div().w_full().min_w_0().pt(px(4.)).pb(px(8.)).pl(px(22.));
-    if reduced_motion() {
+    if crate::shell_widgets::reduced_motion() {
         return Some(frame.child(details).into_any_element());
     }
     Some(
@@ -319,18 +310,6 @@ pub(crate) fn tool_details(
             )
             .into_any_element(),
     )
-}
-
-/// A thinking row; `expand` is the "Expand thinking" setting.
-pub(crate) fn render_thinking(
-    message: &Message,
-    id: &str,
-    expand: bool,
-    palette: Palette,
-    presentation: &Presentation,
-    cx: &mut Context<Workspace>,
-) -> AnyElement {
-    tool_ui::thinking(message, id, expand, palette, presentation, cx)
 }
 
 /// Forgets which thinking rows the reader flipped: a new setting applies to

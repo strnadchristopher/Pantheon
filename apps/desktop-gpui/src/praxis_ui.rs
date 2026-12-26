@@ -157,7 +157,7 @@ impl Workspace {
             highlighting: self.highlighting.clone(),
             tile: Some(key),
         };
-        crate::activity_rows::render_thinking(
+        crate::activity_rows::tool_ui::thinking(
             message,
             &format!("{}{key}-{msg_ix}", crate::activity_rows::THINKING_PREFIX),
             self.ui_settings.expand_thinking,
@@ -194,7 +194,7 @@ impl Workspace {
         let active = step.state == State::Active;
         let failed = step.state == State::Failed;
         let details_id = crate::activity_rows::tool_details_id(key, messages, message);
-        let open = crate::activity_rows::is_open(&details_id, cx);
+        let open = crate::activity_rows::expanded(&details_id, cx);
         let glyph = div().size(px(5.)).rounded_full().bg(if failed {
             palette.error
         } else if active {

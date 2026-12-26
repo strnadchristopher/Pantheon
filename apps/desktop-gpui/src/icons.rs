@@ -102,7 +102,7 @@ pub(crate) const SET: &[(&str, &[u8])] = pantheon_set![
 ];
 
 /// Names from the packs this set replaced (Pixelarticons, Codicons, the
-/// Electron rail robot and the old transcript glyphs). Code written against
+/// Electron rail robot). Code written against
 /// them keeps working and gets the Pantheon drawing.
 const LEGACY: &[(&str, &str)] = &[
     ("circle-filled", "dot"),
@@ -123,11 +123,6 @@ const LEGACY: &[(&str, &str)] = &[
     ("screen-full", "fullscreen"),
     ("ellipsis", "more"),
     ("status-toggle", "panel-bottom"),
-    ("transcript-copy", "copy"),
-    ("transcript-check", "check"),
-    ("transcript-retry", "retry"),
-    ("transcript-edit", "edit"),
-    ("transcript-fork", "fork"),
 ];
 
 /// The set's own name for `name` (itself, or what a legacy name became).

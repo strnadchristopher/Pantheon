@@ -493,7 +493,7 @@ fn fixed(child: impl IntoElement) -> Div {
 /// after) and, when open, the full reasoning inline in the muted ink. Open is
 /// the "Expand thinking" setting (`expand`), flipped by a click on the row.
 /// Without reasoning text the line stands alone and is not clickable.
-pub(super) fn thinking(
+pub(crate) fn thinking(
     message: &Message,
     id: &str,
     expand: bool,

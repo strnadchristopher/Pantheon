@@ -230,23 +230,13 @@ pub const ARTIFACT_LIMIT: usize = 200;
 /// Newest first: an artifact's place is the last message that produced or updated it, and
 /// within one message later outputs are newer.
 pub fn collect_artifacts(messages: &[Message]) -> Vec<Artifact> {
-    collect_artifacts_from(messages, 0)
+    collect_artifacts_with_display(messages, &[])
 }
 
-/// Like [`collect_artifacts`], offsetting code-snippet indices by `index_offset` so an
-/// append-only delta resume produces the exact same `code:{index}:{block}` IDs as a full scan.
-pub fn collect_artifacts_from(messages: &[Message], index_offset: usize) -> Vec<Artifact> {
-    collect_artifacts_with_display(messages, &[], index_offset)
-}
-
-/// Like [`collect_artifacts_from`], resolving `display_ref` pointers against `display` so
+/// Like [`collect_artifacts`], resolving `display_ref` pointers against `display` so
 /// `compact_artifacts` resume replies do not duplicate assistant text across `messages` and
 /// `display_messages`.
-pub fn collect_artifacts_with_display(
-    messages: &[Message],
-    display: &[Message],
-    _index_offset: usize,
-) -> Vec<Artifact> {
+pub fn collect_artifacts_with_display(messages: &[Message], display: &[Message]) -> Vec<Artifact> {
     let mut items = Vec::new();
     // The ids of tool results that report `"ok": false`, read once on the first declared output
     // (a scan of every result per call was quadratic in a long chat).

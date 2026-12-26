@@ -734,7 +734,6 @@ fn takes_value(program: &str) -> &'static [&'static str] {
             "--test",
         ],
         "npm" | "pnpm" | "yarn" => &["--prefix", "-C", "--filter", "-w", "--workspace"],
-        "timeout" => &["-s", "-k", "--signal", "--kill-after"],
         "ping" => &["-c", "-i", "-W", "-w", "-s", "-t", "-I"],
         _ => &[],
     }
@@ -818,14 +817,7 @@ fn copy(operands: &[&str]) -> Summary {
             }),
         );
     }
-    Summary::new("Copying", sources_or_files(sources))
-}
-
-fn sources_or_files(sources: &[&str]) -> String {
-    match sources {
-        [one] => place(one),
-        _ => "files".into(),
-    }
+    Summary::new("Copying", one_or_many(sources, false))
 }
 
 /// `ssh host cmd…`: the remote command, described by the same rules, on

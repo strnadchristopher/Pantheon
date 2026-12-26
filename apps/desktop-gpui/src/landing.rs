@@ -2,11 +2,7 @@
 pub const LEADING_INSET: f32 = 32.;
 pub const LANDING_GUTTER: f32 = 16.;
 pub const LANDING_WIDTH: f32 = 640.;
-pub const CONVERSATION_WIDTH: f32 = 960.;
 pub const COMPOSER_INSET: f32 = 20.;
-pub const COMPOSER_ROW: f32 = 18.;
-pub const COMPOSER_GAP: f32 = 16.;
-pub const COMPOSER_PADDING: f32 = 16.;
 pub const COMPOSER_CARD_MIN: f32 = 146.;
 pub const COMPOSER_EDGE: f32 = 2.;
 pub const COMPOSER_FLOOR: f32 = 30.;
@@ -35,8 +31,6 @@ pub const WELCOME_SUBTITLE: &str =
 pub const LANDING_SUBTITLE: &str = "What would you like your agent to work on?";
 /// The one quiet line in a blank chat's thread area.
 pub const BLANK_CHAT_HINT: &str = "Ask anything · Enter to send · Shift+Enter for a new line";
-pub const FIRST_PLACEHOLDER: &str = "Give Hermes a task";
-pub const RETURNING_PLACEHOLDER: &str = "Give your agent a task";
 
 pub const RAIL_WIDTH: f32 = 56.;
 pub const COMPACT_WIDTH: f32 = 640.;
@@ -45,8 +39,6 @@ pub const FRAME_BORDER: f32 = 1.;
 pub const CHAT_BAR_HEIGHT: f32 = 48.;
 pub const DROPDOWN_GAP: f32 = 8.;
 pub const DROPDOWN_PADDING: f32 = 8.;
-/// Electron's desktop caption-button fallback before the host reports WCO.
-pub const CAPTION_RESERVE: f32 = 144.;
 const STATUS_FLOOR: f32 = 40.;
 const SHORT_WINDOW: f32 = 480.;
 
@@ -131,7 +123,6 @@ pub struct PlaceCopy {
     pub label: &'static str,
     pub description: &'static str,
     pub icon: &'static str,
-    pub fallback: &'static str,
 }
 
 pub const PLACES: [PlaceCopy; 4] = [
@@ -140,28 +131,24 @@ pub const PLACES: [PlaceCopy; 4] = [
         label: "Chats",
         description: "Don’t just ask, assign. e.g. “research my 5 biggest competitors, compare their pricing, cite sources”",
         icon: "message",
-        fallback: "",
     },
     PlaceCopy {
         place: Place::Agents,
         label: "Agents",
         description: "A team of experts. Each one gets smarter over time. e.g. a research agent that knows your industry",
         icon: "robot",
-        fallback: "",
     },
     PlaceCopy {
         place: Place::Connections,
         label: "Connections",
         description: "Connect your everyday apps. e.g. “check my gmail, add the meeting to my calendar, post the notes in slack and create tasks in Linear”",
         icon: "circle-square",
-        fallback: "",
     },
     PlaceCopy {
         place: Place::Routines,
         label: "Jobs",
         description: "Set it once. Hermes keeps checking. e.g. a table for 2 opening up, a sold-out item back in stock",
         icon: "clock",
-        fallback: "",
     },
 ];
 

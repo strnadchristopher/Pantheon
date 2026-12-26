@@ -29,14 +29,17 @@ fn number(v: &Value) -> Option<f64> {
         .or_else(|| v["value"].as_f64())
         .or_else(|| v.as_str().and_then(|s| s.replace(',', "").parse().ok()))
 }
-fn words(v: &Value, col: &Value) -> String {
-    let v = if v.is_object() {
+fn cell_contents(v: &Value) -> &Value {
+    if v.is_object() {
         v.get("text")
             .or_else(|| v.get("value"))
             .unwrap_or(&Value::Null)
     } else {
         v
-    };
+    }
+}
+fn words(v: &Value, col: &Value) -> String {
+    let v = cell_contents(v);
     let s = string(v);
     let unit = text(&col["unit"]);
     match col["kind"].as_str() {
@@ -59,13 +62,7 @@ fn numeric(col: &Value, rows: &[Value], i: usize) -> bool {
 }
 /// What a cell shows: grouped digits. `words` stays the wire text sent to the agent.
 fn display(v: &Value, col: &Value) -> String {
-    let raw = if v.is_object() {
-        v.get("text")
-            .or_else(|| v.get("value"))
-            .unwrap_or(&Value::Null)
-    } else {
-        v
-    };
+    let raw = cell_contents(v);
     match raw.as_f64() {
         Some(n) => match col["kind"].as_str() {
             Some("percent") => format!("{}%", pretty(n)),

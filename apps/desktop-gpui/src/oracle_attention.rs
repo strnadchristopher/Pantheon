@@ -96,7 +96,7 @@ impl Method for Answer {
 }
 
 /// One malformed entry is left out; it never costs the person the rest of the list.
-fn lenient<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
+pub(crate) fn lenient<'de, D, T>(de: D) -> Result<Vec<T>, D::Error>
 where
     D: Deserializer<'de>,
     T: DeserializeOwned,
