@@ -338,6 +338,9 @@ pub struct Tile {
     list_stream_dirty: bool,
     pub(crate) thread: std::cell::OnceCell<Entity<crate::ui::ThreadView>>,
     pub session: Option<Snapshot>,
+    /// The snapshot a lost connection left behind: drawn, never acted on, until the chat is read again.
+    pub(crate) held_session: Option<Snapshot>,
+    pub(crate) held_running: bool,
     pub(crate) canonical_bot_chat: bool,
     // The workspace label stays visible while the transport reattaches.
     pub cwd: Option<String>,
@@ -601,6 +604,8 @@ pub struct Workspace {
     approval_settings: approval_settings::State,
     voice_access: voice_settings::State,
     pub(crate) gateway_features: BTreeSet<String>,
+    /// What the lost connection offered, drawn from until the next one answers. Never called on.
+    pub(crate) held_runtime: Option<Runtime>,
     pub models: model_picker::Picker,
     pub(super) updates: updates::Updates,
     pub(super) backend_update: update_panel::State,
@@ -767,6 +772,7 @@ impl Workspace {
             approval_settings: Default::default(),
             voice_access: Default::default(),
             gateway_features: BTreeSet::new(),
+            held_runtime: None,
             models: model_picker::Picker::new(cx),
             updates: updates::Updates::new(cx),
             backend_update: Default::default(),

@@ -252,7 +252,7 @@ impl Workspace {
                 },
             )
             .when(
-                self.boot != Boot::Reconnecting
+                self.boot == Boot::Ready
                     && tile.stored.is_some()
                     && tile.session.is_none()
                     && !tile.refreshing,
@@ -432,7 +432,7 @@ impl Workspace {
                                 .children(self.composer_context_meter(tile, palette, cx))
                                 .child(div().flex_auto().min_w_0())
                                 .children(instruments.take())
-                                .when(tile.running, |footer| {
+                                .when(self.turn_shown(tile), |footer| {
                                     let label = if tile.interrupting {
                                         "Stopping…"
                                     } else {
@@ -491,7 +491,7 @@ impl Workspace {
                                                     role: "button",
                                                     name: label.into(),
                                                     focus: tile.stop_focus.clone(),
-                                                    disabled: tile.interrupting,
+                                                    disabled: tile.interrupting || !tile.running,
                                                 }),
                                             ))
                                             .on_click(cx.listener(move |app, _, _, cx| {

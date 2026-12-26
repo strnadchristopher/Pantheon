@@ -215,7 +215,6 @@ impl Workspace {
                         palette,
                         probe,
                         self.highlighting.as_ref().map(|model| (model, &**cx)),
-                        tile.running,
                         None,
                         Default::default(),
                     );
@@ -233,7 +232,6 @@ impl Workspace {
                         palette,
                         probe,
                         self.highlighting.as_ref().map(|model| (model, &**cx)),
-                        tile.running,
                         None,
                         Default::default(),
                     );
@@ -241,15 +239,18 @@ impl Workspace {
                         msg_ix,
                         &text,
                         bubble,
-                        tile.running,
+                        self.turn_shown(tile),
                         palette,
                     ));
                 }
                 // Thinking reads as its own row (open per the Expand thinking
                 // setting); each tool call as one quiet explanation line
                 // ("Read the Home directory") that unfolds its details.
-                let step =
-                    hermes_desktop_gpui::praxis::step_at(&tile.messages, msg_ix, tile.running);
+                let step = hermes_desktop_gpui::praxis::step_at(
+                    &tile.messages,
+                    msg_ix,
+                    self.turn_shown(tile),
+                );
                 let step_only =
                     item.role == "tool" || (item.text_str().trim().is_empty() && step.is_some());
                 if step_only {
@@ -266,7 +267,7 @@ impl Workspace {
                             let group = if hermes_desktop_gpui::activity_state::group_tools(
                                 &tile.messages,
                                 msg_ix,
-                                tile.running,
+                                self.turn_shown(tile),
                             ) {
                                 hermes_desktop_gpui::activity_state::tool_group_indices(
                                     &tile.messages,
@@ -282,7 +283,7 @@ impl Workspace {
                                     hermes_desktop_gpui::praxis::step_at(
                                         &tile.messages,
                                         index,
-                                        tile.running,
+                                        self.turn_shown(tile),
                                     )
                                 })
                                 .map(|step| self.tool_line(key, &step, &tile.messages, palette, cx))
@@ -341,7 +342,6 @@ impl Workspace {
                     palette,
                     probe,
                     self.highlighting.as_ref().map(|model| (model, &**cx)),
-                    tile.running,
                     Some((&tile.selection, msg_ix, &**cx)),
                     native,
                 );
@@ -350,10 +350,8 @@ impl Workspace {
                 .then(|| {
                     let user = item.role == "user";
                     let source = item.text();
-                    let enabled = !tile.running
-                        && !tile.refreshing
-                        && !item.archived
-                        && item.row_id.is_some();
+                    // Each action refuses by itself while the chat is being read again.
+                    let enabled = !self.turn_shown(tile) && !item.archived && item.row_id.is_some();
                     let mut actions = row()
                         .gap(px(2.))
                         .h(px(28.))
@@ -587,7 +585,6 @@ impl Workspace {
                             palette,
                             None,
                             None,
-                            tile.running,
                             None,
                             Default::default(),
                         )
@@ -655,7 +652,7 @@ impl Workspace {
 
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
-                let fade = tile.running || !tile.reveal.done(&tile.stream);
+                let fade = self.turn_shown(tile) || !tile.reveal.done(&tile.stream);
                 // A reference still arriving would paint its raw id, then jump to a title.
                 let visible = if fade {
                     hermes_desktop_gpui::session_ref::settled_prefix(&visible)
@@ -663,6 +660,14 @@ impl Workspace {
                     &visible
                 };
                 let blocks = crate::markdown::parse_live(visible, !fade);
+                // The reveal starts a frame after the reply does. Until it shows a letter the working
+                // line keeps its place, or the transcript drops a line and jumps back.
+                if blocks.is_empty()
+                    && tile.tool.is_none()
+                    && let Some(label) = self.working_label(tile, palette)
+                {
+                    return self.thread_row(label.into_any_element());
+                }
                 // A board pasted mid-stream mounts as soon as its tag line ends.
                 let native = blocks
                     .iter()
@@ -723,7 +728,6 @@ impl Workspace {
                         palette,
                         None,
                         None,
-                        false,
                         None,
                         Default::default(),
                     ))
@@ -763,36 +767,42 @@ impl Workspace {
                             }),
                     )
             }
-            crate::workspace::ThreadItem::Working => {
-                // Once the turn has thinking or tool use, its rows say it; in the project view the
-                // activity pill does.
-                if !tile.interrupting
-                    && (hermes_desktop_gpui::praxis::has_current(&tile.messages)
-                        || self.in_project_view(tile.key))
-                {
-                    return div().into_any_element();
-                }
-                let label = muted(
-                    if tile.interrupting {
-                        "Waiting for the turn to stop".into()
-                    } else {
-                        tile.tool
-                            .as_ref()
-                            .map(|tool| format!("Working on {tool}…"))
-                            .unwrap_or_else(|| "Working…".into())
-                    },
-                    palette,
-                )
-                .text_color(if tile.interrupting {
-                    palette.muted
-                } else {
-                    palette.brand_ink
-                });
-                // A pending turn has no new pixels until the next event.
-                div().child(label)
-            }
+            crate::workspace::ThreadItem::Working => match self.working_label(tile, palette) {
+                Some(label) => label,
+                None => return div().into_any_element(),
+            },
         };
         self.thread_row(inner.into_any_element())
+    }
+
+    /// The quiet "Working…" line. None once the turn's own rows say it, or the project view's
+    /// activity pill does.
+    fn working_label(&self, tile: &Tile, palette: Palette) -> Option<Div> {
+        if !self.turn_shown(tile)
+            || !tile.interrupting
+                && (hermes_desktop_gpui::praxis::has_current(&tile.messages)
+                    || self.in_project_view(tile.key))
+        {
+            return None;
+        }
+        let label = muted(
+            if tile.interrupting {
+                "Waiting for the turn to stop".into()
+            } else {
+                tile.tool
+                    .as_ref()
+                    .map(|tool| format!("Working on {tool}…"))
+                    .unwrap_or_else(|| "Working…".into())
+            },
+            palette,
+        )
+        .text_color(if tile.interrupting {
+            palette.muted
+        } else {
+            palette.brand_ink
+        });
+        // A pending turn has no new pixels until the next event.
+        Some(div().child(label))
     }
 
     /// A step line's frame: the chat column, without the turn gap, so a run's

@@ -400,7 +400,6 @@ impl Workspace {
                                             palette,
                                             None,
                                             None,
-                                            true,
                                             None,
                                             Default::default(),
                                         )

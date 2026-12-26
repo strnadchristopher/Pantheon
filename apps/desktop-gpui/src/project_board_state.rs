@@ -507,6 +507,18 @@ impl Workspace {
         })
     }
 
+    /// Whether to draw boards: through an outage, what the lost connection offered.
+    pub(crate) fn board_shown(&self) -> bool {
+        self.board_supported()
+            || self.runtime.is_none()
+                && self.held_runtime.as_ref().is_some_and(|runtime| {
+                    runtime
+                        .capabilities
+                        .iter()
+                        .any(|cap| cap == "project-board-v1")
+                })
+    }
+
     pub(crate) fn board_open(&self) -> bool {
         self.boards.open
     }
@@ -2437,8 +2449,8 @@ impl Workspace {
                 .as_ref()
                 .is_some_and(|id| self.pantheon.project(id).is_none());
         // Its project was deleted, Classic took over, or the gateway is gone
-        // (a brief reconnect keeps the board).
-        let gone = !matches!(self.boot, Boot::Ready | Boot::Reconnecting);
+        // (an outage keeps the board).
+        let gone = self.boot != Boot::Ready && !self.link_lost();
         if self.boards.open
             && (deleted
                 || self.classic

@@ -125,6 +125,8 @@ pub(crate) enum ScreenOp {
 #[derive(Default)]
 pub(crate) struct Screen {
     supported: Option<bool>,
+    /// The lost connection had a screen: its button stays put until the next one answers.
+    held: bool,
     status: Option<Status>,
     pub open: bool,
     frame: Option<Arc<RenderImage>>,
@@ -155,6 +157,7 @@ impl Screen {
     pub(crate) fn disconnect(&mut self, cx: &mut App) {
         self.stop_stream(cx);
         self.viewer_reconnected = self.viewer_id.is_some();
+        self.held = self.supported.unwrap_or(self.held);
         self.supported = None;
         self.status = None;
         self.busy = None;
@@ -694,7 +697,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.screen.supported != Some(true) || self.classic {
+        if !self.screen.supported.unwrap_or(self.screen.held) || self.classic {
             return None;
         }
         let human = self.screen.human();

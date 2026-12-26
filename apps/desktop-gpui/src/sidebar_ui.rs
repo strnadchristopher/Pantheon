@@ -120,7 +120,9 @@ impl Workspace {
         width: Pixels,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let online = self.boot != Boot::Offline && self.identity.is_some();
+        let online = (self.boot != Boot::Offline || self.link_lost())
+            && self.identity.is_some()
+            && !self.machines.sign_in_required;
         let archived_view = self.shell.archived.open;
         let visible_rows = self
             .rows

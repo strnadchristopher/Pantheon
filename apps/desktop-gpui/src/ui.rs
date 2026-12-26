@@ -912,7 +912,7 @@ impl Workspace {
         } else {
             self.active_rows_beyond(sessions)
         };
-        let board_supported = self.board_supported();
+        let board_supported = self.board_shown();
         let mut ordered: Vec<_> = sessions
             .iter()
             .chain(beyond.iter())
@@ -1073,7 +1073,7 @@ impl Workspace {
                     .px(px(10.))
                     .into_any_element(),
             );
-        } else if loading {
+        } else if loading && sessions.is_empty() {
             rows.push(
                 muted("Loading chats…", palette)
                     .flex_none()
@@ -1088,7 +1088,8 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        if cursor.is_some() && !loading {
+        // Stays through a refresh, which ignores a second press, so the rows below it stay put.
+        if cursor.is_some() {
             rows.push(
                 button("load-more", "Load more", palette)
                     .relative()
@@ -1186,31 +1187,6 @@ impl Workspace {
             .when(
                 !has_thread && self.layout_keys().len() > 1 && !self.is_board_tile(key),
                 |body| body.bg(palette.landing),
-            )
-            .when(
-                self.outage_since
-                    .is_some_and(|at| at.elapsed().as_secs() >= 15),
-                |body| {
-                    body.child(
-                        row()
-                            .absolute()
-                            .top(px(44.))
-                            .right(px(12.))
-                            .gap(px(8.))
-                            .items_center()
-                            .px(px(8.))
-                            .bg(palette.elevated)
-                            .rounded(px(6.))
-                            .child(muted(
-                                "Connection lost. Hermes will keep trying to reconnect.",
-                                palette,
-                            ))
-                            .child(
-                                button(("reconnect", key), "Reconnect now", palette)
-                                    .on_click(cx.listener(|app, _, _, cx| app.connect(cx))),
-                            ),
-                    )
-                },
             )
             .when(key == self.active, |body| {
                 body.children(probe::region(&self.probe, "chat", None))
@@ -2801,7 +2777,6 @@ pub(crate) fn render_message(
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
-    running: bool,
     selection: Option<(&Entity<crate::transcript_selection::Selection>, usize, &App)>,
     mut native: std::collections::BTreeMap<usize, Div>,
 ) -> Div {
@@ -2829,7 +2804,8 @@ pub(crate) fn render_message(
             let reactions = reaction_chips(message, palette, probe);
             let bubble = row()
                 .justify_end()
-                .pt(px(if running || palette.classic {
+                // The same whether or not a turn is running: a turn starting must not move the transcript.
+                .pt(px(if palette.classic {
                     1.
                 } else {
                     landing::PROMPT_CLEARANCE
@@ -3202,23 +3178,19 @@ impl Workspace {
 
     /// The composer's placeholder, compact landing and tint on every tile, and the tint of each open editor field.
     fn style_editors(&self, palette: Palette, cx: &mut Context<Self>) {
-        let draft_hint: SharedString = if self.boot == Boot::Reconnecting {
-            "Reconnecting…".into()
-        } else {
-            format!(
-                "Ask {}",
-                self.agent_name
-                    .as_ref()
-                    .map(SharedString::as_ref)
-                    .unwrap_or("Hermes")
-            )
-            .into()
-        };
+        let draft_hint: SharedString = format!(
+            "Ask {}",
+            self.agent_name
+                .as_ref()
+                .map(SharedString::as_ref)
+                .unwrap_or("Hermes")
+        )
+        .into();
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);
             let compact = self.composer_compact(tile, cx);
-            let hint = if self.is_manager_tile(tile.key) && self.boot != Boot::Reconnecting {
+            let hint = if self.is_manager_tile(tile.key) {
                 SharedString::from(crate::workspace::MANAGER_HINT)
             } else {
                 draft_hint.clone()

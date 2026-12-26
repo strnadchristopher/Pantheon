@@ -313,7 +313,11 @@ impl Workspace {
             .optimistic
             .as_ref()
             .is_some_and(|send| send.needs_person());
-        praxis::activity_lit(tile.running, tile.has_pending_submission(), failed_send)
+        praxis::activity_lit(
+            self.turn_shown(tile),
+            tile.has_pending_submission(),
+            failed_send,
+        )
     }
 }
 

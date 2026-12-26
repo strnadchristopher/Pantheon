@@ -89,10 +89,9 @@ impl Picker {
     }
 
     pub fn reset(&mut self) {
-        // bind_scope clears catalogs when the machine/profile changes; a reconnect keeps rows.
+        // bind_scope clears catalogs and quotas when the machine/profile changes; a reconnect keeps them.
         self.requested = None;
         self.refresh_error = None;
-        self.quotas.clear();
         self.quota_failed = false;
     }
 }
@@ -101,7 +100,7 @@ impl Tile {
     pub(crate) fn composer_route(&self) -> (Option<&str>, Option<&str>) {
         // An attached chat displays its route without opting into client-side seat routing.
         if self.model_rollback.is_none()
-            && let Some(session) = &self.session
+            && let Some(session) = self.shown_session()
             && let Some(model) = session.info.model.as_deref().filter(|m| !m.is_empty())
         {
             return (Some(model), session.info.provider.as_deref());
@@ -310,7 +309,7 @@ impl Workspace {
     ) -> Stateful<Div> {
         let enabled = self.boot == Boot::Ready;
         let (model, provider) = tile.composer_route();
-        let routed = tile.session.as_ref().filter(|session| {
+        let routed = tile.shown_session().filter(|session| {
             tile.model_rollback.is_none() && session.info.auto_routed == Some(true)
         });
         let auto = model.is_none() || routed.is_some();
