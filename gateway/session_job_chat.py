@@ -133,7 +133,7 @@ async def _resolve(authority, actor, job_id):
         sid = local_session_id(authority.profile_id, actor.subject, request_id)
         params = dict(source='gui', request_id=request_id, follow_profile_config=True)
         folder = job.get('workdir')
-        if isinstance(folder, str) and os.path.isabs(folder) and os.path.isdir(folder):
+        if isinstance(folder, str) and os.path.isabs(folder) and await asyncio.to_thread(os.path.isdir, folder):
             params.update(cwd=folder, cwd_explicit=True)
         staged = stage_local_session(authority, actor, params, hidden=True)
         await tracked_write(authority, partial(commit_local_session, store, epoch=authority.epoch, receipt=staged))
@@ -259,4 +259,4 @@ def _output(jobs, job_id, name):
     path = next((path for path in _output_files(jobs, job_id) if not name or path.name == name), None)
     if path is None:
         raise AuthorityRefusal('not_found', detail='No such output. Read runs for the files this job has.')
-    return {'file': path.name, 'text': _clean(path.read_text(encoding='utf-8', errors='replace'), _OUTPUT_CHARS)}
+    return {'file': path.name, 'text': _clean(path.read_text(encoding='utf-8-sig', errors='replace'), _OUTPUT_CHARS)}
