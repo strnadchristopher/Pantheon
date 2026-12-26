@@ -143,11 +143,14 @@ def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
     port = _free_port()
     with _serving([str(SERVE), "--root", str(root), "--port", str(port)], tmp_path, port):
         traversal = _raw_get(port, "/../app-secret/secret.txt")
+        malformed = _raw_get(port, "/%E0%A4%A")
         root_index = _raw_get(port, "/")
         style = _raw_get(port, "/style.css")
 
     assert "TOPSECRET" not in traversal, traversal
     assert _status(traversal) == 403, traversal
+    # A malformed escape is answered, and the server is still up for the next request.
+    assert _status(malformed) == 400, malformed
     assert _status(root_index) == 200 and "INDEX" in root_index, root_index
     assert _status(style) == 200 and "body{}" in style, style
 
