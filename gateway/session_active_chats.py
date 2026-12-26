@@ -67,10 +67,6 @@ def _store_items(store, change):
     raise AuthorityRefusal('session_busy', detail='the Active list kept changing; try again')
 
 
-def ids(store):
-    return [item['id'] for item in _load(store)[2]]
-
-
 def _logical(store, session_id):
     """The id a chat is listed under: its lineage root, so a compression does not drop it."""
     try:

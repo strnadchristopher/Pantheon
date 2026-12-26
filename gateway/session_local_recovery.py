@@ -592,6 +592,13 @@ def _merge_live_in_stored_order(display, live):
     return rows + pending
 
 
+def _wire_rows(merged, truncated) -> list:
+    rows = [{**{k: v for k, v in row.items() if k != '_row_id'}, 'row_id': row['_row_id']} for row in merged]
+    if truncated and rows:
+        rows[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
+    return rows
+
+
 def merged_prepared_history(prepared: PreparedRows) -> tuple:
     """Build (and cache on *prepared*) the immutable merged history tuple for a fingerprint hit."""
     cached = prepared.merged_history
@@ -601,11 +608,7 @@ def merged_prepared_history(prepared: PreparedRows) -> tuple:
         if prepared.merged_history is not None:
             return prepared.merged_history
         merged = _merge_live_in_stored_order(prepared.display, prepared.live_rows)
-        rows = [{**{k: v for k, v in row.items() if k != '_row_id'}, 'row_id': row['_row_id']}
-                for row in merged]
-        if prepared.truncated and rows:
-            rows[0]['archived_truncated'] = True
-        result = tuple(rows)
+        result = tuple(_wire_rows(merged, prepared.truncated))
         prepared.merged_history = result
     from gateway.session_resume_cache import register_prepared_history
     register_prepared_history(result, prepared)
@@ -647,10 +650,7 @@ def local_history(authority, ref, prepared=None, *, target=None, as_tuple: bool 
         # Rows appended since the prepare count against the archive budget too (no lineage re-read).
         display, cut = _fit_archive(live, display)
         truncated = truncated or cut
-    out = [{**{k: v for k, v in row.items() if k != '_row_id'}, 'row_id': row['_row_id']}
-           for row in _merge_live_in_stored_order(display, live)]
-    if truncated and out:
-        out[0]['archived_truncated'] = True  # earlier archived history was left out (the byte budget)
+    out = _wire_rows(_merge_live_in_stored_order(display, live), truncated)
     return tuple(out) if as_tuple else out
 
 

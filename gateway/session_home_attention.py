@@ -36,7 +36,6 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
-FEATURE = 'home_attention'
 EVENT = 'home.attention.changed'
 PREFS_KEY = 'home_attention.v1'
 GROUPS = (('needs_you', 'Needs You'), ('running', 'In Progress'), ('done', 'Done'))

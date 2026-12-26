@@ -243,8 +243,6 @@ def compute_threshold_tokens(
     context_length: int, threshold_percent: float, max_tokens: int | None = None,
 ) -> int:
     """Compute the compaction trigger in tokens from the effective input budget.
-    Base is ``(context_length - max_tokens) * threshold_percent`` floored at MINIMUM_CONTEXT_LENGTH;
-    when the floor binds it is capped at 85% of the budget so small windows can still fire.
 
     The base value is ``effective_input_budget * threshold_percent``, floored at
     ``MINIMUM_CONTEXT_LENGTH`` so large-context models don't compress prematurely at 50%. BUT that floor

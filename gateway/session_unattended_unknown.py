@@ -57,9 +57,9 @@ def _settles_itself(row) -> bool:
     return is_unattended(row) or is_chat_message(row)
 
 
-def _notice(group):
+def _notice(row):
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE, LOST_CHAT_TURN_NOTICE
-    return AUTOMATION_INTERRUPTED_NOTICE if all(map(is_unattended, group)) else LOST_CHAT_TURN_NOTICE
+    return AUTOMATION_INTERRUPTED_NOTICE if is_unattended(row) else LOST_CHAT_TURN_NOTICE
 
 
 def _self_settling_unknown(records):
@@ -67,7 +67,7 @@ def _self_settling_unknown(records):
     from gateway.session_authority import admission_row
     # Pantheon resolves each admission on its own (``resolve_unknown`` settles one row), so each
     # lost row is judged by itself: a Desktop/TUI/API row still pauses its FIFO.
-    return [(row, _notice([row])) for row in map(admission_row, records)
+    return [(row, _notice(row)) for row in map(admission_row, records)
             if row['status'] == 'unknown' and _settles_itself(row)]
 
 

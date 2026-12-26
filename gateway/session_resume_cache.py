@@ -15,12 +15,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 import json
-import logging
 import threading
 import uuid
 from typing import Any, Optional
-
-logger = logging.getLogger(__name__)
 
 _PRE_ENCODED_MAX = 64
 _PREPARED_HIST_MAX = 64

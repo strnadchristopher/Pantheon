@@ -11,11 +11,11 @@ from cron import routine_usage as usage
 from cron.job_definition import JOB_DEFINITION_FIELDS
 from cron.jobs import is_job_runnable
 from cron.quota_hold import hold_active, is_recovery_fire
+from cron.routine_care import _ACTIVE
 from cron.unreachable_retry import is_retry_run
 
 _MAX_SCRIPT_BYTES = 1024 * 1024
 _MAX_TIMEOUT_SECONDS = 120
-_ACTIVE = frozenset({"verifying", "repaired"})
 
 
 def _fingerprint(job: dict, path: Path) -> str | None:

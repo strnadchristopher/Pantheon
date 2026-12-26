@@ -182,8 +182,8 @@ def _page(authority, actor, before):
     return days, len(newest) > _PAGE_DAYS
 
 
-def _failed(store, chat):
-    latest = store.admissions.latest_admission(session_id=chat.session_id, payload_marker='text')
+def _failed(store, sid):
+    latest = store.admissions.latest_admission(session_id=sid, payload_marker='text')
     if latest is None:
         return False
     return latest.status != 'terminal' or latest.outcome != 'completed' or bool(sessions._settled(store, latest).get('failed'))
@@ -203,7 +203,7 @@ def _fill(authority, actor, days):
                 if record is None:
                     continue  # the chat was deleted
                 candidate.title = (record.title or '').strip() or candidate.title
-            elif _failed(store, candidate):
+            elif _failed(store, candidate.session_id):
                 continue
             kept.append(candidate)
         latest = store.sessions.latest_messages([c.segment for c in kept]) if kept else {}

@@ -375,15 +375,12 @@ async def _poll_one_session(connection: Any, sid: str) -> tuple[str, dict[str, A
     sref = SessionRef(connection.actor.profile_id, sid)
     base_params = {"session_id": sid}
     entry: dict[str, Any] = {}
-    try:
-        sub_res, proc_res, act_res = await asyncio.gather(
-            read_ancillary(connection, sref, base_params, kind="subagents"),
-            read_ancillary(connection, sref, base_params, kind="processes"),
-            read_activity(connection, sref, base_params),
-            return_exceptions=True,
-        )
-    except Exception:  # health: allow BLE001 -- per-session poll error isolated from batch
-        return sid, entry
+    sub_res, proc_res, act_res = await asyncio.gather(
+        read_ancillary(connection, sref, base_params, kind="subagents"),
+        read_ancillary(connection, sref, base_params, kind="processes"),
+        read_activity(connection, sref, base_params),
+        return_exceptions=True,
+    )
     if isinstance(sub_res, dict):
         entry["subagents"] = sub_res.get("subagents", [])
     if isinstance(proc_res, dict):
