@@ -459,7 +459,7 @@ impl Conversation {
         if !matches!(intent, Intent::Replay | Intent::Status) {
             return None;
         }
-        let (start, end) = speech.finalized()?;
+        let (start, end) = speech.range()?;
         let last = self
             .fragments
             .iter()
@@ -492,7 +492,7 @@ impl Conversation {
     }
 
     pub fn consume(&mut self, speech: &Speech) {
-        self.consumed = speech.finalized().map(|(_, end)| end);
+        self.consumed = speech.range().map(|(_, end)| end);
     }
 
     pub fn settling(&self, now: Instant) -> bool {
@@ -509,7 +509,7 @@ impl Conversation {
     }
 
     pub fn utterance(&self, offset: Option<u64>, speech: &Speech, now: Instant) -> Option<String> {
-        let (start, end) = speech.finalized()?;
+        let (start, end) = speech.range()?;
         if offset.is_some_and(|offset| {
             offset < start
                 || offset > speech.uploaded + u64::from(FRAME_MS)
@@ -724,10 +724,6 @@ impl Speech {
 
     /// The finished utterance's span on the upload timeline, when there is one.
     pub fn range(&self) -> Option<(u64, u64)> {
-        self.finalized()
-    }
-
-    fn finalized(&self) -> Option<(u64, u64)> {
         (self.ended && !self.incomplete).then_some(())?;
         Some((self.voiced.first()?.0, self.voiced.last()?.1))
     }
@@ -883,7 +879,6 @@ impl Downsampler {
     }
 }
 
-/// The playback queue: samples at the device rate, flushable at once.
 const ECHO_RATE: u32 = 8_000;
 const ECHO_HISTORY: usize = (ECHO_RATE / 4) as usize;
 const ECHO_DECIMATION: usize = (UPLOAD_RATE / ECHO_RATE) as usize;
@@ -963,6 +958,7 @@ impl EchoReference {
     }
 }
 
+/// The playback queue: samples at the device rate, flushable at once.
 #[derive(Debug, Default)]
 pub struct Playback {
     queue: VecDeque<f32>,

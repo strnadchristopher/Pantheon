@@ -12,6 +12,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::project_board::{self as model, Action, CardView, PrMode, Status};
+use std::{cell::RefCell, rc::Rc};
 
 pub(super) const HEADER: f32 = 52.;
 const COLUMN_MIN: f32 = 196.;
@@ -134,6 +135,65 @@ pub(crate) fn status_tone(status: Status, palette: Palette) -> Hsla {
         ),
         Status::Done => palette.online,
     }
+}
+
+/// A card's press, right-click, click and keys, shared by the board and the project pane.
+pub(super) fn card_listeners(
+    card: Stateful<Div>,
+    id: &str,
+    from: Status,
+    cx: &mut Context<Workspace>,
+) -> Stateful<Div> {
+    let (press_id, click_id, key_id, menu_id) =
+        (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
+    card.on_mouse_down(
+        MouseButton::Left,
+        cx.listener(move |app, event: &MouseDownEvent, _, _| {
+            app.board_press(press_id.clone(), from, event.position);
+        }),
+    )
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+            cx.stop_propagation();
+            app.open_board_card_menu(menu_id.clone(), event.position, window, cx);
+        }),
+    )
+    .on_click(cx.listener(move |app, event: &ClickEvent, _, cx| {
+        if event.is_keyboard() || app.boards.just_dropped() {
+            return;
+        }
+        app.open_board_card(click_id.clone(), cx);
+    }))
+    .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+        let key = event.keystroke.key.as_str();
+        if matches!(key, "enter" | "space") {
+            cx.stop_propagation();
+            app.open_board_card(key_id.clone(), cx);
+        } else if matches!(key, "menu" | "contextmenu")
+            || (key == "f10" && event.keystroke.modifiers.shift)
+        {
+            cx.stop_propagation();
+            app.board_card_menu_from_keys(key_id.clone(), window, cx);
+        }
+    }))
+}
+
+/// Records a lane's bounds, so a held card knows which lane it is over.
+pub(super) fn drop_target(
+    store: Rc<RefCell<Vec<(Status, Bounds<Pixels>)>>>,
+    status: Status,
+) -> impl IntoElement {
+    canvas(
+        move |bounds, _, _| {
+            let mut store = store.borrow_mut();
+            store.retain(|(lane, _)| *lane != status);
+            store.push((status, bounds));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 impl Workspace {
@@ -709,7 +769,6 @@ impl Workspace {
         let drag = self.boards.drag.as_ref();
         let takes = drag.and_then(|drag| model::drop_action(drag.from, status));
         let over = drag.is_some_and(|drag| drag.over == Some(status));
-        let store = self.boards.column_bounds.clone();
         let mergeable = cards
             .iter()
             .filter(|view| view.status == Status::PrOpen && view.pending.is_none())
@@ -738,18 +797,7 @@ impl Workspace {
                 drag.is_some() && takes.is_none() && drag.is_some_and(|d| d.from != status),
                 |column| column.opacity(0.5),
             )
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        let mut store = store.borrow_mut();
-                        store.retain(|(lane, _)| *lane != status);
-                        store.push((status, bounds));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(drop_target(self.boards.column_bounds.clone(), status))
             .children(probe::region(
                 &self.probe,
                 format!("board-column:{}", status.id()),
@@ -1301,8 +1349,7 @@ impl Workspace {
         let age = model::card_age(&view.card, model::now());
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
-        let (press_id, click_id, key_id, bounds_id, menu_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let bounds_id = id.clone();
         let menu_open = self
             .boards
             .card_menu
@@ -1519,9 +1566,9 @@ impl Workspace {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .on_click(cx.listener(move |app, _, window, cx| {
+                                    .on_click(cx.listener(move |app, _, _, cx| {
                                         cx.stop_propagation();
-                                        app.merge_from_card(merge_id.clone(), window, cx)
+                                        app.merge_from_card(merge_id.clone(), cx)
                                     }))
                             } else {
                                 disabled(control).tooltip(tooltip(
@@ -1569,37 +1616,7 @@ impl Workspace {
                     }
                 }))
             })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, event: &MouseDownEvent, _, _| {
-                    app.board_press(press_id.clone(), from, event.position);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    app.open_board_card_menu(menu_id.clone(), event.position, window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-                if event.is_keyboard() || app.boards.just_dropped() {
-                    return;
-                }
-                app.open_board_card(click_id.clone(), window, cx);
-            }))
-            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                if matches!(key, "enter" | "space") {
-                    cx.stop_propagation();
-                    app.open_board_card(key_id.clone(), window, cx);
-                } else if matches!(key, "menu" | "contextmenu")
-                    || (key == "f10" && event.keystroke.modifiers.shift)
-                {
-                    cx.stop_propagation();
-                    app.board_card_menu_from_keys(key_id.clone(), window, cx);
-                }
-            }))
+            .map(|card| card_listeners(card, &id, from, cx))
             .into_any_element()
     }
 
@@ -1853,9 +1870,7 @@ impl Workspace {
                                 .ml(px(-6.))
                                 .children(probe::region(&self.probe, "board-panel-back", None))
                                 .tooltip(tooltip("Back to the board", palette))
-                                .on_click(cx.listener(|app, _, window, cx| {
-                                    app.close_board_panel(window, cx)
-                                })),
+                                .on_click(cx.listener(|app, _, _, cx| app.close_board_panel(cx))),
                         )
                     })
                     .child(
@@ -1873,9 +1888,7 @@ impl Workspace {
                             .mr(px(-6.))
                             .children(probe::region(&self.probe, "board-panel-close", None))
                             .tooltip(tooltip_with("Close", Some("Esc"), palette))
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.close_board_panel(window, cx)),
-                            ),
+                            .on_click(cx.listener(|app, _, _, cx| app.close_board_panel(cx))),
                     ),
             )
             .when(!todo, |header| {

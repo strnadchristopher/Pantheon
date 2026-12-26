@@ -6,21 +6,11 @@ pub const BASE_CPS: f32 = 220.;
 pub const CATCH_UP: Duration = Duration::from_millis(250);
 pub const FADE_CHARS: usize = 14;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Reveal {
     shown: usize,
     carry: f32,
     last: Option<Instant>,
-}
-
-impl Default for Reveal {
-    fn default() -> Self {
-        Self {
-            shown: 0,
-            carry: 0.,
-            last: None,
-        }
-    }
 }
 
 impl Reveal {

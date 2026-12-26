@@ -231,7 +231,6 @@ pub(crate) const UPDATES_TAB: usize = 5;
 /// Settings' Errors tab follows the seven fixed tabs and stays visible while selected.
 pub(crate) const ERRORS_TAB: usize = 7;
 
-/// A one-line list title that yields width to its row's fixed decorations.
 /// Sidebar group for a chat. Age-based so it needs no time-zone data.
 /// Pinned first (the user's own order), then Active: chats open in a
 /// tile right now, directly above Today.
@@ -561,11 +560,7 @@ impl Workspace {
     fn rail(&self, palette: Palette, width: f32, cx: &mut Context<Self>) -> Div {
         let welcome = self.boot == Boot::Welcome;
         let rail_color = palette.ink.opacity(0.6);
-        let icon_button = |id: &'static str,
-                           icon: &'static str,
-                           fallback: &'static str,
-                           active: bool,
-                           spotlight: bool| {
+        let icon_button = |id: &'static str, icon: &'static str, active: bool, spotlight: bool| {
             row()
                 .id(id)
                 .tab_index(0)
@@ -579,27 +574,20 @@ impl Workspace {
                 .focus(move |button| button.bg(palette.selected))
                 .child(crate::theme::icon(
                     icon,
-                    fallback,
                     if active || spotlight {
                         palette.ink
                     } else {
                         rail_color
                     },
                     20.,
-                    self.portal_icons,
                 ))
         };
         let nav = [
-            (Page::Agents, "rail-robot", "", Some(Place::Agents)),
-            (
-                Page::Connections,
-                "circle-square",
-                "",
-                Some(Place::Connections),
-            ),
-            (Page::Capabilities, "plug", "", None),
-            (Page::Library, "file", "", None),
-            (Page::Routines, "clock", "", Some(Place::Routines)),
+            (Page::Agents, "rail-robot", Some(Place::Agents)),
+            (Page::Connections, "circle-square", Some(Place::Connections)),
+            (Page::Capabilities, "plug", None),
+            (Page::Library, "file", None),
+            (Page::Routines, "clock", Some(Place::Routines)),
         ];
         column()
             .w(px(width))
@@ -631,7 +619,6 @@ impl Workspace {
                 icon_button(
                     "rail-chat",
                     "message",
-                    "",
                     !welcome && self.current_overlay().is_none() && !self.tile().is_updates(),
                     self.welcome_rail_spot(Place::Chats),
                 )
@@ -653,11 +640,10 @@ impl Workspace {
                     }
                 })),
             )
-            .children(nav.into_iter().map(|(page, glyph, fallback, place)| {
+            .children(nav.into_iter().map(|(page, glyph, place)| {
                 icon_button(
                     page.id(),
                     glyph,
-                    fallback,
                     self.visible_page() == Some(page),
                     place.is_some_and(|place| self.welcome_rail_spot(place)),
                 )
@@ -700,10 +686,8 @@ impl Workspace {
                                     "hermes-genui" => "zap",
                                     _ => "plug",
                                 },
-                                "",
                                 if selected { palette.ink } else { rail_color },
                                 20.,
-                                self.portal_icons,
                             ))
                             .children(probe::region(&self.probe, id.to_string(), None))
                             .on_click(cx.listener(move |app, _, w, cx| {
@@ -720,36 +704,29 @@ impl Workspace {
                     }),
             )
             .child(
-                icon_button(
-                    "rail-updates",
-                    "download",
-                    "",
-                    self.updates_page_shown(),
-                    false,
-                )
-                .children(probe::region(&self.probe, "rail-updates", None))
-                .when(self.update_count() > 0, |button| {
-                    button.child(
-                        div()
-                            .absolute()
-                            .right(px(2.))
-                            .top(px(2.))
-                            .min_w(px(14.))
-                            .h(px(14.))
-                            .px(px(3.))
-                            .rounded(px(7.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(palette.brand)
-                            .text_color(palette.on_brand)
-                            .text_size(crate::theme::scaled(9.))
-                            .children(probe::region(&self.probe, "updateBadge", None))
-                            .child(self.update_count().to_string()),
-                    )
-                })
-                .on_click(
-                    cx.listener(|app, _, window, cx| {
+                icon_button("rail-updates", "download", self.updates_page_shown(), false)
+                    .children(probe::region(&self.probe, "rail-updates", None))
+                    .when(self.update_count() > 0, |button| {
+                        button.child(
+                            div()
+                                .absolute()
+                                .right(px(2.))
+                                .top(px(2.))
+                                .min_w(px(14.))
+                                .h(px(14.))
+                                .px(px(3.))
+                                .rounded(px(7.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(palette.brand)
+                                .text_color(palette.on_brand)
+                                .text_size(crate::theme::scaled(9.))
+                                .children(probe::region(&self.probe, "updateBadge", None))
+                                .child(self.update_count().to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(|app, _, window, cx| {
                         app.show_settings_tab(UPDATES_TAB, window, cx)
                     }),
                 ),
@@ -759,7 +736,6 @@ impl Workspace {
                 icon_button(
                     "rail-tray",
                     "bell",
-                    "",
                     self.current_overlay() == Some(Overlay::Tray),
                     false,
                 )
@@ -793,7 +769,7 @@ impl Workspace {
                 })),
             )
             .child(
-                icon_button("rail-status", "status-toggle", "", false, false)
+                icon_button("rail-status", "status-toggle", false, false)
                     .children(probe::region(&self.probe, "rail-status", None))
                     .on_click(cx.listener(|app, _, _, cx| {
                         app.status_open = !app.status_open;
@@ -805,7 +781,6 @@ impl Workspace {
                 icon_button(
                     "rail-settings",
                     "settings-cog",
-                    "",
                     self.current_overlay() == Some(Overlay::Appearance),
                     false,
                 )
@@ -1649,7 +1624,7 @@ impl Workspace {
                 }
             }),
             "welcomeStep": (self.boot == Boot::Welcome).then_some(self.discovery_step.id()),
-            "portalIcons": self.portal_icons, "landingModel": self.landing_model,
+            "portalIcons": true, "landingModel": self.landing_model,
             "sessionModel": tile.session.as_ref().and_then(|session| session.info.model.as_deref()),
             "approvalMode": self.chrome.approval, "effort": self.shown_effort(tile),
             "running": tile.running, "interrupting": tile.interrupting,
@@ -1741,7 +1716,6 @@ impl Workspace {
         state["settingsTab"] = self.settings_tab.into();
         state["approvalSettings"] = self.approval_settings_observation();
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
-        state["effort"] = serde_json::to_value(self.shown_effort(tile)).unwrap_or_default();
         state["effortSaving"] = tile.editing_effort.into();
         state["textSize"] = self.ui_settings.text_size.label().into();
         state["navigationTabs"] = json!(
@@ -2000,10 +1974,8 @@ impl Workspace {
                                         .justify_center()
                                         .child(crate::theme::icon(
                                             "close",
-                                            "",
                                             palette.ink.opacity(0.6),
                                             16.,
-                                            true,
                                         ))
                                         .tooltip(crate::shell_widgets::tooltip_with(
                                             "Close",
@@ -2191,26 +2163,17 @@ fn render_transcript_block_with_fade(
     fade_alphas: Vec<f32>,
     selection: Option<crate::transcript_selection::Binding>,
 ) -> Div {
-    let (value, language) = match block {
-        Block::Paragraph(value) => (value, None),
-        Block::Code { text, language } => (text, Some(language)),
-    };
-    let request = highlighting
-        .zip(language)
-        .and_then(|((model, cx), language)| {
-            HighlightRequest::bounded(value, language, palette.dark).map(|key| (model, cx, key))
-        });
+    let Block::Code {
+        text: value,
+        language,
+    } = block;
+    let request = highlighting.and_then(|(model, cx)| {
+        HighlightRequest::bounded(value, language, palette.dark).map(|key| (model, cx, key))
+    });
     let paint = request
         .as_ref()
         .and_then(|(model, cx, key)| model.read(*cx).paint(key));
-    let code = language.is_some() && !matches!(paint.as_deref(), Some(CodePaint::Prose));
-    let target = if language.is_some() {
-        Some("code")
-    } else if probe.is_some_and(|probe| probe.reply_target(value)) {
-        Some("reply")
-    } else {
-        None
-    };
+    let code = !matches!(paint.as_deref(), Some(CodePaint::Prose));
     div()
         .w_full()
         .when(code, |element| {
@@ -2234,64 +2197,66 @@ fn render_transcript_block_with_fade(
                 .text_color(palette.ink.opacity(0.9))
         })
         .relative()
-        .when(language.is_some(), |body| {
-            body.child(
-                row()
-                    .w_full()
-                    .h(px(24.))
-                    .mb(px(8.))
-                    .pr(px(30.))
-                    .text_size(crate::theme::scaled(11.))
-                    .text_color(palette.muted)
-                    .child({
-                        let label = language
-                            .filter(|l| !l.is_empty())
-                            .unwrap_or("Code")
-                            .to_owned();
-                        if let Some(binding) = selection.clone() {
-                            // The snippet as the chat lists it (its id is its content).
-                            let id = hermes_desktop_gpui::chat_files::code_id(
-                                language.filter(|l| !l.is_empty()).unwrap_or("text"),
-                                value,
-                            );
-                            button(("code-view", binding.key.1), label, palette)
-                                .h(px(24.))
-                                .px(px(4.))
-                                .text_size(crate::theme::scaled(11.))
-                                .tooltip(crate::shell_widgets::tooltip("View", palette))
-                                .children(probe.map(|p| {
-                                    p.region(
-                                        format!("code-view/{}-{}", binding.key.0, binding.key.1),
-                                        None,
-                                    )
-                                }))
-                                .on_click(move |_, _, cx| {
-                                    binding.state.update(cx, |_, cx| {
-                                        cx.emit(crate::transcript_selection::OpenArtifact(
-                                            id.clone(),
-                                        ))
-                                    });
-                                    cx.stop_propagation();
-                                })
-                                .into_any_element()
-                        } else {
-                            div().child(label).into_any_element()
-                        }
-                    }),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .right(px(10.))
-                    .top(px(8.))
-                    .child(code_copy_button(
-                        selection.clone(),
-                        value.to_owned(),
-                        palette,
-                        probe,
-                    )),
-            )
-        })
+        .child(
+            row()
+                .w_full()
+                .h(px(24.))
+                .mb(px(8.))
+                .pr(px(30.))
+                .text_size(crate::theme::scaled(11.))
+                .text_color(palette.muted)
+                .child({
+                    let label = if language.is_empty() {
+                        "Code"
+                    } else {
+                        language
+                    }
+                    .to_owned();
+                    if let Some(binding) = selection.clone() {
+                        // The snippet as the chat lists it (its id is its content).
+                        let id = hermes_desktop_gpui::chat_files::code_id(
+                            if language.is_empty() {
+                                "text"
+                            } else {
+                                language
+                            },
+                            value,
+                        );
+                        button(("code-view", binding.key.1), label, palette)
+                            .h(px(24.))
+                            .px(px(4.))
+                            .text_size(crate::theme::scaled(11.))
+                            .tooltip(crate::shell_widgets::tooltip("View", palette))
+                            .children(probe.map(|p| {
+                                p.region(
+                                    format!("code-view/{}-{}", binding.key.0, binding.key.1),
+                                    None,
+                                )
+                            }))
+                            .on_click(move |_, _, cx| {
+                                binding.state.update(cx, |_, cx| {
+                                    cx.emit(crate::transcript_selection::OpenArtifact(id.clone()))
+                                });
+                                cx.stop_propagation();
+                            })
+                            .into_any_element()
+                    } else {
+                        div().child(label).into_any_element()
+                    }
+                }),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(10.))
+                .top(px(8.))
+                .child(code_copy_button(
+                    selection.clone(),
+                    value.to_owned(),
+                    palette,
+                    probe,
+                )),
+        )
         .child(transcript_text::TranscriptText {
             value: value.into(),
             selection: selection.clone(),
@@ -2299,7 +2264,7 @@ fn render_transcript_block_with_fade(
             code,
             highlighting: request.map(|(model, _, key)| (model.clone(), key)),
             paint,
-            observe: probe.cloned().zip(target.map(str::to_owned)),
+            observe: probe.cloned().map(|probe| (probe, "code".to_owned())),
             spans: Vec::new(),
             size: None,
             accent: Some(palette.brand_ink),
@@ -3569,55 +3534,30 @@ impl Workspace {
                                 cx.notify();
                             }))
                             .children(StatusItem::ALL.into_iter().map(|item| {
-                                row()
-                                    .id(item.label())
-                                    .relative()
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .gap(px(8.))
-                                    .cursor_pointer()
-                                    .hover(move |r| r.bg(palette.hover))
-                                    .children(probe::region(&self.probe, item.label(), None))
-                                    .child(div().w(px(14.)).when(
-                                        self.ui_settings.shows(item),
-                                        |mark| {
-                                            mark.child(crate::icons::icon(
-                                                "check",
-                                                palette.ink,
-                                                14.,
-                                            ))
-                                        },
-                                    ))
-                                    .child(item.label())
-                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                self.status_menu_row(
+                                    item.label(),
+                                    item.label(),
+                                    self.ui_settings.shows(item),
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    move |app, _, _, cx| {
                                         app.ui_settings.toggle(item);
                                         app.save_ui_settings(cx);
                                         cx.notify();
-                                    }))
+                                    },
+                                ))
                             }))
                             // Optional and off by default: this chat's context window.
                             .child(
-                                row()
-                                    .id("status-context-use")
-                                    .relative()
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .gap(px(8.))
-                                    .cursor_pointer()
-                                    .hover(move |r| r.bg(palette.hover))
-                                    .children(probe::region(&self.probe, "Context use", None))
-                                    .child(div().w(px(14.)).when(
-                                        self.ui_settings.context_meter,
-                                        |mark| {
-                                            mark.child(crate::icons::icon(
-                                                "check",
-                                                palette.ink,
-                                                14.,
-                                            ))
-                                        },
-                                    ))
-                                    .child("Context use")
-                                    .on_click(cx.listener(|app, _, _, cx| {
+                                self.status_menu_row(
+                                    "status-context-use",
+                                    "Context use",
+                                    self.ui_settings.context_meter,
+                                    palette,
+                                )
+                                .on_click(cx.listener(
+                                    |app, _, _, cx| {
                                         app.ui_settings.context_meter =
                                             !app.ui_settings.context_meter;
                                         if !app.ui_settings.context_meter {
@@ -3625,11 +3565,35 @@ impl Workspace {
                                         }
                                         app.save_ui_settings(cx);
                                         cx.notify();
-                                    })),
+                                    },
+                                )),
                             ),
                     ),
             )
         })
+    }
+
+    #[track_caller]
+    fn status_menu_row(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        checked: bool,
+        palette: Palette,
+    ) -> Stateful<Div> {
+        row()
+            .id(id)
+            .relative()
+            .h(px(28.))
+            .px(px(10.))
+            .gap(px(8.))
+            .cursor_pointer()
+            .hover(move |r| r.bg(palette.hover))
+            .children(probe::region(&self.probe, label, None))
+            .child(div().w(px(14.)).when(checked, |mark| {
+                mark.child(crate::icons::icon("check", palette.ink, 14.))
+            }))
+            .child(label)
     }
 
     /// Whatever is open above the stage: the overlay or chrome menu, the dragged board card and its menu.

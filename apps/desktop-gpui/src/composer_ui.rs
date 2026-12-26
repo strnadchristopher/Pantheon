@@ -127,13 +127,7 @@ impl Workspace {
             row()
                 .gap(px(4.))
                 .max_w(px(160.))
-                .child(crate::theme::icon(
-                    "folder",
-                    "",
-                    ink,
-                    12.,
-                    self.portal_icons,
-                ))
+                .child(crate::theme::icon("folder", ink, 12.))
                 .child(
                     div()
                         .min_w_0()
@@ -408,13 +402,7 @@ impl Workspace {
                                         .flex_none()
                                         .px(px(0.))
                                         .justify_center()
-                                        .child(crate::theme::icon(
-                                            "plus",
-                                            "+",
-                                            palette.muted,
-                                            18.,
-                                            self.portal_icons,
-                                        ))
+                                        .child(crate::theme::icon("plus", palette.muted, 18.))
                                         .tooltip(move |_, cx| hint("Attach files", palette, cx))
                                         .relative()
                                         .children(probe::region(&probe, "composer-attach", None))

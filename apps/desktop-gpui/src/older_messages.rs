@@ -124,12 +124,7 @@ impl Tile {
 
 impl Workspace {
     pub(super) fn transcript_pages_supported(&self) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|cap| cap == TRANSCRIPT_PAGES_CAPABILITY)
-        })
+        self.has_capability(TRANSCRIPT_PAGES_CAPABILITY)
     }
 
     /// A resume or create reply. Home's comes without its transcript: read the newest page first.

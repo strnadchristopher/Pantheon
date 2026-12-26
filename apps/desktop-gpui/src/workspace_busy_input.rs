@@ -136,7 +136,7 @@ impl Workspace {
         }
         if durable {
             // On disk before it is sent, so a crash cannot lose it.
-            self.flush_workspace(cx);
+            self.persist_workspace(cx);
             self.drain_outbox(key, false, cx);
         } else {
             self.schedule_save(cx);
@@ -144,7 +144,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn has_capability(&self, name: &str) -> bool {
+    pub(super) fn has_capability(&self, name: &str) -> bool {
         self.runtime.as_ref().is_some_and(|runtime| {
             runtime
                 .capabilities
@@ -262,7 +262,7 @@ impl Workspace {
         }
         tile.settle_busy(entry.text, &entry.attachments, result, cx);
         tile.sync_list_tail();
-        self.flush_workspace(cx);
+        self.persist_workspace(cx);
         self.drain_outbox(key, false, cx);
         cx.notify();
     }

@@ -414,10 +414,10 @@ pub(crate) fn backend_bar(view: &View, failed_at: Option<u8>) -> Option<Bar> {
         View::Downloading(_) => bar(0, Some(0), None),
         View::Installing(_) => bar(1, Some(1), None),
         View::Ready(_) | View::Waiting | View::Updating => bar(3, None, None),
-        View::Failed { .. } => match failed_at? {
-            2 => bar(2, None, Some(2)),
-            stage => bar(stage, None, Some(stage)),
-        },
+        View::Failed { .. } => {
+            let stage = failed_at?;
+            bar(stage, None, Some(stage))
+        }
         View::Checking | View::UpToDate(_) | View::Available(_) | View::Current(_) => None,
     }
 }

@@ -12,7 +12,6 @@ pub const RAIL_NAV_TOP: f32 = 79.;
 pub const ARCHIE_RAIL: f32 = RAIL_BUTTON + 8.;
 pub const SIDEBAR: f32 = 340.;
 pub const FRAME_RADIUS: f32 = 15.;
-pub const LANDING_WIDTH: f32 = 640.;
 pub const CONTENT_PAD: f32 = hermes_desktop_gpui::landing::COMPOSER_INSET;
 pub const COMPOSER_FLOOR: f32 = hermes_desktop_gpui::landing::COMPOSER_FLOOR;
 pub const COMPACT: f32 = hermes_desktop_gpui::landing::COMPACT_WIDTH;
@@ -435,17 +434,9 @@ pub fn portal_paint(paint: hermes_desktop_gpui::landing::Paint) -> Hsla {
     gpui::Rgba { r, g, b, a }.into()
 }
 
-/// A Pantheon icon (see `icons.rs`). The text `fallback` and `has_icons` are
-/// kept for existing callers but ignored: icons are always bundled SVGs, never
-/// font glyphs. New code should call `crate::icons::icon`.
+/// A Pantheon icon (see `icons.rs`). New code should call `crate::icons::icon`.
 #[track_caller]
-pub fn icon(
-    name: &str,
-    _fallback: &'static str,
-    color: Hsla,
-    size: f32,
-    _has_icons: bool,
-) -> AnyElement {
+pub fn icon(name: &str, color: Hsla, size: f32) -> AnyElement {
     use gpui::prelude::*;
     crate::icons::icon(name, color, size).into_any_element()
 }

@@ -29,13 +29,8 @@ impl Workspace {
         if self.state_store.is_some() {
             return;
         }
-        let (Some(directory), Some(identity)) = (&self.state_dir, &self.identity) else {
+        let (Some(directory), Some(scope)) = (&self.state_dir, self.prompt_scope()) else {
             return;
-        };
-        let scope = if let Some(remote) = &self.launch.remote {
-            format!("{}\n{}", remote.base, identity.profile_id)
-        } else {
-            identity.profile_id.clone()
         };
         let directory = directory.clone();
         self.restore_recovery(&directory, &scope);
@@ -87,7 +82,6 @@ impl Workspace {
             } else {
                 first.key
             };
-            self.next_tile = *ids.last().unwrap_or(&1);
             self.tabs = tiles;
         }
         // Preserve unsent text from older workspaces that opened more than 16 sessions.
@@ -174,12 +168,8 @@ impl Workspace {
         let timer = cx.background_executor().timer(Duration::from_millis(200));
         self.save_task = Some(cx.spawn(async move |app, cx| {
             timer.await;
-            let _ = app.update(cx, |app, cx| app.flush_workspace(cx));
+            let _ = app.update(cx, |app, cx| app.persist_workspace(cx));
         }));
-    }
-
-    pub fn flush_workspace(&mut self, cx: &mut Context<Self>) -> bool {
-        self.persist_workspace(cx)
     }
 
     pub(crate) fn save_workspace_for_restart(&mut self, cx: &mut Context<Self>) -> bool {
@@ -198,7 +188,7 @@ impl Workspace {
         self.persist_workspace(cx)
     }
 
-    pub(super) fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
+    pub fn persist_workspace(&mut self, cx: &mut Context<Self>) -> bool {
         if self.state_store.is_none() {
             return true;
         }

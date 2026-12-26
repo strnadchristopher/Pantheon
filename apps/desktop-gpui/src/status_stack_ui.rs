@@ -903,17 +903,11 @@ impl Workspace {
                             .child(if process.running() {
                                 dot(palette.online)
                             } else {
-                                lead(
-                                    div()
-                                        .text_size(crate::theme::scaled(12.))
-                                        .text_color(palette.muted)
-                                        .when(failed, |view| view.text_color(palette.error))
-                                        .child(crate::icons::icon(
-                                            if failed { "cross" } else { "check" },
-                                            if failed { palette.error } else { palette.muted },
-                                            13.,
-                                        )),
-                                )
+                                lead(crate::icons::icon(
+                                    if failed { "cross" } else { "check" },
+                                    if failed { palette.error } else { palette.muted },
+                                    13.,
+                                ))
                             })
                             .child(
                                 div()

@@ -8,10 +8,7 @@ use std::time::{Duration, Instant};
 /// `cubic-bezier(.2,.7,.3,1)`, never overshooting.
 pub(crate) const SWITCH_MOTION: Duration = Duration::from_millis(150);
 
-pub(crate) fn ease_out(t: f32) -> f32 {
-    let t = t.clamp(0., 1.);
-    1. - (1. - t).powi(3)
-}
+pub(crate) use hermes_desktop_gpui::sidebar_motion::ease_out;
 
 /// The person asked for less motion: `PANTHEON_REDUCE_MOTION=1`, or (Linux)
 /// GTK's `gtk-enable-animations=false`. Read once per process.

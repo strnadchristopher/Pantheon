@@ -171,7 +171,6 @@ impl Workspace {
                         self.sidebar_icon_button(
                             "hide-sidebar",
                             "sidebar-collapse",
-                            "",
                             palette.ink.opacity(0.75),
                             palette,
                         )
@@ -290,7 +289,6 @@ impl Workspace {
         &self,
         id: &'static str,
         icon: &'static str,
-        fallback: &'static str,
         ink: Hsla,
         palette: Palette,
     ) -> Stateful<Div> {
@@ -302,7 +300,7 @@ impl Workspace {
             .rounded(px(6.))
             .justify_center()
             .children(probe::region(&self.probe, id, None))
-            .child(crate::theme::icon(icon, fallback, ink, ICON, true))
+            .child(crate::theme::icon(icon, ink, ICON))
     }
 
     fn sidebar_tiling(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
@@ -318,7 +316,7 @@ impl Workspace {
                 .px(px(0.))
                 .rounded(px(6.))
                 .justify_center()
-                .child(crate::theme::icon(icon, "", glyph, ICON, true))
+                .child(crate::theme::icon(icon, glyph, ICON))
         };
         row()
             .pt(px(4.))
@@ -379,7 +377,6 @@ impl Workspace {
                 self.sidebar_icon_button(
                     "sidebar-settings",
                     "settings",
-                    "",
                     palette.ink.opacity(0.75),
                     palette,
                 )
@@ -444,10 +441,8 @@ impl Workspace {
                         .children(probe::region(&self.probe, "archived-back", None))
                         .child(crate::theme::icon(
                             "chevron-left",
-                            "‹",
                             palette.ink.opacity(0.75),
                             ICON,
-                            true,
                         ))
                         .tooltip(tooltip("Back to chats", palette))
                         .on_click(cx.listener(|app, _, _, cx| app.open_archived(false, cx))),
@@ -749,10 +744,8 @@ impl Workspace {
                                     .children(probe::region(&self.probe, pin_id.to_string(), None))
                                     .child(crate::theme::icon(
                                         if pinned { "unpin" } else { "pin" },
-                                        "",
                                         palette.ink.opacity(0.8),
                                         ICON,
-                                        true,
                                     ))
                                     .tooltip(tooltip_with(
                                         if pinned { "Unpin" } else { "Pin to top" },
@@ -776,13 +769,7 @@ impl Workspace {
                                 .rounded(px(6.))
                                 .justify_center()
                                 .children(probe::region(&self.probe, action_id.to_string(), None))
-                                .child(crate::theme::icon(
-                                    icon,
-                                    "",
-                                    palette.ink.opacity(0.8),
-                                    ICON,
-                                    true,
-                                ))
+                                .child(crate::theme::icon(icon, palette.ink.opacity(0.8), ICON))
                                 .tooltip(tooltip(label, palette))
                                 .on_click(cx.listener(move |app, _, window, cx| {
                                     cx.stop_propagation();
@@ -803,10 +790,8 @@ impl Workspace {
                                     .children(probe::region(&self.probe, more_id.to_string(), None))
                                     .child(crate::theme::icon(
                                         "more",
-                                        "",
                                         palette.ink.opacity(0.8),
                                         ICON,
-                                        true,
                                     ))
                                     .tooltip(tooltip_with(
                                         "Chat actions",
@@ -878,13 +863,7 @@ fn update_key(palette: Palette) -> Div {
         .bg(white)
         .border_1()
         .border_color(if palette.dark { white } else { palette.line })
-        .child(crate::theme::icon(
-            "download",
-            "",
-            rgb(0x171719).into(),
-            13.,
-            true,
-        ))
+        .child(crate::theme::icon("download", rgb(0x171719).into(), 13.))
         .child(
             div()
                 .absolute()

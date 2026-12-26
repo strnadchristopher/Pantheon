@@ -38,7 +38,8 @@ mod unix_impl {
         remote::{
             auth::Failure,
             transport::{
-                DeflateStreamCodec, plugin_frame, plugin_route, workflow_route, ws_request,
+                DeflateStreamCodec, plugin_error_code, plugin_frame, plugin_route, wire_message,
+                workflow_route, ws_request,
             },
         },
         wire::Identity,
@@ -793,10 +794,7 @@ mod unix_impl {
                             || frame.contains("\"native_plugin\"")
                             || (frame.contains("\"audio\"") && !frame.contains("\"jsonrpc\""));
                         if !is_special {
-                            let msg = match codec.as_mut() {
-                                Some(c) => Message::Binary(c.encode(&frame).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-                                None => Message::Text(frame.into()),
-                            };
+                            let msg = wire_message(codec.as_mut(), frame).map_err(|_| "Invalid gateway frame".to_owned())?;
                             socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
                             continue;
                         }
@@ -819,10 +817,7 @@ mod unix_impl {
                             match plugin_frame(&value, &endpoint.profile_name, &endpoint.profile_id) {
                                 Ok(Some(rpc_frame)) => {
                                     let text = rpc_frame.to_string();
-                                    let msg = match codec.as_mut() {
-                                        Some(c) => Message::Binary(c.encode(&text).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-                                        None => Message::Text(text.into()),
-                                    };
+                                    let msg = wire_message(codec.as_mut(), text).map_err(|_| "Invalid gateway frame".to_owned())?;
                                     socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
                                 }
                                 Ok(None) if reads.len() < 4 => {
@@ -851,10 +846,7 @@ mod unix_impl {
                                 });
                             }
                         } else {
-                            let msg = match codec.as_mut() {
-                                Some(c) => Message::Binary(c.encode(&frame).map_err(|_| "Invalid gateway frame".to_owned())?.into()),
-                                None => Message::Text(frame.into()),
-                            };
+                            let msg = wire_message(codec.as_mut(), frame).map_err(|_| "Invalid gateway frame".to_owned())?;
                             socket.send(msg).await.map_err(|_| "Gateway disconnected".to_owned())?;
                         }
                     }
@@ -973,29 +965,7 @@ mod unix_impl {
         {
             Ok(value) => json!({"jsonrpc":"2.0","id":id,"result":value}),
             Err((error, _)) => {
-                let msg = match error {
-                    Failure::Http(403) => "plugin_disabled",
-                    Failure::Http(404)
-                        if frame["native_plugin"]["plugin"] == "hermes-genui"
-                            && frame["native_plugin"]["route"]["path"]
-                                .as_str()
-                                .is_some_and(|p| p.starts_with("/blocks/")) =>
-                    {
-                        "board_unavailable"
-                    }
-                    Failure::Http(404) => "plugin_unavailable",
-                    Failure::Http(405) => "plugin_route_unavailable",
-                    Failure::Http(502) => "plugin_failed",
-                    Failure::Http(504) => "plugin_timeout",
-                    Failure::SignInRequired
-                    | Failure::Network
-                    | Failure::Http(_)
-                    | Failure::ImageAccessDenied
-                    | Failure::InvalidResponse
-                    | Failure::CredentialStore
-                    | Failure::LoginTimeout
-                    | Failure::InvalidCallback => "gateway_read_failed",
-                };
+                let msg = plugin_error_code(&error, &frame, "gateway_read_failed");
                 json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":msg}})
             }
         };

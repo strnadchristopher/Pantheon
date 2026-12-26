@@ -126,9 +126,6 @@ pub fn without_status_questions(text: &str) -> String {
         .join(" ")
 }
 
-/// "Okay." / "Thanks!" said over a task is a reaction, not a change to it.
-const ASIDE_MIN_WORDS: usize = 3;
-
 /// Words the live voice answered itself without opening a delegation, said while the agent is
 /// still on the task the call gave it. GPT-Live often replies "Okay, I'll compare Lisbon, Madrid
 /// and Rome" to "Actually, swap Paris for Rome" and never hands the change off, so the task never
@@ -137,7 +134,7 @@ const ASIDE_MIN_WORDS: usize = 3;
 pub fn steers_task(intent: Intent, text: &str) -> bool {
     match intent {
         Intent::Steer => true,
-        Intent::Request => text.split_whitespace().count() >= ASIDE_MIN_WORDS,
+        Intent::Request => super::promise::request_words(text),
         _ => false,
     }
 }

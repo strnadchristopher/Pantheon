@@ -84,12 +84,6 @@ impl Attention {
     }
 }
 
-pub(crate) fn now_secs() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0., |since| since.as_secs_f64())
-}
-
 impl Workspace {
     /// Oracle's pane shows the attention panel: the gateway announces the feed.
     pub(crate) fn attention_supported(&self) -> bool {
@@ -733,7 +727,7 @@ impl Workspace {
 
     pub(crate) fn attention_observation(&self) -> serde_json::Value {
         let attention = &self.home.attention;
-        let now = now_secs();
+        let now = crate::status_stack_ui::epoch_seconds();
         let groups: Vec<serde_json::Value> = attention
             .groups()
             .iter()

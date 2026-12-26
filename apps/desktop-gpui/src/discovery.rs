@@ -185,10 +185,8 @@ impl Workspace {
                             }))
                             .child(div().mt(px(2.5)).flex_none().child(theme::icon(
                                 copy.icon,
-                                "",
                                 palette.ink.opacity(if chosen { 0.70 } else { 0.70 * 0.65 }),
                                 16.,
-                                self.portal_icons,
                             )))
                             .child(
                                 column()

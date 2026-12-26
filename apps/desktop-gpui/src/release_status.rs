@@ -454,7 +454,6 @@ impl Workspace {
                     let channel = app.update_channel();
                     app.watch_release_status_after(Some(next_check_delay(channel, false)), cx);
                 } else {
-                    drop(result);
                     app.restart_release_watch(cx);
                 }
                 cx.notify();

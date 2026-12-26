@@ -35,7 +35,7 @@ impl Workspace {
             .update(cx, |editor, cx| editor.set_text(String::new(), cx));
         tile.sync_list_tail();
         tile.scroll_to_bottom();
-        self.flush_workspace(cx);
+        self.persist_workspace(cx);
         cx.notify();
     }
 
@@ -164,13 +164,7 @@ impl Workspace {
             .filter_map(|image| image.staged.clone())
             .collect::<Vec<_>>();
         let id = entry.id.clone();
-        let typed = entry.typed
-            && self.runtime.as_ref().is_some_and(|runtime| {
-                runtime
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == WRITING_STYLE_CAPABILITY)
-            });
+        let typed = entry.typed && self.has_capability(WRITING_STYLE_CAPABILITY);
         let mut text = entry.text.clone();
         for reference in references {
             if !text.contains(&reference) {
@@ -207,12 +201,7 @@ impl Workspace {
             enhance: self.enhance_flag(),
             voice: None,
         };
-        let outbox_replay = self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|capability| capability == OUTBOX_REPLAY_CAPABILITY)
-        });
+        let outbox_replay = self.has_capability(OUTBOX_REPLAY_CAPABILITY);
         let request = OutboxSubmit {
             submit,
             outbox_replay,
@@ -292,7 +281,7 @@ impl Workspace {
                     ));
                     tile.animated_from = tile.messages.len();
                 }
-                self.flush_workspace(cx);
+                self.persist_workspace(cx);
                 // Use the owner's snapshot to display the admitted user row, including
                 // when the acknowledgement is a replay of an earlier admission.
                 self.resume(key, cx);
@@ -308,7 +297,7 @@ impl Workspace {
                 .is_some_and(|entry| entry.delivery != OutboxDelivery::Sending)
         {
             tile.outbox.remove(index);
-            self.flush_workspace(cx);
+            self.persist_workspace(cx);
             self.drain_outbox(key, false, cx);
             cx.notify();
         }
@@ -343,7 +332,7 @@ impl Workspace {
             tile.scroll_to_bottom();
         }
         // On disk before it is sent, so a crash cannot lose it.
-        self.flush_workspace(cx);
+        self.persist_workspace(cx);
         cx.notify();
     }
 

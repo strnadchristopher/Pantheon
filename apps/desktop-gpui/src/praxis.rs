@@ -26,8 +26,6 @@ pub struct Step {
     /// Index of the message this step renders from.
     pub message: usize,
     pub kind: Kind,
-    /// "Thinking", or the tool's name as the model called it.
-    pub name: String,
     pub state: State,
     pub seconds: Option<f64>,
     /// What the step does, in public words (never its raw command or reasoning).
@@ -93,7 +91,6 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
         return Some(Step {
             message: index,
             kind: Kind::Tool,
-            name: name.to_owned(),
             state,
             seconds: message
                 .tool_duration_s
@@ -110,7 +107,6 @@ fn step(messages: &[Message], index: usize, live: bool) -> Option<Step> {
         return Some(Step {
             message: index,
             kind: Kind::Thinking,
-            name: "Thinking".into(),
             state,
             seconds: message.thinking_duration_s.map(|s| s as f64),
             summary: activity_summary::thinking(),
@@ -129,11 +125,6 @@ pub fn step_at(messages: &[Message], index: usize, running: bool) -> Option<Step
         index,
         running && !messages[index + 1..].iter().any(boundary),
     )
-}
-
-/// True when `index` is a thinking or tool step.
-pub fn is_step(messages: &[Message], index: usize) -> bool {
-    messages.get(index).is_some_and(is_step_message)
 }
 
 /// True when the next message the transcript shows after `index` is a step
@@ -210,7 +201,6 @@ mod tests {
         assert!(has_current(&rows));
         let step = step_at(&rows, 2, true).unwrap();
         assert_eq!(step.state, State::Failed);
-        assert_eq!(step.name, "terminal");
         assert_eq!(step.line(), "Couldn't build the project");
         rows.push(user("next"));
         assert!(!has_current(&rows));
@@ -229,7 +219,7 @@ mod tests {
             tool("n", "react_to_message", "done"),
         ];
         assert!((0..rows.len()).all(|ix| step_at(&rows, ix, false).is_none()));
-        assert!(!is_step(&rows, 3));
+        assert!(!is_step_message(&rows[3]));
     }
 
     #[test]
@@ -250,7 +240,7 @@ mod tests {
             steps,
             [(1, Kind::Thinking), (2, Kind::Tool), (4, Kind::Tool)]
         );
-        assert!(is_step(&messages, 4) && !is_step(&messages, 5));
+        assert!(is_step_message(&messages[4]) && !is_step_message(&messages[5]));
         assert!(next_is_step(&messages, 1) && !next_is_step(&messages, 2));
     }
 

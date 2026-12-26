@@ -579,7 +579,6 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// A tab that reads gateway settings loads them when it is shown.
     /// Open Settings on `tab` (or switch to it while Settings is open).
     pub(crate) fn show_settings_tab(
         &mut self,
@@ -596,6 +595,7 @@ impl Workspace {
         cx.notify();
     }
 
+    /// A tab that reads gateway settings loads them when it is shown.
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
         if self.settings_tab == APPROVALS_TAB {
             self.load_approval_settings(cx);
@@ -930,11 +930,5 @@ fn nav_row(id: &'static str, label: &'static str, palette: Palette) -> Stateful<
         .rounded(px(8.))
         .justify_between()
         .child(label)
-        .child(crate::theme::icon(
-            "chevron-right",
-            "›",
-            palette.muted,
-            14.,
-            true,
-        ))
+        .child(crate::theme::icon("chevron-right", palette.muted, 14.))
 }

@@ -12,14 +12,6 @@ pub(super) enum WorkflowRead {
     LibraryTranscript(Box<LibraryLoad>),
 }
 
-impl WorkflowRead {
-    fn page(&self) -> Page {
-        match self {
-            Self::LibrarySessions | Self::LibraryTranscript(_) => Page::Library,
-        }
-    }
-}
-
 pub(super) struct LibraryLoad {
     remaining: VecDeque<LibrarySession>,
     chat: LibrarySession,
@@ -29,17 +21,14 @@ pub(super) struct LibraryLoad {
 }
 
 impl Workspace {
-    pub(super) fn start_workflow(&mut self, page: Page, cx: &mut Context<Self>) -> bool {
+    pub(super) fn start_workflow(&mut self, cx: &mut Context<Self>) -> bool {
         self.workflow_revision += 1;
         let revision = self.workflow_revision;
-        match page {
-            Page::Library => self.call(
-                Operation::Workflow(revision, WorkflowRead::LibrarySessions),
-                LibrarySessions::default(),
-                cx,
-            ),
-            _ => unreachable!(),
-        }
+        self.call(
+            Operation::Workflow(revision, WorkflowRead::LibrarySessions),
+            LibrarySessions::default(),
+            cx,
+        )
     }
 
     pub(super) fn finish_workflow(
@@ -49,8 +38,7 @@ impl Workspace {
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
-        let page = read.page();
-        if revision != self.workflow_revision || self.visible_page() != Some(page) {
+        if revision != self.workflow_revision || self.visible_page() != Some(Page::Library) {
             return;
         }
         let result = match read {
@@ -90,7 +78,7 @@ impl Workspace {
                 return;
             }
         };
-        self.page_data.0.insert(page, result);
+        self.page_data.0.insert(Page::Library, result);
     }
 
     fn read_library(

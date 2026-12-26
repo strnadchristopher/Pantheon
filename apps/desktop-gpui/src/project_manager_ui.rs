@@ -5,8 +5,8 @@
 use super::Workspace;
 use super::approval_ui::wait_label;
 use super::board_ui::{
-    BOARD_PAD, COLUMN_GAP, HEADER, axis_locked, card_fill, column_fill, disabled, icon_button,
-    secondary, status_tone, unread_dot,
+    BOARD_PAD, COLUMN_GAP, HEADER, axis_locked, card_fill, card_listeners, column_fill, disabled,
+    drop_target, icon_button, secondary, status_tone, unread_dot,
 };
 use super::manager::Pane;
 use crate::{
@@ -649,7 +649,6 @@ impl Workspace {
             .drag
             .as_ref()
             .and_then(|drag| model::drop_action(drag.from, status));
-        let store = self.boards.column_bounds.clone();
         let letters = status.label().to_uppercase();
         column()
             .id(("pm-rail", index))
@@ -670,18 +669,7 @@ impl Workspace {
             .when(takes.is_some(), |rail| {
                 rail.border_color(palette.brand_ink.opacity(0.45))
             })
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        let mut store = store.borrow_mut();
-                        store.retain(|(lane, _)| *lane != status);
-                        store.push((status, bounds));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(drop_target(self.boards.column_bounds.clone(), status))
             .children(probe::region(
                 &self.probe,
                 format!("pane-rail:{}", status.id()),
@@ -731,7 +719,6 @@ impl Workspace {
         let drag = self.boards.drag.as_ref();
         let takes = drag.and_then(|drag| model::drop_action(drag.from, status));
         let over = drag.is_some_and(|drag| drag.over == Some(status));
-        let store = self.boards.column_bounds.clone();
         let opened = self.boards.pm.expanded.contains(&status);
         let mergeable = cards
             .iter()
@@ -770,18 +757,7 @@ impl Workspace {
                 drag.is_some() && takes.is_none() && drag.is_some_and(|d| d.from != status),
                 |lane| lane.opacity(0.5),
             )
-            .child(
-                canvas(
-                    move |bounds, _, _| {
-                        let mut store = store.borrow_mut();
-                        store.retain(|(lane, _)| *lane != status);
-                        store.push((status, bounds));
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .inset_0(),
-            )
+            .child(drop_target(self.boards.column_bounds.clone(), status))
             .children(probe::region(
                 &self.probe,
                 format!("pane-lane:{}", status.id()),
@@ -928,8 +904,7 @@ impl Workspace {
         let tone = status_tone(view.status, palette);
         let focus = self.boards.card_focus.get(&id).cloned();
         let bounds = self.boards.card_bounds.clone();
-        let (press_id, click_id, key_id, bounds_id, menu_id) =
-            (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+        let bounds_id = id.clone();
         let menu_open = self
             .boards
             .card_menu
@@ -1056,37 +1031,7 @@ impl Workspace {
             )
             .children(wait)
             .children(line)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |app, event: &MouseDownEvent, _, _| {
-                    app.board_press(press_id.clone(), from, event.position);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |app, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    app.open_board_card_menu(menu_id.clone(), event.position, window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
-                if event.is_keyboard() || app.boards.just_dropped() {
-                    return;
-                }
-                app.open_board_card(click_id.clone(), window, cx);
-            }))
-            .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
-                let key = event.keystroke.key.as_str();
-                if matches!(key, "enter" | "space") {
-                    cx.stop_propagation();
-                    app.open_board_card(key_id.clone(), window, cx);
-                } else if matches!(key, "menu" | "contextmenu")
-                    || (key == "f10" && event.keystroke.modifiers.shift)
-                {
-                    cx.stop_propagation();
-                    app.board_card_menu_from_keys(key_id.clone(), window, cx);
-                }
-            }))
+            .map(|card| card_listeners(card, &id, from, cx))
             .into_any_element()
     }
 
@@ -1328,9 +1273,7 @@ impl Workspace {
                     "pm",
                     icon_button("pm-thread-back", "chevron-left", palette)
                         .tooltip(tooltip_with("Back to the board", Some("Esc"), palette))
-                        .on_click(
-                            cx.listener(|app, _, window, cx| app.close_board_panel(window, cx)),
-                        ),
+                        .on_click(cx.listener(|app, _, _, cx| app.close_board_panel(cx))),
                     &view.title,
                     None,
                     (chip_label.into(), tone),

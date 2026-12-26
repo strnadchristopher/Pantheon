@@ -130,6 +130,28 @@ impl Workspace {
             })
     }
 
+    /// The plugin boards a message's directives mount, by block index.
+    fn native_boards(
+        &self,
+        blocks: &[crate::markdown::MdBlock],
+        tile: &Tile,
+        palette: Palette,
+        probe: Option<&probe::Probe>,
+        cx: &mut Context<Self>,
+    ) -> Vec<(usize, Div)> {
+        blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, block)| {
+                let crate::markdown::MdBlock::NativeDirective { name, resource, .. } = block else {
+                    return None;
+                };
+                self.native_directive(name, resource, tile.stored.clone(), palette, probe, cx)
+                    .map(|board| (ix, board))
+            })
+            .collect()
+    }
+
     pub(super) fn render_thread_item(
         &mut self,
         key: u64,
@@ -192,6 +214,22 @@ impl Workspace {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
+                // The message with its words replaced, rendered plain.
+                let plain = |text: String, cx: &App| {
+                    let mut shown = item.clone();
+                    shown.text = Some(text);
+                    shown.content = None;
+                    shown.original_text = None;
+                    render_message(
+                        &shown,
+                        None,
+                        palette,
+                        probe,
+                        self.highlighting.as_ref().map(|model| (model, cx)),
+                        None,
+                        Default::default(),
+                    )
+                };
                 // Oracle's live card for a thread. One stays on screen and updates itself, so a
                 // repeat shows only its words.
                 if self.is_home(tile)
@@ -205,36 +243,12 @@ impl Workspace {
                     let Some(text) = note.update() else {
                         return div().into_any_element();
                     };
-                    let mut shown = item.clone();
-                    shown.text = Some(text);
-                    shown.content = None;
-                    shown.original_text = None;
-                    let words = render_message(
-                        &shown,
-                        None,
-                        palette,
-                        probe,
-                        self.highlighting.as_ref().map(|model| (model, &**cx)),
-                        None,
-                        Default::default(),
-                    );
+                    let words = plain(text, cx);
                     return self.thread_row(words.into_any_element());
                 }
                 // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
                 if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {
-                    let mut shown = item.clone();
-                    shown.text = Some(text.clone());
-                    shown.content = None;
-                    shown.original_text = None;
-                    let bubble = render_message(
-                        &shown,
-                        None,
-                        palette,
-                        probe,
-                        self.highlighting.as_ref().map(|model| (model, &**cx)),
-                        None,
-                        Default::default(),
-                    );
+                    let bubble = plain(text.clone(), cx);
                     return self.thread_row(self.oracle_handoff_row(
                         msg_ix,
                         &text,
@@ -315,26 +329,10 @@ impl Workspace {
                 }
                 let cached = matches!(item.role.as_str(), "assistant" | "user")
                     .then(|| tile.parsed_blocks(msg_ix));
-                let native = cached
-                    .iter()
-                    .flat_map(|blocks| blocks.iter())
-                    .enumerate()
-                    .filter_map(|(ix, block)| {
-                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
-                            block
-                        else {
-                            return None;
-                        };
-                        self.native_directive(
-                            name,
-                            resource,
-                            tile.stored.clone(),
-                            palette,
-                            probe,
-                            cx,
-                        )
-                        .map(|board| (ix, board))
-                    })
+                let blocks = cached.as_deref().map_or(&[][..], Vec::as_slice);
+                let native = self
+                    .native_boards(blocks, tile, palette, probe, cx)
+                    .into_iter()
                     .collect();
                 let rendered = render_message(
                     item,
@@ -669,27 +667,12 @@ impl Workspace {
                     return self.thread_row(label.into_any_element());
                 }
                 // A board pasted mid-stream mounts as soon as its tag line ends.
-                let native = blocks
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(ix, block)| {
-                        let crate::markdown::MdBlock::NativeDirective { name, resource, .. } =
-                            block
-                        else {
-                            return None;
-                        };
-                        self.native_directive(
-                            name,
-                            resource,
-                            tile.stored.clone(),
-                            palette,
-                            probe,
-                            cx,
-                        )
-                        .map(|board| {
-                            let region = probe.map(|p| p.region("stream-plugin-block", None));
-                            (ix, board.children(region))
-                        })
+                let native = self
+                    .native_boards(&blocks, tile, palette, probe, cx)
+                    .into_iter()
+                    .map(|(ix, board)| {
+                        let region = probe.map(|p| p.region("stream-plugin-block", None));
+                        (ix, board.children(region))
                     })
                     .collect();
                 render_stream_message(

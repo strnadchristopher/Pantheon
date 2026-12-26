@@ -140,10 +140,8 @@ impl Workspace {
                     .bg(palette.chip())
                     .child(crate::theme::icon(
                         "zap",
-                        "",
                         palette.ink,
                         12.,
-                        self.portal_icons,
                     ))
                     .child(format!("Approvals: {label}")),
             )
@@ -214,10 +212,8 @@ impl Workspace {
             .justify_center()
             .child(crate::theme::icon(
                 "ellipsis",
-                "",
                 palette.ink.opacity(0.70),
                 16.,
-                true,
             ))
             .track_focus(&self.tiling_menu_focus)
             .children(probe::region(

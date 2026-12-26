@@ -60,7 +60,6 @@ wire_enum!(Action {
     Keep,
     Notify,
     Lifetime,
-    Dismiss,
     Care,
     Budget,
     Undo,
@@ -350,15 +349,9 @@ impl Write {
             return false;
         }
         match (self.action, self.value.as_deref()) {
-            (
-                Action::Pause
-                | Action::Resume
-                | Action::Run
-                | Action::Keep
-                | Action::Dismiss
-                | Action::Undo,
-                None,
-            ) => true,
+            (Action::Pause | Action::Resume | Action::Run | Action::Keep | Action::Undo, None) => {
+                true
+            }
             (Action::Notify, Some("changes" | "failures" | "off")) => true,
             (Action::Lifetime, Some("ongoing" | "review" | "briefing")) => true,
             (Action::Care, Some("on" | "off")) => true,
@@ -379,9 +372,6 @@ impl Write {
     pub fn allowed(&self, snapshot: &Snapshot) -> bool {
         if !self.valid() {
             return false;
-        }
-        if self.action == Action::Dismiss {
-            return snapshot.items.iter().any(|item| item.id == self.id);
         }
         let Some(job) = snapshot.routines.iter().find(|job| job.id == self.id) else {
             return false;
@@ -407,7 +397,7 @@ impl Write {
                 .as_ref()
                 .and_then(|need| need.key.as_deref())
                 .is_some_and(|key| Some(key) == self.value.as_deref()),
-            Action::Dismiss | Action::Notify => false,
+            Action::Notify => false,
         }
     }
 }
@@ -497,29 +487,6 @@ fn epoch(iso: &str) -> Option<i64> {
     Some(((days * 24 + hour) * 60 + minute - offset) * 60)
 }
 
-pub fn discussion(item: &Item) -> String {
-    format!(
-        "Help me review this job update.\n\n{}",
-        quote(
-            &format!(
-                "{}\n{}",
-                item.title.chars().take(160).collect::<String>(),
-                item.summary.chars().take(720).collect::<String>()
-            ),
-            900
-        )
-    )
-}
-
-pub fn quote(text: &str, limit: usize) -> String {
-    let bounded = text.chars().take(limit).collect::<String>();
-    bounded
-        .lines()
-        .map(|line| format!("> {line}"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,8 +506,6 @@ mod tests {
         };
         assert!(action(Action::Notify, "job", Some("off")).allowed(&s));
         assert!(!action(Action::Pause, "job", None).allowed(&s));
-        assert!(!action(Action::Dismiss, "job", None).allowed(&s));
-        assert!(action(Action::Dismiss, "item", None).allowed(&s));
         s.routines[0].source = Source::Cron;
         assert!(action(Action::Pause, "job", None).allowed(&s));
         assert!(!action(Action::Lifetime, "job", Some("review")).allowed(&s));
@@ -621,19 +586,7 @@ mod tests {
     }
 
     #[test]
-    fn update_text_is_quoted_and_bounded_on_character_boundaries() {
-        let item = Item {
-            id: "1".into(),
-            routine_id: "r".into(),
-            title: "Résumé".into(),
-            summary: format!("First line\n{}", "界".repeat(2000)),
-            kind: Kind::Change,
-            at: String::new(),
-            session_id: None,
-        };
-        let text = discussion(&item);
-        assert!(text.contains("> Résumé\n> First line\n> 界"));
-        assert!(text.chars().count() < 950);
+    fn display_time_formats_valid_timestamps() {
         assert_eq!(
             display_time("2026-04-03T08:00:00-05:00"),
             "Apr 3 2026, 08:00 -05:00"

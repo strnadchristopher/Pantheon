@@ -432,16 +432,7 @@ impl Workspace {
     }
 
     fn voice_supported(&self) -> bool {
-        self.has_voice_capability(CAPABILITY)
-    }
-
-    fn has_voice_capability(&self, capability: &str) -> bool {
-        self.runtime.as_ref().is_some_and(|runtime| {
-            runtime
-                .capabilities
-                .iter()
-                .any(|advertised| advertised == capability)
-        })
+        self.has_capability(CAPABILITY)
     }
 
     pub(super) fn toggle_voice(&mut self, key: u64, cx: &mut Context<Self>) {
@@ -472,12 +463,12 @@ impl Workspace {
     /// Nous sign-in makes live voice ready, upstream #169675); else the API engine. A provider the
     /// user picks in the panel always wins (`choice_touched`).
     fn preferred_engine(&self) -> EngineChoice {
-        if !self.has_voice_capability(ENGINE_CAPABILITY) {
+        if !self.has_capability(ENGINE_CAPABILITY) {
             return EngineChoice::Gpt;
         }
         match self.voice_access.next("gpt-live") {
             Some(Billing::Subscription) => EngineChoice::ChatGpt,
-            Some(Billing::Nous) if self.has_voice_capability(NOUS_CAPABILITY) => EngineChoice::Nous,
+            Some(Billing::Nous) if self.has_capability(NOUS_CAPABILITY) => EngineChoice::Nous,
             _ => EngineChoice::Gpt,
         }
     }
@@ -485,8 +476,8 @@ impl Workspace {
     /// Whether this gateway can run `choice` (GPT-Live on Nous needs its own capability).
     fn engine_supported(&self, choice: EngineChoice) -> bool {
         choice == EngineChoice::Gpt
-            || self.has_voice_capability(ENGINE_CAPABILITY)
-                && (choice != EngineChoice::Nous || self.has_voice_capability(NOUS_CAPABILITY))
+            || self.has_capability(ENGINE_CAPABILITY)
+                && (choice != EngineChoice::Nous || self.has_capability(NOUS_CAPABILITY))
     }
 
     /// What a call on `choice` bills, when it can carry a disclosed source (Grok).

@@ -420,13 +420,7 @@ impl Workspace {
                 .px(px(0.))
                 .rounded(px(6.))
                 .justify_center()
-                .child(crate::theme::icon(
-                    icon,
-                    "",
-                    palette.ink.opacity(0.6),
-                    16.,
-                    true,
-                ))
+                .child(crate::theme::icon(icon, palette.ink.opacity(0.6), 16.))
         };
         row()
             .id(("chat-header", key as usize))
