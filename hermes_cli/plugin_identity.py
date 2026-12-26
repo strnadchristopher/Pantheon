@@ -163,9 +163,12 @@ BUNDLED_OWN_DISCOVERY = frozenset({
 })
 
 
+_FORK_DEFAULT_ON = frozenset({"hermes-genui", "hermes-reports"})
+
+
 def fork_bundled_default(path: Path, source: str) -> bool:
     """Only the reviewed copy shipped by the fork inherits its default."""
-    return source == "bundled" and path == bundled_plugins_dir() / "hermes-genui"
+    return source == "bundled" and path.parent == bundled_plugins_dir() and path.name in _FORK_DEFAULT_ON
 
 
 def bundled_plugins_dir() -> Path:

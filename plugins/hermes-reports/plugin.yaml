@@ -1,0 +1,12 @@
+manifest_version: 2
+name: hermes-reports
+version: "0.1.0"
+description: >-
+  Ask any thread for a report and it writes one page on what it accomplished: the numbers before and after, charts,
+  screenshots and tables. The page is one HTML file with everything inside it, so it still opens later. It shows in
+  the thread and on the Artifacts page.
+author: Christopher Strnad (Pantheon fork)
+license: MIT
+tags: [desktop, reports, charts, artifacts]
+requires_hermes: ">=0.20.3"
+provides_tools: [create-report]

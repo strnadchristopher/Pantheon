@@ -138,11 +138,7 @@ impl Workspace {
                     .gap(px(4.))
                     .rounded(px(4.))
                     .bg(palette.chip())
-                    .child(crate::theme::icon(
-                        "zap",
-                        palette.ink,
-                        12.,
-                    ))
+                    .child(crate::theme::icon("zap", palette.ink, 12.))
                     .child(format!("Approvals: {label}")),
             )
             .track_focus(focus)

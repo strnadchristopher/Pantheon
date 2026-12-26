@@ -248,11 +248,37 @@ impl Workspace {
             .map(|s| s.session_id.clone())
             .unwrap_or_default();
         let cwd = self.tile().cwd.clone();
+        self.view_output(item, session_id, cwd, cx);
+    }
+
+    /// Opens a stored artifact over whatever is showing, read through the thread that made it.
+    pub(super) fn open_stored_file(
+        &mut self,
+        path: String,
+        title: String,
+        session_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, mut item)) = artifact_for(&[], &path) else {
+            return;
+        };
+        item.title = title;
+        self.view_output(item, session_id, None, cx);
+    }
+
+    fn view_output(
+        &mut self,
+        item: Artifact,
+        session_id: String,
+        cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.notify();
         // Opening over an open file keeps the focus it will give back.
         let restore = self.file_viewer.take().and_then(|open| open.restore);
         let serial = self.file_viewer.serial;
         let mut open = Open {
-            tile,
+            tile: self.active,
             owner: self.tile().stored.clone(),
             id: item.id,
             title: item.title,

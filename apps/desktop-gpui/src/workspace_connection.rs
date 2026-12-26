@@ -22,6 +22,7 @@ impl Workspace {
         self.job_chat.disconnect();
         self.notices.disconnect();
         self.results.disconnect();
+        self.artifacts.disconnect();
         self.screen.disconnect(cx);
         self.system.disconnect();
         self.home_disconnected();
@@ -164,6 +165,7 @@ impl Workspace {
         self.job_chat.disconnect();
         self.notices.disconnect();
         self.results.disconnect();
+        self.artifacts.disconnect();
         self.home_disconnected();
         self.native.host.disconnect();
         self.cleanup.reset();
@@ -495,6 +497,8 @@ impl Workspace {
                     | Operation::Workflow(..)
                     | Operation::Routines(_)
                     | Operation::Results
+                    | Operation::Artifacts(_)
+                    | Operation::ArtifactPicture(_)
                     | Operation::Describe
                     | Operation::Setup
                     | Operation::LandingProfile
@@ -669,6 +673,8 @@ impl Workspace {
                         | Operation::Routines(..)
                         | Operation::Files(..)
                         | Operation::Results
+                        | Operation::Artifacts(_)
+                        | Operation::ArtifactPicture(_)
                         | Operation::TranscriptImage { .. }
                         | Operation::Manage(..)
                         | Operation::Activity(_)

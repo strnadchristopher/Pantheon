@@ -136,6 +136,8 @@ impl Workspace {
             }
             Operation::Routines(request) => self.routine_response(request, reply, cx),
             Operation::Results => self.results_response(reply, cx),
+            Operation::Artifacts(token) => self.artifacts_response(token, reply, cx),
+            Operation::ArtifactPicture(id) => self.artifact_picture(id, reply, cx),
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
             Operation::ReadUpstream => self.finish_upstream_read(reply),
@@ -574,6 +576,8 @@ impl Workspace {
         self.notices_connected(cx);
         if self.visible_page() == Some(crate::pages::Page::Results) {
             self.open_results(cx);
+        } else if self.visible_page() == Some(crate::pages::Page::Artifacts) {
+            self.open_artifacts(cx);
         }
         self.pantheon_connected(cx);
         self.refresh_upstream(cx);

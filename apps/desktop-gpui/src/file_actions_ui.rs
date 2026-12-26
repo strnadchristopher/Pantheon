@@ -162,7 +162,7 @@ impl Workspace {
         let target = self.file_target(tile, &path);
         let local = self.files_are_local();
         match verb {
-            FileVerb::Read if file_view(&path) == FileView::External => {
+            FileVerb::Read if opens_in_app(&path) => {
                 return self.file_verb(tile, path, FileVerb::OpenWithApp, cx);
             }
             FileVerb::Read | FileVerb::Preview => self.open_artifact(tile, path, cx),
@@ -270,10 +270,14 @@ impl Workspace {
         dest: PathBuf,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self
-            .tile_ref(tile)
-            .and_then(|t| t.session.as_ref().map(|s| s.session_id.clone()))
-            .unwrap_or_default();
+        // A file opened from Artifacts is read through the thread that made it.
+        let session_id = match self.artifacts.gallery.thread_of(&path) {
+            Some(thread) => thread.to_owned(),
+            None => self
+                .tile_ref(tile)
+                .and_then(|t| t.session.as_ref().map(|s| s.session_id.clone()))
+                .unwrap_or_default(),
+        };
         if self.call(
             Operation::Files(Read::Fetch { why, dest }),
             ReadImage { path, session_id },

@@ -7,6 +7,8 @@ pub(crate) mod active_chats;
 pub(crate) mod approval_settings;
 #[path = "approval_ui.rs"]
 pub(crate) mod approval_ui;
+#[path = "artifacts_ui.rs"]
+mod artifacts_ui;
 #[path = "workspace_attachments.rs"]
 mod attachments;
 #[path = "oracle_attention_state.rs"]
@@ -478,6 +480,9 @@ enum Operation {
     Workflow(u64, WorkflowRead),
     Routines(routine_hub::Request),
     Results,
+    Artifacts(u64),
+    /// The picture on this artifact's card.
+    ArtifactPicture(String),
     Describe,
     Setup,
     LandingProfile,
@@ -705,6 +710,7 @@ pub struct Workspace {
     routines: routine_hub::Hub,
     job_chat: routine_chat::Chat,
     results: results_ui::ResultsPage,
+    artifacts: artifacts_ui::ArtifactsPage,
     home: home::Home,
     pub probe: Option<crate::probe::Probe>,
     /// Fixture-only raster Portal art (`--portal-assets`): the default orb.
@@ -871,6 +877,7 @@ impl Workspace {
             routines: routine_hub::Hub::new(cx),
             job_chat: routine_chat::Chat::default(),
             results: Default::default(),
+            artifacts: artifacts_ui::ArtifactsPage::new(cx),
             home: home::Home::default(),
             probe,
             portal_art,
@@ -1643,6 +1650,7 @@ The quick brown fox jumps over the lazy dog.
                         }
                         app.routine_poll(cx);
                         app.results_poll(cx);
+                        app.artifacts_poll(cx);
                         app.board_poll(cx);
                         if !matches!(app.launch.mode, Mode::Fixture { .. }) {
                             app.check_backend_update(false, cx);

@@ -4867,6 +4867,28 @@ export interface ApprovalSettingsUpdateParams {
   timeout_s?: number | null
   revoke?: string | null
 }
+export interface ArtifactsListParams {
+  profile?: string | null
+  kind?: 'image' | 'web_app' | 'report' | 'file' | null
+  session_id?: string | null
+  before?: string | null
+}
+export interface ArtifactsListResult {
+  artifacts: Artifact[]
+  counts: Record<string, number>
+  next?: string | null
+  indexing: boolean
+}
+export interface Artifact {
+  id: string
+  kind: 'image' | 'web_app' | 'report' | 'file'
+  title: string
+  session_id: string
+  thread: string
+  path: string
+  size?: number | null
+  created_at: number
+}
 export interface ResultsDaysParams {
   profile?: string | null
   before?: string | null
@@ -8249,6 +8271,8 @@ export interface CanonicalRpcMethods {
   'approvals.settings': { params: ProfileParams; result: ApprovalSettingsResult }
   /** Set the time to answer, or remove one always-allowed entry; applies from the next command. */
   'approvals.settings.update': { params: ApprovalSettingsUpdateParams; result: ApprovalSettingsResult }
+  /** What threads made, newest first: images, web apps, reports and other files. */
+  'artifacts.list': { params: ArtifactsListParams; result: ArtifactsListResult }
   'bot_relay.cancel': { params: CanonicalBotCancelParams; result: CanonicalBotCancelResult }
   'bot_relay.deliver': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
   'bot_relay.settle': { params: CanonicalBotDeliverParams; result: BotRelayDeliverResult }
@@ -8440,6 +8464,7 @@ export const CANONICAL_RPC_METHODS = [
   'approval.respond',
   'approvals.settings',
   'approvals.settings.update',
+  'artifacts.list',
   'bot_relay.cancel',
   'bot_relay.deliver',
   'bot_relay.settle',
