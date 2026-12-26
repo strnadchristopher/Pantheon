@@ -403,14 +403,22 @@ def check_handoff(window, out, log):
     window.wait(lambda f: ["assistant", "Gotcha, sent this to Gimme."] in f["state"]["messages"], "the handoff was not said")
     flag(log, "attention-card-asks")
     frame = window.wait(lambda f: "session-link/att-settings" in f["anchors"], "Oracle's words do not link the thread")
+    # The chat the message is about: its title on one line in the gap above, and it opens the chat.
+    frame = window.wait(lambda f: f if (f["anchors"].get("chat-line/att-settings", {}).get("text") or {}).get("text")
+                        == "Polish the settings page" else None, "the message does not name its chat")
+    line = frame["anchors"]["chat-line/att-settings"]["rect"]
+    link = frame["anchors"]["session-link/att-settings"]["rect"]
+    require(line[3] <= link[1] + 64, f"the chat line covers its message: {line} {link}")
     shot(window, out, "oracle-handoff-words")
     cards = [name for name in frame["anchors"] if name.startswith(("oracle-card", "task-notice"))]
     require(not cards, f"a thread card painted in Oracle's chat: {cards}")
-    window.click("session-link/att-settings")
-    window.wait(lambda f: f["state"]["session"] == "att-settings" and not f["state"]["home"],
-                "the link did not open its thread")
-    window.click("noah-home")
-    window.wait(back_on_oracle, "the sidebar did not return to Oracle")
+    for name in ("session-link/att-settings", "chat-line/att-settings"):
+        window.wait(lambda f: name in f["anchors"], f"{name} is not painted")
+        window.click(name)
+        window.wait(lambda f: f["state"]["session"] == "att-settings" and not f["state"]["home"],
+                    f"{name} did not open its thread")
+        window.click("noah-home")
+        window.wait(back_on_oracle, "the sidebar did not return to Oracle")
 
 
 def check_many(window, out, log):

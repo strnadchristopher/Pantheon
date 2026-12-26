@@ -519,6 +519,25 @@ impl Workspace {
                     ),
                     (false, actions) => actions.map(IntoElement::into_any_element),
                 };
+                let chat_line = (item.role == "assistant")
+                    .then(|| {
+                        let parsed;
+                        let blocks = if worded.is_some() {
+                            parsed = crate::markdown::parse_assistant(&item.text());
+                            &parsed[..]
+                        } else {
+                            blocks
+                        };
+                        crate::workspace::session_links::chat_line(
+                            blocks,
+                            tile.stored.as_deref(),
+                            msg_ix,
+                            palette,
+                            probe,
+                            cx,
+                        )
+                    })
+                    .flatten();
                 let reasoning = step
                     .filter(|step| step.kind == hermes_desktop_gpui::praxis::Kind::Thinking)
                     .map(|_| self.thinking_row(key, msg_ix, item, palette, cx));
@@ -526,10 +545,12 @@ impl Workspace {
                     div()
                         .id(("message", msg_ix))
                         .group("message")
+                        .relative()
                         .w_full()
                         .children(
                             probe.map(|p| p.region(format!("transcript-message/{msg_ix}"), None)),
                         )
+                        .children(chat_line)
                         .children(reasoning)
                         .child(rendered)
                         .children(sent_panel)
@@ -680,15 +701,27 @@ impl Workspace {
                         (ix, board.children(region))
                     })
                     .collect();
-                render_stream_message(
+                let chat_line = crate::workspace::session_links::chat_line(
                     &blocks,
-                    fade,
+                    tile.stored.as_deref(),
+                    tile.messages.len(),
                     palette,
                     probe,
-                    self.highlighting.as_ref().map(|model| (model, &**cx)),
-                    Some((&tile.selection, tile.messages.len(), &**cx)),
-                    native,
-                )
+                    cx,
+                );
+                div()
+                    .relative()
+                    .w_full()
+                    .children(chat_line)
+                    .child(render_stream_message(
+                        &blocks,
+                        fade,
+                        palette,
+                        probe,
+                        self.highlighting.as_ref().map(|model| (model, &**cx)),
+                        Some((&tile.selection, tile.messages.len(), &**cx)),
+                        native,
+                    ))
             }
             crate::workspace::ThreadItem::Outbox(index) => {
                 use hermes_desktop_gpui::drafts::OutboxDelivery;
