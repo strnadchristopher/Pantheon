@@ -189,6 +189,7 @@ impl Workspace {
             .items_center()
             .px(px(0.))
             .gap(px(8.))
+            .children(self.backend_update_bar(key == self.active, palette, cx))
             .when(!self.is_home(tile), |view| {
                 view.child(self.status_stack(tile, palette, cx))
             })

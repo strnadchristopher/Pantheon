@@ -63,7 +63,7 @@ def test_cutover_refuses_before_stopping_and_never_holds_deadman(
 
     monkeypatch.setattr(services, "service_session", session)
     monkeypatch.setattr(update.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(update, "_wait_for_idle", lambda _root: None)
+    monkeypatch.setattr(update, "_wait_for_idle", lambda _root, _report: None)
     monkeypatch.setattr(update.release, "_read_selection", lambda _root: {"current": "B"})
     monkeypatch.setattr(update, "_systemctl", lambda *a: calls.append(("systemctl", *a)))
 
@@ -90,7 +90,7 @@ def test_cutover_holds_deadman_across_stop_and_releases_after(
 
     monkeypatch.setattr(services, "service_session", session)
     monkeypatch.setattr(update.time, "sleep", lambda _s: None)
-    monkeypatch.setattr(update, "_wait_for_idle", lambda _root: None)
+    monkeypatch.setattr(update, "_wait_for_idle", lambda _root, _report: None)
     monkeypatch.setattr(update.release, "_read_selection", lambda _root: {"current": "B"})
     monkeypatch.setattr(update, "_systemctl", systemctl)
     monkeypatch.setattr(update, "_verifies", lambda *_a, **_k: True)

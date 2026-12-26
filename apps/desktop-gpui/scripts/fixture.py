@@ -1928,7 +1928,8 @@ def main():
     if fixture.parity and (port := os.environ.get("HERMES_GPUI_FIXTURE_SOCKET_PORT")):
         socket_bridge(int(port))
         return
-    connected(fixture.instance, fixture.revive.screen.origin if fixture.revive.screen else None)
+    connected(fixture.instance, fixture.revive.screen.origin if fixture.revive.screen
+              else os.environ.get("PARITY_BACKEND_UPDATE_ORIGIN"))
     features = []
     if fixture.active_chats:
         features.extend(("active_chats", "session_latest"))

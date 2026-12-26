@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 
 from gateway.status import _pid_exists
+from hermes_cli import backend_update_status as update_status
 from hermes_cli import fork_runtime_release as release
 from hermes_cli._subprocess_compat import popen_detached, reap_in_background
 from hermes_platform.resolver import locate_command
@@ -377,15 +378,24 @@ def _verifies(change, build, timeout=VERIFY_TIMEOUT, interval=2.0):
         time.sleep(interval)
 
 
-def _wait_for_idle(root):
+class CutoverError(ValueError):
+    """A cutover failure with the status contract's error code."""
+
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def _wait_for_idle(root, report):
     # Work can arrive between the request's check and the detached worker starting.
     if not _active_work():
         return
     _update_job(root, waiting=True)
     deadline = time.monotonic() + IDLE_TIMEOUT
-    while _active_work():
+    while work := _active_work():
+        report.step("waiting", detail=f"{len(work)} still running")
         if time.monotonic() >= deadline:
-            raise ValueError(WAITING)
+            raise CutoverError("busy_timeout", WAITING)
         time.sleep(2)
     _update_job(root, waiting=False)
 
@@ -415,18 +425,37 @@ def _deadman_hold(root):
 
 def _cutover(root, build):
     from hermes_cli import fork_runtime_services as services
+    from hermes_cli.version_info import get_code_identity
+
+    # This worker still runs the release being replaced.
+    report = update_status.Run(root).begin(build, get_code_identity().get("sha"))
+    try:
+        _switch_services(root, build, report)
+    except BaseException as exc:
+        if isinstance(exc, services.ServiceRestoreError):
+            report.finish("failed", "restore_failed")
+        else:
+            report.finish("failed", exc.code if isinstance(exc, CutoverError) else None)
+        raise
+    report.finish("succeeded")
+
+
+def _switch_services(root, build, report):
+    from hermes_cli import fork_runtime_services as services
 
     # Let the reply that started this job reach the desktop before its connection drops.
     time.sleep(1)
     with services.service_session(root, interactive=False) as change, contextlib.ExitStack() as hold:
-        _wait_for_idle(root)
+        _wait_for_idle(root, report)
+        report.step("checking")
         if release._read_selection(root)["current"] != build:
             raise ValueError("The selected backend release changed. Check again.")
         # Refuse while everything is still running: apply's own journal check only runs once
         # both services are down, so failing there costs every session in flight.
         if reason := services.preflight_apply(root):
-            raise ValueError(reason)
+            raise CutoverError("incompatible", reason)
         hold.enter_context(_deadman_hold(root))  # from the stop until verified or restored
+        report.step("stopping")
         try:
             _systemctl("stop", *services.UNITS)
             change("apply", build)
@@ -437,16 +466,22 @@ def _cutover(root, build):
         except _FAILURES:
             _systemctl("start", *services.UNITS)
             raise
+        report.step("starting")
         try:
             _systemctl("start", *services.UNITS)
+            report.step("verifying")
             if not _verifies(change, build):
                 raise ValueError("The updated backend did not verify.")
         except _FAILURES as exc:
             print(f"{exc} Restoring the previous services.", flush=True)
-            _systemctl("stop", *services.UNITS)
-            change("rollback")
-            _systemctl("start", *services.UNITS)
-            raise ValueError(f"{exc} The previous services were restored and started.") from exc
+            report.step("restoring", code="unhealthy")
+            try:
+                _systemctl("stop", *services.UNITS)
+                change("rollback")
+                _systemctl("start", *services.UNITS)
+            except _FAILURES as failure:
+                raise CutoverError("restore_failed", f"{exc} Restoring failed too: {failure}") from failure
+            raise CutoverError("unhealthy", f"{exc} The previous services were restored and started.") from exc
         print(f"Both services run {build}", flush=True)
 
 

@@ -13,6 +13,8 @@ mod attachments;
 pub(crate) mod attention;
 #[path = "oracle_attention_ui.rs"]
 mod attention_ui;
+#[path = "backend_update_ui.rs"]
+mod backend_update_ui;
 #[path = "project_board_state.rs"]
 pub(crate) mod board;
 #[path = "project_board_files.rs"]
@@ -630,6 +632,7 @@ pub struct Workspace {
     pub(crate) recovery: recovery_ui::Recovery,
     /// The optional status-bar context-use chip and its readings.
     pub(crate) context_use: context_ui::ContextUse,
+    update_status: backend_update_ui::BackendUpdate,
     pub opened_chat: bool,
     reconnect_attempts: u8,
     pub outage_since: Option<Instant>,
@@ -791,6 +794,7 @@ impl Workspace {
             boot_recovery: crate::boot_recovery::BootRecovery::new(cx),
             recovery: Default::default(),
             context_use: Default::default(),
+            update_status: Default::default(),
             next_prompts: Default::default(),
             screen: Default::default(),
             system: Default::default(),
@@ -942,6 +946,7 @@ The quick brown fox jumps over the lazy dog.
             app.disconnected("Machines configuration could not be loaded".into(), cx);
         }
         app.watch_release_status(cx);
+        app.watch_backend_update(cx);
         cx.default_global::<session_links::SessionLinks>();
         cx.observe_global::<session_links::SessionLinks>(|app, cx| app.resolve_session_links(cx))
             .detach();
