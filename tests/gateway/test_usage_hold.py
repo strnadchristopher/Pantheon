@@ -489,6 +489,104 @@ async def test_a_switch_that_cannot_start_is_offered_again(tmp_path, monkeypatch
         assert [o['id'] for o in again['options']][-1] == 'wait' and len(again['options']) == 3
 
 
+@pytest.mark.asyncio
+async def test_a_second_pick_after_a_failed_switch_really_switches(tmp_path, monkeypatch):
+    """The first attempt changed the model and then failed; its receipts must not answer the second."""
+    from gateway.usage_hold import switch
+    async with gateway(tmp_path, monkeypatch, real_mutations=True) as env:
+        sid, hold = await stopped(env)
+
+        async def broken(*_):
+            raise RuntimeError('simulated')
+        monkeypatch.setattr(switch, '_compacted', broken)
+        await choose(env, hold, 'switch:claude-max')
+        again = env.authority.usage_holds.latest(sid)
+        assert again['state'] == 'offered' and again['error']
+
+        async def compacts(*_):
+            return True
+        monkeypatch.setattr(switch, '_compacted', compacts)
+        await choose(env, hold, 'switch:fork-openai', 'tap-2')
+        assert _pinned(env, sid) == ('fork-openai', 'gpt-6.3-astra')
+        assert env.authority.usage_holds.latest(sid)['resolution']['route'] == 'fork-openai'
+        assert len(continuations(env, sid)) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_reset_after_a_failed_switch_continues_on_the_chats_own_subscription(tmp_path, monkeypatch):
+    from gateway.usage_hold import switch
+    async with gateway(tmp_path, monkeypatch, real_mutations=True) as env:
+        sid, hold = await stopped(env)
+
+        async def broken(*_):
+            raise RuntimeError('simulated')
+        monkeypatch.setattr(switch, '_compacted', broken)
+        await choose(env, hold, 'switch:claude-max')
+        assert _pinned(env, sid)[0] == 'claude-max'
+        env.offset = 3601
+        await usage_hold.tick(env.authority.usage_holds)
+        await settle(env, sid)
+        assert _pinned(env, sid) == ('claude-1', OPUS) and len(continuations(env, sid)) == 1
+
+
+def _pinned(env, sid):
+    from gateway.session_policy import restore_policy
+    model = restore_policy(env.store.bindings.receipt(sid).policy).config()['model']
+    return model['provider'], model['default']
+
+
+@pytest.mark.asyncio
+async def test_a_reset_that_cannot_continue_never_says_it_did(tmp_path, monkeypatch):
+    from gateway.usage_hold import switch
+    async with gateway(tmp_path, monkeypatch) as env:
+        sid, _ = await stopped(env)
+        admit = switch._admit_continuation
+
+        def refuse(*_):
+            raise AuthorityRefusal('invalid_params')
+        monkeypatch.setattr(switch, '_admit_continuation', refuse)
+        env.offset = 3601
+        holds = env.authority.usage_holds
+        await usage_hold.tick(holds)
+        await settle(env, sid)
+        failed = holds.latest(sid)
+        assert failed['state'] == 'offered' and 'could not continue' in failed['error']
+        assert all(h['state'] != 'resolved' for h in _holds_seen(env.frames)) and not continuations(env, sid)
+        await usage_hold.tick(holds)
+        await settle(env, sid)
+        assert holds.latest(sid)['revision'] == failed['revision']  # not retried by itself
+        monkeypatch.setattr(switch, '_admit_continuation', admit)
+        await choose(env, failed, 'wait', 'again')
+        await usage_hold.tick(holds)
+        await settle(env, sid)
+        assert holds.latest(sid)['resolution']['resolved_by'] == 'reset' and len(continuations(env, sid)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stop_between_continuing_and_saying_so_does_not_continue_twice(tmp_path, monkeypatch):
+    async with gateway(tmp_path, monkeypatch) as env:
+        sid, _ = await stopped(env)
+        holds, env.offset = env.authority.usage_holds, 3601
+        edit = holds.edit_open
+
+        def crash(session_id, hold_id, apply, **kwargs):
+            if apply is state.continued:
+                raise SystemError('stopped here')
+            return edit(session_id, hold_id, apply, **kwargs)
+        monkeypatch.setattr(holds, 'edit_open', crash)
+        monkeypatch.setattr(holds, 'reoffer', lambda *a, **k: None)
+        await usage_hold.tick(holds)
+        await settle(env, sid)
+        assert holds.latest(sid)['state'] == 'offered' and len(continuations(env, sid)) == 1
+        await restart(env, 'second')
+        ended = env.authority.usage_holds.latest(sid)
+        assert ended['resolution']['resolved_by'] == 'reset'
+        await usage_hold.tick(env.authority.usage_holds)
+        env.authority._schedule(SessionRef(env.authority.profile_id, sid))
+        await settle(env, sid)
+        assert len(continuations(env, sid)) == 1 and len(env.turns) == 2
+
+
 async def restart(env, instance):
     """The owner stops; a new one takes over the same store."""
     old = env.authority

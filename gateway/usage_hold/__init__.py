@@ -9,7 +9,7 @@ import logging
 import threading
 
 from gateway.usage_hold import route as routes
-from gateway.usage_hold.state import REQUEST_PREFIX, UsageHolds, clock as _now, is_open, view
+from gateway.usage_hold.state import REQUEST_PREFIX, UsageHolds, clock as _now, continued, is_open, view
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +131,7 @@ async def tick(holds) -> float:
                 holds.records.pop(session_id, None)  # the chat was deleted
                 continue
             if is_open(hold) and hold['state'] != 'switching' and not await asyncio.to_thread(
-                    holds.claim_reset, session_id):
+                    holds.reset_due, session_id):
                 resets_at = holds.latest(session_id)['resets_at']
                 if resets_at and resets_at > _now():
                     delay = min(delay, resets_at - _now())
@@ -161,12 +161,18 @@ async def _watch(holds):
 
 
 def recover(holds):
-    """At boot: an older client's claimed retry either admitted its message (continued) or did not."""
+    """At boot: close a hold whose continuation was admitted just before the owner stopped, and settle an
+    older client's claimed retry, which either admitted its message (continued) or did not."""
     for session_id in list(holds.records):
         hold = holds.latest(session_id)
-        if not is_open(hold) or hold['private'].get('driver') != 'client':
+        if not is_open(hold):
             continue
         private = hold['private']
+        if private.get('driver') != 'client':
+            if holds.store.admissions.find(principal_id=private['principal_id'], session_id=session_id,
+                                           request_id=REQUEST_PREFIX + hold['hold_id']) is not None:
+                holds.edit_open(session_id, hold['hold_id'], continued)
+            continue
         admitted = holds.store.admissions.find(principal_id=private['principal_id'], session_id=session_id,
                                                request_id=private['client_request_id'])
         if admitted is None:

@@ -1,8 +1,8 @@
 """The owner's usage holds: one stored record per chat, changed by compare-and-set.
 
 A record is ``{'revision': int, 'holds': [hold, ...]}``, newest last. A hold is its wire fields plus
-``private`` (never sent). The open hold is the last one while it is not ``resolved``; a hold the reset
-resolved keeps ``private['pending']`` until its continuation is admitted. One owner process writes the
+``private`` (never sent). The open hold is the last one while it is not ``resolved``, and it resolves only
+once its continuation is admitted. One owner process writes the
 records, so the in-memory copy answers the drain without storage I/O. Contract:
 ``docs/usage-hold-contract.md``.
 """
@@ -44,7 +44,7 @@ def is_open(hold: dict | None) -> bool:
 
 
 def expired(hold: dict) -> bool:
-    return (not is_open(hold) and not hold['private'].get('pending')
+    return (not is_open(hold)
             and hold['resolution']['resolved_at'] <= _now() - KEEP_RESOLVED_S)
 
 
@@ -60,6 +60,13 @@ def resolve(hold: dict, outcome: str, by: str, *, route=None, model=None, contin
     hold.update(state='resolved', options=[], phase=None, error=None, resolution={
         'outcome': outcome, 'resolved_by': by, 'resolved_at': _now(), 'route': route, 'model': model,
         'model_label': None if model is None else routes.model_label(model), 'continued_session_id': continued})
+
+
+def continued(hold: dict) -> None:
+    """Resolve ``hold`` as continued in its own chat: by the switch under way, else by the reset."""
+    chosen = hold['state'] == 'switching'
+    target = hold['selection'] if chosen else hold['exhausted']
+    resolve(hold, 'continued', 'choice' if chosen else 'reset', route=target['route'], model=target['model'])
 
 
 class UsageHolds:
@@ -90,8 +97,7 @@ class UsageHolds:
 
     def holding(self, session_id: str) -> bool:
         """Whether nothing but the hold's own continuation may run in this chat."""
-        hold = self.latest(session_id)
-        return is_open(hold) or bool(hold and hold['private'].get('pending'))
+        return is_open(self.latest(session_id))
 
     def blocks(self, session_id: str, head) -> bool:
         return head is not None and self.holding(session_id) and not str(head['request_id']).startswith(REQUEST_PREFIX)
@@ -158,7 +164,7 @@ class UsageHolds:
             previous = _latest(record)
             if is_open(previous):
                 # Its continuation (or an older client's retry) ran and hit the limit before we said so.
-                resolve(previous, 'continued', 'choice')
+                continued(previous)
                 previous['revision'] = record['revision']
             label = routes.route_label(route)
             hold = {
@@ -227,10 +233,12 @@ class UsageHolds:
         hold['error'] = None
         if option['kind'] == 'wait':
             hold['state'] = 'waiting'
+            hold['private'].pop('auto_failed', None)
             hold['options'] = [o for o in hold['options'] if o['kind'] == 'switch']
         else:
             hold.update(state='switching', options=[], phase=None)
-            hold['private']['driver'] = 'gateway'
+            # Each attempt has its own request ids: a second pick must not be answered by the first's receipts.
+            hold['private'].update(driver='gateway', attempt=hold['private'].get('attempt', 0) + 1)
 
     # -- ending without a continuation -------------------------------------------------------------
 
@@ -242,14 +250,13 @@ class UsageHolds:
             if hold is None or (is_open(hold) and hold['private'].get('driver') == 'client'):
                 return None  # that client's own admission is the choice
             was_open = is_open(hold)
-            if not was_open and not hold['private'].get('pending') and hold['private'].get('followed'):
+            if not was_open and hold['private'].get('followed'):
                 return None
 
             def edit(record):
                 current = _latest(record)
                 if was_open:
                     resolve(current, 'dismissed' if by == 'dismiss' else 'superseded', by)
-                current['private'].pop('pending', None)
                 current['private']['followed'] = True
                 return current
             return self.change(session_id, edit, publish=was_open)
@@ -264,13 +271,16 @@ class UsageHolds:
             return current
         self.change(session_id, edit, publish=False)
 
-    def reoffer(self, session_id, hold_id, error: str):
-        """A switch that could not start: offered again, with the reason."""
+    def reoffer(self, session_id, hold_id, error: str, *, auto_failed=False):
+        """A switch, or the continuation at the reset (``auto_failed``: it is not tried again by itself),
+        that could not start: offered again, with the reason."""
         def apply(hold):
             resets_at = hold['resets_at']
             hold.update(state='offered', selection=None, phase=None, error=error,
                         options=[wait_option(resets_at)])
             hold['private'].pop('driver', None)
+            if auto_failed:
+                hold['private']['auto_failed'] = True
         if self.edit_open(session_id, hold_id, apply):
             self.refresh(session_id)
 
@@ -301,22 +311,12 @@ class UsageHolds:
         self.edit_open(session_id, hold['hold_id'], apply)
         return row
 
-    def claim_reset(self, session_id) -> bool:
-        """Resolve a due hold as continued by the reset. The same compare-and-set as a choice."""
+    def reset_due(self, session_id) -> bool:
+        """Whether the usage is back and the chat should continue by itself."""
         row = self.refresh(session_id)
         hold = self.latest(session_id)
-        if not is_open(hold) or hold['state'] == 'switching':
+        if not is_open(hold) or hold['state'] == 'switching' or hold['private'].get('auto_failed'):
             return False
         now, resets_at, early_after = _now(), hold['resets_at'], hold['private'].get('early_after')
-        early = (early_after is not None and now >= early_after
-                 and routes.has_usage_again(row, hold['opened_at']))
-        if not (resets_at and now >= resets_at) and not early:
-            return False
-        exhausted = hold['exhausted']
-
-        def apply(current):
-            if current['state'] == 'switching':
-                return False
-            resolve(current, 'continued', 'reset', route=exhausted['route'], model=exhausted['model'])
-            current['private']['pending'] = True
-        return self.edit_open(session_id, hold['hold_id'], apply) is not None
+        return bool(resets_at and now >= resets_at) or (
+            early_after is not None and now >= early_after and routes.has_usage_again(row, hold['opened_at']))
