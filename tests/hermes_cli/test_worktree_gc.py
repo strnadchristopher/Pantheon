@@ -231,6 +231,38 @@ class TestReclaim:
         assert archived[0].read_text() == "important scribbles\n"
         assert not (native_home / ".hermes").exists()
 
+    @pytest.mark.parametrize("name", [
+        "my notes.md", "résumé.md", " leading and trailing ", 'say "hi".md', "tab\there.md", "メモ/draft one.md",
+    ])
+    def test_untracked_names_git_would_quote_are_archived(self, repo, tmp_path, monkeypatch, name):
+        """Plain ``status --porcelain`` C-quotes these names; the quoted form matches no file on disk."""
+        profile_home = tmp_path / "hermes-home"
+        monkeypatch.setenv("HERMES_HOME", str(profile_home))
+        tree, _ = _add_worktree(repo, "hermes-scratch")
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("only copy\n", encoding="utf-8")
+        (tree / "plain.md").write_text("archives fine\n", encoding="utf-8")
+        worktree_gc.reclaim_worktrees(str(repo), records=worktree_gc.audit_worktrees(str(repo), with_sizes=False))
+        assert not tree.exists()
+        [archive] = (profile_home / "archive" / "worktree-prune").iterdir()
+        assert (archive / name).read_text(encoding="utf-8") == "only copy\n"
+
+    def test_tree_is_kept_when_a_listed_file_cannot_be_found(self, repo, tmp_path, monkeypatch):
+        """A name that does not resolve (here: not valid UTF-8) is not proof the file is gone."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes-home"))
+        tree, _ = _add_worktree(repo, "hermes-scratch")
+        odd = os.path.join(os.fsencode(tree), b"caf\xe9.md")
+        try:
+            with open(odd, "wb") as handle:
+                handle.write(b"only copy\n")
+        except OSError:
+            pytest.skip("filesystem only accepts UTF-8 names")
+        (tree / "plain.md").write_text("archives fine\n", encoding="utf-8")
+        actions = worktree_gc.reclaim_worktrees(
+            str(repo), records=worktree_gc.audit_worktrees(str(repo), with_sizes=False))
+        assert os.path.exists(odd)
+        assert any("archive of untracked files failed" in action for action in actions)
+
     def test_dry_run_changes_nothing(self, repo):
         tree, _ = _add_worktree(repo, "hermes-clean")
         records = worktree_gc.audit_worktrees(str(repo), with_sizes=False)

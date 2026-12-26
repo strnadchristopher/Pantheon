@@ -97,16 +97,17 @@ def _tree_size_mb(path: Path, timeout: int = 30) -> Optional[int]:
 def _dirty_split(path: str) -> tuple[bool, list[str]]:
     """(has_tracked_modifications, untracked_paths) — tracked = real work, untracked = archivable."""
     try:
-        result = _git(["status", "--porcelain", "--untracked-files=normal"], cwd=path, timeout=10)
+        # -z: without it git C-quotes names with spaces or non-ASCII, and the archiver can't find them.
+        result = _git(["status", "--porcelain", "-z", "--untracked-files=normal"], cwd=path, timeout=10)
         if result.returncode != 0:
             return True, []  # fail safe: treat as real work
-        lines = [line for line in result.stdout.splitlines() if line.strip()]
-        untracked = [line[3:].strip() for line in lines if line.startswith("??")]
-        if len(untracked) == len(lines):
+        entries = [entry for entry in result.stdout.split("\0") if entry]
+        untracked = [entry[3:] for entry in entries if entry.startswith("?? ")]
+        if len(untracked) == len(entries):
             from hermes_cli.worktree_retention import hidden_index_edits
             if hidden_index_edits(path):  # skip-worktree / assume-unchanged edits
                 return True, []
-        return len(untracked) != len(lines), untracked
+        return len(untracked) != len(entries), untracked
     except Exception:
         return True, []
 
@@ -119,8 +120,11 @@ def _archive_untracked(tree: Path, untracked: list[str]) -> Optional[Path]:
     try:
         for rel in untracked:
             src = tree / rel
-            if not src.exists() or src.is_symlink():
+            if src.is_symlink():
                 continue
+            if not src.exists():  # misread name or a race: not proof there is nothing to save
+                logger.warning("Could not find untracked file %r in %s; keeping the tree", rel, tree)
+                return None
             (dest / rel).parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
                 shutil.copytree(src, dest / rel, dirs_exist_ok=True)
