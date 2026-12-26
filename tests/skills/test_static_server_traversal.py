@@ -2,7 +2,9 @@
 
 `gitnexus-explorer/scripts/proxy.mjs` (and the copy of it the skill's SKILL.md
 tells the agent to write out) joined the raw request path onto the dist dir with
-`path.join` (which collapses `..`) and had no confinement check. Exercised here
+`path.join` (which collapses `..`) and had no confinement check;
+`scrollcraft/scripts/serve.mjs` compared with a bare `startsWith(ROOT)`, so a
+sibling directory sharing the root's name prefix passed. Both are exercised here
 over a raw socket (the Node HTTP client would normalise `..` away).
 """
 from __future__ import annotations
@@ -22,6 +24,7 @@ from tests.waiting import wait_until
 REPO = Path(__file__).resolve().parents[2]
 GITNEXUS = REPO / "optional-skills/research/gitnexus-explorer"
 PROXY = GITNEXUS / "scripts/proxy.mjs"
+SERVE = REPO / "optional-skills/web-development/scrollcraft/scripts/serve.mjs"
 
 # The servers are Node scripts; on a runner without node the Popen below raises
 # FileNotFoundError instead of failing a test. Skip rather than red the job.
@@ -126,6 +129,40 @@ def test_gitnexus_proxy_serves_only_files_inside_dist(tmp_path, proxy):
     assert _status(style) == 200 and "body{}" in style, style
     assert _status(spaced) == 200 and "SPACED" in spaced, spaced
     assert _status(spa_route) == 200 and "INDEX" in spa_route, spa_route
+
+
+def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "index.html").write_text("INDEX", encoding="utf-8")
+    (root / "style.css").write_text("body{}", encoding="utf-8")
+    sibling = tmp_path / "app-secret"
+    sibling.mkdir()
+    (sibling / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
+
+    port = _free_port()
+    with _serving([str(SERVE), "--root", str(root), "--port", str(port)], tmp_path, port):
+        traversal = _raw_get(port, "/../app-secret/secret.txt")
+        root_index = _raw_get(port, "/")
+        style = _raw_get(port, "/style.css")
+
+    assert "TOPSECRET" not in traversal, traversal
+    assert _status(traversal) == 403, traversal
+    assert _status(root_index) == 200 and "INDEX" in root_index, root_index
+    assert _status(style) == 200 and "body{}" in style, style
+
+
+@pytest.mark.platforms("posix")  # requests a POSIX absolute path under `/`
+def test_scrollcraft_serve_with_filesystem_root_serves_files(tmp_path):
+    """`--root /` must still serve ordinary files, not refuse every path."""
+    target = tmp_path / "page.html"
+    target.write_text("ROOTSERVED", encoding="utf-8")
+
+    port = _free_port()
+    with _serving([str(SERVE), "--root", "/", "--port", str(port)], tmp_path, port):
+        response = _raw_get(port, target.as_posix())
+
+    assert _status(response) == 200 and "ROOTSERVED" in response, response
 
 
 @pytest.mark.platforms("posix")  # requests a POSIX absolute path under `/`
