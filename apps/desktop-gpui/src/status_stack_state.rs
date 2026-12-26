@@ -602,50 +602,8 @@ impl Tile {
             .messages
             .iter()
             .position(|row| row.role == "tool" && row.tool_call_id.as_deref() == Some(id));
-        let mut message = existing
-            .map(|index| self.messages[index].clone())
-            .unwrap_or_else(|| Message::plain("tool", String::new()));
-        message.tool_call_id = Some(id.into());
-        message.name = payload["name"].as_str().map(str::to_owned).or(message.name);
-        if let Some(args) = payload.get("args") {
-            message.tool_args = Some(args.clone());
-        }
-        if kind == "tool.start" {
-            message
-                .tool_started_at
-                .get_or_insert_with(std::time::Instant::now);
-        }
-        message.tool_duration_s = payload["duration_s"].as_f64().or_else(|| {
-            (kind == "tool.complete")
-                .then(|| {
-                    message
-                        .tool_started_at
-                        .take()
-                        .map(|at| at.elapsed().as_secs_f64())
-                })
-                .flatten()
-        });
-        message.tool_status = Some(
-            if kind == "tool.start" {
-                "running"
-            } else if result_failed(
-                payload.get("result"),
-                payload["result_text"].as_str().unwrap_or(""),
-            ) {
-                "failed"
-            } else {
-                "done"
-            }
-            .into(),
-        );
-        if kind == "tool.complete" {
-            message.text = Some(
-                payload["result_text"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| payload.get("result").map(pretty).unwrap_or_default()),
-            );
-        }
+        let row = existing.map(|index| self.messages[index].clone());
+        let message = hermes_desktop_gpui::oracle_steps::tool_row(row, id, kind, payload);
         if let Some(index) = existing {
             self.messages[index] = message;
         } else {

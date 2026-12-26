@@ -35,6 +35,34 @@ fn group_tone(key: GroupKey, palette: Palette) -> Hsla {
     }
 }
 
+/// A group's dot, name and count: Oracle's list and the sidebar's chats head a group the same.
+fn group_name(key: GroupKey, count: usize, palette: Palette) -> Div {
+    row()
+        .gap(px(8.))
+        .child(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(group_tone(key, palette)),
+        )
+        .child(
+            div()
+                .text_size(scaled(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.ink)
+                .child(key.label()),
+        )
+        .when(count > 0, |name| {
+            name.child(
+                div()
+                    .text_size(scaled(12.5))
+                    .text_color(palette.muted)
+                    .child(count.to_string()),
+            )
+        })
+}
+
 fn checks_tone(checks: Checks, palette: Palette) -> Hsla {
     match checks {
         Checks::Passing => status_tone(Status::Done, palette),
@@ -96,6 +124,11 @@ fn slug(text: &str) -> String {
 }
 
 impl Workspace {
+    /// The same heading over the sidebar's chats.
+    pub(crate) fn chat_group_name(&self, key: GroupKey, count: usize, palette: Palette) -> Div {
+        group_name(key, count, palette)
+    }
+
     /// The pane's content when the gateway has the feed.
     pub(crate) fn attention_body(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let attention = &self.home.attention;
@@ -471,28 +504,7 @@ impl Workspace {
                         palette.muted,
                         14.,
                     ))
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(px(6.))
-                            .rounded_full()
-                            .bg(group_tone(key, palette)),
-                    )
-                    .child(
-                        div()
-                            .text_size(scaled(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.ink)
-                            .child(key.label()),
-                    )
-                    .when(count > 0, |header| {
-                        header.child(
-                            div()
-                                .text_size(scaled(12.5))
-                                .text_color(palette.muted)
-                                .child(count.to_string()),
-                        )
-                    })
+                    .child(group_name(key, count, palette))
                     .on_click(cx.listener(move |app, _, _, cx| {
                         app.attention_fold(key.id().to_owned(), !collapsed, cx)
                     })),

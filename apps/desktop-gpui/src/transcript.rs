@@ -26,10 +26,11 @@ pub fn is_machine_notice(message: &Message) -> bool {
     )
 }
 
+/// Oracle's chat holds messages only. Its calls are behind the working row (`oracle_steps`).
 pub fn quiet_home(messages: &mut Vec<Message>) {
     messages.retain_mut(|message| {
         if matches!(message.role.as_str(), "thinking" | "reasoning")
-            || (message.role == "tool" && message.name.as_deref() != Some("clarify"))
+            || message.role == "tool"
             || matches!(
                 message.display_kind.as_deref(),
                 Some("hidden" | "auto_continue")
@@ -1063,7 +1064,7 @@ mod tests {
     }
 
     #[test]
-    fn home_replay_keeps_words_controls_and_task_links() {
+    fn home_replay_keeps_only_words_and_notices() {
         let mut rows: Vec<Message> = serde_json::from_value(serde_json::json!([
             {"role": "user", "content": "Please verify the build."},
             {"role": "assistant", "reasoning": "Private thinking"},
@@ -1080,15 +1081,14 @@ mod tests {
         ]))
         .unwrap();
         quiet_home(&mut rows);
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].role, "user");
-        assert_eq!(rows[1].name.as_deref(), Some("clarify"));
-        assert_eq!(rows[2].text(), "I started the verification.");
-        assert!(rows[2].reasoning_text().is_empty());
-        assert!(is_machine_notice(&rows[3]));
+        assert_eq!(rows[1].text(), "I started the verification.");
+        assert!(rows[1].reasoning_text().is_empty());
+        assert!(is_machine_notice(&rows[2]));
         assert_eq!(active_home_tasks(&rows)[0].session, "task");
-        assert!(!crate::activity_state::visible_indices(&rows, false).contains(&4));
-        let mut outcome = rows[4].clone();
+        assert!(!crate::activity_state::visible_indices(&rows, false).contains(&3));
+        let mut outcome = rows[3].clone();
         outcome.display_metadata["home_task"]["phase"] = "finished".into();
         rows.push(outcome);
         assert!(active_home_tasks(&rows).is_empty());

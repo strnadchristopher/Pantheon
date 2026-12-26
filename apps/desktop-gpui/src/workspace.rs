@@ -386,6 +386,8 @@ pub struct Tile {
     pub generation: u64,
     pub sequence: u64,
     pub live_activity: hermes_desktop_gpui::activity_state::Activity,
+    /// What Oracle did this turn; empty in every other chat.
+    pub(crate) steps: hermes_desktop_gpui::oracle_steps::Steps,
     pub tool: Option<String>,
     pub interrupting: bool,
     pub answering: Option<String>,
@@ -1105,6 +1107,13 @@ The quick brown fox jumps over the lazy dog.
             tile.sequence = seq;
         }
         if home && hermes_desktop_gpui::transcript::home_activity_noise(&event.kind) {
+            let generation = event.generation().unwrap_or(tile.generation);
+            if matches!(event.kind.as_str(), "tool.start" | "tool.complete")
+                && generation >= tile.generation
+                && tile.steps.record(generation, &event.kind, &event.payload)
+            {
+                cx.notify();
+            }
             return;
         }
         // The open project's board changed (`project-manager-v1`): read it now.
@@ -1242,6 +1251,9 @@ The quick brown fox jumps over the lazy dog.
         let observation = event_generation.zip(observed_at);
         if matches!(event.kind.as_str(), "tool.start" | "tool.generating") {
             tile.finish_reasoning();
+        }
+        if event.kind == "message.complete" {
+            tile.steps.settle();
         }
         tile.activity_event(&event.kind, &event.payload);
         if matches!(

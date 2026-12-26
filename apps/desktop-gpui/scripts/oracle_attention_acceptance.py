@@ -397,41 +397,20 @@ def check_hostile(window, out, log):
     shot(window, out, "attention-answered-elsewhere")
 
 
-def live_cards(frame):
-    return {name: anchor["text"] for name, anchor in frame["anchors"].items()
-            if name.startswith("oracle-card/att-settings/")}
-
-
-def check_handoff_card(window, out, log):
-    """One live card per handed-off thread: it follows the thread, an update adds only words, and the
-    card shows again once the person has spoken."""
+def check_handoff(window, out, log):
+    """A handoff and its updates add words, never a card; the session link opens the thread."""
     flag(log, "attention-card")
-    frame = window.wait(lambda f: len(live_cards(f)) == 1, "the handoff has no live card")
-    (name, shown), = live_cards(frame).items()
-    require(shown["title"] == "Polish the settings page" and shown["status"] == "In progress"
-            and shown["line"] == "Running tests", f"the card does not follow its thread: {shown}")
-    card, view = rect(frame, name), rect(frame, "transcript-viewport")
-    require(card[0] - view[0] <= 60 and view[2] - card[2] <= 60, f"the card is not full width: {card} in {view}")
-    status = rect(frame, name.replace("oracle-card/", "oracle-card-status/"))
-    require(card[2] - status[2] <= 20 and card[3] - status[3] <= 20, f"the status is not bottom right: {status} in {card}")
-    shot(window, out, "oracle-card-handoff")
-    flag(log, "attention-card-step")
-    window.wait(lambda f: live_cards(f).get(name, {}).get("line") == "Editing accent.rs", "the card's step did not update")
-    shot(window, out, "oracle-card-live-step")
+    window.wait(lambda f: ["assistant", "Gotcha, sent this to Gimme."] in f["state"]["messages"], "the handoff was not said")
     flag(log, "attention-card-asks")
-    window.wait(lambda f: live_cards(f).get(name, {}).get("status") == "Needs you", "the card's status did not update")
-    time.sleep(0.6)
-    frame = window.read()
-    require(list(live_cards(frame)) == [name], f"the update repeated the card: {list(live_cards(frame))}")
-    require("blue or green" in live_cards(frame)[name]["line"], "the card does not show the question")
-    shot(window, out, "oracle-card-update")
-    flag(log, "attention-card-later")
-    frame = window.wait(lambda f: any(card != name for card in live_cards(f)), "the card did not return after a reply")
-    shot(window, out, "oracle-card-after-reply")
-    window.click(next(card for card in live_cards(frame) if card != name))
-    window.wait(lambda f: thread_open(f, "att-settings"), "the card did not open its thread")
-    window.click("oracle-thread-back")
-    window.wait(back_on_oracle, "Back did not return to Oracle")
+    frame = window.wait(lambda f: "session-link/att-settings" in f["anchors"], "Oracle's words do not link the thread")
+    shot(window, out, "oracle-handoff-words")
+    cards = [name for name in frame["anchors"] if name.startswith(("oracle-card", "task-notice"))]
+    require(not cards, f"a thread card painted in Oracle's chat: {cards}")
+    window.click("session-link/att-settings")
+    window.wait(lambda f: f["state"]["session"] == "att-settings" and not f["state"]["home"],
+                "the link did not open its thread")
+    window.click("noah-home")
+    window.wait(back_on_oracle, "the sidebar did not return to Oracle")
 
 
 def check_many(window, out, log):
@@ -646,7 +625,7 @@ def journey(window, out, log):
     check_arrivals(window, out, log)
     check_states(window, out, log)
     check_hostile(window, out, log)
-    check_handoff_card(window, out, log)
+    check_handoff(window, out, log)
     check_many(window, out, log)
     check_narrow(window, out)
     window.png(out / "shell-quota-refreshed.png")

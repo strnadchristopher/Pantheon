@@ -37,6 +37,7 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::landing::{self, Place};
+use hermes_desktop_gpui::oracle_attention::{GroupKey, chat_group};
 use hermes_desktop_gpui::tiling::{self, Area, Layout};
 use hermes_desktop_gpui::transcript::{self, Block, CodePaint, HighlightRequest};
 use hermes_desktop_gpui::ui_settings::SessionGrouping;
@@ -230,25 +231,6 @@ fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
 pub(crate) const UPDATES_TAB: usize = 5;
 /// Settings' Errors tab follows the seven fixed tabs and stays visible while selected.
 pub(crate) const ERRORS_TAB: usize = 7;
-
-/// Sidebar group for a chat. Age-based so it needs no time-zone data.
-/// Pinned first (the user's own order), then Active: chats open in a
-/// tile right now, directly above Today.
-fn session_group(session: &SessionRow, pinned: bool, open: bool, now: f64) -> &'static str {
-    if pinned {
-        return "Pinned";
-    }
-    if open {
-        return "Active";
-    }
-    match session.last_active_at.map(|at| (now - at) / 86_400.) {
-        Some(days) if days < 1. => "Today",
-        Some(days) if days < 2. => "Yesterday",
-        Some(days) if days < 7. => "Last 7 days",
-        Some(_) => "Older",
-        None => "Recent",
-    }
-}
 
 #[track_caller]
 pub(crate) fn row_title(title: impl Into<SharedString>) -> Div {
@@ -728,8 +710,7 @@ impl Workspace {
                     })
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.show_settings_tab(UPDATES_TAB, window, cx)
-                    }),
-                ),
+                    })),
             )
             .child(div().flex_1())
             .child(
@@ -874,11 +855,8 @@ impl Workspace {
                     .into_any_element()
             }));
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0., |elapsed| elapsed.as_secs_f64());
-        // Pinned chats first, then those open in a tile, then the rest; each
-        // group keeps the list's activity order (the sort is stable).
+        // Pinned chats first, then those open in a tile, then the rest as Oracle's list groups
+        // them; each group keeps the list's activity order (the sort is stable).
         // The Active group: the list every client shares (or, on an older gateway, the chats
         // open here), including active chats the listed page does not reach.
         let open = self.active_group();
@@ -909,6 +887,22 @@ impl Workspace {
             .map(|session| (session, self.row_view(session)))
             .collect();
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
+        let is_open = |session: &SessionRow| {
+            open.contains(&crate::workspace::shell_state::session_id(session))
+                || open.contains(&session.session_id)
+        };
+        let placed = self.chat_groups();
+        let status_of = |session: &SessionRow| {
+            let sid = crate::workspace::shell_state::session_id(session);
+            chat_group(
+                placed
+                    .get(&sid)
+                    .or_else(|| placed.get(&session.session_id))
+                    .copied(),
+                self.waiting.contains_key(&sid),
+                session.running,
+            )
+        };
         if !history {
             if by_project {
                 // The list is in activity order: rank each project by its latest chat.
@@ -925,13 +919,12 @@ impl Workspace {
                 ordered = ranked.into_iter().map(|(_, item)| item).collect();
             } else {
                 ordered.sort_by_key(|(session, view)| {
-                    let sid = crate::workspace::shell_state::session_id(session);
                     if view.pinned {
-                        0
-                    } else if open.contains(&sid) || open.contains(&session.session_id) {
-                        1
+                        (0, None)
+                    } else if is_open(session) {
+                        (1, None)
                     } else {
-                        2
+                        (2, Some(status_of(session)))
                     }
                 });
             }
@@ -945,6 +938,14 @@ impl Workspace {
             // Search results: pinned matches first, then the gateway's order.
             ordered.sort_by_key(|(_, view)| !view.pinned);
         }
+        // Done has no count: the list pages in, so it would only say how far it has scrolled.
+        let mut counts = std::collections::HashMap::new();
+        for (session, view) in &ordered {
+            let of = status_of(session);
+            if of != GroupKey::Done && !view.pinned && !is_open(session) {
+                *counts.entry(of).or_insert(0) += 1;
+            }
+        }
         let mut group = String::new();
         for (session, view) in ordered {
             // Chats with no title and no preview are noise ("Untitled"). Keep
@@ -956,35 +957,41 @@ impl Workspace {
                 continue;
             }
             if !history {
-                let sid = crate::workspace::shell_state::session_id(session);
-                let is_open = open.contains(&sid) || open.contains(&session.session_id);
-                let (key, label) = if self.active_chats.supported && is_open {
+                let mut status = None;
+                let (key, label) = if self.active_chats.supported && is_open(session) {
                     ("active".to_owned(), "Active".to_owned())
+                } else if view.pinned {
+                    ("pinned".to_owned(), "Pinned".to_owned())
                 } else if by_project {
-                    match (&view.project, view.pinned) {
-                        (_, true) => ("pinned".to_owned(), "Pinned".to_owned()),
-                        (Some(project), _) => {
-                            (format!("project:{}", project.id), project.name.clone())
-                        }
-                        (None, _) => ("none".to_owned(), "No project".to_owned()),
+                    match &view.project {
+                        Some(project) => (format!("project:{}", project.id), project.name.clone()),
+                        None => ("none".to_owned(), "No project".to_owned()),
                     }
+                } else if is_open(session) {
+                    ("active".to_owned(), "Active".to_owned())
                 } else {
-                    let label = session_group(session, view.pinned, is_open, now);
-                    (label.to_owned(), label.to_owned())
+                    let of = status_of(session);
+                    status = Some(of);
+                    (format!("status:{}", of.id()), of.label().to_owned())
                 };
                 if key != group {
                     let first = group.is_empty() && !headed;
                     group = key;
                     // Groups breathe: more air above a heading than below it.
+                    let heading = match status {
+                        Some(of) => {
+                            self.chat_group_name(of, counts.get(&of).copied().unwrap_or(0), palette)
+                        }
+                        None => muted(label.clone(), palette).text_size(crate::theme::scaled(12.)),
+                    };
                     rows.push(
-                        muted(label.clone(), palette)
+                        heading
                             .relative()
                             .children(probe::region(&self.probe, format!("group-{label}"), None))
                             .flex_none()
                             .h(px(if first { 26. } else { 38. }))
                             .px(px(10.))
                             .pt(px(if first { 4. } else { 16. }))
-                            .text_size(crate::theme::scaled(12.))
                             .into_any_element(),
                     );
                 }

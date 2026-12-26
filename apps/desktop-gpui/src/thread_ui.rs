@@ -208,12 +208,27 @@ impl Workspace {
                     };
                 }
                 let manager = self.is_manager_tile(tile.key);
-                if (manager || self.is_home(tile))
-                    && let Some(task) = transcript::TaskNotice::from_message(item)
-                {
+                if manager && let Some(task) = transcript::TaskNotice::from_message(item) {
                     let card = self.task_notice_card(msg_ix, task, manager, palette, cx);
                     return self.thread_row(card);
                 }
+                // Oracle's chat holds only messages: a notice shows as its words, or not at all.
+                let worded = if self.is_home(tile) {
+                    use hermes_desktop_gpui::oracle_overview::{HomeRow, home_row};
+                    match home_row(item) {
+                        HomeRow::Message => None,
+                        HomeRow::Quiet => return div().into_any_element(),
+                        HomeRow::Words(text) => {
+                            let mut shown =
+                                hermes_desktop_gpui::wire::Message::plain("assistant", text);
+                            shown.timestamp = item.timestamp;
+                            Some(shown)
+                        }
+                    }
+                } else {
+                    None
+                };
+                let item = worded.as_ref().unwrap_or(item);
                 // The message with its words replaced, rendered plain.
                 let plain = |text: String, cx: &App| {
                     let mut shown = item.clone();
@@ -230,22 +245,6 @@ impl Workspace {
                         Default::default(),
                     )
                 };
-                // Oracle's live card for a thread. One stays on screen and updates itself, so a
-                // repeat shows only its words.
-                if self.is_home(tile)
-                    && let Some(note) =
-                        hermes_desktop_gpui::oracle_overview::ProjectNote::from_message(item)
-                {
-                    if !note.repeats(&tile.messages[..msg_ix]) {
-                        let card = self.project_note_card(msg_ix, note, palette, cx);
-                        return self.thread_row(card);
-                    }
-                    let Some(text) = note.update() else {
-                        return div().into_any_element();
-                    };
-                    let words = plain(text, cx);
-                    return self.thread_row(words.into_any_element());
-                }
                 // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
                 if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {
                     let bubble = plain(text.clone(), cx);
@@ -253,6 +252,7 @@ impl Workspace {
                         msg_ix,
                         &text,
                         bubble,
+                        came_through(item, msg_ix, palette, probe),
                         self.turn_shown(tile),
                         palette,
                     ));
@@ -327,8 +327,9 @@ impl Workspace {
                         ))
                         .into_any_element();
                 }
-                let cached = matches!(item.role.as_str(), "assistant" | "user")
-                    .then(|| tile.parsed_blocks(msg_ix));
+                let cached = (worded.is_none()
+                    && matches!(item.role.as_str(), "assistant" | "user"))
+                .then(|| tile.parsed_blocks(msg_ix));
                 let blocks = cached.as_deref().map_or(&[][..], Vec::as_slice);
                 let native = self
                     .native_boards(blocks, tile, palette, probe, cx)
@@ -350,6 +351,7 @@ impl Workspace {
                     let source = item.text();
                     // Each action refuses by itself while the chat is being read again.
                     let enabled = !self.turn_shown(tile) && !item.archived && item.row_id.is_some();
+                    let mut came = came_through(item, msg_ix, palette, probe);
                     let mut actions = row()
                         .gap(px(2.))
                         .h(px(28.))
@@ -360,6 +362,8 @@ impl Workspace {
                         .children(
                             probe.map(|p| p.region(format!("message-actions/{msg_ix}"), None)),
                         )
+                        // The person's own row ends at the right edge, so its time leads.
+                        .when(user, |row| row.children(came.take()))
                         .child(
                             message_action_button(
                                 ("message-copy", msg_ix),
@@ -371,7 +375,8 @@ impl Workspace {
                                 cx.write_to_clipboard(ClipboardItem::new_string(source.clone()));
                                 cx.stop_propagation();
                             }),
-                        );
+                        )
+                        .children(came);
                     if enabled {
                         if user {
                             actions =
@@ -750,6 +755,9 @@ impl Workspace {
                             }),
                     )
             }
+            crate::workspace::ThreadItem::Working if self.is_home(tile) && !tile.interrupting => {
+                self.steps_row(tile, palette, cx)
+            }
             crate::workspace::ThreadItem::Working => match self.working_label(tile, palette) {
                 Some(label) => label,
                 None => return div().into_any_element(),
@@ -853,6 +861,37 @@ impl Workspace {
             })
             .clone()
     }
+}
+
+/// When a message came through, for the row its Copy button is in.
+fn came_through(
+    item: &hermes_desktop_gpui::wire::Message,
+    msg_ix: usize,
+    palette: Palette,
+    probe: Option<&probe::Probe>,
+) -> Option<Div> {
+    let text = hermes_desktop_gpui::clock::came_through(item.timestamp?)?;
+    let record = probe.cloned().map(|probe| {
+        let shown = serde_json::json!({"text": text});
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, _, _| {
+                probe.record(format!("message-time/{msg_ix}"), bounds, None, Some(shown))
+            },
+        )
+        .absolute()
+        .inset_0()
+    });
+    Some(
+        div()
+            .relative()
+            .flex_none()
+            .px(px(6.))
+            .text_size(crate::theme::scaled(12.))
+            .text_color(palette.muted)
+            .children(record)
+            .child(text),
+    )
 }
 
 /// Cached transcript view for one tile; see [`Workspace::thread_column`].

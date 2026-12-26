@@ -31,6 +31,7 @@ src/chrome_controls.rs PARITY_ERROR_TRAY_ONLY=settings
 src/classic.rs full
 src/cleanup_settings.rs full
 src/click_to_source.rs PARITY_CLICK_TO_SOURCE=1
+src/clock.rs logic
 src/closed_chats.rs logic
 src/composer_effort.rs PARITY_SMOOTH_CARET_ONLY=1,PARITY_STUDIO_ONLY=1
 src/composer_ui.rs PARITY_SEND_ONLY=1,PARITY_PRAXIS_VOICE=1
@@ -101,7 +102,8 @@ src/oracle_attention_state.rs PARITY_ORACLE_ATTENTION_ONLY=1
 src/oracle_attention_ui.rs PARITY_ORACLE_ATTENTION_ONLY=1
 src/oracle_overview.rs logic
 src/oracle_overview_state.rs PARITY_ORACLE_OVERVIEW_ONLY=1
-src/oracle_overview_ui.rs PARITY_ORACLE_OVERVIEW_ONLY=1
+src/oracle_overview_ui.rs PARITY_ORACLE_OVERVIEW_ONLY=1,PARITY_HOME_ONLY=1
+src/oracle_steps.rs logic
 src/page_ui.rs PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 src/pages.rs logic
 src/paint_swatches.rs full

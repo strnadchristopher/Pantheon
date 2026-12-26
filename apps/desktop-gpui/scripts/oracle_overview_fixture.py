@@ -12,6 +12,7 @@ a step and Oracle hears `overview_changed`), `oracle-overview-empty` (the overvi
 no projects, no threads) and `oracle-overview-fail` (refuse the next read).
 """
 import os
+import time
 
 ORACLE_HOME = "fixture-shared-home"
 ORACLE_STEP = "web search · community highlights"
@@ -56,7 +57,7 @@ class OracleOverviewLane:
     def row(self, role, text, kind=None, **meta):
         row_id = self.fixture.next_row_id
         self.fixture.next_row_id += 1
-        message = {"role": role, "text": text, "row_id": row_id}
+        message = {"role": role, "text": text, "row_id": row_id, "timestamp": time.time()}
         if kind:
             message["display_kind"] = kind
         if meta:

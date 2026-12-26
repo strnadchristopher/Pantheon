@@ -2,7 +2,7 @@
 //! project view's pane on its right, showing what needs the person across every project and
 //! Oracle's own threads, what is working, and every project with its counts. A card opens its
 //! thread in the pane in the overview's place; a project row opens the project view. Also the
-//! two rows the conversations gain: Oracle's note about a project, and the label on a message
+//! two rows the conversations gain: what Oracle is working on, and the label on a message
 //! Oracle sent a Project Manager.
 use super::approval_ui::wait_label;
 use super::board_ui::{card_fill, icon_button, secondary, status_tone};
@@ -19,7 +19,7 @@ use crate::{
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
     approvals::WaitKind,
-    oracle_overview::{self as model, Chip, NeedCard, NeedItem, NoteKind, Origin, ProjectNote},
+    oracle_overview::{self as model, Chip, NeedCard, NeedItem, Origin},
     project_board::Status,
 };
 
@@ -923,154 +923,73 @@ impl Workspace {
 
     // --- the conversations -------------------------------------------------------------------
 
-    /// The live card for a thread Oracle handed off: its name, what it is doing now, and its
-    /// status, all from the attention feed. The whole card opens the thread; a note about the
-    /// project itself opens the project.
-    pub(crate) fn project_note_card(
-        &self,
-        msg_ix: usize,
-        note: ProjectNote,
-        palette: Palette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let target = note.target().unwrap_or(&note.project).to_owned();
-        let feed = self.home.attention.feed.as_ref();
-        let live = feed.and_then(|feed| feed.session(&target));
-        let wait = live
-            .filter(|row| row.state == "needs_you")
-            .and_then(|row| row.waiting_on)
-            .and_then(|kind| Some((kind.label()?, kind.icon())));
-        let (label, icon, tone) = match live.map(|row| row.state.as_str()) {
-            Some("needs_you") if wait.is_some() => {
-                let (label, icon) = wait.unwrap_or_default();
-                (label, icon, status_tone(Status::NeedsYou, palette))
-            }
-            Some("needs_you") => ("Needs you", "bell", status_tone(Status::NeedsYou, palette)),
-            Some("running") => (
-                "In progress",
-                "pending",
-                status_tone(Status::Running, palette),
-            ),
-            Some("done") => ("Done", "circle-check", palette.online),
-            // The feed drops a thread that was dismissed or went quiet; the note is older news.
-            _ if note.kind == NoteKind::Finished => ("Done", "circle-check", palette.online),
-            _ if feed.is_some() => ("Idle", "circle", palette.muted),
-            _ if note.kind == NoteKind::NeedsYou => {
-                ("Needs you", "bell", status_tone(Status::NeedsYou, palette))
-            }
-            _ => ("Handed off", "circle", palette.muted),
-        };
-        let title = live
-            .map(|row| row.title.clone())
-            .filter(|title| !title.is_empty())
-            .or_else(|| {
-                self.known_session_title(note.session.as_deref()?)
-                    .map(str::to_owned)
-            })
-            .or_else(|| note.title.clone())
-            .unwrap_or_else(|| note.name.clone());
-        let line = live
-            .map(|row| self.attention_line(row))
-            .filter(|line| !line.is_empty())
-            .unwrap_or_else(|| note.detail().to_owned());
-        let line = super::session_links::plain(line, cx);
-        let asks = label == "Needs you" || wait.is_some();
-        let key = format!("{target}/{msg_ix}");
+    /// The one row that says Oracle is working and on what. It opens the turn's tool calls.
+    pub(crate) fn steps_row(&self, tile: &Tile, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let key = tile.key;
+        let label = tile.steps.label(tile.generation);
         let record = self.probe.clone().map(|probe| {
-            let name = format!("oracle-card/{key}");
-            let shown = serde_json::json!({"title": title, "line": line, "status": label});
+            let shown = serde_json::json!({
+                "label": label,
+                "calls": tile.steps.of(tile.generation).len(),
+            });
             canvas(
                 |_, _, _| (),
-                move |bounds, _, _, _| probe.record(name.into(), bounds, None, Some(shown)),
+                move |bounds, _, _, _| {
+                    probe.record("oracle-working".into(), bounds, None, Some(shown))
+                },
             )
             .absolute()
             .inset_0()
         });
-        let opens = (note.session.clone(), title.clone(), note.name.clone());
-        let project = note.project.clone();
-        column()
-            .id(("oracle-card", msg_ix))
-            .relative()
-            .w_full()
-            .min_w_0()
-            .px(px(14.))
-            .py(px(11.))
-            .gap(px(4.))
-            .rounded(px(10.))
-            .border_1()
-            .border_color(if asks {
-                palette.brand_ink.opacity(0.4)
-            } else {
-                palette.line
-            })
-            .bg(palette.elevated)
-            .cursor_pointer()
-            .hover(move |style| style.border_color(palette.ink.opacity(0.24)))
-            .children(record)
-            // In a row, like every other one-line label here: truncated text placed straight in a
-            // column is measured before it has a width, and paints as a lone ellipsis.
-            .child(
-                row().w_full().min_w_0().child(
+        row().w_full().min_w_0().child(
+            row()
+                .id(("oracle-working", key))
+                .group("oracle-working")
+                .relative()
+                .min_w_0()
+                .max_w_full()
+                .h(px(28.))
+                .ml(px(-8.))
+                .px(px(8.))
+                .gap(px(8.))
+                .rounded(px(7.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.hover))
+                .active(|style| style.opacity(0.8))
+                .children(record)
+                // The mark sits low by its own top margin; this centres it on the line.
+                .child(
                     div()
-                        .flex_1()
+                        .flex_none()
+                        .pb(px(5.5))
+                        .child(working_mark("oracle-step", palette)),
+                )
+                .child(
+                    div()
                         .min_w_0()
                         .truncate()
-                        .text_size(crate::theme::scaled(15.))
-                        .line_height(crate::theme::scaled(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.ink)
-                        .child(title),
-                ),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .line_clamp(3)
-                    .text_ellipsis()
-                    .text_size(crate::theme::scaled(14.))
-                    .line_height(crate::theme::scaled(20.))
-                    .text_color(palette.ink.opacity(0.8))
-                    .child(line),
-            )
-            .child(
-                row()
-                    .pt(px(4.))
-                    .gap(px(7.))
-                    .min_w_0()
-                    .text_size(crate::theme::scaled(12.))
-                    .child(self.project_mark(&note.project, palette))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(palette.muted)
-                            .child(note.name),
-                    )
-                    .child(
-                        row()
-                            .relative()
-                            .flex_none()
-                            .gap(px(5.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(tone)
-                            .children(probe::region(
-                                &self.probe,
-                                format!("oracle-card-status/{key}"),
-                                None,
-                            ))
-                            .child(icons::icon(icon, tone, 13.))
-                            .child(label),
-                    ),
-            )
-            .on_click(cx.listener(move |app, _, window, cx| match opens.clone() {
-                (Some(session), title, context) => {
-                    app.open_oracle_thread(session, title, context, window, cx)
-                }
-                _ => app.open_oracle_project(project.clone(), window, cx),
-            }))
-            .into_any_element()
+                        .text_size(crate::theme::scaled(14.))
+                        .text_color(palette.muted)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .opacity(0.5)
+                        .group_hover("oracle-working", |style| style.opacity(1.))
+                        .child(crate::activity_rows::disclosure(false, palette)),
+                )
+                // Open, the list is right there; a tip would only sit on it.
+                .when(self.activity_open.is_none(), |row| {
+                    row.tooltip(tooltip("Show tool calls", palette))
+                })
+                .on_click(cx.listener(move |app, _, window, cx| {
+                    cx.stop_propagation();
+                    app.focus.focus(window);
+                    app.activity_open = Some(crate::activity_ui::ActivityPanel::evidence(key));
+                    cx.notify();
+                })),
+        )
     }
 
     /// A message Oracle sent a Project Manager for the person: the bubble, labelled as Oracle's.
@@ -1079,6 +998,7 @@ impl Workspace {
         msg_ix: usize,
         text: &str,
         bubble: Div,
+        came: Option<Div>,
         running: bool,
         palette: Palette,
     ) -> AnyElement {
@@ -1107,6 +1027,8 @@ impl Workspace {
         });
         // The bubble's row stretches as every message row does; only the label is set right.
         column()
+            .id(("oracle-handoff", msg_ix))
+            .group("message")
             .w_full()
             .child(
                 row()
@@ -1127,6 +1049,14 @@ impl Workspace {
                     ),
             )
             .child(bubble)
+            .children(came.map(|came| {
+                row()
+                    .h(px(28.))
+                    .justify_end()
+                    .opacity(0.)
+                    .group_hover("message", |s| s.opacity(1.))
+                    .child(came)
+            }))
             .into_any_element()
     }
 }

@@ -159,6 +159,7 @@ impl Tile {
             generation: 0,
             sequence: 0,
             live_activity: Default::default(),
+            steps: Default::default(),
             tool: None,
             interrupting: false,
             answering: None,
@@ -277,6 +278,8 @@ impl Tile {
                 busy_input::retain_busy_inputs(&self.messages, &mut messages);
             }
             if home {
+                self.steps
+                    .read(&messages, snapshot.running, snapshot.execution_generation);
                 hermes_desktop_gpui::transcript::quiet_home(&mut messages);
                 parsed_tail.clear(); // The projected row indices may have changed.
             }
@@ -312,12 +315,14 @@ impl Tile {
                 for ((old, cell), (new, slot)) in old_messages
                     .iter()
                     .zip(old_parsed)
-                    .zip(messages.iter().zip(&parsed))
+                    .zip(messages.iter_mut().zip(&parsed))
                 {
-                    if let Some(blocks) = cell.into_inner()
-                        && old.role == new.role
-                        && old.text_str() == new.text_str()
-                    {
+                    if old.role != new.role || old.text_str() != new.text_str() {
+                        continue;
+                    }
+                    // A row read before the gateway stored it has no time of its own yet.
+                    new.timestamp = new.timestamp.or(old.timestamp);
+                    if let Some(blocks) = cell.into_inner() {
                         let _ = slot.set(blocks);
                     }
                 }
@@ -489,7 +494,10 @@ impl Tile {
     pub(super) fn has_working_item(&self) -> bool {
         // A lost connection leaves the row where it was until the chat is read again.
         let held = self.session.is_none() && self.held_running;
-        (self.running || held) && (self.stream.is_empty() || self.tool.is_some())
+        (self.running || held)
+            && (self.stream.is_empty()
+                || self.tool.is_some()
+                || !self.steps.of(self.generation).is_empty())
     }
 
     pub(super) fn current_thread_tail(&self) -> ThreadTail {
@@ -585,7 +593,10 @@ impl Tile {
         self.list.reset(self.list_tail.total());
     }
 
-    pub(super) fn push_message(&mut self, message: Message) {
+    pub(super) fn push_message(&mut self, mut message: Message) {
+        message
+            .timestamp
+            .get_or_insert_with(hermes_desktop_gpui::clock::now);
         let msg_ix = self.messages.len();
         let visible = message.display_kind.as_deref() != Some("hidden")
             || transcript_live::has_reasoning(&message);

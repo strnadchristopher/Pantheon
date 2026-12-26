@@ -450,6 +450,18 @@ impl Feed {
     }
 }
 
+/// Where the sidebar files a chat: the group Oracle's list shows it in. A chat the feed does not
+/// carry (an older gateway, or finished before the feed's window) goes by its own state.
+pub fn chat_group(shown: Option<GroupKey>, waiting: bool, running: bool) -> GroupKey {
+    match shown {
+        Some(key @ (GroupKey::NeedsYou | GroupKey::Running)) => key,
+        // A turn that just began outruns the feed's next read.
+        _ if waiting => GroupKey::NeedsYou,
+        _ if running => GroupKey::Running,
+        _ => GroupKey::Done,
+    }
+}
+
 // --- the person's actions --------------------------------------------------------------------
 
 /// What the person did to a row, as it shows before the gateway answers.
@@ -1509,5 +1521,20 @@ mod tests {
             serde_json::to_value(&answer).unwrap(),
             json!({"session_id": "s", "execution_generation": 2, "prompt_id": "p", "kind": "approval", "choice": "once"})
         );
+    }
+
+    #[test]
+    fn the_sidebar_files_a_chat_where_oracles_list_has_it() {
+        use GroupKey::*;
+        // The feed knows more than the row: a board card waits with no turn open.
+        assert_eq!(chat_group(Some(NeedsYou), false, false), NeedsYou);
+        assert_eq!(chat_group(Some(Running), false, false), Running);
+        // A finished chat that starts again moves before the feed is read.
+        assert_eq!(chat_group(Some(Done), false, true), Running);
+        assert_eq!(chat_group(Some(Done), true, true), NeedsYou);
+        // Not in the feed: its own state, and everything quiet is done.
+        assert_eq!(chat_group(None, true, true), NeedsYou);
+        assert_eq!(chat_group(None, false, true), Running);
+        assert_eq!(chat_group(None, false, false), Done);
     }
 }

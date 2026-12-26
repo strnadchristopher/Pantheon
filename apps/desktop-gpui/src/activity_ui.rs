@@ -16,6 +16,15 @@ pub(crate) struct ActivityPanel {
     evidence: bool,
 }
 
+impl ActivityPanel {
+    pub(crate) fn evidence(tile: u64) -> Self {
+        Self {
+            tile,
+            evidence: true,
+        }
+    }
+}
+
 pub(crate) fn activity_color(state: ActivityState, palette: Palette) -> Hsla {
     match state {
         ActivityState::Working => palette.online,
@@ -70,6 +79,15 @@ impl Workspace {
             .and_then(|session| self.activity.get(&session.session_id));
         let children = self.thrall_count(tile);
         if sample.is_none() && !running && children == 0 && tile.live_activity.processes.is_empty()
+        {
+            return div();
+        }
+        // Oracle's chat has its own working row; the pill keeps to what runs behind it.
+        if running
+            && !tile.interrupting
+            && children == 0
+            && tile.live_activity.processes.is_empty()
+            && self.is_home(tile)
         {
             return div();
         }
@@ -199,8 +217,28 @@ impl Workspace {
             .shown_session()
             .and_then(|session| self.activity.get(&session.session_id));
         let key = tile.key;
+        // In Oracle's chat this is where the turn's tool calls are, newest first.
+        let home = self.is_home(tile);
+        let active = self.turn_shown(tile);
+        let calls = tile.steps.listed(tile.generation, active);
+        let steps: Vec<AnyElement> = if home && panel.evidence {
+            (0..calls.len())
+                .rev()
+                .filter_map(|index| hermes_desktop_gpui::praxis::step_at(calls, index, active))
+                .map(|step| self.tool_line(key, &step, calls, palette, cx))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let unfolded = home
+            && (0..calls.len()).any(|index| {
+                crate::activity_rows::expanded(
+                    &crate::activity_rows::tool_details_id(key, calls, index),
+                    cx,
+                )
+            });
         let mut evidence = Vec::new();
-        if let Some((activity, _)) = sample {
+        if let Some((activity, _)) = sample.filter(|_| !home) {
             if !activity.summary.reason.is_empty() {
                 evidence.push(activity.summary.reason.clone());
             }
@@ -235,13 +273,21 @@ impl Workspace {
             }
         }
         if evidence.is_empty() {
-            evidence.push("No activity details yet".into());
+            if home && steps.is_empty() {
+                evidence.push("No tool calls yet".into());
+            } else if !home {
+                evidence.push("No activity details yet".into());
+            }
         }
 
         let children = self.thrall_count(tile);
         let has_children = children > 0;
-        let height = if panel.evidence {
-            (72. + 36. * tile.live_activity.processes.len() as f32 + 23. * evidence.len() as f32)
+        let height = if panel.evidence && unfolded {
+            384.
+        } else if panel.evidence {
+            (72. + 31. * steps.len() as f32
+                + 36. * tile.live_activity.processes.len() as f32
+                + 23. * evidence.len() as f32)
                 .clamp(140., 384.)
         } else {
             // Controls row, then 56 px cards with 7 px gaps; no panel padding.
@@ -316,7 +362,11 @@ impl Workspace {
                                 .min_w_0()
                                 .truncate()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child("Activity evidence"),
+                                .child(if home {
+                                    "Tool calls"
+                                } else {
+                                    "Activity evidence"
+                                }),
                         )
                         .children(switch)
                         .child(close),
@@ -337,6 +387,7 @@ impl Workspace {
                                 self.process_row(tile, process, index > 0, palette, cx)
                             },
                         ))
+                        .children(steps)
                         .children(evidence.into_iter().map(|line| muted(line, palette)))
                         .scrollbar(palette),
                 )

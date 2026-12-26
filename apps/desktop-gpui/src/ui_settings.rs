@@ -50,23 +50,24 @@ impl Appearance {
     }
 }
 
-/// How the sidebar groups chats. `Date` is the original age-based grouping.
+/// How the sidebar groups chats. `Status` is Oracle's Needs You / In Progress / Done; it is saved
+/// as `date`, the grouping it replaced, so older clients read the same document.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionGrouping {
     Project,
     /// Unknown future values fall back to the default.
     #[default]
-    #[serde(other)]
-    Date,
+    #[serde(rename = "date", other)]
+    Status,
 }
 
 impl SessionGrouping {
-    pub const ALL: [SessionGrouping; 2] = [Self::Date, Self::Project];
+    pub const ALL: [SessionGrouping; 2] = [Self::Status, Self::Project];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Date => "Date",
+            Self::Status => "Status",
             Self::Project => "Project",
         }
     }
@@ -268,7 +269,7 @@ impl Default for UiSettings {
             auto_archive_inactive: true,
             enhance_prompts: true,
             expand_thinking: false,
-            session_grouping: SessionGrouping::Date,
+            session_grouping: SessionGrouping::Status,
             text_size: TextSize::Default,
             update_channel: None,
             backend_update_channel: None,
@@ -444,21 +445,25 @@ mod tests {
     }
 
     #[test]
-    fn session_grouping_defaults_to_date_and_round_trips() {
+    fn session_grouping_defaults_to_status_and_round_trips() {
         assert_eq!(
             UiSettings::default().session_grouping,
-            SessionGrouping::Date
+            SessionGrouping::Status
         );
-        // A document saved before the toggle existed keeps the date grouping.
+        // A document saved before the toggle existed takes the default grouping.
         let old = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
-        assert_eq!(old.session_grouping, SessionGrouping::Date);
+        assert_eq!(old.session_grouping, SessionGrouping::Status);
         let mut settings = UiSettings::default();
+        assert_eq!(
+            serde_json::to_value(&settings).unwrap()["sessionGrouping"],
+            "date"
+        );
         settings.session_grouping = SessionGrouping::Project;
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["sessionGrouping"], "project");
         assert_eq!(UiSettings::from_value(value), settings);
         let future = UiSettings::from_value(serde_json::json!({"sessionGrouping": "folder"}));
-        assert_eq!(future.session_grouping, SessionGrouping::Date);
+        assert_eq!(future.session_grouping, SessionGrouping::Status);
     }
 
     #[test]

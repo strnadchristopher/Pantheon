@@ -14,6 +14,7 @@ use hermes_desktop_gpui::{
     project_board::{self as board_model, Action},
     project_manager::clip,
     tiling::Direction,
+    ui_settings::SessionGrouping,
     wire::{Event, SettleMissed, latest_line},
 };
 use std::collections::HashMap;
@@ -66,6 +67,21 @@ impl Attention {
             .unwrap_or_default()
     }
 
+    /// The group each chat shows in.
+    pub(crate) fn chats(&self) -> HashMap<String, model::GroupKey> {
+        self.groups()
+            .into_iter()
+            .flat_map(|group| {
+                let key = group.key;
+                group
+                    .projects
+                    .into_iter()
+                    .flat_map(|project| project.rows)
+                    .filter_map(move |shown| Some((shown.row.session_id?, key)))
+            })
+            .collect()
+    }
+
     /// What waits on the person, as shown (an answered row no longer counts).
     pub(crate) fn needs_you(&self) -> usize {
         self.groups().first().map_or(0, model::ShownGroup::count)
@@ -92,6 +108,11 @@ impl Workspace {
                 Some(_) => self.gateway_features.contains(model::FEATURE),
                 None => self.home.offered.attention,
             }
+    }
+
+    /// The group Oracle's list shows each chat in, for the sidebar.
+    pub(crate) fn chat_groups(&self) -> HashMap<String, GroupKey> {
+        self.home.attention.chats()
     }
 
     // --- reading -----------------------------------------------------------------------------
@@ -145,9 +166,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The feed may have changed: read now if Oracle shows, else when it next does.
+    /// Something on screen is grouped by the feed: Oracle's list, or the sidebar's chats.
+    fn attention_wanted(&self) -> bool {
+        self.oracle_view() || self.ui_settings.session_grouping == SessionGrouping::Status
+    }
+
+    /// The feed may have changed: read now if anything shows it, else when it next does.
     fn attention_changed(&mut self, cx: &mut Context<Self>) {
-        if self.oracle_view() {
+        if self.attention_wanted() {
             self.read_attention(cx);
         } else {
             self.home.attention.stale = true;
@@ -204,11 +230,11 @@ impl Workspace {
         }
     }
 
-    /// A (re)connected gateway: read again when Oracle shows.
+    /// A (re)connected gateway: read again when anything shows the feed.
     pub(crate) fn attention_connected(&mut self, cx: &mut Context<Self>) {
         self.home.attention.refresh.reset();
         self.home.attention.stale = true;
-        if self.oracle_view() {
+        if self.attention_wanted() {
             self.read_attention(cx);
         }
     }
@@ -234,9 +260,9 @@ impl Workspace {
         }
     }
 
-    /// Before layout: a stale feed is read once Oracle shows.
+    /// Before layout: a stale feed is read once anything shows it.
     pub(super) fn advance_attention(&mut self, cx: &mut Context<Self>) {
-        if self.home.attention.stale && self.oracle_view() && self.boot == Boot::Ready {
+        if self.home.attention.stale && self.attention_wanted() && self.boot == Boot::Ready {
             self.read_attention(cx);
         }
         // Elapsed times read in minutes: while the panel shows, one repaint each half minute.
