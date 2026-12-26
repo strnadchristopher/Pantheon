@@ -7,6 +7,8 @@ the dashboard and ``hermes-update-status.service`` answer ``GET /api/backend-upd
 Standard library only, and runnable as a plain file: the service and the scripts run an installed copy
 outside every release, so a release that cannot start can still be reported on.
 
+    backend_update_status.py [--root DIR] COMMAND, where DIR is the release store
+
     backend_update_status.py begin  --pid PID --target ID [--previous ID]
     backend_update_status.py step   --pid PID STEP [--detail TEXT] [--limit SECONDS] [--code CODE]
     backend_update_status.py finish --pid PID succeeded|failed [--code CODE]
@@ -58,9 +60,6 @@ _PUBLIC = ("run_id", "detail", "target", "previous", "started_at", "step_started
 
 
 def default_root():
-    root = os.environ.get("HERMES_FORK_RUNTIME_ROOT")
-    if root:
-        return Path(root)
     data = os.environ.get("XDG_DATA_HOME")
     return (Path(data) if data else Path.home() / ".local/share") / "hermes-fork-runtime"
 
@@ -82,7 +81,7 @@ def _alive(record):
 
 def _read(root):
     try:
-        record = json.loads((Path(root) / FILE).read_text(encoding="utf-8"))
+        record = json.loads((Path(root) / FILE).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None
@@ -235,6 +234,7 @@ def serve(root, host, port):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Backend update status")
+    parser.add_argument("--root", type=Path, default=default_root(), help="release store")
     commands = parser.add_subparsers(dest="command", required=True)
     begin, step, finish = (commands.add_parser(name) for name in ("begin", "step", "finish"))
     for command in (begin, step, finish):
@@ -252,17 +252,14 @@ def main(argv=None):
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=9121)
     args = parser.parse_args(argv)
-    root = default_root()
-    if args.command == "show":
-        print(json.dumps(payload(root), indent=2))
-    elif args.command == "serve":
-        serve(root, args.host, args.port)
-    elif args.command == "begin":
-        Run(root, args.pid).begin(args.target, args.previous or None)
-    elif args.command == "step":
-        Run(root, args.pid).step(args.step, args.detail, args.limit, args.code)
-    else:
-        Run(root, args.pid).finish(args.state, args.code)
+    run = Run(args.root, getattr(args, "pid", None))
+    {
+        "show": lambda: print(json.dumps(payload(args.root), indent=2)),
+        "serve": lambda: serve(args.root, args.host, args.port),
+        "begin": lambda: run.begin(args.target, args.previous or None),
+        "step": lambda: run.step(args.step, args.detail, args.limit, args.code),
+        "finish": lambda: run.finish(args.state, args.code),
+    }[args.command]()
 
 
 if __name__ == "__main__":

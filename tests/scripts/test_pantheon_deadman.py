@@ -216,7 +216,7 @@ def test_switch_rebaselines_updater_journal(sb: Sandbox) -> None:
 
 
 def _status(sb: Sandbox) -> dict:
-    out = subprocess.run(["python3", "-I", str(REPO / "hermes_cli" / "backend_update_status.py"), "show"],
+    out = subprocess.run(["python3", "-I", str(REPO / "hermes_cli" / "backend_update_status.py"), "--root", str(sb.rt), "show"],
                          env=sb.env(), capture_output=True, text=True, timeout=30, check=True)
     return json.loads(out.stdout)
 

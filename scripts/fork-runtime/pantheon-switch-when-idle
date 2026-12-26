@@ -17,7 +17,7 @@ CAP=${PANTHEON_IDLE_CAP_S:-3600}
 POLL=${PANTHEON_IDLE_POLL_S:-10}
 report() {
   local cmd=$1; shift
-  [ -f "$STATUS" ] && HERMES_FORK_RUNTIME_ROOT=$RT timeout 10 python3 -I "$STATUS" "$cmd" --pid $$ "$@" >/dev/null 2>&1
+  [ -f "$STATUS" ] && timeout 10 python3 -I "$STATUS" --root "$RT" "$cmd" --pid $$ "$@" >/dev/null 2>&1
   return 0
 }
 running() {  # how many chats have a live turn; fails when the store cannot be read

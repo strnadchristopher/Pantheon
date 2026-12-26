@@ -29,7 +29,7 @@ readf() { cat "$1" 2>/dev/null | tr -d '[:space:]'; }
 STATUS=$HERE/backend_update_status.py
 report() {  # begin|step|finish ...; a reporting failure never affects the switch
   local cmd=$1; shift
-  [ -f "$STATUS" ] && HERMES_FORK_RUNTIME_ROOT=$RT timeout 10 python3 -I "$STATUS" "$cmd" --pid $$ "$@" >/dev/null 2>&1
+  [ -f "$STATUS" ] && timeout 10 python3 -I "$STATUS" --root "$RT" "$cmd" --pid $$ "$@" >/dev/null 2>&1
   return 0
 }
 alert() { logger -t pantheon-switch "$*" 2>/dev/null; echo "$*" >&2; }

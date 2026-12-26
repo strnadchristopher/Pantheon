@@ -104,9 +104,16 @@ def test_the_service_and_the_gateway_route_serve_the_same_payload(tmp_path, monk
     finally:
         server.shutdown()
         server.server_close()
-    monkeypatch.setenv("HERMES_FORK_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setattr(status, "default_root", lambda: tmp_path)
     routed = json.loads(get_backend_update().body)
     assert served.pop("now") <= routed.pop("now")
     assert served == routed
     assert "pid" not in served
     assert status.ROUTE in PUBLIC_API_PATHS
+
+
+def test_the_status_is_kept_where_the_updater_keeps_its_releases(tmp_path, monkeypatch):
+    from hermes_cli.fork_runtime_release import release_root
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert status.default_root() == release_root()
