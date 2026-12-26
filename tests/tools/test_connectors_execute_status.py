@@ -9,7 +9,7 @@ import pytest
 
 from tools.connectors.gateway import client as client_module
 from tools.connectors.gateway.client import ConnectorClient
-from tools.connectors.gateway.errors import GatewayAuthError
+from tools.connectors.gateway.errors import GatewayAuthError, RateLimited, parse_gateway_error
 from tools.connectors.gateway.merge import partition_calls, splice_remote_results
 from tools.connectors.gateway.wire import EXECUTE_ERROR_CODES
 from tools.connectors.turn import CARD, LINK, SIDE, scoped_connection_surface
@@ -208,6 +208,16 @@ def test_429_without_a_usable_retry_after_is_returned_not_retried(headers):
     (result,) = make_client(transport).execute(planned())
     assert result["error"]["code"] == "PROVIDER_RATE_LIMITED"
     assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize(("header", "body", "seconds"), [
+    ("Wed, 21 Oct 2015 07:28:00 GMT", {}, 0.0),  # the HTTP-date form, already past
+    ("later", {"retryAfterMs": 2500}, 2.5),
+    ("later", {}, 1.0),
+])
+def test_429_with_a_non_numeric_retry_after_is_still_a_rate_limit(header, body, seconds):
+    error = parse_gateway_error(429, body, {"Retry-After": header})
+    assert isinstance(error, RateLimited) and error.retry_after == seconds
 
 
 def test_product_failures_are_never_retried():
