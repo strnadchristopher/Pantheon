@@ -8,6 +8,7 @@ import logging
 import os
 import time
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
@@ -24,6 +25,11 @@ from terminal_backends.hosted_scope import current_sandbox_key
 logger = logging.getLogger(__name__)
 _READ_BYTES = 128 * 1024
 _VISIBLE_EVENTS = 30
+# Parsed tails by path, with the file identity they were read at. A sidebar poll reads every recent
+# chat's ledger, and nearly all of them are unchanged since the last poll.
+_PARSED_LEDGERS = 128
+_parsed: OrderedDict[Path, tuple[tuple[int, int, int], tuple[ActivityEvent, ...]]] = OrderedDict()
+_parsed_lock = Lock()
 
 
 class ActivityState(str, Enum):
@@ -83,6 +89,14 @@ class ActivityLedger:
         events = []
         try:
             with self.path.open("rb") as stream:
+                # Taken before the read: an append landing in between is read again next time.
+                stat = os.fstat(stream.fileno())
+                version = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+                with _parsed_lock:
+                    held = _parsed.get(self.path)
+                    if held is not None and held[0] == version:
+                        _parsed.move_to_end(self.path)
+                        return list(held[1])
                 offset = max(0, stream.seek(0, os.SEEK_END) - _READ_BYTES)
                 stream.seek(offset)
                 if offset:
@@ -97,6 +111,11 @@ class ActivityLedger:
                         events.append(ActivityEvent(**data))
                     except (KeyError, ValueError, TypeError):
                         continue
+            with _parsed_lock:
+                _parsed[self.path] = (version, tuple(events))
+                _parsed.move_to_end(self.path)
+                while len(_parsed) > _PARSED_LEDGERS:
+                    _parsed.popitem(last=False)
         except FileNotFoundError:
             pass
         except OSError:

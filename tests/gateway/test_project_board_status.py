@@ -867,3 +867,40 @@ def test_a_silent_notification_puts_a_waiting_card_back_and_tells_home_once(env,
         turn(env, sid, 'Try again', 'Only 3 tests fail now.')
         assert report(await listed(env, pid)) == 2
     run(go(), env)
+
+
+def test_an_unchanged_board_poll_takes_no_write_lock_and_decodes_no_result_again(env, monkeypatch):
+    """The Project Manager reads every card each second, and so does each open board."""
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Do it', 'Did the synthetic thing.')
+        assert (await listed(env, pid))['detail'] == 'Did the synthetic thing.'
+        writes, decoded = [], []
+        ledger = type(authority_persistence(env['authority']).admissions)
+        write_lock, settled_result = project_board_sessions.write_txn, ledger.settled_result
+        monkeypatch.setattr(project_board_sessions, 'write_txn', lambda db: writes.append(1) or write_lock(db))
+        monkeypatch.setattr(ledger, 'settled_result',
+                            lambda self, **given: decoded.append(given) or settled_result(self, **given))
+        for _ in range(3):
+            assert (await listed(env, pid))['status'] == 'needs_you'
+        assert (writes, decoded) == ([], [])
+        # A new turn is still read, and still lands on the card.
+        turn(env, sid, 'And again', 'Did it twice.')
+        assert (await listed(env, pid))['detail'] == 'Did it twice.'
+        assert writes and len(decoded) == 1
+    run(go(), env)
+
+
+def test_an_unchanged_projection_still_returns_a_concurrent_edit(env):
+    """The card read at the start of a poll may be older than what a person just did to it."""
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Do it', 'Did the synthetic thing.')
+        await listed(env, pid)
+        with projects_db.connect_closing(env['home'] / 'projects.db') as db:
+            row, config = project_board.get(db, pid, 'task'), project_board.settings(db, pid)
+            with write_txn(db):
+                project_board.update(db, row, title='Renamed meanwhile')
+        card = project_board_sessions.refresh(env['authority'], row, config)
+        assert card['title'] == 'Renamed meanwhile'
+    run(go(), env)

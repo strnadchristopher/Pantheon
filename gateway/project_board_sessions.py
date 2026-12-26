@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import uuid
+import weakref
 from pathlib import Path
 
 from gateway.response_filters import is_intentional_silence_response
@@ -302,9 +303,28 @@ def _silent(admission, result):
     return not (isinstance(response, str) and response.strip()) or is_intentional_silence_response(response)
 
 
+# What the board reads of a settled turn, per store. The stored result also carries the turn's whole
+# transcript, and every card is projected each second. Compaction and retirement keep these fields.
+_REPLY_FIELDS = ('final_response', 'error', 'failed')
+_REPLIES_HELD = 512
+_replies = weakref.WeakKeyDictionary()
+
+
 def _settled(store, admission):
+    """The settled turn's ``_REPLY_FIELDS``, those it has; ``{}`` while nothing is stored."""
+    held = _replies.setdefault(store, {})
+    key = (admission.admission_id, admission.generation, admission.status, admission.outcome)
+    if (reply := held.get(key)) is not None:
+        return reply
     stored = store.admissions.settled_result(admission_id=admission.admission_id)
-    return ((stored.result or {}).get('result') or {}) if stored else {}
+    if stored is None:
+        return {}
+    result = (stored.result or {}).get('result') or {}
+    reply = {field: result[field] for field in _REPLY_FIELDS if field in result}
+    if len(held) >= _REPLIES_HELD:
+        held.clear()
+    held[key] = reply
+    return reply
 
 
 def _substantive(store, sid, latest):
@@ -724,9 +744,14 @@ def refresh(authority, row, config, observation=None):
     if link and row['status'] != 'triage':
         declared = bool(row['completed_by']) and 'completed_by' not in changes
         _project_pr(link, config, observation, changes, declared)
-    with database(authority) as db, write_txn(db):
+    with database(authority) as db:
+        if all(row[key] == value for key, value in changes.items()):
+            # Nothing to write, so no write lock: every open board polls every card. The row is still
+            # read again, as a person may have changed it since the poll began.
+            return board.card(board.get(db, row['project_id'], row['id']))
         try:
-            return board.card(board.update(db, row, **changes))
+            with write_txn(db):
+                return board.card(board.update(db, row, **changes))
         except AuthorityRefusal as exc:
             if exc.reason != 'revision_conflict':
                 raise

@@ -1,9 +1,12 @@
 """Exercise the ledger and the conversation turn's bounded continuation."""
 
+import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent import activity_ledger
 from agent.activity_ledger import ActivityEvent, ActivityKind, ActivityLedger, project_activity
 from agent.continuation_liveness import NUDGE, promises_continuation
 from tests.agent.test_run_agent import _mock_response
@@ -185,3 +188,21 @@ def test_worktree_receipt_includes_files_committed_during_turn(tmp_path, monkeyp
     receipt, = ActivityLedger("workspace-session").recent()
     assert receipt.files_changed == ("one.txt", "untracked file.txt")
     assert receipt.commits == (git("rev-parse", "HEAD"),)
+
+
+def test_an_unchanged_ledger_is_parsed_once(tmp_path, monkeypatch):
+    """Every sidebar poll reads every recent chat's ledger; only one that grew is worth parsing."""
+    ledger = ActivityLedger("synthetic-poll", tmp_path)
+    ledger.append(ActivityEvent(ActivityKind.TOOL_STARTED, "terminal", 1.0, "a"))
+    parsed = []
+    monkeypatch.setattr(activity_ledger, "json", SimpleNamespace(
+        dumps=json.dumps, loads=lambda line: parsed.append(line) or json.loads(line)))
+    first = ledger.recent()
+    count = len(parsed)
+    first.clear()  # a caller's list is its own
+    assert [event.ref for event in ActivityLedger("synthetic-poll", tmp_path).recent()] == ["a"]
+    assert len(parsed) == count
+    ledger.append(ActivityEvent(ActivityKind.TOOL_FINISHED, "terminal", 2.0, "a"))
+    assert [event.kind for event in ledger.recent()] == [ActivityKind.TOOL_STARTED, ActivityKind.TOOL_FINISHED]
+    ledger.path.unlink()
+    assert ledger.recent() == []
