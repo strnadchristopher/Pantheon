@@ -15,6 +15,8 @@ import logging
 import re
 import time
 
+from tui_gateway.transport import send_to_all
+
 logger = logging.getLogger(__name__)
 
 LIMIT = 120
@@ -98,15 +100,7 @@ def push(authority, session_id, line, kind):
     frame = {"jsonrpc": "2.0", "method": "event", "params": {
         "type": "session.latest", "session_id": session_id,
         'payload': {'session_id': session_id, 'latest': line, 'latest_kind': kind, 'at': time.time()}}}
-    seen = set()
-    for transport in list(getattr(authority, 'events', {}).values()):
-        if transport is None or id(transport) in seen:
-            continue
-        seen.add(id(transport))
-        try:
-            getattr(transport, 'post', transport.write)(frame)
-        except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
-            logger.debug('session.latest push failed', exc_info=True)
+    send_to_all(list(getattr(authority, 'events', {}).values()), frame, logger, wait=False)
 
 
 def running_action(authority, session_id):

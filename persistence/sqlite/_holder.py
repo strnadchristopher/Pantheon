@@ -51,6 +51,7 @@ from persistence.sqlite._state.readpool import (
 )
 from persistence.sqlite._state import holders as _state_holders
 from persistence.sqlite._state import lockguard as _lockguard
+from persistence.sqlite._state import groupflush as _groupflush
 from persistence.sqlite._state.lockowners import log_write_lock_holders
 from persistence.sqlite._state.write import WriterMutexTimeout, read_site, write_site, writer_mutex_until
 from persistence.sqlite._state.dbfile import (
@@ -272,6 +273,9 @@ class StoreHolder:
     _WRITE_RETRY_SLOW_MIN_S, _WRITE_RETRY_SLOW_MAX_S = 0.250, 1.000
     # PASSIVE WAL checkpoint every N successful writes.
     _CHECKPOINT_EVERY_N_WRITES = 50
+    # Checkpoints beside the writers rarely catch the newest frames, and SQLite reuses the WAL only when one does.
+    # Past this many frames (64 MiB of 4 KiB pages) one short pass holds the writer mutex and finishes the rest.
+    _WAL_CATCH_UP_FRAMES = 16384
     # Bounded FTS ``'merge'`` (ms of lock each) instead of ``'optimize'`` (9-18s per index on a 10GB
     # DB, longer than a writer's patience); up to _COMMANDS_PER_PASS per index, stopping on no-progress.
     _FTS_MERGE_EVERY_N_WRITES, _FTS_MERGE_MAX_PAGES_PER_INDEX, _FTS_MERGE_COMMANDS_PER_PASS = 1000, 500, 4
@@ -356,6 +360,7 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        self._group_flush: Optional[_groupflush.GroupFlush] = None  # belongs to the current writer connection
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -561,6 +566,7 @@ class StoreHolder:
             _secure_state_db_files(self.db_path)
             apply_database_pragmas(conn, db_label="state.db")
             conn.execute("PRAGMA foreign_keys=ON")
+            self._group_flush = _groupflush.attach(conn, self.db_path, wal_active=self._wal_active)
         except BaseException:
             self._close_connection_quietly(conn)
             raise
@@ -987,6 +993,10 @@ class StoreHolder:
                         except Exception:  # health: allow BLE001 S110 -- a failed rollback must not hide the error re-raised
                             pass
                         raise
+                    group_flush = self._group_flush
+                    ticket = group_flush.committed() if group_flush is not None else 0
+                if group_flush is not None:
+                    group_flush.wait(ticket)  # durable before the caller hears of it; other writers go on meanwhile
                 # Success — periodic best-effort checkpoint + FTS merge.
                 self._write_count += 1
                 if self._write_count % self._CHECKPOINT_EVERY_N_WRITES == 0:
@@ -1435,6 +1445,16 @@ class StoreHolder:
                     return  # closed underneath the timer: nothing to checkpoint, nothing to re-guard
                 if self._wal_lock_guard:
                     _lockguard.hold(self.db_path, self._wal_lock_guard)  # a -shm minted after open
+                group_flush = self._group_flush
+                if group_flush is not None and self._wal_generation_was_lost():
+                    return  # the next write halts on it and captures the frames
+            if group_flush is not None:
+                passed = group_flush.checkpoint()
+                if passed is None or passed[1] < self._WAL_CATCH_UP_FRAMES:
+                    return
+            with self._lock:
+                if self._conn is None or self._quarantine_reason() is not None:
+                    return
                 result = self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
                 if result and result[1] > 0:
                     logger.debug("WAL checkpoint: %d/%d pages checkpointed", result[2], result[1])
@@ -1485,6 +1505,8 @@ class StoreHolder:
         self._read_budget.notify_slot_returned()
         while self._evict_one_idle_read_conn():
             pass
+        if self._group_flush is not None:
+            self._group_flush.close()
         with self._lock:
             if self._conn:
                 generation_lost = not self.read_only and (
@@ -1552,11 +1574,9 @@ class StoreHolder:
     # ── Meta key/value (scheduler bookkeeping) ──
 
     def get_meta(self, key: str) -> Optional[str]:
-        """Read state_meta[key] on self._lock (not _read_ctx): fts_rebuild_step reads progress before its
-        write transaction and a WAL reader would not see it."""
-        with self._lock:
-            conn = self._conn if self._conn is not None else self._reopen_after_close_locked(context="meta read")
-            row = conn.execute("SELECT value FROM state_meta WHERE key = ?", (key,)).fetchone()
+        """Read state_meta[key] on a pooled reader: every committed write is visible there, and session lists
+        read keys here, so they must not queue behind the writers."""
+        row = self._read_one("SELECT value FROM state_meta WHERE key = ?", (key,))
         return None if row is None else row[0]
 
     def set_meta(self, key: str, value: str, *, cursor: Optional[sqlite3.Cursor] = None) -> None:

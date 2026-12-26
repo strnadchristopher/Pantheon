@@ -87,6 +87,13 @@ def _native_reader(authority, actor):
             and {'session:read', 'session:create'} <= actor.capabilities)
 
 
+def stored_page_key(authority, actor, wanted):
+    """What a stored page depends on besides the store: two callers with one key are shown the same rows. The
+    transport counts only as whether it is the native one, the single thing the listing asks of it."""
+    return (actor.subject, actor.profile_id, actor.capabilities, _native_reader(authority, actor),
+            tuple(sorted(wanted.items())))
+
+
 def legacy_readable(authority, actor, sid, *, known_row=None):
     """Whether this picker lists old local row *sid* (unadopted: no receipt, no route) to *actor*, so a
     read of it may show it without adopting it (``gateway/session_stored_reads.py``)."""

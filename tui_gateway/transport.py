@@ -10,6 +10,7 @@ A :class:`Transport` forwards a JSON-serialisable dict to its peer, so one dispa
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 import contextlib
 import contextvars
@@ -104,6 +105,26 @@ def accepts_encoded(write):
     """Opt in on the method, not the class: subclasses can replace the object sink."""
     write.accepts_encoded = True
     return write
+
+
+def send_to_all(transports: Iterable[Any], frame: dict, log: logging.Logger, *, wait: bool = True) -> None:
+    """*frame* to each distinct transport, encoded once however many clients there are. With ``wait=False`` a
+    transport that can only be handed the frame (``post``) is not waited for. One failing peer never stops the rest."""
+    seen: set[int] = set()
+    encoded: str | None = None
+    for transport in transports:
+        if transport is None or id(transport) in seen:
+            continue
+        seen.add(id(transport))
+        try:
+            send = (None if wait else getattr(transport, "post", None)) or transport.write
+            if getattr(send, "accepts_encoded", False):
+                encoded = encoded or serialize_frame(frame, "broadcast", log)
+                send(frame, encoded=encoded)
+            else:
+                send(frame)
+        except Exception:  # health: allow BLE001 -- one wedged peer must not stall the rest
+            log.debug("broadcast to one peer failed", exc_info=True)
 
 
 def write_stamped(transport: Transport, obj: dict, line: str | None) -> bool:

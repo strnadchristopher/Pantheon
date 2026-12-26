@@ -268,9 +268,10 @@ class WSTransport:
     def write(self, obj: dict, *, encoded: str | None = None) -> bool:
         return self._enqueue(obj, encoded, wait=True)
 
-    def post(self, obj: dict) -> bool:
+    @accepts_encoded
+    def post(self, obj: dict, *, encoded: str | None = None) -> bool:
         """``write`` that never waits for the loop: same wire order, but True only means scheduled."""
-        return self._enqueue(obj, None, wait=False)
+        return self._enqueue(obj, encoded, wait=False)
 
     def _enqueue(self, obj: dict, encoded: str | None, *, wait: bool) -> bool:
         if self._closed:

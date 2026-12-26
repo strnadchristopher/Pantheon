@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import os
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -58,14 +60,68 @@ def _initialize(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA_SQL)
 
 
+def _open(path: Path) -> sqlite3.Connection:
+    conn = open_db(path, db_label="session_assist.db", initialize=_initialize, check_same_thread=False)
+    if conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+        # A power cut may lose the newest rows, never the file: a chat then keeps its creation model or shows the
+        # sent text. A send must not wait for a disk flush for that.
+        conn.execute("PRAGMA synchronous=NORMAL")
+    return conn
+
+
+class _Held:
+    """One connection that stays open. Closing the last one checkpoints and flushes, so opening one per call made
+    every send pay several disk flushes while the others waited for the file lock."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.conn: Optional[sqlite3.Connection] = None
+        self.file: Optional[tuple[int, int]] = None
+
+    def current(self, path: Path) -> sqlite3.Connection:
+        """The connection to the file now at *path* (a restored or re-created profile has another one)."""
+        try:
+            stat = path.stat()
+            found = (stat.st_dev, stat.st_ino)
+        except FileNotFoundError:
+            found = None
+        if self.conn is None or found is None or found != self.file:
+            self.close()
+            self.conn = _open(path)
+            stat = path.stat()
+            self.file = (stat.st_dev, stat.st_ino)
+        return self.conn
+
+    def close(self) -> None:
+        conn, self.conn = self.conn, None
+        if conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                conn.close()
+
+
+_HELD_MAX = 32
+_held: dict[tuple[int, str, bool], _Held] = {}
+_held_lock = threading.Lock()
+
+
 @contextlib.contextmanager
-def connect(home: Path | str):
-    conn = open_db(db_path(home), db_label="session_assist.db", initialize=_initialize)
-    try:
-        yield conn
-    finally:
-        with contextlib.suppress(Exception):
-            conn.close()
+def connect(home: Path | str, *, write: bool = False):
+    """The profile's connection, held for the block. Reads have their own, so they never wait for a writer."""
+    path = db_path(home)
+    if os.name == "nt":  # an open file cannot be deleted there, and deleting a profile deletes this one
+        with contextlib.closing(_open(path)) as conn:
+            yield conn
+        return
+    key = (os.getpid(), str(path), write)
+    with _held_lock:
+        held = _held.pop(key, None) or _Held()
+        _held[key] = held  # newest last
+        dropped = _held.pop(next(iter(_held))) if len(_held) > _HELD_MAX else None
+    if dropped is not None:
+        with dropped.lock:
+            dropped.close()
+    with held.lock:
+        yield held.current(path)
 
 
 def get(home: Path | str, session_id: str) -> dict:
@@ -80,7 +136,7 @@ def update(home: Path | str, session_id: str, **fields) -> None:
     unknown = set(fields) - set(_COLUMNS)
     if unknown:
         raise ValueError(f"unknown session assist fields: {sorted(unknown)}")
-    with connect(home) as conn, write_txn(conn):
+    with connect(home, write=True) as conn, write_txn(conn):
         conn.execute("INSERT OR IGNORE INTO sessions (session_id, updated_at) VALUES (?, ?)", (session_id, time.time()))
         if fields:
             sets = ", ".join(f"{key} = ?" for key in fields)
@@ -90,7 +146,7 @@ def update(home: Path | str, session_id: str, **fields) -> None:
 
 def bump_project_checks(home: Path | str, session_id: str) -> int:
     """Count one more prompt seen by project detection; returns the new count."""
-    with connect(home) as conn, write_txn(conn):
+    with connect(home, write=True) as conn, write_txn(conn):
         conn.execute("INSERT OR IGNORE INTO sessions (session_id, updated_at) VALUES (?, ?)", (session_id, time.time()))
         conn.execute("UPDATE sessions SET project_checks = project_checks + 1 WHERE session_id = ?", (session_id,))
         row = conn.execute("SELECT project_checks FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
@@ -98,7 +154,7 @@ def bump_project_checks(home: Path | str, session_id: str) -> int:
 
 
 def record_submission(home: Path | str, session_id: str, input_id: str, original: str, sent: str, *, enhanced: bool) -> None:
-    with connect(home) as conn, write_txn(conn):
+    with connect(home, write=True) as conn, write_txn(conn):
         conn.execute(
             "INSERT OR REPLACE INTO submissions (session_id, input_id, original_text, sent_text, enhanced, created_at) "
             "VALUES (?, ?, ?, ?, ?, ?)", (session_id, input_id, original, sent, int(enhanced), time.time()))
