@@ -9,7 +9,7 @@ from starlette.testclient import TestClient  # imported before the home guard
 
 from cron import scheduler, schedule_words
 from hermes_cli import web_server
-from gateway import routine_attention, session_runtime_workers
+from gateway import notifications, routine_attention, session_runtime_workers
 from tests.hermes_cli.test_routines_dashboard import _action, _create_script, _run_script
 
 # The sibling's `dashboard` fixture (authenticated app on an isolated home), registered rather than imported.
@@ -80,6 +80,7 @@ def test_a_new_need_is_pushed_once_and_reaches_the_phone_only_when_nobody_is_loo
     monkeypatch.setattr(routine_attention, 'snapshot', lambda authority: {
         'routines': list(rows), 'items': [], 'needs_you_count': len(rows)})
     monkeypatch.setattr(routine_attention, 'authority_persistence', lambda authority: authority.persistence)
+    monkeypatch.setattr(notifications, 'authority_persistence', lambda authority: authority.persistence)
 
     async def tracked(authority, work):
         return work()
@@ -92,8 +93,11 @@ def test_a_new_need_is_pushed_once_and_reaches_the_phone_only_when_nobody_is_loo
     rows.append(_row('r2'))
     fresh = asyncio.run(routine_attention.look(authority))
     assert [row['id'] for row in fresh] == ['r2']
-    event, = [frame['params'] for frame in frames]
+    event, notice = [frame['params'] for frame in frames]
     assert event['type'] == 'routines.needs_you' and event['payload']['routine_id'] == 'r2'
+    # The one notification is the gate's; ``routines.needs_you`` only refreshes the Routines view.
+    wire = notice['payload']['notification']
+    assert (wire['title'], wire['routine_id'], wire['state']) == ('Needs You: Routine r2', 'r2', 'open')
     # The notice is plain words, never the raw failure text.
     assert phone == [('“Routine r2” needs a hand', "Pantheon couldn't sort it out alone. Open the routine to see what it tried.",
                       'r2')]
@@ -103,10 +107,12 @@ def test_a_new_need_is_pushed_once_and_reaches_the_phone_only_when_nobody_is_loo
     desk.pantheon_foreground = True
     rows.append(_row('r3', kind='approval', at=None))
     asyncio.run(routine_attention.look(authority))
-    assert len(frames) == 2 and len(phone) == 1
+    # A run waiting on an approval is told by the prompt itself, not a second time as a routine.
+    assert [frame['params']['type'] for frame in frames[2:]] == ['routines.needs_you'] and len(phone) == 1
     # A routine that recovers and fails again is new again.
     rows[:] = [row for row in rows if row['id'] != 'r2']
     asyncio.run(routine_attention.look(authority))
+    assert frames[-1]['params']['payload']['notification']['cleared_reason'] == 'resolved'
     desk.pantheon_foreground = False
     rows.append(_row('r2', at='2026-12-21T05:00:00'))
     asyncio.run(routine_attention.look(authority))
@@ -135,9 +141,9 @@ def test_config_yaml_turns_the_phone_notifier_off(tmp_path):
     config = get_hermes_home() / 'config.yaml'
     assert routine_attention.notify_phone(authority, 'Title', 'Why', 'g') == 'sent'  # on by default
     config.write_text('cron:\n  routine_phone_notify: false\n', encoding='utf-8')
-    assert routine_attention.tell_phone(authority, 'Title', 'Why', 'g', False) == 'off'
+    assert not routine_attention._phone_enabled()
     config.write_text('cron:\n  routine_phone_notify: true\n', encoding='utf-8')
-    assert routine_attention.tell_phone(authority, 'Title', 'Why', 'g', False) == 'sent'
+    assert routine_attention._phone_enabled()
 
 
 def _looker(monkeypatch, rows):
@@ -146,6 +152,7 @@ def _looker(monkeypatch, rows):
     monkeypatch.setattr(routine_attention, 'snapshot', lambda authority: {
         'routines': [dict(row) for row in rows], 'items': [], 'needs_you_count': len(rows)})
     monkeypatch.setattr(routine_attention, 'authority_persistence', lambda authority: authority.persistence)
+    monkeypatch.setattr(notifications, 'authority_persistence', lambda authority: authority.persistence)
 
     async def tracked(authority, work):
         return work()

@@ -538,6 +538,9 @@ async def _observe(authority):
                 return False  # the new owner can replay the completed notice admission
             await tracked_write(authority, partial(store.state_meta.set, _ACTIVE, json.dumps(active)))
             if phase == 'finished':
+                if details['outcome'] == 'completed':
+                    from gateway.notifications import assignment_settled
+                    assignment_settled(authority, sid, task['title'])
                 _roster_changed(authority, store)
         await _announce_completions(authority, store, active)
         return bool(active)
