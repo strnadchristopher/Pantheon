@@ -130,7 +130,10 @@ def guidance(authority, sid, api_mode=None):
                          f'Primary folder: {short_line(project.primary_path, 1000)}',
                          f'Project instructions:\n{(project.instructions or "")[:2000]}',
                          f'Project notes:\n{notes}'))
-    return _turn_guidance(_replayed_guidance(authority_persistence(authority), sid), context, board_snapshot(cards))
+    # A reset leaves the old transcript under the session's own ID: read the one this turn replays.
+    from gateway.session_ancillary import physical_target
+    target = physical_target(authority, SessionRef(authority.profile_id, sid))
+    return _turn_guidance(_replayed_guidance(authority_persistence(authority), target), context, board_snapshot(cards))
 
 
 _BOARD = 'Live board data: '

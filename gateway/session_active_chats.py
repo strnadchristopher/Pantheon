@@ -78,13 +78,14 @@ def _logical(store, session_id):
 
 
 def eligible(store, session_id):
-    """Only a person's own visible chat belongs in Active (no manager, no hidden Bot Chat, no cron run)."""
+    """Only a person's own visible chat belongs in Active (no manager, no job chat, no hidden Bot Chat, no cron run)."""
     from gateway.session_listing import _LOCAL_SOURCES
+    from gateway.session_job_chat import is_job_chat
     from gateway.session_project_manager import is_project_manager
     row = store.sessions.get(session_id)
     if row is None or row.archived or row.hidden or row.source not in _LOCAL_SOURCES or row.source == 'cron':
         return False
-    return not is_project_manager(store, session_id)
+    return not is_project_manager(store, session_id) and not is_job_chat(store, session_id)
 
 
 def _add(store, session_id, now):

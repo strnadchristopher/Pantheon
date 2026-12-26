@@ -16,6 +16,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from gateway.owner_identity import host_owner_subject, same_owner
+from gateway.session_ancillary import physical_target
 from gateway.session_authorities import async_owner_scope, require_serving
 from gateway.session_contract import SessionRef
 from gateway.session_coordinator_tools import check_claim, scoped_tools, tool_turn
@@ -51,6 +52,10 @@ class JobRead(BaseModel):
     model_config = ConfigDict(extra='forbid', strict=True, str_strip_whitespace=True)
     action: Literal['setup', 'runs', 'output']
     file: str = Field(default='', max_length=60, description='For output: a file named by runs. Default: the newest.')
+
+
+def is_job_chat(store, session_id):
+    return job_of(store, session_id) is not None
 
 
 def job_chats(store):
@@ -160,7 +165,9 @@ def guidance(authority, sid, api_mode=None):
         if api_mode == 'codex_app_server' or registry.get_entry(_TOOL) is None:
             note += f'\n{_NO_TOOL}'
     # The newest note decides: a job's tool can come back after a turn that went without it.
-    newest = next((row.api_content for row in reversed(store.messages.read_conversation(sid, ConversationRequest()))
+    # A reset leaves the old transcript under the session's own ID, so read the one this turn replays.
+    target = physical_target(authority, SessionRef(authority.profile_id, sid))
+    newest = next((row.api_content for row in reversed(store.messages.read_conversation(target, ConversationRequest()))
                    if row.role == 'user' and isinstance(row.api_content, str) and _has_note(row.api_content)), '')
     return '' if note in newest and (_NO_TOOL in newest) == (_NO_TOOL in note) else note
 

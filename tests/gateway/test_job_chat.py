@@ -96,6 +96,51 @@ async def test_the_note_is_sent_once_per_context_and_carries_no_job_content(tmp_
         assert chat.guidance(env.authority, 'an-ordinary-chat') == ''
 
 
+async def reset(env, sid):
+    env.viewer.actor = replace(env.viewer.actor, capabilities=env.viewer.actor.capabilities | {'session:control'})
+    before = await rpc(env.viewer, 'session.resume', session_id=sid)
+    done = await rpc(env.viewer, 'session.mutate', session_id=sid, operation='reset', payload={}, request_id='new',
+                     expected_revision=before['revision'], expected_generation=before['execution_generation'])
+    return done['target_session_id']
+
+
+@pytest.mark.asyncio
+async def test_new_starts_the_same_jobs_chat_over(tmp_path, monkeypatch, owned):
+    from gateway import one_off_archive
+    from gateway.session_active_chats import eligible
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        job = make_job(tmp_path)
+        sid = (await resolve(env, job))['session_id']
+        note = chat.guidance(env.authority, sid)
+        seed_messages(env.store, sid, {'role': 'user', 'content': 'Hi', 'api_content': f'Hi\n\n{note}'},
+                      {'role': 'assistant', 'content': 'Hello.'})
+        assert chat.guidance(env.authority, sid) == ''
+        fresh = await reset(env, sid)
+        assert fresh != sid and (await resolve(env, job))['session_id'] == sid
+        assert chat.guidance(env.authority, sid) == note  # the new context has not been told yet
+        # The new transcript is still this job's chat, not one of the person's own.
+        seed_messages(env.store, fresh, {'role': 'user', 'content': 'Again'}, {'role': 'assistant', 'content': 'Yes.'})
+        assert chat.job_of(env.store, fresh) == job and not eligible(env.store, fresh)
+        chats, _ = one_off_archive._due(env.authority, 1e12)
+        assert fresh not in {row['id'] for row in chats}
+        rows = (await rpc(env.viewer, 'session.list', scope='stored', include_hidden=True))['sessions']
+        assert not {sid, fresh} & {row.get('session_id') or row.get('id') for row in rows}
+
+
+@pytest.mark.asyncio
+async def test_new_gives_a_project_manager_its_full_guidance_again(tmp_path, monkeypatch, owned):
+    from gateway import session_project_manager_tools as tools
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = (await rpc(env.viewer, 'projects.manager.resolve', project_id=env.pid))['session_id']
+        monkeypatch.setattr(registry, 'get_entry', lambda name: object())
+        full = tools.guidance(env.authority, sid)
+        seed_messages(env.store, sid, {'role': 'user', 'content': 'Hi', 'api_content': f'Hi\n\n{full}'},
+                      {'role': 'assistant', 'content': 'Hello.'})
+        assert tools._GUIDANCE not in tools.guidance(env.authority, sid)
+        await reset(env, sid)
+        assert tools._GUIDANCE in tools.guidance(env.authority, sid)
+
+
 @pytest.mark.asyncio
 async def test_a_turn_reads_its_own_job_on_demand(tmp_path, monkeypatch, owned):
     async with project_gateway(tmp_path, monkeypatch) as env:
