@@ -6,7 +6,7 @@ export type Props = {
   readonly children?: ReactNode
   readonly url: string
   // Kept for backwards-compat: prior versions rendered `fallback` instead of
-  // the linked content on terminals where supportsHyperlinks() was false. We
+  // the linked content on terminals without OSC 8 support. We
   // now always emit the hyperlink metadata so the in-process click/hover
   // dispatcher can act on it regardless of the terminal's own OSC 8 support
   // (see comment in the function body), so `fallback` is no longer wired up.
@@ -18,7 +18,7 @@ export default function Link({ children, url }: Props): React.ReactNode {
   // Always emit <ink-link>: the renderer stores `hyperlink` per cell in the
   // screen buffer, which the click dispatcher (Ink.getHyperlinkAt →
   // onHyperlinkClick) reads on mouseup to open URLs externally. Gating this
-  // on supportsHyperlinks() broke clicks in Apple Terminal / any terminal
+  // on OSC 8 support broke clicks in Apple Terminal / any terminal
   // not on the OSC 8 allowlist — the cell's hyperlink field stayed empty,
   // so the click pipeline had nothing to open.
   //
