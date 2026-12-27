@@ -127,7 +127,8 @@ impl Workspace {
         self.tiling.workspaces = state.workspaces;
     }
 
-    pub(super) fn restore_tile(saved: TileDraft, cx: &mut Context<Self>) -> Tile {
+    pub(super) fn restore_tile(mut saved: TileDraft, cx: &mut Context<Self>) -> Tile {
+        let files_lost = saved.reclaim_unuploaded();
         let mut tile = Tile::new(saved.key, cx);
         tile.title = saved.title;
         tile.stored = saved.stored;
@@ -135,6 +136,9 @@ impl Workspace {
         tile.draft_model = saved.model;
         tile.subscription_pinned = saved.subscription_pinned;
         tile.outbox = saved.outbox;
+        if files_lost {
+            tile.notice = Some("Attachments did not finish uploading · attach them again".into());
+        }
         tile.optimistic = saved.optimistic.map(|mut send| {
             send.restore();
             send

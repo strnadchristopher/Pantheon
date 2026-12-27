@@ -199,6 +199,7 @@ impl Workspace {
             tile.send_attempts = 0;
             // An upload cut off here has no reply to wait for; the resend uploads it again.
             tile.staging = false;
+            tile.send_waits = None;
             for image in &mut tile.images {
                 image.uploading = false;
             }

@@ -29,6 +29,13 @@ impl Tile {
         }
     }
 
+    /// A normal send is on its way to the gateway but not submitted yet.
+    pub(super) fn is_preparing_send(&self) -> bool {
+        self.optimistic.as_ref().is_some_and(|send| {
+            send.phase == hermes_desktop_gpui::optimistic_send::Phase::Preparing
+        })
+    }
+
     pub fn has_thread(&self) -> bool {
         self.is_updates()
             || !self.messages.is_empty()
@@ -97,6 +104,7 @@ impl Tile {
             images: Vec::new(),
             next_image: 0,
             staging: false,
+            send_waits: None,
             picking_attachments: false,
             media_input: Default::default(),
             title: "New chat".into(),

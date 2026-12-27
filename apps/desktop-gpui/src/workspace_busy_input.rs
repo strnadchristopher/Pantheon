@@ -1,4 +1,4 @@
-use super::{Operation, OutboxDelivery, OutboxPrompt, Tile, Workspace};
+use super::{Operation, OutboxDelivery, OutboxPrompt, PastedImage, Tile, Workspace};
 use gpui::{Context, Window};
 use hermes_desktop_gpui::{busy_attachments, drafts::BusySend, gateway::Reply, wire::*};
 
@@ -62,17 +62,16 @@ impl Workspace {
         }
         let steer_attachments = self.has_capability(STEER_ATTACHMENTS_CAPABILITY);
         let durable = queued || self.has_capability(DURABLE_STEER_CAPABILITY);
-        let chips: Vec<_> = tile
-            .images
-            .iter()
-            .map(|image| busy_attachments::Chip {
-                staged: image.staged.as_ref(),
-                reference: image.reference.as_deref(),
-            })
-            .collect();
-        let (text, attachments) =
+        let chips = busy_chips(tile.own_images());
+        let (text, attachments, files) =
             match busy_attachments::busy_payload(&draft.text, &chips, !queued, steer_attachments) {
-                Ok(payload) => payload,
+                Ok(Some((text, attachments))) => (text, attachments, Vec::new()),
+                // The message is sent now and its files follow: it waits for them in the outbox.
+                Ok(None) => (
+                    draft.text.clone(),
+                    Vec::new(),
+                    tile.own_images().map(|image| image.id).collect(),
+                ),
                 Err(reason) => {
                     if let Some(tile) = self.tile_mut(key) {
                         tile.notice = Some(reason.into());
@@ -81,6 +80,8 @@ impl Workspace {
                     return;
                 }
             };
+        // Only the outbox can hold a message for its files.
+        let durable = durable || !files.is_empty();
         let Some(snapshot) = &tile.session else {
             return;
         };
@@ -107,6 +108,9 @@ impl Workspace {
         };
         if sent && let Some(tile) = self.tile_mut(key) {
             tile.busy_input = !durable;
+            // In flight with the send; a refused send puts them back (busy_input_written).
+            let kept: Vec<_> = tile.held_files().chain(files.iter().copied()).collect();
+            tile.images.retain(|image| kept.contains(&image.id));
             if durable {
                 tile.outbox.push(OutboxPrompt {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -119,10 +123,9 @@ impl Workspace {
                         BusySend::Steer
                     }),
                     delivery: OutboxDelivery::Queued,
+                    files,
                 });
             }
-            // In flight with the send; a refused send puts them back (busy_input_written).
-            tile.images.clear();
             tile.draft.update(cx, |editor, cx| {
                 editor.last_sent = text.clone();
                 editor.set_text(String::new(), cx);
@@ -153,8 +156,43 @@ impl Workspace {
         })
     }
 
+    /// Whether the first outbox entry has its files. Uploads what is missing; the upload's reply
+    /// drains again.
+    fn collect_files(&mut self, key: u64, cx: &mut Context<Self>) -> bool {
+        let Some(tile) = self.tile_mut(key) else {
+            return false;
+        };
+        let Some(entry) = tile.outbox.first() else {
+            return false;
+        };
+        if entry.files.is_empty() {
+            return true;
+        }
+        let files = entry.files.clone();
+        let chips = busy_chips(tile.images.iter().filter(|image| files.contains(&image.id)));
+        match busy_attachments::busy_payload(&entry.text, &chips, false, true) {
+            Ok(Some((text, attachments))) => {
+                tile.fill_outbox(text, attachments);
+                self.persist_workspace(cx);
+                true
+            }
+            Ok(None) => {
+                self.stage_attachment(key, None, cx);
+                false
+            }
+            Err(reason) => {
+                tile.notice = Some(reason.into());
+                cx.notify();
+                false
+            }
+        }
+    }
+
     /// Send the first outbox entry, a steer or a message queued behind a turn, under its own id.
     pub(super) fn deliver_busy(&mut self, key: u64, cx: &mut Context<Self>) {
+        if !self.collect_files(key, cx) {
+            return;
+        }
         let Some(tile) = self.tile_ref(key) else {
             return;
         };
@@ -316,7 +354,91 @@ enum Landed {
     NextTurn,
 }
 
+fn busy_chips<'a>(
+    images: impl Iterator<Item = &'a PastedImage>,
+) -> Vec<busy_attachments::Chip<'a>> {
+    images
+        .map(|image| busy_attachments::Chip {
+            staged: image.staged.as_ref(),
+            reference: image.reference.as_deref(),
+            failed: image.error.is_some(),
+        })
+        .collect()
+}
+
 impl Tile {
+    /// Files already sent with a message that waits for their upload.
+    pub(super) fn held_files(&self) -> impl Iterator<Item = u64> + '_ {
+        self.outbox
+            .iter()
+            .flat_map(|entry| entry.files.iter().copied())
+    }
+
+    /// The files of the message being written, without those a sent message waits for.
+    pub(crate) fn own_images(&self) -> impl Iterator<Item = &PastedImage> {
+        self.images
+            .iter()
+            .filter(|image| !self.held_files().any(|id| id == image.id))
+    }
+
+    /// The files on the composer: a sent message's file comes back only when it needs the person.
+    pub(crate) fn shown_images(&self) -> impl Iterator<Item = &PastedImage> {
+        self.images
+            .iter()
+            .filter(|image| image.error.is_some() || !self.held_files().any(|id| id == image.id))
+    }
+
+    /// A message taken back before it was sent leaves no bubble behind.
+    pub(super) fn drop_sending_bubble(&mut self, entry: &OutboxPrompt) {
+        if entry.busy.is_none() {
+            return;
+        }
+        if let Some(index) = self.messages.iter().rposition(|message| {
+            message.display_kind.as_deref() == Some("composer_sending")
+                && message.text() == entry.text
+        }) {
+            self.messages.remove(index);
+            self.parsed_messages.remove(index);
+            self.reset_list();
+        }
+    }
+
+    /// A file still to upload is waited for. A failed one needs the person, and an edited message
+    /// is rewound at once, so it cannot wait.
+    pub(crate) fn files_block_send(&self) -> bool {
+        self.own_images().any(|image| image.error.is_some())
+            || self.editing_message.is_some()
+                && (self.staging || self.images.iter().any(|image| image.uploading))
+    }
+
+    /// The first outbox entry's files are uploaded: they leave the composer with it, and its bubble
+    /// shows the text that is sent.
+    fn fill_outbox(&mut self, text: String, attachments: Vec<Attachment>) {
+        let Some(entry) = self.outbox.first_mut() else {
+            return;
+        };
+        let files = std::mem::take(&mut entry.files);
+        let shown = std::mem::replace(&mut entry.text, text.clone());
+        entry.attachments = attachments;
+        self.images.retain(|image| !files.contains(&image.id));
+        if self.notice.as_deref() == Some(busy_attachments::FAILED) {
+            self.notice = None;
+        }
+        if shown != text
+            && let Some(index) = self.messages.iter().position(|message| {
+                message.display_kind.as_deref() == Some("composer_sending")
+                    && message.text() == shown
+            })
+        {
+            let mut message = Message::plain("user", text);
+            message.display_kind = Some("composer_sending".into());
+            self.messages[index] = message;
+            self.parsed_messages[index] = Default::default();
+            self.reset_list();
+        }
+        self.sync_list_tail();
+    }
+
     /// Whether one of the newest user rows already shows this text.
     pub(crate) fn shows_recent(&self, text: &str) -> bool {
         self.messages
