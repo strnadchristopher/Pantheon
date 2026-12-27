@@ -368,6 +368,8 @@ CREATE INDEX IF NOT EXISTS idx_session_admissions_open
     ON session_admissions(status, principal_id, target_session_id) WHERE status != 'terminal';
 CREATE INDEX IF NOT EXISTS idx_session_admissions_steering
     ON session_admissions(outcome, owner_epoch) WHERE status = 'terminal' AND outcome = '{STEERING}';
+CREATE INDEX IF NOT EXISTS idx_session_admissions_request
+    ON session_admissions(request_id, principal_id, target_session_id);
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field, fields
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 
 DEFAULT_MAX_TURNS = 250
@@ -239,9 +239,20 @@ class LoopState:
 FOLDED_COMPLETION_TEXT = '[folded into a later completion batch]'
 
 
-def automation_descriptor(payload: dict) -> dict:
+def automation_descriptor(payload: Mapping[str, Any]) -> dict:
     """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none."""
     return payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+
+
+def admits_identity(payload: Mapping[str, Any], identity: str) -> bool:
+    """Whether the automation descriptor of *payload* is *identity*'s own, or its batch lists it."""
+    descriptor = automation_descriptor(payload)
+    if not isinstance(descriptor, Mapping):
+        return False
+    if 'identities' not in descriptor:
+        return descriptor.get('identity') == identity
+    identities = descriptor['identities']
+    return isinstance(identities, list) and identity in identities
 
 
 def folded_payload(payload: dict) -> dict:
