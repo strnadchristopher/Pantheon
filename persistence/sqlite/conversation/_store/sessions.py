@@ -25,6 +25,7 @@ from persistence.sqlite.conversation._store.compression import (
 )
 from persistence.sqlite.conversation._store.core import CANONICAL_BOT_CHAT_TITLE, _delete_unreferenced_system_prompts, _session_row_dict
 from persistence.sqlite.conversation._store.history_search import chain_search_where, read_history_search_page
+from persistence.sqlite.conversation._store.prompt_refs import point_session_at_stored_text
 from persistence.sqlite.conversation._store.messages import _bump_conversation_generation, _display_messages_from_conn, _is_explicit_fork_child_row
 from persistence.sqlite.conversation._store.portability import _compact_session_cols
 from persistence.sqlite.conversation._store.write_guards import _guarded_ids
@@ -697,15 +698,11 @@ def update_system_prompt(
 ) -> None:
     """Store the full assembled system prompt snapshot (and optional ``tools[]`` pin in one txn)."""
     def _do(conn):
-        prompt_hash = holder._store_system_prompt(conn, system_prompt)
-        if tool_pin is _UNSET_TOOL_PIN:
-            conn.execute("UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-                         (prompt_hash, session_id))
-        else:
-            pin_hash = holder._store_system_prompt(conn, json.dumps(tool_pin) if tool_pin is not None else None)
-            conn.execute("UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL, tool_names = ? WHERE id = ?",
-                         (prompt_hash, pin_hash, session_id))
-        _delete_unreferenced_system_prompts(conn)
+        # One text at a time: the pin is stored only after the replaced prompt was dropped, so it cannot be that text.
+        point_session_at_stored_text(conn, session_id, "system_prompt_hash", holder._store_system_prompt(conn, system_prompt))
+        if tool_pin is not _UNSET_TOOL_PIN:
+            payload = json.dumps(tool_pin) if tool_pin is not None else None
+            point_session_at_stored_text(conn, session_id, "tool_names", holder._store_system_prompt(conn, payload))
     holder._execute_write(_do)
 
 
@@ -716,9 +713,7 @@ def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) ->
     (legacy rows: an inline JSON name list); ``get_session`` resolves either."""
     payload = json.dumps(pin) if pin is not None else None
     def _do(conn):
-        conn.execute("UPDATE sessions SET tool_names = ? WHERE id = ?",
-                     (holder._store_system_prompt(conn, payload), session_id))
-        _delete_unreferenced_system_prompts(conn)
+        point_session_at_stored_text(conn, session_id, "tool_names", holder._store_system_prompt(conn, payload))
     holder._execute_write(_do)
 
 
