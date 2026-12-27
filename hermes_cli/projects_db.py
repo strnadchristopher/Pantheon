@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from hermes_cli import agent_names
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
@@ -100,6 +101,14 @@ CREATE TABLE IF NOT EXISTS project_cards (
 );
 
 CREATE INDEX IF NOT EXISTS idx_project_cards_shelved ON project_cards(session_id) WHERE status='todo';
+
+-- The agent that owns a project thread (hermes_cli/agent_names.py), kept apart from its card, which
+-- can be deleted while the chat lives on. ``session_id`` is the one the thread was created as.
+CREATE TABLE IF NOT EXISTS thread_agents (
+    session_id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS project_board_versions (
     project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
@@ -195,7 +204,7 @@ _INITIALIZED_PATHS: set[str] = set()
 # upgrades in place.
 _OPTIONAL_PROJECT_COLUMNS = ("board_slug", "primary_path", "icon", "color", "instructions")
 # Nullable TEXT columns that may be absent from a legacy row.
-_OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path", "instructions")
+_OPTIONAL_ROW_FIELDS = ("description", "icon", "color", "board_slug", "primary_path", "instructions", "manager_name")
 # Desktop project colors: mid-lightness hues that keep contrast on dark, light and glass
 # backgrounds. ``pick_color`` hands out the first one no project uses yet.
 PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#fb7c3c", "#e879c9",
@@ -259,7 +268,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             return
         conn.executescript(SCHEMA_SQL)
         cols = {row["name"] for row in conn.execute("PRAGMA table_info(projects)")}
-        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode", "quick_check"):
+        for col in (*_OPTIONAL_PROJECT_COLUMNS, "repo", "base_branch", "pr_mode", "quick_check", "manager_name"):
             if col not in cols:
                 _add_column_if_missing(conn, "projects", col, f"{col} TEXT")
         if "manager_notes" not in cols:
@@ -284,6 +293,7 @@ def connect(db_path: Optional[Path] = None) -> sqlite3.Connection:
             with write_txn(conn):
                 conn.execute("UPDATE project_cards SET scan_mark = NULL WHERE pr IS NULL")
                 _upsert_meta_locked(conn, _PR_SCAN_META_KEY, _PR_SCAN_VERSION)
+        agent_names.name_managers(conn)
         _INITIALIZED_PATHS.add(resolved)
 
     return open_db(path, db_label="projects.db", foreign_keys=True, initialize=_initialize)
@@ -327,6 +337,7 @@ class Project:
     folders: list[ProjectFolder] = field(default_factory=list)
     instructions: Optional[str] = None
     auto_created: bool = False
+    manager_name: Optional[str] = None  # its Project Manager's, given once (agent_names)
     aliases: list[str] = field(default_factory=list)  # other names (project_places); not in to_dict
 
     def to_dict(self) -> dict:
@@ -420,10 +431,10 @@ def create_project(
                 return duplicate.id
         conn.execute(
             "INSERT INTO projects (id, slug, name, description, icon, color, board_slug,  primary_path, created_at, "
-            "archived, instructions, auto_created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+            "archived, instructions, auto_created, manager_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)",
             (pid, _unique_slug(conn, slug_candidate), name, description, icon, color,
              normalize_slug(board_slug) if board_slug else None, primary, now, (instructions or "").strip() or None,
-             int(bool(auto_created))),
+             int(bool(auto_created)), agent_names.pick_manager_name(conn)),
         )
         conn.executemany(
             "INSERT INTO project_folders (project_id, path, label, is_primary, added_at) VALUES (?, ?, ?, ?, ?)",

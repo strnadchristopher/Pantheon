@@ -72,6 +72,7 @@ class AttentionRow(Result):
     key: str
     session_id: str | None
     title: str = Field(max_length=120)
+    agent_name: str | None = None
     kind: Literal['task', 'manager', 'thread', 'chat']
     state: Literal['needs_you', 'running', 'done']
     project_id: str | None

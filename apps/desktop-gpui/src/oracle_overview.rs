@@ -73,6 +73,9 @@ pub struct Need {
     #[serde(default)]
     pub session: Option<String>,
     pub title: String,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     #[serde(default)]
     pub detail: String,
     #[serde(default)]
@@ -208,6 +211,7 @@ pub struct NeedCard {
     pub session: Option<String>,
     pub card: Option<String>,
     pub title: String,
+    pub agent: Option<String>,
     /// What is needed, in one or two lines.
     pub detail: String,
     /// It stopped rather than asked.
@@ -242,6 +246,7 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                 session: need.session.clone(),
                 card: Some(need.card.clone()).filter(|card| !card.is_empty()),
                 title: need.title.clone(),
+                agent: need.agent_name.clone(),
                 detail: if need.detail.is_empty() {
                     "Waiting for you".into()
                 } else {
@@ -276,6 +281,7 @@ pub fn needs_you(overview: &Overview) -> Vec<NeedItem> {
                 session: Some(thread.session.clone()),
                 card: None,
                 title: thread.title.clone(),
+                agent: None,
                 detail: thread.detail.clone().unwrap_or_else(|| {
                     if stalled {
                         "Stopped making progress".into()

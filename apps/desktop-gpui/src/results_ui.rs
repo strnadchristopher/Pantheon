@@ -236,7 +236,13 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.))
-                    .child(page_ui::card_title(&title, FontWeight::MEDIUM))
+                    .child(page_ui::card_title(
+                        &hermes_desktop_gpui::wire::thread_label(
+                            result.agent_name.as_deref(),
+                            &title,
+                        ),
+                        FontWeight::MEDIUM,
+                    ))
                     .when(!result.outcome.is_empty(), |content| {
                         content.child(
                             muted(page_ui::brief(&result.outcome, 160), palette)

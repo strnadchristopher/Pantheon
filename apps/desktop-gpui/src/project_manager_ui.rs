@@ -142,7 +142,10 @@ impl Workspace {
                         .flex_none()
                         .text_size(crate::theme::scaled(13.))
                         .text_color(palette.muted)
-                        .child("Project Manager"),
+                        .child(match self.manager_name() {
+                            Some(name) => format!("{name}, Project Manager"),
+                            None => "Project Manager".to_owned(),
+                        }),
                 )
             })
             .child(div().flex_1())
@@ -255,6 +258,12 @@ impl Workspace {
                 )
             }
         })
+    }
+
+    /// The open project's manager, by name.
+    pub(crate) fn manager_name(&self) -> Option<&str> {
+        let id = self.boards.project.as_deref()?;
+        self.pantheon.project(id)?.manager_name.as_deref()
     }
 
     fn manager_stage(&self, palette: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1012,7 +1021,7 @@ impl Workspace {
                             .child(if empty {
                                 "New task".to_owned()
                             } else {
-                                view.title.clone()
+                                view.label()
                             }),
                     )
                     .when(unread, |title| {
@@ -1264,6 +1273,16 @@ impl Workspace {
             }
         };
         let extras = !others.is_empty() || view.note.is_some() || view.card.pr.is_some();
+        // `Project / Agent / Thread`; a card without an agent is its title alone.
+        let project = self
+            .boards
+            .project
+            .as_deref()
+            .and_then(|id| self.pantheon.project(id));
+        let thread = match project.filter(|_| view.card.agent_name.is_some()) {
+            Some(project) => format!("{} / {}", project.name, view.label()),
+            None => view.label(),
+        };
         column()
             .flex_none()
             .border_b_1()
@@ -1274,7 +1293,7 @@ impl Workspace {
                     icon_button("pm-thread-back", "chevron-left", palette)
                         .tooltip(tooltip_with("Back to the board", Some("Esc"), palette))
                         .on_click(cx.listener(|app, _, _, cx| app.close_board_panel(cx))),
-                    &view.title,
+                    &thread,
                     None,
                     (chip_label.into(), tone),
                     palette,

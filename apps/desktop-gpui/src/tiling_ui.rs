@@ -374,6 +374,7 @@ impl Workspace {
             && self.shell.leading_tile.get() == Some(key);
         let name = crate::ui::pantheon_ui::chat_name(
             project.as_ref(),
+            self.tile_agent(tile).as_deref(),
             if bot && (self.is_home(tile) || title == "Bot Chat") {
                 String::new()
             } else {

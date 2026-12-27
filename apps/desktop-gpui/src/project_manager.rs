@@ -233,6 +233,7 @@ mod tests {
             project_id: "p".into(),
             session_id: Some("s".into()),
             title: board::title_from_body(body),
+            agent_name: None,
             body: body.into(),
             status,
             revision: 1,

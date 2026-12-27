@@ -53,6 +53,10 @@ pub struct Notification {
     pub routine_id: Option<String>,
     #[serde(default)]
     pub session_name: String,
+    #[serde(default)]
+    pub project_name: Option<String>,
+    #[serde(default)]
+    pub agent_name: Option<String>,
     pub title: String,
     #[serde(default)]
     pub body: String,
@@ -62,6 +66,28 @@ pub struct Notification {
     pub created_at: f64,
     #[serde(default)]
     pub state: State,
+}
+
+impl Notification {
+    /// The title with its thread named in full: `Needs You: Project / Agent / Thread`. A chat
+    /// without an agent keeps the gateway's words.
+    pub fn shown_title(&self) -> String {
+        let Some(agent) = self.agent_name.as_deref() else {
+            return self.title.clone();
+        };
+        let Some(before) = self
+            .title
+            .strip_suffix(self.session_name.as_str())
+            .filter(|_| !self.session_name.is_empty())
+        else {
+            return self.title.clone();
+        };
+        let thread = crate::wire::thread_label(Some(agent), &self.session_name);
+        match self.project_name.as_deref() {
+            Some(project) => format!("{before}{project} / {thread}"),
+            None => format!("{before}{thread}"),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -285,6 +311,19 @@ mod tests {
             "created_at": created_at, "state": "open", "cleared_reason": null, "later_field": 1
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn a_thread_is_named_by_its_project_and_agent() {
+        let mut note = note("a", "s", 1.0);
+        assert_eq!(note.shown_title(), "Needs You: Usage hold");
+        note.agent_name = Some("Greg".into());
+        assert_eq!(note.shown_title(), "Needs You: Greg / Usage hold");
+        note.project_name = Some("Pantheon".into());
+        assert_eq!(
+            note.shown_title(),
+            "Needs You: Pantheon / Greg / Usage hold"
+        );
     }
 
     #[test]

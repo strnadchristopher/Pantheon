@@ -13,6 +13,7 @@ from gateway.session_project_manager import resolve, short_line
 from gateway.session_project_manager_tools import ORACLE_PROJECT_INPUT
 from gateway.session_restart_resume import latest_attempt
 from gateway.session_runtime_workers import tracked_write
+from hermes_cli import agent_names
 from hermes_cli.projects_db import _get_meta, _upsert_meta_locked
 from hermes_cli.sqlite_util import write_txn
 from persistence.conversation.messages import TranscriptRead
@@ -35,7 +36,11 @@ def _offer(db, pid, identity, kind, facts, *, announce):
 
 
 def _thread(card):
-    return {'session': card['session_id'], 'title': short_line(card['title'], 200)} if card['session_id'] else {}
+    if not card['session_id']:
+        return {}
+    agent = card.get('agent_name')
+    return {'session': card['session_id'], 'title': short_line(card['title'], 200),
+            **({'agent_name': agent} if agent else {})}
 
 
 def _handed_at(store, sid, text):
@@ -53,7 +58,10 @@ def _reply_thread(db, pid, reply, since):
     started = [card for card in cards if since and (card['created_at'] or 0) >= int(since)]
     # Without a link, only an unambiguous new thread is the answer to this handoff.
     card = linked[0] if linked else started[0] if len(started) == 1 else None
-    return (_thread(card), card in started) if card else ({}, False)
+    if card is None:
+        return {}, False
+    sid = card['session_id']
+    return _thread({**dict(card), 'agent_name': agent_names.thread_names(db, [sid]).get(sid)}), card in started
 
 
 def _last_line(db, pid, card_id):
@@ -163,7 +171,7 @@ async def flush(authority, actor, managers, digest):
         note = {'project': pid, 'name': short_line(group[0]['name'], 200), 'manager_session': sid,
                 'kind': kind, 'line': _line(group)}
         first = json.loads(group[0]['facts'])
-        note.update({field: first[field] for field in ('session', 'title') if first.get(field)})
+        note.update({field: first[field] for field in ('session', 'title', 'agent_name') if first.get(field)})
         if not await admit_project_note(authority, digest([batch, pid, kind, key]), note):
             return
         await tracked_write(authority, partial(read, partial(_mark, notes=True), group))

@@ -6262,6 +6262,18 @@
             "default": null,
             "title": "Session Id"
           },
+          "query": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Query"
+          },
           "before": {
             "anyOf": [
               {
@@ -7200,6 +7212,18 @@
             "maxLength": 120,
             "title": "Title",
             "type": "string"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
           },
           "kind": {
             "enum": [
@@ -12179,6 +12203,18 @@
             "default": null,
             "title": "Project Manager"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "unread": {
             "anyOf": [
               {
@@ -13178,6 +13214,30 @@
               }
             ],
             "default": null
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           }
         },
         "required": [
@@ -19248,6 +19308,18 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "outcome": {
             "title": "Outcome",
             "type": "string"
@@ -24509,6 +24581,18 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "phase": {
             "enum": [
               "started",
@@ -24610,6 +24694,18 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "detail": {
             "maxLength": 160,
             "title": "Detail",
@@ -24665,6 +24761,18 @@
               }
             ],
             "title": "Manager Session"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           },
           "counts": {
             "$ref": "#/components/schemas/HomeProjectCounts"
@@ -26826,6 +26934,18 @@
           "session_id": {
             "title": "Session Id",
             "type": "string"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           },
           "created": {
             "title": "Created",
@@ -29775,6 +29895,30 @@
             "maxLength": 60,
             "title": "Session Name",
             "type": "string"
+          },
+          "project_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Name"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
           },
           "title": {
             "title": "Title",
@@ -36794,6 +36938,18 @@
             "title": "Title",
             "type": "string"
           },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Name"
+          },
           "body": {
             "title": "Body",
             "type": "string"
@@ -37292,6 +37448,18 @@
             "default": false,
             "title": "Auto Created",
             "type": "boolean"
+          },
+          "manager_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Manager Name"
           }
         },
         "required": [

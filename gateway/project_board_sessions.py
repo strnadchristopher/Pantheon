@@ -9,6 +9,7 @@ import uuid
 import weakref
 from pathlib import Path
 
+from gateway.agent_identity import agent_name, agent_note, assign_agent
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
@@ -36,7 +37,7 @@ def database(authority):
 
 async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
                            model=None):
-    """Create a native task chat without attaching the caller as a viewer."""
+    """Create a native task chat without attaching the caller as a viewer. A project's gets a named agent."""
     from gateway.session_local import commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
@@ -52,16 +53,20 @@ async def create_task_chat(authority, actor, request_id, project, *, client_loca
     await asyncio.to_thread(warm_desktop_route, params)
     staged = stage_local_session(authority, actor, params, client_local=client_local,
                                  desktop_local=desktop_local, project_chat=True)
-    if not isinstance(staged, dict):
-        return staged
-    await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
-                                           epoch=authority.epoch, receipt=staged))
-    return restore_local_session(authority, staged['session_id'])
+    if isinstance(staged, dict):
+        await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
+                                               epoch=authority.epoch, receipt=staged))
+        staged = restore_local_session(authority, staged['session_id'])
+    if project is not None:
+        await tracked_write(authority, partial(assign_agent, authority, staged.session_id))
+    return staged
 
 
 def named_card(authority, card):
-    """Project the current session name (and, In Progress, its latest step) without changing the
-    saved task or its revision."""
+    """Project the current session name, its agent (and, In Progress, its latest step) without changing
+    the saved task or its revision."""
+    if card['session_id'] and (name := agent_name(authority, card['session_id'])):
+        card = dict(card, agent_name=name)
     if card['session_id'] and card['status'] != 'todo':
         session = authority_persistence(authority).sessions.get(card['session_id'])
         if session and session.title and session.title.strip():
@@ -257,7 +262,8 @@ def project_guidance(authority, sid):
             root = found and (found.primary_path or next(
                 (f.path for f in found.folders if f.is_primary), found.folders[0].path if found.folders else None))
             detected = board.detected_quick_check(root)
-        return board.guidance(config, on_board, detected)
+        policy = board.guidance(config, on_board, detected)
+    return '\n'.join(filter(None, (agent_note(agent_name(authority, sid)), policy)))
 
 
 def complete_from_agent(authority, sid):

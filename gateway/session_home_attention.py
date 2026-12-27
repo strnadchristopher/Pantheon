@@ -27,6 +27,7 @@ import logging
 import time
 from pathlib import Path
 
+from gateway.agent_identity import agents_for
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import require_serving
 from gateway.session_pending_work import will_wake
@@ -209,7 +210,7 @@ def _row(key, sid, title, kind, state, line, since, *, project=None, line_kind='
          review=None, card=None, waiting=None):
     return {'key': key, 'session_id': sid, 'title': title, 'kind': kind, 'state': state,
             'project_id': project, 'line': _line(line), 'line_kind': line_kind, 'since': float(since or 0),
-            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting}
+            'ask': ask, 'review': review, 'card': card, 'waiting_on': waiting, 'agent_name': None}
 
 
 def _written_file(reader, sid):
@@ -453,6 +454,9 @@ def snapshot(authority, principal):
     _recent_rows(reader)
     for key in set(reader.since) - reader.seen:
         reader.since.pop(key, None)
+    agents = agents_for(authority, [row['session_id'] for row in reader.rows.values()])
+    for row in reader.rows.values():
+        row['agent_name'] = agents.get(row['session_id'])
     groups = _grouped(reader, _prefs(reader.store))
     body = json.dumps(groups, sort_keys=True, separators=(',', ':'), default=str)
     return {'revision': hashlib.sha256(body.encode()).hexdigest()[:16], 'groups': groups}

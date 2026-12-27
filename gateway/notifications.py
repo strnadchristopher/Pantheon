@@ -27,6 +27,7 @@ import logging
 import time
 
 from gateway import notification_wording as wording, phone_push
+from gateway.agent_identity import agent_name
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 from tui_gateway.transport import send_to_all
@@ -151,6 +152,19 @@ def _clear(authority, held, records, reason):
     return len(cleared)
 
 
+def _place(authority, session_id):
+    """``(project name, agent name)`` of the chat a notification is about."""
+    from gateway.session_assist import session_project
+    if not session_id:
+        return None, None
+    try:
+        project = session_project(authority, session_id)
+        return project and project['name'], agent_name(authority, session_id)
+    except Exception:  # health: allow BLE001 -- a notification never fails over its labels
+        logger.debug('notification labels read failed for %s', session_id, exc_info=True)
+        return None, None
+
+
 async def open_notification(authority, key, kind, name, body, *, session_id=None, routine_id=None, target=None,
                             answers=False, phones=True):
     """Tell the person once about *key*. Returns the phone push task, or None when *key* was already told."""
@@ -161,8 +175,10 @@ async def open_notification(authority, key, kind, name, body, *, session_id=None
         identity = _identity(key)
         held.seen[key] = time.time()
         name = wording.session_name(name)
+        project, agent = await asyncio.to_thread(_place, authority, session_id)
         wire = {'id': identity, 'kind': kind, 'session_id': session_id, 'routine_id': routine_id,
-                'session_name': name, 'title': f"{'Done' if kind == 'done' else 'Needs You'}: {name}", 'body': body,
+                'session_name': name, 'project_name': project, 'agent_name': agent,
+                'title': f"{'Done' if kind == 'done' else 'Needs You'}: {name}", 'body': body,
                 'answers': [dict(choice) for choice in _YES_NO] if answers else [], 'created_at': time.time(),
                 'state': 'open', 'cleared_reason': None}
         subject = ('session_id', session_id) if session_id else ('routine_id', routine_id)

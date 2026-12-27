@@ -26,7 +26,7 @@ def _needs(authority, db, pid, principal):
             continue
         card = sessions.named_card(authority, board.card(row))
         needs.append({'card': short_line(card['id'], 160), 'session': card['session_id'],
-                      'title': short_line(card['title'], 80),
+                      'title': short_line(card['title'], 80), 'agent_name': card.get('agent_name'),
                       'detail': short_line(card['detail'], 160) or 'Waiting for you.',
                       **({'waiting_on': card['waiting_on']} if card.get('waiting_on') else {})})
         if len(needs) == _MAX_NEEDS:
@@ -36,8 +36,9 @@ def _needs(authority, db, pid, principal):
 
 def _projects(authority, db, bindings, principal, limit):
     projects = {row['id']: dict(id=row['id'], name=short_line(row['name'], 200),
+                               manager_name=row['manager_name'],
                                manager_session=bindings.get(row['id']), counts=dict.fromkeys(_COUNTS, 0))
-                for row in db.execute('SELECT id,name FROM projects WHERE archived=0')}
+                for row in db.execute('SELECT id,name,manager_name FROM projects WHERE archived=0')}
     recent = dict(db.execute('SELECT id,created_at FROM projects WHERE archived=0'))
     rows = db.execute('''SELECT c.project_id,c.owner,c.status,count(*) AS count,
                                 max(coalesce(c.moved_at,c.created_at,0)) AS recent

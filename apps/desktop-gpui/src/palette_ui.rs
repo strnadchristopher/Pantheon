@@ -331,9 +331,13 @@ impl Workspace {
             })
             .filter_map(|session| {
                 let view = self.row_view(session);
-                // "Gimme" finds every chat in the Gimme project.
+                // "Gimme" finds every chat in the Gimme project, "Greg" the ones Greg owns.
                 let project = view.project.as_ref().map(|p| p.name.as_str()).unwrap_or("");
-                if !matches(&view.title, query) && !(!project.is_empty() && matches(project, query))
+                let agent = view.agent.as_deref().unwrap_or("");
+                if !matches(&view.title, query)
+                    && ![project, agent]
+                        .into_iter()
+                        .any(|name| !name.is_empty() && matches(name, query))
                 {
                     return None;
                 }
@@ -504,6 +508,7 @@ impl Workspace {
                             .min_w_0()
                             .child(super::pantheon_ui::chat_name(
                                 view.project.as_ref(),
+                                view.agent.as_deref(),
                                 view.title.clone(),
                                 palette.ink,
                                 palette,

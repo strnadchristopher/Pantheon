@@ -246,6 +246,7 @@ impl RowEdit {
 pub(crate) struct RowView {
     pub title: String,
     pub project: Option<ProjectRef>,
+    pub agent: Option<String>,
     pub pinned: bool,
     /// The row has activity nobody has seen. True when the backend can't say.
     pub unread: bool,
@@ -472,6 +473,7 @@ pub(crate) fn row_view(row: &SessionRow, edit: Option<&RowEdit>, read_locally: b
         project: edit
             .and_then(|edit| edit.project.clone())
             .unwrap_or_else(|| row.project.clone()),
+        agent: row.agent_name.clone(),
         pinned: edit
             .and_then(|edit| edit.pinned)
             .unwrap_or(row.pinned == Some(true)),
@@ -645,6 +647,16 @@ impl Workspace {
                 .map(Project::reference)
                 .unwrap_or(project)
         })
+    }
+
+    /// The agent who owns a tile's thread: its row's, else the session info's.
+    pub(crate) fn tile_agent(&self, tile: &super::Tile) -> Option<String> {
+        let sid = tile.stored.as_deref()?;
+        self.rows
+            .iter()
+            .find(|row| super::shell_state::session_id(row) == sid || row.session_id == sid)
+            .and_then(|row| row.agent_name.clone())
+            .or_else(|| tile.session.as_ref()?.info.agent_name.clone())
     }
 
     /// The chat's name as rows show it (edits included), for headers.
@@ -1195,6 +1207,7 @@ impl Workspace {
             color: color.clone(),
             instructions: None,
             auto_created: false,
+            manager_name: None,
         });
         self.pantheon.project_note = None;
         if !self.call(
@@ -1569,6 +1582,7 @@ impl Workspace {
                                 color: project.color.clone(),
                                 instructions: None,
                                 auto_created: true,
+                                manager_name: None,
                             });
                         }
                         self.invalidate_projects(cx);
@@ -2037,12 +2051,13 @@ impl Workspace {
                 let view = self.row_view(row);
                 let sid = super::shell_state::session_id(row);
                 let working = self.row_activity(row) != ActivityState::Idle;
-                serde_json::json!({"id": sid, "title": view.title,
+                serde_json::json!({"id": sid, "title": view.title, "agent": view.agent,
                     "project": view.project.map(|p| p.name), "pinned": view.pinned,
                     "unread": view.unread, "running": working})
             }).collect::<Vec<_>>(),
             "tiles": self.tabs.iter().map(|tile| serde_json::json!({
                 "sid": tile.stored, "title": self.tile_title(tile),
+                "agent": self.tile_agent(tile),
                 "project": self.tile_project(tile).map(|p| p.name)})).collect::<Vec<_>>(),
             "notes": pantheon.notes.iter().filter(|(_, (_, at))| at.elapsed() < NOTE_FOR)
                 .map(|(sid, (note, _))| (sid.clone(), note.clone())).collect::<BTreeMap<_, _>>(),
@@ -2188,6 +2203,7 @@ mod tests {
             color: "#123456".into(),
             instructions: None,
             auto_created: true,
+            manager_name: None,
         });
         assert!(pantheon.colors().iter().any(|color| color == "#123456"));
     }
@@ -2235,6 +2251,7 @@ mod tests {
             color: String::new(),
             instructions: None,
             auto_created: false,
+            manager_name: None,
         });
         assert_eq!(next_project_name(&projects), "New project 2");
         assert_eq!(

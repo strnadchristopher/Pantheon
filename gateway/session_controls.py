@@ -176,6 +176,8 @@ def _compact_list_row(row: dict) -> dict:
         out['pinned'] = True
     if row.get('project') is not None:
         out['project'] = row['project']
+    if row.get('agent_name'):
+        out['agent_name'] = row['agent_name']
     if row.get('project_manager') is not None:
         out['project_manager'] = row['project_manager']
     if row.get('unread') is not None:

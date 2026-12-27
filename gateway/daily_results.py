@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from agent import day_summary
 from gateway import project_board_sessions as sessions
+from gateway.agent_identity import agents_for
 from gateway.owner_identity import same_owner
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -65,6 +66,13 @@ def handlers(connection):
     return {'results.days': lambda ref, params: _days(connection, params)}
 
 
+def _name_agents(authority, days):
+    results = [result for day in days for project in day['projects'] for result in project['results']]
+    agents = agents_for(authority, [result['session_id'] for result in results])
+    for result in results:
+        result['agent_name'] = agents.get(result['session_id'])
+
+
 async def _days(connection, params):
     actor, authority = connection.actor, connection.authority
     require_serving(authority)
@@ -82,6 +90,7 @@ async def _days(connection, params):
     today = datetime.now(get_timezone()).date()
     days, more = await asyncio.to_thread(_page, authority, actor, before)
     shown = [_shown(day, today, _refresh(authority, actor.subject, day, today)) for day in days]
+    await asyncio.to_thread(_name_agents, authority, shown)
     return {'days': [day for day in shown if day['projects'] or day['pending']],
             'next': days[-1].day.isoformat() if more else None}
 

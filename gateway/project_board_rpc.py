@@ -124,16 +124,16 @@ async def _handle(connection, name, ref, params):
             card = await asyncio.to_thread(_read, authority, board.save, actor, pid, request.id, revision, request.body)
         if card['status'] == 'todo' and card['title'] == board.title(card['body']) and board.needs_title(card['body']):
             _title_later(authority, card)
-        return {'card': card}
+        return {'card': await asyncio.to_thread(sessions.named_card, authority, card)}
     if isinstance(request, BoardAttachParams):
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(files.attach, authority, actor, pid, request.id, request.name,
                                            request.content_base64)
-        return {'card': card}
+        return {'card': await asyncio.to_thread(sessions.named_card, authority, card)}
     if isinstance(request, BoardDetachParams):
         async with _lock(authority, (pid, request.id)):
             card = await asyncio.to_thread(files.detach, authority, actor, pid, request.id, request.attachment_id)
-        return {'card': card}
+        return {'card': await asyncio.to_thread(sessions.named_card, authority, card)}
     if isinstance(request, BoardDeleteParams):
         async with _lock(authority, (pid, request.id)):
             deleted = await asyncio.to_thread(_read, authority, board.delete, actor, pid, request.id)

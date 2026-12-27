@@ -7,6 +7,7 @@ from .registry import canonical_method
 class DailyResult(Result):
     session_id: str
     title: str
+    agent_name: str | None = None
     # One line; empty when nothing short can be said yet.
     outcome: str
     pr: int | None = None

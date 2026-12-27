@@ -200,6 +200,9 @@ class CanonicalSnapshotInfo(SessionInventoryFields):
     # The session's own project (``session.set_project`` / detection). ``project`` above is the folder
     # project its cwd falls in, a different thing.
     session_project: SessionProjectBadge | None = None
+    # The agent who owns this project thread, or this Project Manager's own name.
+    agent_name: str | None = None
+    manager_name: str | None = None
 
 
 class CanonicalSnapshot(Result):
@@ -299,6 +302,8 @@ class CanonicalSessionListRow(Result):
     # shared ``last_read_at`` watermark). Absent from an owner that predates them.
     project: SessionProjectBadge | None = None
     project_manager: str | None = None
+    # The agent who owns this project thread; never part of ``title``.
+    agent_name: str | None = None
     unread: bool | None = None
     # The one line a row shows under its title (G3, ``gateway/session_latest.py``): while a turn runs,
     # its newest action ("Editing workspace.rs"); otherwise the newest user or assistant message. Plain
