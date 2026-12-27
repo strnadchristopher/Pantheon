@@ -125,7 +125,8 @@ class Model(BaseHTTPRequestHandler):
                 break
             if message.get("role") == "tool":
                 done.insert(0, _text(message.get("content")))
-        calls = settings.get("calls") or []
+        # With ``when``, only the turn whose typed text holds it makes them.
+        calls = (settings.get("calls") or []) if settings.get("when", "") in typed else []
         if len(done) < len(calls) and body.get("stream"):
             return self._call(body, *calls[len(done)], len(done))
         if done:

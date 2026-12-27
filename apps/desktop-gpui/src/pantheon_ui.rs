@@ -39,44 +39,81 @@ pub(crate) fn project_dot(color: &str, palette: Palette) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(fill)
 }
 
-/// `● Project / Title` on one line. The project part takes at most about
-/// 45% of the width; both parts truncate with an ellipsis.
+/// The longest project name a sidebar row shows whole.
+const ROW_PROJECT_CHARS: usize = 14;
+
+/// A project's name as a sidebar row shows it, short enough to leave its thread's title room.
+fn row_project(name: &str) -> String {
+    if name.chars().count() <= ROW_PROJECT_CHARS {
+        return name.to_owned();
+    }
+    let head: String = name.chars().take(ROW_PROJECT_CHARS - 1).collect();
+    format!("{}…", head.trim_end())
+}
+
+/// `Project / Agent /`, each part with its slash, before a chat's title. An agent's name is
+/// short and never cut.
+fn place(project: Option<Div>, agent: Option<&str>, palette: Palette) -> Vec<Div> {
+    let slash = || {
+        div()
+            .flex_none()
+            .px(px(4.))
+            .text_color(palette.muted.opacity(0.8))
+            .child("/")
+    };
+    let mut parts = Vec::new();
+    if let Some(project) = project {
+        parts.push(project);
+        parts.push(slash());
+    }
+    if let Some(agent) = agent {
+        parts.push(
+            div()
+                .flex_none()
+                .text_color(palette.muted)
+                .child(SharedString::from(agent.to_owned())),
+        );
+        parts.push(slash());
+    }
+    parts
+}
+
+/// `● Project / Agent / Title` on one line, without the parts a chat does not have. The project
+/// part takes at most about 45% of the width; it and the title truncate with an ellipsis.
 pub(crate) fn chat_name(
     project: Option<&ProjectRef>,
+    agent: Option<&str>,
     title: impl Into<SharedString>,
     ink: Hsla,
     palette: Palette,
 ) -> Div {
     let title = title.into();
-    let Some(project) = project else {
+    if project.is_none() && agent.is_none() {
         return row_title(title).text_color(ink);
-    };
+    }
     row()
         .flex_1()
         .min_w_0()
         .gap(px(6.))
-        .child(project_dot(&project.color, palette))
+        .children(project.map(|project| project_dot(&project.color, palette)))
         .child(
             row()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .flex_shrink()
-                        .min_w_0()
-                        .max_w(relative(0.45))
-                        .line_clamp(1)
-                        .text_ellipsis()
-                        .text_color(project_ink(&project.color, palette))
-                        .child(SharedString::from(project.name.clone())),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(4.))
-                        .text_color(palette.muted.opacity(0.8))
-                        .child("/"),
-                )
+                .children(place(
+                    project.map(|project| {
+                        div()
+                            .flex_shrink()
+                            .min_w_0()
+                            .max_w(relative(0.45))
+                            .line_clamp(1)
+                            .text_ellipsis()
+                            .text_color(project_ink(&project.color, palette))
+                            .child(SharedString::from(project.name.clone()))
+                    }),
+                    agent,
+                    palette,
+                ))
                 .child(row_title(title).text_color(ink)),
         )
 }
@@ -88,13 +125,10 @@ pub(crate) fn project_fill(project: Option<&ProjectRef>, fallback: Hsla) -> Hsla
         .map_or(fallback, |rgb| Hsla::from(gpui::rgb(rgb)))
 }
 
-/// A session-list label. Unread titles are full ink and semibold; read ones step back.
-pub(crate) fn session_name(
-    title: impl Into<SharedString>,
-    unread: bool,
-    selected: bool,
-    palette: Palette,
-) -> Div {
+/// A session-list label. Unread titles are full ink and semibold; read ones step back. An
+/// agent's thread reads `Project / Agent / Title`.
+pub(crate) fn session_name(view: &RowView, selected: bool, palette: Palette) -> Div {
+    let unread = view.unread;
     let ink = if unread || selected {
         palette.ink
     } else {
@@ -107,15 +141,33 @@ pub(crate) fn session_name(
     };
     // Titles line up with their group's label. The unread dot is at the row's other end.
     let slot = div().flex_none().size(px(7.));
-    let title = row_title(title.into()).text_color(ink).font_weight(weight);
+    let title = row_title(view.title.clone())
+        .text_color(ink)
+        .font_weight(weight);
     row()
         .flex_1()
         .min_w_0()
         .gap(px(8.))
         .child(slot)
-        // The row's leading bar carries the project colour; the title gets
+        // Without an agent the row's leading bar carries the project colour, and the title gets
         // the whole width rather than sharing it with the project's name.
-        .child(row().flex_1().min_w_0().child(title))
+        .child(
+            row()
+                .flex_1()
+                .min_w_0()
+                .children(view.agent.as_deref().map_or_else(Vec::new, |agent| {
+                    // A width cap in percent resolves to nothing in a two-line row, so a long
+                    // name is cut by its characters.
+                    let project = view.project.as_ref().map(|project| {
+                        div()
+                            .flex_none()
+                            .text_color(project_ink(&project.color, palette))
+                            .child(SharedString::from(row_project(&project.name)))
+                    });
+                    place(project, Some(agent), palette)
+                }))
+                .child(title),
+        )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -441,7 +493,7 @@ impl Workspace {
         )
     }
 
-    /// The chat row's label: inline rename editor, or `● Project / Title`
+    /// The chat row's label: inline rename editor, or `Project / Agent / Title`
     /// with read chats a little greyer.
     pub(crate) fn row_label(
         &self,
@@ -471,6 +523,6 @@ impl Workspace {
                 .child(renaming.editor.clone())
                 .into_any_element();
         }
-        session_name(view.title.clone(), view.unread, selected, palette).into_any_element()
+        session_name(view, selected, palette).into_any_element()
     }
 }

@@ -161,7 +161,7 @@ impl Notices {
     pub(crate) fn observation(&self) -> serde_json::Value {
         let seen = |shown: &Shown| {
             serde_json::json!({
-                "id": shown.notification.id, "title": shown.notification.title,
+                "id": shown.notification.id, "title": shown.notification.shown_title(),
                 "body": shown.body(), "answers": shown.answers().len(),
             })
         };
@@ -306,7 +306,7 @@ impl Workspace {
         {
             system.show(Notice {
                 id: id.clone(),
-                title: shown.notification.title.clone(),
+                title: shown.notification.shown_title(),
                 body: shown.body().to_owned(),
                 buttons: shown
                     .answers()
@@ -579,7 +579,7 @@ impl Workspace {
                             .truncate()
                             .text_size(scaled(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .child(shown.notification.title.clone()),
+                            .child(shown.notification.shown_title()),
                     )
                     .child(
                         button(gpui::SharedString::from(key("notice-close")), "", palette)

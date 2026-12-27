@@ -2448,6 +2448,7 @@ export interface ProjectInfo {
   folders?: ProjectFolder[]
   instructions?: string
   auto_created?: boolean
+  manager_name?: string | null
 }
 /** ``hermes_cli/projects_db.py::ProjectFolder.to_dict``. */
 export interface ProjectFolder {
@@ -4871,6 +4872,7 @@ export interface ArtifactsListParams {
   profile?: string | null
   kind?: 'image' | 'web_app' | 'report' | 'file' | null
   session_id?: string | null
+  query?: string | null
   before?: string | null
 }
 export interface ArtifactsListResult {
@@ -4912,6 +4914,7 @@ export interface DailyResultProject {
 export interface DailyResult {
   session_id: string
   title: string
+  agent_name?: string | null
   outcome: string
   pr?: number | null
 }
@@ -4943,6 +4946,7 @@ export interface AttentionRow {
   key: string
   session_id: string | null
   title: string
+  agent_name?: string | null
   kind: 'task' | 'manager' | 'thread' | 'chat'
   state: 'needs_you' | 'running' | 'done'
   project_id: string | null
@@ -5045,6 +5049,8 @@ export interface Notification {
   session_id: string | null
   routine_id: string | null
   session_name: string
+  project_name?: string | null
+  agent_name?: string | null
   title: string
   body: string
   answers: NotificationAnswer[]
@@ -5087,6 +5093,7 @@ export interface ProjectCard {
   project_id: string
   session_id: string | null
   title: string
+  agent_name?: string | null
   body: string
   status: 'todo' | 'triage' | 'running' | 'needs_you' | 'pr_open' | 'done'
   revision: number
@@ -5183,6 +5190,7 @@ export interface ManagerResolveParams {
 }
 export interface ManagerResolveResult {
   session_id: string
+  manager_name?: string | null
   created: boolean
 }
 export type HomeOverviewParams = Record<string, never>
@@ -5194,6 +5202,7 @@ export interface HomeProjectOverview {
   id: string
   name: string
   manager_session: string | null
+  manager_name?: string | null
   counts: HomeProjectCounts
   needs: HomeProjectNeed[]
 }
@@ -5207,12 +5216,14 @@ export interface HomeProjectNeed {
   card: string
   session: string | null
   title: string
+  agent_name?: string | null
   detail: string
   waiting_on?: 'approval' | 'clarify' | 'approval_timeout' | 'stopped' | null
 }
 export interface HomeOverviewThread {
   session: string
   title: string
+  agent_name?: string | null
   phase: 'started' | 'blocked' | 'stalled'
   activity?: string
   detail?: string
@@ -5998,6 +6009,8 @@ export interface CanonicalSnapshotInfo {
   route_tier?: 'quick' | 'everyday' | 'visual' | 'design' | 'hard' | 'frontier' | null
   route_reason?: string | null
   session_project?: SessionProjectBadge | null
+  agent_name?: string | null
+  manager_name?: string | null
 }
 /** The project a session belongs to, as a session row or info shows it. */
 export interface SessionProjectBadge {
@@ -6080,6 +6093,7 @@ export interface CanonicalSessionListRow {
   pinned?: boolean | null
   project?: SessionProjectBadge | null
   project_manager?: string | null
+  agent_name?: string | null
   unread?: boolean | null
   latest?: string | null
   latest_kind?: 'action' | 'assistant' | 'user' | null

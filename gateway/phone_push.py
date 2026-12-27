@@ -146,10 +146,18 @@ def _send(home, payload, collapse=None):
     return accepted
 
 
+def _alert_title(wire):
+    """``Needs You: Project / Agent / Thread``. iOS shows the alert as sent, so it is laid out here."""
+    title, thread, agent = wire['title'], wire.get('session_name'), wire.get('agent_name')
+    if not agent or not thread or not title.endswith(thread):
+        return title
+    return title.removesuffix(thread) + ' / '.join(filter(None, (wire.get('project_name'), agent, thread)))
+
+
 def send_notification(home, wire):
     """Alert every registered phone with one notification (``docs/notifications-contract.md``)."""
     category = 'needs_you_yes_no' if wire['answers'] else wire['kind']
-    payload = {'aps': {'alert': {'title': wire['title'], 'body': wire['body']}, 'sound': 'default',
+    payload = {'aps': {'alert': {'title': _alert_title(wire), 'body': wire['body']}, 'sound': 'default',
                        'thread-id': wire['session_id'] or 'routines', 'category': category},
                'notification': wire}
     if wire['routine_id']:

@@ -173,7 +173,10 @@ impl Workspace {
                     .line_height(crate::theme::scaled(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(palette.ink)
-                    .child(task.title),
+                    .child(hermes_desktop_gpui::wire::thread_label(
+                        task.agent.as_deref(),
+                        &task.title,
+                    )),
             )
             // The recap: one short sentence (gateway/session_home_dispatch.py `recap`), full width
             // so it wraps on a narrow card. GPUI text sized as a flex item beside a link collapses,

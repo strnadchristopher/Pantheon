@@ -693,7 +693,8 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
                                                                   'recap', 'pr')
                                        if isinstance(task.get(key), str)}
             if identity.startswith(f'["{NOTE_PRODUCER}",'):
-                descriptor['home_task'].update({key: task[key] for key in ('card', 'question', 'pr') if key in task})
+                descriptor['home_task'].update({key: task[key] for key in ('card', 'question', 'pr', 'agent_name')
+                                                if key in task})
         reference = event.metadata.get('home_routine')
         if isinstance(reference, dict):
             descriptor['home_routine'] = {key: reference[key] for key in ('job', 'session')

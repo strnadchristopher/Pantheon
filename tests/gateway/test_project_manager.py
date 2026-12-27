@@ -21,7 +21,7 @@ from gateway.session_coordinator_tools import reaction_scope
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
 from gateway.session_contract import SessionRef
-from gateway.session_controls import AuthorityConnection
+from gateway.session_controls import AuthorityConnection, _compact_list_row
 from gateway.session_home_threads import prepare_home_history
 from gateway.session_local import create_local_session
 from gateway.session_policy import policy_for_source
@@ -156,7 +156,7 @@ async def test_manager_identity_is_owned_recoverable_and_excluded_from_the_board
             await manager.resolve(env.authority, replace(env.owner, profile_id='another-profile'), env.pid)
         from gateway.session_mutations import retire_live_sessions
         retire_live_sessions(env.authority, [sid])
-        assert await resolve(env) == {'session_id': sid, 'created': False}
+        assert await resolve(env) == {'session_id': sid, 'created': False, 'manager_name': first['manager_name']}
 
 
 @pytest.mark.asyncio
@@ -254,6 +254,56 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='answered thread settled')
         await supervisor._observe(env.authority)
         assert [note['phase'] for note in notices(env)] == ['blocked', 'finished']
+
+
+@pytest.mark.asyncio
+async def test_agents_know_their_names_and_the_manager_knows_its_agents(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        resolved = await resolve(env)
+        parent, boss = resolved['session_id'], resolved['manager_name']
+        monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
+        launches, heard, told = [], [], []
+
+        def manager_guidance(event):
+            ctx = SimpleNamespace(session_id=parent, enabled_toolsets=[], disabled_toolsets=[])
+            owner = (env.authority, parent, env.authority.executing[parent])
+            with tools.tool_scope(ctx, owner, policy_for_source(env.runner, event.source)):
+                return tools.guidance(env.authority, parent)
+
+        async def model(event):
+            sid = event.source.chat_id
+            if sid == parent and launches:
+                told.append(await asyncio.to_thread(manager_guidance, event))
+                return 'Greeted.'
+            if sid == parent:
+                launches.append(await asyncio.to_thread(tool_call, env, event, 'project_thread',
+                                                        {'title': 'Red sidebar', 'brief': 'Make it red.'}))
+                return 'Sent.'
+            heard.append(sessions.project_guidance(env.authority, sid))
+            execution_result.get()['result'] = {'final_response': 'Red.', 'failed': False}
+            return 'Red.'
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='launch', text='Start the work')
+        await async_wait_until(lambda: heard, what='the thread ran')
+        launch, = launches
+        sid, agent = launch['session_id'], launch['agent_name']
+        assert agent and agent != boss
+        assert f'You are {agent},' in heard[0]
+        await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='who', text='Who is on it?')
+        await async_wait_until(lambda: told, what='the manager answered')
+        assert f'You are {boss},' in told[0] and f'"agent": "{agent}"' in told[0]
+        await rpc(env.viewer, 'session.mutate', session_id=sid, request_id='rename', operation='rename',
+                  expected_revision=env.store.sessions.get(sid).runtime_revision, payload={'title': 'Crimson sidebar'})
+        card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
+        assert (card['agent_name'], card['title']) == (agent, 'Crimson sidebar')
+        rows = {row['session_id']: row for row in (await rpc(env.viewer, 'session.list'))['sessions']}
+        assert (rows[sid]['agent_name'], rows[sid]['title']) == (agent, 'Crimson sidebar')
+        # The sidebars and the phone ask for the slim row; it carries the name too.
+        assert _compact_list_row(rows[sid])['agent_name'] == agent
+        # A thread from before agents had names stays unnamed, and hears no name.
+        old = board_thread(env, 'legacy')
+        assert 'You are' not in sessions.project_guidance(env.authority, old)
 
 
 @pytest.mark.asyncio

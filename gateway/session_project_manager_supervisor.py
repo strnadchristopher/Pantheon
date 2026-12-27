@@ -20,7 +20,7 @@ from gateway.session_project_manager import (NOTE_PRODUCER, UPDATE_PRODUCER, act
                                              short_line, sync_workspace)
 from gateway.session_project_manager_tools import SEND_REQUEST_PREFIX, THREAD_REQUEST_PREFIX
 from gateway.session_runtime_workers import tracked_write
-from hermes_cli import project_board as board
+from hermes_cli import agent_names, project_board as board
 from hermes_cli.sqlite_util import write_txn
 from persistence.authority.vocabulary import HOME_SESSION_KEY
 from persistence.core.errors import AuthorityRefusal, STORE_FAILURES
@@ -106,6 +106,7 @@ def _record(db, authority, pid, sid, rows, cards):
     saved = {row['id']: row for row in rows}
     manager = authority.sessions.get(sid)
     viewers = {actor.transport_id for actor in manager.subscribers.values()} if manager else set()
+    agents = agent_names.thread_names(db, [card['session_id'] for card in cards])
     with write_txn(db):
         for card in cards:
             thread = authority.sessions.get(card['session_id'])
@@ -113,6 +114,8 @@ def _record(db, authority, pid, sid, rows, cards):
                            and any(actor.transport_id in viewers for actor in thread.subscribers.values()))
             for extra, announce, turn in _card_transitions(authority, saved[card['id']], card):
                 task = {'card': card['id'], 'session': card['session_id'], 'title': short_line(card['title'], 80), **extra}
+                if agent := agents.get(card['session_id']):
+                    task['agent_name'] = agent
                 identity = _digest((card['id'], task['phase'], task.get('question'), turn))
                 facts = dict(task, structured=bool(thread and thread.controls.waiting_kinds()))
                 db.execute("""INSERT OR IGNORE INTO project_manager_notices

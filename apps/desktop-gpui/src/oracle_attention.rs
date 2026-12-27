@@ -185,6 +185,9 @@ pub struct Row {
     pub session_id: Option<String>,
     #[serde(default, deserialize_with = "text")]
     pub title: String,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     #[serde(default, deserialize_with = "text")]
     pub kind: String,
     #[serde(default, deserialize_with = "text")]

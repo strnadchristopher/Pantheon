@@ -926,6 +926,9 @@ pub struct SessionRow {
     /// project, never listed as an ordinary chat.
     #[serde(default)]
     pub project_manager: Option<String>,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     /// `session_latest`: one plain line, the newest thing that happened (the running turn's
     /// action, else the newest message). Absent on older gateways.
     #[serde(default)]
@@ -940,8 +943,17 @@ impl SessionRow {
     }
 }
 
+/// A thread by its agent, where its project is already in view: `{agent} / {title}`. A thread
+/// from before agents had names is its title alone.
+pub fn thread_label(agent: Option<&str>, title: &str) -> String {
+    match agent.map(str::trim).filter(|agent| !agent.is_empty()) {
+        Some(agent) if !title.trim().is_empty() => format!("{agent} / {title}"),
+        _ => title.to_owned(),
+    }
+}
+
 /// A project as a session row or info carries it. `title` never contains
-/// the name; the client renders `{name} / {title}`.
+/// the name; the client renders `{name} / {agent} / {title}`.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ProjectRef {
     pub id: String,
@@ -968,6 +980,9 @@ pub struct Project {
     pub instructions: Option<String>,
     #[serde(default, deserialize_with = "null_default")]
     pub auto_created: bool,
+    /// Its Project Manager's name. Absent on older gateways.
+    #[serde(default)]
+    pub manager_name: Option<String>,
 }
 
 impl Project {
@@ -1014,6 +1029,28 @@ impl SessionRow {
 #[cfg(test)]
 mod attachment_tests {
     use super::*;
+
+    #[test]
+    fn an_agent_rides_beside_the_title_and_its_absence_leaves_the_title_alone() {
+        let row = |extra: &str| -> SessionRow {
+            serde_json::from_str(&format!(
+                r#"{{"session_id":"s","title":"Red sidebar","running":false{extra}}}"#
+            ))
+            .unwrap()
+        };
+        let named = row(r#","agent_name":"Greg""#);
+        assert_eq!(named.display_title(), "Red sidebar");
+        assert_eq!(
+            thread_label(named.agent_name.as_deref(), &named.title),
+            "Greg / Red sidebar"
+        );
+        for old in [row(""), row(r#","agent_name":null"#)] {
+            assert_eq!(
+                thread_label(old.agent_name.as_deref(), &old.title),
+                "Red sidebar"
+            );
+        }
+    }
 
     #[test]
     fn submit_sends_attachments_only_when_present() {
@@ -1415,6 +1452,9 @@ pub struct SessionInfo {
     /// folder project the cwd falls in) and is not read.
     #[serde(default)]
     pub session_project: Option<ProjectRef>,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     /// A subagent session's parent (only subagent sessions carry it) and that
     /// parent's title. Absent from older backends.
     #[serde(default)]

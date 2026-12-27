@@ -179,6 +179,8 @@ pub struct TaskNotice {
     pub question: Option<String>,
     /// The board card the thread runs on, when the note names it.
     pub card: Option<String>,
+    /// The agent who owns a project thread, when the note names it.
+    pub agent: Option<String>,
 }
 
 const RECAP_MAX: usize = 96;
@@ -255,6 +257,7 @@ impl TaskNotice {
             pr,
             question,
             card,
+            agent: meta["agent_name"].as_str().map(str::to_owned),
         })
     }
 }

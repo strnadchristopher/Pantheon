@@ -1564,6 +1564,93 @@ def job_chat(j, check):
 
 
 @step
+def named_agents(j, check):
+    """A manager and the thread it starts each have a name, know it, and keep it."""
+    w, b = j.window, j.backend
+    folder = Path(os.environ["HOME"]) / "GitHub" / "named"
+    folder.mkdir(parents=True, exist_ok=True)
+    pid = gw("projects.create", name="Pantheon", folders=[str(folder)], primary_path=str(folder))["project"]["id"]
+    found = gw("projects.manager.resolve", project_id=pid)
+    boss, manager = found["manager_name"], found["session_id"]
+    check("the manager has a name", bool(boss), found)
+    # A project another client made is read when the app opens.
+    w = j.restart()
+    w.click("projects-menu")
+    w.click("projects-menu-item:Pantheon")
+    w.wait(lambda f: "pm-stage" in f["anchors"] and f["state"]["session"] == manager, "the project did not open")
+    w.click("draft")
+    w.wait(lambda f: f["state"]["draftFocused"], "the manager's composer did not take focus")
+    title = "Make Sidebar red when offline"
+    b.set_control("model.json", {"reply": "Started.", "when": "start the sidebar", "calls": [
+        ["project_thread", {"title": title, "brief": "Paint it red while offline."}]]})
+    type_into_draft(w, "start the sidebar")
+    press_send(w, "start the sidebar")
+    deadline = time.monotonic() + 60
+    while not (cards := gw("projects.board.list", project_id=pid)["cards"]) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    card = cards[0] if cards else {}
+    sid, agent = card.get("session_id"), card.get("agent_name")
+    check("its thread has another agent's name", agent and agent != boss, card)
+
+    def receipts():
+        return "".join("".join(c["results"]) for c in b.model_calls("tools"))
+
+    while str(agent) not in receipts() and time.monotonic() < deadline:
+        time.sleep(0.3)
+    check("the manager's thread receipt names the agent", str(agent) in receipts(), receipts()[-600:])
+    b.set_control("model.json", {})
+
+    def heard(typed):
+        deadline = time.monotonic() + 40
+        while (chat := b.chat_to(typed)) is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+        return chat["last_user"] if chat else ""
+
+    check("the thread agent is told its name", f"You are {agent}," in heard("Paint it red while offline."),
+          heard("Paint it red while offline.")[-600:])
+    type_into_draft(w, "who is working for you")
+    press_send(w, "who is working for you")
+    told = heard("who is working for you")
+    context = "".join(b.chat_to("who is working for you")["users"])
+    check("the manager is told its own name once, and its agent's", context.count(f"You are {boss},") == 1
+          and f'"agent": "{agent}"' in told, context[-1500:])
+    w.click(f"board-card:{title}")
+    w.wait(lambda f: "pm-thread-title" in f["anchors"], "the card did not open its thread")
+    shot(w, j.out, "named-agent-thread-pane", settle=1)
+    w.click("pm-thread-back")
+    w.wait(lambda f: "pm-thread" not in f["anchors"], "the thread did not close")
+    shot(w, j.out, "named-agent-project-page", settle=1)
+    w.ids.key("Escape")
+    w.wait(lambda f: not f["state"]["board"]["open"], "Escape did not close the project page")
+
+    def row(name):
+        return soft_wait(w, lambda f: any(r["id"] == sid and r["project"] == "Pantheon" and r["agent"] == agent
+                                          and r["title"] == name for r in f["state"]["pantheon"]["rows"]))
+
+    check("the sidebar has Project / Agent / Thread", row(title) is not None, row_of(w, sid))
+    open_chat(w, sid)
+    tile = next((t for t in w.read()["state"]["pantheon"]["tiles"] if t["sid"] == sid), {})
+    check("the header has Project / Agent / Thread",
+          (tile.get("project"), tile.get("agent"), tile.get("title")) == ("Pantheon", agent, title), tile)
+    shot(w, j.out, "named-agent-row-and-header")
+    open_menu(w, sid)
+    w.click("menu-rename")
+    w.wait(lambda f: f["state"]["pantheon"]["renaming"] == sid, "inline rename did not start")
+    w.ids.type_ascii("crimson sidebar")  # over the selected title
+    w.ids.key("Return")
+    stored = gateway_until(lambda r: r.get(sid, {}).get("title") == "crimson sidebar").get(sid, {})
+    check("a rename keeps the agent", (stored.get("title"), stored.get("agent_name")) == ("crimson sidebar", agent)
+          and row("crimson sidebar") is not None, [stored, row_of(w, sid)])
+    b.stop()
+    b.start()
+    kept, = gw("projects.board.list", project_id=pid)["cards"]
+    check("both names survive a gateway restart", (kept["agent_name"], kept["title"]) == (agent, "crimson sidebar")
+          and gw("projects.manager.resolve", project_id=pid)["manager_name"] == boss, kept)
+    w = j.restart()
+    check("and the reopened app shows them", row("crimson sidebar") is not None, row_of(w, sid))
+
+
+@step
 def artifacts(j, check):
     """What several threads made is on one page, and a report asked for in a thread opens from both places."""
     w, b = j.window, j.backend

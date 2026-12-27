@@ -10,6 +10,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field
 
 from gateway import project_board_rpc as rpc, project_board_sessions as sessions
+from gateway.agent_identity import agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
@@ -109,13 +110,19 @@ def update_turn():
     return _update.get()
 
 
+def _identity(name):
+    return (f"You are {name}, this project's manager. Each thread has its own named agent (`agent` on the board); "
+            'call them by name.')
+
+
 def guidance(authority, sid, api_mode=None):
     pid = is_project_manager(authority_persistence(authority), sid)
     if pid is None:
         return ''
     from tools.registry import registry
     if api_mode == 'codex_app_server' or registry.get_entry('project_thread') is None:
-        return 'You coordinate this project and can answer quick questions. Thread tools are unavailable in this turn.'
+        return (f'You are {manager_name(authority, pid)}. You coordinate this project and can answer quick questions. '
+                'Thread tools are unavailable in this turn.')
     try:
         project = get_project(authority, pid)
     except AuthorityRefusal:
@@ -126,7 +133,7 @@ def guidance(authority, sid, api_mode=None):
         notes = board.project_notes(db, pid)
     actor = SessionActor(host_owner_subject(), authority.profile_id, _CAPABILITIES, _TOOLSET)
     cards = [sessions.named_card(authority, board.card(row)) for row in rows if rpc._own(actor, row)]
-    context = '\n'.join((_GUIDANCE, f'Project name: {short_line(project.name, 200)}',
+    context = '\n'.join((_GUIDANCE, _identity(manager_name(authority, pid)), f'Project name: {short_line(project.name, 200)}',
                          f'Primary folder: {short_line(project.primary_path, 1000)}',
                          f'Project instructions:\n{(project.instructions or "")[:2000]}',
                          f'Project notes:\n{notes}'))
@@ -231,6 +238,11 @@ def _stage_card(authority, actor, pid, cid, sid, request_id, task):
         return row
 
 
+def _started(sid, cid, admission, agent):
+    return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': admission.status, 'card': cid,
+            'agent_name': agent}
+
+
 async def thread(authority, parent, row, generation, task):
     from gateway.session_assist import _frozen_route, project_block
     from gateway.session_local_title import title_new_session, validate_title
@@ -246,7 +258,7 @@ async def thread(authority, parent, row, generation, task):
             existing = await asyncio.to_thread(store.admissions.find, principal_id=actor.subject,
                                                session_id=sid, request_id=request_id)
             if existing is not None:
-                return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': existing.status, 'card': cid}
+                return _started(sid, cid, existing, await asyncio.to_thread(agent_name, authority, sid))
             project = await asyncio.to_thread(get_project, authority, pid)
             child = await sessions.create_task_chat(authority, actor, request_id, project, model=task.model)
             if not (await asyncio.to_thread(store.sessions.get, sid)).title:
@@ -275,7 +287,7 @@ async def thread(authority, parent, row, generation, task):
                 _, model, _ = await asyncio.to_thread(_frozen_route, authority, sid)
                 await tracked_write(authority, partial(rpc._read, authority, rpc._change, card,
                                                        dict(status='running', model=model, detail=None)))
-        return {'session_id': sid, 'session_ref': f'@session:{sid}', 'status': receipt.status, 'card': cid}
+        return _started(sid, cid, receipt, await asyncio.to_thread(agent_name, authority, sid))
 
 
 def _thread_card(db, pid, sid):

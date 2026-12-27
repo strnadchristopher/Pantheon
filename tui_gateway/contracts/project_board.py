@@ -33,6 +33,8 @@ class ProjectCard(Result):
     project_id: str
     session_id: str | None
     title: str
+    #: The agent who owns the card's thread, never part of ``title``; null on threads from before names.
+    agent_name: str | None = None
     body: str
     status: Literal['todo', 'triage', 'running', 'needs_you', 'pr_open', 'done']
     revision: int
@@ -61,6 +63,8 @@ class ManagerResolveParams(ProfileParams):
 
 class ManagerResolveResult(Result):
     session_id: str
+    #: The project's manager, named once and for good.
+    manager_name: str | None = None
     created: bool
 
 
@@ -73,6 +77,7 @@ class HomeProjectNote(Result):
     # The thread the note is about, when there is one: its message links to this session.
     session: str | None = Field(default=None, max_length=160)
     title: str | None = Field(default=None, max_length=200)
+    agent_name: str | None = None
 
 
 class HomeOverviewParams(Params):
@@ -90,6 +95,7 @@ class HomeProjectNeed(Result):
     card: str = Field(max_length=160)
     session: str | None
     title: str = Field(max_length=80)
+    agent_name: str | None = None
     detail: str = Field(max_length=160)
     waiting_on: WaitingOn | None = None
 
@@ -98,6 +104,7 @@ class HomeProjectOverview(Result):
     id: str
     name: str = Field(max_length=200)
     manager_session: str | None
+    manager_name: str | None = None
     counts: HomeProjectCounts
     needs: list[HomeProjectNeed] = Field(max_length=3)
 
@@ -105,6 +112,7 @@ class HomeProjectOverview(Result):
 class HomeOverviewThread(Result):
     session: str
     title: str = Field(max_length=80)
+    agent_name: str | None = None
     phase: Literal['started', 'blocked', 'stalled']
     activity: str = Field(default='', max_length=120)
     detail: str = Field(default='', max_length=160)

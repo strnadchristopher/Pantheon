@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from gateway.agent_identity import agent_name, agents_for, manager_name
 from gateway.project_board_sessions import shelved_sessions, visible_rows
 from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
@@ -143,7 +144,9 @@ def decorate_rows(authority, rows: list[dict]) -> list[dict]:
     facts = {key: (pid or (inferred.get(key) or {}).get('id'), unread) for key, (pid, unread) in facts.items()}
     badges = project_badges(home, (pid for pid, _ in facts.values()))
     manager_bindings = managers(store)
+    agents = agents_for(authority, [sid for row in rows for sid in (row['session_id'], row.get('resolved_id'))])
     for row in rows:
+        row['agent_name'] = agents.get(row['session_id']) or agents.get(row.get('resolved_id'))
         pid, unread = facts.get(row['session_id'], (None, False))
         row['project'] = badges.get(pid) if pid else None
         row['unread'] = unread
@@ -205,6 +208,8 @@ def info_fields(authority, session_id: str) -> dict:
         out.update(route_tier=row.get('tier'), route_reason=row.get('reason') or None)
     with contextlib.suppress(Exception):
         out['session_project'] = session_project(authority, session_id)
+        out['agent_name'] = agent_name(authority, session_id)
+        out['manager_name'] = manager_name(authority, is_project_manager(authority_persistence(authority), session_id))
     return out
 
 

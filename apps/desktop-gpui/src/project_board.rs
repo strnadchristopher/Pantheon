@@ -208,6 +208,9 @@ pub struct Card {
     pub session_id: Option<String>,
     #[serde(default)]
     pub title: String,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     #[serde(default)]
     pub body: String,
     pub status: Status,
@@ -588,6 +591,11 @@ pub struct CardView {
 }
 
 impl CardView {
+    /// `Agent / Title`: the board it is on names the project.
+    pub fn label(&self) -> String {
+        crate::wire::thread_label(self.card.agent_name.as_deref(), &self.title)
+    }
+
     /// What a card in Needs You waits on; nothing once it is acted on.
     pub fn waits_on(&self) -> Option<WaitKind> {
         self.card
@@ -1192,6 +1200,7 @@ impl Board {
                 project_id: project_id.to_owned(),
                 session_id: None,
                 title: title_from_body(&draft.body),
+                agent_name: None,
                 body: draft.body.clone(),
                 status: Status::Todo,
                 revision: 0,
@@ -1405,6 +1414,7 @@ mod tests {
             project_id: "p".into(),
             session_id: None,
             title: title_from_body(body),
+            agent_name: None,
             body: body.into(),
             status,
             revision,

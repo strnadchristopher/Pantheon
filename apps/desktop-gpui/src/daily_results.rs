@@ -42,6 +42,9 @@ pub struct Project {
 pub struct Outcome {
     pub session_id: String,
     pub title: String,
+    /// The agent who owns the thread; `title` never contains it.
+    #[serde(default)]
+    pub agent_name: Option<String>,
     pub outcome: String,
     #[serde(default)]
     pub pr: Option<u64>,

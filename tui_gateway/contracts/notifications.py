@@ -20,6 +20,9 @@ class Notification(Result):
     session_id: str | None
     routine_id: str | None
     session_name: str = Field(max_length=60)
+    # Shown before ``session_name``: Project / Agent / Thread. Null outside a project or without an agent.
+    project_name: str | None = None
+    agent_name: str | None = None
     title: str
     # Whole sentences, shown as sent.
     body: str = Field(max_length=140)

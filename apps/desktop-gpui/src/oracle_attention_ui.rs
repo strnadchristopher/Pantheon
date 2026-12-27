@@ -708,7 +708,10 @@ impl Workspace {
                             .text_size(scaled(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.ink)
-                            .child(row_data.title.clone()),
+                            .child(hermes_desktop_gpui::wire::thread_label(
+                                row_data.agent_name.as_deref(),
+                                &row_data.title,
+                            )),
                     )
                     .when(!elapsed.is_empty(), |line| {
                         line.child(

@@ -416,7 +416,10 @@ impl Workspace {
                     .line_height(crate::theme::scaled(19.))
                     .line_clamp(2)
                     .text_color(palette.ink)
-                    .child(card.title.clone()),
+                    .child(hermes_desktop_gpui::wire::thread_label(
+                        card.agent.as_deref(),
+                        &card.title,
+                    )),
             )
             .children(wait)
             .child(
@@ -840,6 +843,11 @@ impl Workspace {
         self.thread_layer("oracle-thread", overview.thread_progress, width, palette)
             .when_some(thread, |layer, thread| {
                 let status = self.oracle_thread_status(&thread.session, palette);
+                let agent = self
+                    .boards
+                    .shown
+                    .and_then(|key| self.tile_ref(key))
+                    .and_then(|tile| self.tile_agent(tile));
                 layer
                     .child(
                         div()
@@ -862,7 +870,10 @@ impl Workspace {
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             app.close_oracle_thread(window, cx)
                                         })),
-                                    &thread.title,
+                                    &hermes_desktop_gpui::wire::thread_label(
+                                        agent.as_deref(),
+                                        &thread.title,
+                                    ),
                                     Some(thread.context.clone()),
                                     status,
                                     palette,

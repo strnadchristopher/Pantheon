@@ -1444,7 +1444,7 @@ impl Workspace {
                             .child(if empty {
                                 "New task".to_owned()
                             } else {
-                                view.title.clone()
+                                view.label()
                             }),
                     )
                     // Unread until the person opens it.
@@ -1751,7 +1751,7 @@ impl Workspace {
                                 .line_height(crate::theme::scaled(20.))
                                 .line_clamp(2)
                                 .text_color(palette.ink)
-                                .child(view.title),
+                                .child(view.label()),
                         ),
                 )
                 .into_any_element(),
@@ -1899,7 +1899,7 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .line_clamp(2)
                         .text_color(palette.ink)
-                        .child(view.title.clone()),
+                        .child(view.label()),
                 )
             })
             .children(dates.map(|dates| {

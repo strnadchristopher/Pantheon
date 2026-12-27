@@ -6,6 +6,7 @@ import os
 
 from pydantic import ValidationError
 
+from gateway.agent_identity import manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.project_board_sessions import database
 from gateway.session_authorities import async_owner_scope, require_serving
@@ -20,6 +21,7 @@ from tui_gateway.contracts.project_board import ManagerResolveParams
 
 NOTE_PRODUCER = 'project-manager-note'
 UPDATE_PRODUCER = 'project-manager-update'
+_SNAPSHOT_KEYS = {'session_id': 'session', 'agent_name': 'agent'}
 
 
 def managers(store):
@@ -80,9 +82,9 @@ def board_snapshot(cards):
         at = card.get('moved_at') or card.get('created_at')
         entry = {'card': short_line(card['id'], 160), 'title': short_line(card['title'], 80),
                  'status': card['status'], 'age': max(0, at_now - at) if at else None}
-        for key, limit in (('session_id', 160), ('activity', 120), ('detail', 160)):
+        for key, limit in (('session_id', 160), ('agent_name', 40), ('activity', 120), ('detail', 160)):
             if value := card.get(key):
-                entry['session' if key == 'session_id' else key] = short_line(value, limit)
+                entry[_SNAPSHOT_KEYS.get(key, key)] = short_line(value, limit)
         if pr := card.get('pr'):
             entry['pr'] = {'number': pr.get('number'), 'url': short_line(pr.get('url'), 240)}
         if len(json.dumps([*snapshot, entry], ensure_ascii=False)) > 6000:
@@ -108,7 +110,7 @@ async def resolve(authority, actor, project_id):
     result = await asyncio.shield(track_mutation(authority, _resolve(authority, actor, project_id)))
     from gateway.session_project_manager_supervisor import start_supervisor
     start_supervisor(authority)
-    return result
+    return {**result, 'manager_name': await asyncio.to_thread(manager_name, authority, project_id)}
 
 
 async def _resolve(authority, actor, project_id):

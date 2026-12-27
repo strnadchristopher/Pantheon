@@ -150,6 +150,7 @@ impl Workspace {
                     .flex()
                     .child(crate::ui::pantheon_ui::chat_name(
                         self.tile_project(tile).as_ref(),
+                        self.tile_agent(tile).as_deref(),
                         self.tile_title(tile),
                         palette.ink,
                         palette,

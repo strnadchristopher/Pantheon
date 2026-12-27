@@ -47,6 +47,8 @@ class ProjectInfo(Result):
     instructions: str = ""
     #: Created by project detection rather than by hand.
     auto_created: bool = False
+    #: Its Project Manager's name, given once and never changed.
+    manager_name: str | None = None
 
 
 class ProjectsListParams(ProfileParams):
