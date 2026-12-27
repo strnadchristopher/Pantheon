@@ -676,14 +676,14 @@ impl Workspace {
 
             crate::workspace::ThreadItem::Stream => {
                 let visible = tile.revealed_stream().to_owned();
-                let fade = self.turn_shown(tile) || !tile.reveal.done(&tile.stream);
+                let live = self.turn_shown(tile) || !tile.reveal.done(&tile.stream);
                 // A reference still arriving would paint its raw id, then jump to a title.
-                let visible = if fade {
+                let visible = if live {
                     hermes_desktop_gpui::session_ref::settled_prefix(&visible)
                 } else {
                     &visible
                 };
-                let blocks = crate::markdown::parse_live(visible, !fade);
+                let blocks = crate::markdown::parse_live(visible, !live);
                 // The reveal starts a frame after the reply does. Until it shows a letter the working
                 // line keeps its place, or the transcript drops a line and jumps back.
                 if blocks.is_empty()
@@ -715,7 +715,7 @@ impl Workspace {
                     .children(chat_line)
                     .child(render_stream_message(
                         &blocks,
-                        fade,
+                        &tile.reveal.tail_alphas(),
                         palette,
                         probe,
                         self.highlighting.as_ref().map(|model| (model, &**cx)),

@@ -303,7 +303,7 @@ impl Workspace {
                             palette,
                             None,
                             highlighting.map(|h| (h, &**cx)),
-                            false,
+                            &[],
                             None,
                         )
                     }))

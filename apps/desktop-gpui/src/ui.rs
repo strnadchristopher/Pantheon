@@ -2431,7 +2431,8 @@ pub(crate) fn render_md_block(
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
-    fade_tail: bool,
+    // Opacity of the newest characters, newest first; empty once the text has settled.
+    fade: &[f32],
     selection: Option<crate::transcript_selection::Binding>,
 ) -> Div {
     let observe_inline = |text: &str| {
@@ -2449,13 +2450,7 @@ pub(crate) fn render_md_block(
                 )
             })
     };
-    let fade_for = |text: &str| {
-        if fade_tail {
-            crate::reveal::Reveal::tail_fade(text)
-        } else {
-            (0, Vec::new())
-        }
-    };
+    let fade_for = |text: &str| crate::reveal::Reveal::tail_fade(text, fade);
     let menu = selection.clone().filter(|b| b.menu);
     match block {
         crate::markdown::MdBlock::Heading(level, inline) => {
@@ -2684,7 +2679,7 @@ pub(crate) fn render_md_block(
                 palette,
                 probe,
                 highlighting,
-                fade_tail,
+                fade,
                 selection,
             );
         }
@@ -2726,7 +2721,7 @@ pub(crate) fn render_md_block(
 
 fn render_stream_message(
     blocks: &[crate::markdown::MdBlock],
-    fade: bool,
+    fade: &[f32],
     palette: Palette,
     probe: Option<&probe::Probe>,
     highlighting: Option<(&Entity<crate::highlighting::Highlighting>, &App)>,
@@ -2736,13 +2731,9 @@ fn render_stream_message(
     if blocks.is_empty() {
         return div();
     }
-    let last_text = fade
-        .then(|| {
-            blocks
-                .iter()
-                .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule))
-        })
-        .flatten();
+    let last_text = blocks
+        .iter()
+        .rposition(|block| !matches!(block, crate::markdown::MdBlock::Rule));
     column()
         .w_full()
         .gap(px(10.))
@@ -2753,7 +2744,7 @@ fn render_stream_message(
                     palette,
                     probe,
                     highlighting,
-                    last_text == Some(ix),
+                    if last_text == Some(ix) { fade } else { &[] },
                     text_binding(selection, ix, palette),
                 )
             })
@@ -2844,7 +2835,7 @@ pub(crate) fn render_message(
                                 palette,
                                 probe,
                                 highlighting,
-                                false,
+                                &[],
                                 text_binding(selection, ix, palette),
                             )
                         }))
@@ -2886,7 +2877,7 @@ pub(crate) fn render_message(
                             palette,
                             probe,
                             highlighting,
-                            false,
+                            &[],
                             text_binding(selection, ix, palette),
                         )
                     })

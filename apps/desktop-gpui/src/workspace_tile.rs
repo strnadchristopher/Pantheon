@@ -740,7 +740,7 @@ impl Tile {
     }
 
     pub(crate) fn skip_reveal(&mut self) {
-        if self.reveal.done(&self.stream) && self.completing.is_none() {
+        if self.reveal.done(&self.stream) && !self.reveal.fading() && self.completing.is_none() {
             return;
         }
         if !self.stream.is_empty() {
@@ -770,8 +770,9 @@ impl Tile {
             return false;
         }
         let prev = self.reveal.shown();
+        let fading = self.reveal.fading();
         let more = self.reveal.tick(&self.stream, now);
-        if self.reveal.shown() != prev {
+        if fading || self.reveal.shown() != prev {
             self.mark_stream_changed();
         }
         if !more && self.completing.is_some() {
@@ -779,7 +780,7 @@ impl Tile {
             return false;
         }
         // The next delta wakes the view. A tool may run for minutes after
-        // the last visible character; don't redraw that same text at vsync.
+        // the last character has faded in; don't redraw that same text at vsync.
         more
     }
 

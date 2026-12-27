@@ -652,13 +652,14 @@ mod tests {
     #[test]
     fn fade_tail_splits_multibyte_tail_runs_and_scales_alpha() {
         let text = "hello café🎉";
-        let (fade_tail, alphas) = Reveal::tail_fade(text);
+        let (fade_tail, alphas) = Reveal::tail_fade(text, &[0.1, 0.2, 0.3]);
         let base_font = font("Geist");
         let base_color: Hsla = rgb(0xffffff).into();
         let runs = build_styled_runs(text.len(), &[], &base_font, base_color, base_color);
         let faded = apply_fade_tail(text, runs, fade_tail, &alphas);
         assert_eq!(faded.iter().map(|r| r.len).sum::<usize>(), text.len());
-        assert_eq!(faded.len(), text.chars().count());
+        // One run for the settled text, then one per fading character.
+        assert_eq!(faded.len(), 4);
         assert!(faded.last().unwrap().color.a < faded.first().unwrap().color.a);
     }
 
