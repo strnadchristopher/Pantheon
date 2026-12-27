@@ -1,11 +1,12 @@
-//! The backend update bar: a slim strip on the composer's top edge. It floats over the clear space
-//! under the last message, so it never moves the transcript. What it says comes from `backend_update`.
+//! The backend update bar: one line of words over a segmented progress bar that is the textbox's top
+//! edge. It has no fill of its own, so it takes its own space and never lies over the transcript.
+//! What it says comes from `backend_update`.
 
 use super::Workspace;
 use crate::{
     probe,
     theme::Palette,
-    ui::{button, muted, row},
+    ui::{button, column, muted, row},
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -17,8 +18,8 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_secs(1);
 /// A connected client with no update running asks on every fifth tick.
 const IDLE_TICKS: u32 = 5;
-const TRACK: f32 = 72.;
-const HEIGHT: f32 = 24.;
+const WORDS: f32 = 24.;
+const SEGMENT: f32 = 3.;
 
 #[derive(Default)]
 pub(crate) struct BackendUpdate {
@@ -29,8 +30,8 @@ pub(crate) struct BackendUpdate {
     /// The connection on which the backend turned out not to know the contract.
     unsupported: Option<u64>,
     shown: Option<Shown>,
-    /// Where the progress bar glides from.
-    from: f32,
+    /// How many steps were already finished before the last change.
+    from: u32,
 }
 
 impl BackendUpdate {
@@ -39,7 +40,7 @@ impl BackendUpdate {
         if shown == self.shown {
             return false;
         }
-        self.from = self.shown.as_ref().map_or(0., |shown| shown.progress);
+        self.from = self.shown.as_ref().map_or(0, |shown| shown.finished);
         self.shown = shown;
         true
     }
@@ -123,23 +124,26 @@ impl Workspace {
         self.link_lost() && self.update_status.tracker.active()
     }
 
+    /// Goes directly above the textbox, in the same column and with no gap. `inset` is the
+    /// textbox's own side padding, so the words line up with the draft.
     pub(crate) fn backend_update_bar(
         &self,
         active: bool,
+        inset: f32,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let shown = self.update_status.shown.as_ref()?;
+        let shown = self.update_status.shown.as_ref().filter(|_| active)?;
         let failed = shown.state == State::Failed;
         let tone = match shown.state {
             State::Failed | State::Stalled => palette.error,
             _ => palette.brand_ink,
         };
-        let probe = self.probe.clone().filter(|_| active);
+        let probe = self.probe.clone();
         let small = crate::theme::scaled(12.);
         let mark = probe.clone().map(|probe| {
             let text = serde_json::json!({"title": shown.title, "text": shown.text,
-                "progress": shown.progress, "position": shown.position});
+                "finished": shown.finished, "steps": shown.steps});
             canvas(
                 |_, _, _| (),
                 move |bounds, _, _, _| {
@@ -149,18 +153,11 @@ impl Workspace {
             .absolute()
             .inset_0()
         });
-        let bar = row()
-            .absolute()
-            .bottom_full()
-            .left_0()
-            .right_0()
-            .h(px(HEIGHT))
-            .px(px(12.))
+        let words = row()
+            .w_full()
+            .h(px(WORDS))
+            .px(px(inset))
             .gap(px(8.))
-            .bg(palette.elevated)
-            .border_t_1()
-            .border_color(palette.hairline)
-            .children(mark)
             .child(
                 div()
                     .flex_none()
@@ -173,25 +170,15 @@ impl Workspace {
                     })
                     .child(shown.title),
             )
-            .when(!failed, |bar| {
-                bar.child(self.backend_update_progress(shown, tone, palette))
-            })
             .child(
                 muted(shown.text.clone(), palette)
+                    .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(small),
             )
-            .when_some(shown.position, |bar, (index, total)| {
-                bar.child(
-                    muted(format!("{index} of {total}"), palette)
-                        .flex_none()
-                        .text_size(small)
-                        .opacity(0.7),
-                )
-            })
-            .when(failed, |bar| {
-                bar.child(
+            .when(failed, |words| {
+                words.child(
                     button("backend-update-dismiss", "", palette)
                         .relative()
                         .flex_none()
@@ -208,6 +195,13 @@ impl Workspace {
                         })),
                 )
             });
+        let bar = column()
+            .relative()
+            .w_full()
+            .flex_none()
+            .children(mark)
+            .child(words)
+            .child(self.backend_update_segments(shown, tone, palette));
         Some(if crate::shell_widgets::reduced_motion() {
             bar.into_any_element()
         } else {
@@ -221,26 +215,38 @@ impl Workspace {
         })
     }
 
-    fn backend_update_progress(&self, shown: &Shown, tone: Hsla, palette: Palette) -> Div {
-        let (from, to) = (self.update_status.from, shown.progress);
-        let fill = div().h_full().rounded_full().bg(tone);
-        let fill = if crate::shell_widgets::reduced_motion() || from == to {
-            fill.w(relative(to)).into_any_element()
-        } else {
-            fill.with_animation(
-                SharedString::from(format!("backend-update-progress-{to}")),
-                Animation::new(Duration::from_millis(420)).with_easing(ease_out_quint()),
-                move |fill, t| fill.w(relative(from + (to - from) * t)),
-            )
-            .into_any_element()
-        };
-        div()
-            .flex_none()
-            .w(px(TRACK))
-            .h(px(4.))
-            .rounded_full()
-            .overflow_hidden()
-            .bg(palette.ink.opacity(0.12))
-            .child(fill)
+    /// One segment per step, edge to edge: finished ones are solid, the current one is tinted.
+    fn backend_update_segments(&self, shown: &Shown, tone: Hsla, palette: Palette) -> Div {
+        let from = self.update_status.from;
+        let still = crate::shell_widgets::reduced_motion();
+        row()
+            .relative()
+            .w_full()
+            .h(px(SEGMENT))
+            .gap(px(3.))
+            .children(probe::region(&self.probe, "backend-update-segments", None))
+            .children((0..shown.steps).map(|step| {
+                let track = div().relative().h_full().flex_1().min_w_0();
+                if step >= shown.finished {
+                    return track.bg(if step == shown.finished {
+                        tone.opacity(0.45)
+                    } else {
+                        palette.ink.opacity(0.12)
+                    });
+                }
+                let fill = div().h_full().bg(tone);
+                // Only a step that has just finished fills up; the rest are already full.
+                let fill = if still || step < from {
+                    fill.w_full().into_any_element()
+                } else {
+                    fill.with_animation(
+                        SharedString::from(format!("backend-update-step-{step}")),
+                        Animation::new(Duration::from_millis(420)).with_easing(ease_out_quint()),
+                        |fill, t| fill.w(relative(t)),
+                    )
+                    .into_any_element()
+                };
+                track.bg(tone.opacity(0.45)).child(fill)
+            }))
     }
 }
