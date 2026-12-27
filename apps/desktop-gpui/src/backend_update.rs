@@ -8,6 +8,8 @@ const SCHEMA: u64 = 1;
 const TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_BODY: u64 = 64 * 1024;
 const DEFAULT_HOLD_S: f64 = 30.;
+const DEFAULT_STEPS: u32 = 5;
+const MAX_STEPS: u32 = 12;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -43,8 +45,6 @@ pub struct Status {
     #[serde(default)]
     step_label: Option<String>,
     #[serde(default)]
-    step_index: Option<u32>,
-    #[serde(default)]
     step_total: Option<u32>,
     #[serde(default)]
     progress: Option<f32>,
@@ -74,9 +74,9 @@ pub struct Shown {
     pub title: &'static str,
     /// The step, or why the update failed.
     pub text: String,
-    pub progress: f32,
-    /// `3 of 5`; absent while the old version is restored and once the update has failed.
-    pub position: Option<(u32, u32)>,
+    /// Finished steps, and how many there are. The step after the finished ones is the current one.
+    pub finished: u32,
+    pub steps: u32,
 }
 
 #[derive(Default)]
@@ -141,13 +141,18 @@ impl Tracker {
             // The detail says more than the label it belongs to: "3 chats still running".
             status.detail.clone().or_else(|| status.step_label.clone())
         };
+        let steps = status
+            .step_total
+            .unwrap_or(DEFAULT_STEPS)
+            .clamp(1, MAX_STEPS);
+        let progress = status.progress.unwrap_or_default().clamp(0., 1.);
         Some(Shown {
             state: status.state,
             run_id: status.run_id.clone(),
             title,
             text: text.unwrap_or_default(),
-            progress: status.progress.unwrap_or_default().clamp(0., 1.),
-            position: status.step_index.zip(status.step_total).filter(|_| !failed),
+            finished: (progress * steps as f32).round() as u32,
+            steps,
         })
     }
 }
@@ -207,12 +212,13 @@ mod tests {
         tracker.answer(Answer::Nothing, start + Duration::from_secs(29));
         let shown = tracker.shown().unwrap();
         assert_eq!(
-            (shown.title, shown.text.as_str(), shown.position),
             (
-                "Backend update in progress",
-                "Stopping the backend",
-                Some((3, 5))
-            )
+                shown.title,
+                shown.text.as_str(),
+                shown.finished,
+                shown.steps
+            ),
+            ("Backend update in progress", "Stopping the backend", 2, 5)
         );
         tracker.answer(Answer::Nothing, start + Duration::from_secs(31));
         assert_eq!(tracker.shown(), None);

@@ -1,7 +1,8 @@
 """The backend update bar against a loopback status server, through every state of the contract.
 
 `archie.sh accept PARITY_BACKEND_UPDATE_ONLY=1`. The bar shows only on positive evidence, holds while
-nobody answers, never moves the transcript or the composer, and a failure can be dismissed.
+nobody answers, sits flush on the textbox at its full width, covers no message, never moves the
+textbox, and a failure can be dismissed.
 """
 import json
 import os
@@ -79,6 +80,17 @@ def journey(window, out, served):
         return {name: anchor["rect"] for name, anchor in frame["anchors"].items()
                 if name in ("composer", "composer-input-surface", "draft") or name.startswith("message/")}
 
+    def flush(frame):
+        # Full width, no gap: the segments' lower edge is the textbox's upper edge.
+        anchors = frame["anchors"]
+        box, bar = anchors["composer-input-surface"]["rect"], anchors[BAR]["rect"]
+        steps = anchors["backend-update-segments"]["rect"]
+        print("bar", bar, "segments", steps, "textbox", box, flush=True)
+        for name, rect in (("bar", bar), ("segments", steps)):
+            require(abs(rect[0] - box[0]) < 0.5 and abs(rect[2] - box[2]) < 0.5, f"the {name} is not as wide as the textbox")
+            # Rects are in 1/64 px, and the textbox reports itself inside its own 1 px top border.
+            require(0 <= box[1] - rect[3] <= 64, f"there is a gap between the {name} and the textbox")
+
     # A silent backend with no update behind it is never called an update.
     heard()
     answer(status=502)
@@ -95,9 +107,9 @@ def journey(window, out, served):
 
     answer(_payload("running", detail="3 chats still running"))
     frame = says("Backend update in progress", "3 chats still running")
-    require(layout(frame) == before, "the bar moved the chat")
-    bar, box = frame["anchors"][BAR]["rect"], before["composer-input-surface"]
-    print("bar", bar, "composer", box, flush=True)
+    for name in ("composer-input-surface", "draft"):
+        require(layout(frame)[name] == before[name], f"the bar moved {name}")
+    flush(frame)
     shot("waiting")
 
     answer(_payload("running", "stopping", "Stopping the backend"))
@@ -124,6 +136,7 @@ def journey(window, out, served):
     shot("failed")
     window.resize("narrow")
     shot("failed-narrow")
+    flush(window.read())
     window.click("backend-update-dismiss")
     gone("the failure could not be dismissed")
     heard()

@@ -182,14 +182,16 @@ impl Workspace {
             .children(self.effort_chip(tile, palette, cx))
             .children(self.subscription_trigger(tile, palette, cx));
         let mut instruments = Some(instruments);
-        let active = self.turn_active(tile);
+        // The update bar is the textbox's top edge while it shows; the turn's glow waits for it.
+        let update = self.backend_update_bar(key == self.active, inset, palette, cx);
+        let updating = update.is_some();
+        let active = self.turn_active(tile) && !updating;
         column()
             .relative()
             .w_full()
             .items_center()
             .px(px(0.))
             .gap(px(8.))
-            .children(self.backend_update_bar(key == self.active, palette, cx))
             .when(!self.is_home(tile), |view| {
                 view.child(self.status_stack(tile, palette, cx))
             })
@@ -278,7 +280,7 @@ impl Workspace {
             .children(self.prompt_cards(tile, palette, cx))
             .child(
                 // The textbox is just a textbox: Thralls live in the activity roster.
-                column().w_full().child(
+                column().w_full().children(update).child(
                     column()
                         .w_full()
                         .relative()
@@ -311,7 +313,7 @@ impl Workspace {
                         // A board card held over this composer drops its reference here.
                         .child(self.composer_drop_region(key).absolute().inset_0())
                         .border_t_1()
-                        .border_color(palette.line.opacity(0.55))
+                        .border_color(palette.line.opacity(if updating { 0. } else { 0.55 }))
                         .when(palette.glass, |card| {
                             card.bg(palette.elevated.opacity(0.28))
                         })
