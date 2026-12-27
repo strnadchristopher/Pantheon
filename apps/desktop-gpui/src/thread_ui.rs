@@ -728,11 +728,21 @@ impl Workspace {
                 let Some(entry) = tile.outbox.get(index) else {
                     return div().into_any_element();
                 };
-                // A steer or queued message already has its bubble above the reply.
-                if entry.busy.is_some() && tile.shows_recent(&entry.text) {
+                // A steer or queued message already has its bubble above the reply. While its files
+                // upload, only its status and actions show here.
+                let bubble = entry.busy.is_some() && tile.shows_recent(&entry.text);
+                if bubble && entry.files.is_empty() {
                     return div().into_any_element();
                 }
                 let status = match entry.delivery {
+                    OutboxDelivery::Queued
+                        if tile.images.iter().any(|image| {
+                            image.error.is_some() && entry.files.contains(&image.id)
+                        }) =>
+                    {
+                        "Attachment upload failed"
+                    }
+                    OutboxDelivery::Queued if !entry.files.is_empty() => "Uploading attachments…",
                     OutboxDelivery::Queued => "Waiting for connection",
                     OutboxDelivery::Sending => "Sending…",
                     OutboxDelivery::Sent => "Sent",
@@ -743,15 +753,17 @@ impl Workspace {
                 };
                 column()
                     .items_end()
-                    .child(render_message(
-                        &Message::plain("user", entry.text.clone()),
-                        None,
-                        palette,
-                        None,
-                        None,
-                        None,
-                        Default::default(),
-                    ))
+                    .when(!bubble, |column| {
+                        column.child(render_message(
+                            &Message::plain("user", entry.text.clone()),
+                            None,
+                            palette,
+                            None,
+                            None,
+                            None,
+                            Default::default(),
+                        ))
+                    })
                     .child(
                         row()
                             .gap(px(4.))

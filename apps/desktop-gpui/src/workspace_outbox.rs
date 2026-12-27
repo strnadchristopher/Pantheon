@@ -12,7 +12,9 @@ impl Workspace {
             return;
         };
         let editor = tile.draft.read(cx);
-        if editor.is_composing() || (editor.text.trim().is_empty() && tile.images.is_empty()) {
+        if editor.is_composing()
+            || (editor.text.trim().is_empty() && tile.own_images().next().is_none())
+        {
             return;
         }
         if tile.outbox.len() >= 16 || editor.text.len() > 64 * 1024 {
@@ -26,9 +28,10 @@ impl Workspace {
             } else {
                 editor.text.clone()
             },
-            typed: editor.has_typed_provenance() && tile.images.is_empty(),
+            typed: editor.has_typed_provenance() && tile.own_images().next().is_none(),
             attachments: Vec::new(),
             busy: None,
+            files: Vec::new(),
             delivery: OutboxDelivery::Queued,
         });
         tile.draft
@@ -296,7 +299,9 @@ impl Workspace {
                 .get(index)
                 .is_some_and(|entry| entry.delivery != OutboxDelivery::Sending)
         {
-            tile.outbox.remove(index);
+            let entry = tile.outbox.remove(index);
+            tile.images.retain(|image| !entry.files.contains(&image.id));
+            tile.drop_sending_bubble(&entry);
             self.persist_workspace(cx);
             self.drain_outbox(key, false, cx);
             cx.notify();
@@ -374,7 +379,8 @@ impl Workspace {
         }
 
         for image in &mut tile.images {
-            if !image.uploading {
+            // A file that could not be read has nothing to upload: its chip reads it again.
+            if !image.uploading && !(image.bytes.is_empty() && image.source.is_some()) {
                 image.error = None;
             }
         }
@@ -440,6 +446,7 @@ impl Workspace {
             return;
         }
         let entry = tile.outbox.remove(index);
+        tile.drop_sending_bubble(&entry);
         restore_images(tile, &entry.attachments);
         tile.draft.update(cx, |editor, cx| {
             let text = if editor.text.is_empty() {

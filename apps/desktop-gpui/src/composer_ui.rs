@@ -151,14 +151,10 @@ impl Workspace {
         } else {
             None
         };
-        let disabled = tile.staging
+        let disabled = tile.files_block_send()
             || tile.draft.read(cx).is_composing()
-            || tile
-                .images
-                .iter()
-                .any(|image| image.uploading || image.error.is_some())
             || !self.can_send_tile(tile)
-            || (tile.draft.read(cx).text.trim().is_empty() && tile.images.is_empty());
+            || (tile.draft.read(cx).text.trim().is_empty() && tile.own_images().next().is_none());
         let key = tile.key;
         let width = tile.composer_width.clone();
         let top = tile.composer_top.clone();
@@ -340,7 +336,7 @@ impl Workspace {
                         }))
                         .py(px(12.))
                         .gap(px(10.))
-                        .when(!tile.images.is_empty(), |card| {
+                        .when(tile.shown_images().next().is_some(), |card| {
                             card.child(self.attachment_chips(tile, palette, cx))
                         })
                         .when(cfg!(windows) && palette.dark && palette.glass, |card| {

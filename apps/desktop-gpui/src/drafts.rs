@@ -62,6 +62,22 @@ impl TileDraft {
             || !self.outbox.is_empty()
     }
 
+    /// Files that were still uploading died with the window: their messages go back to the composer
+    /// instead of being sent without them. Whether there were any.
+    pub fn reclaim_unuploaded(&mut self) -> bool {
+        let (lost, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.outbox)
+            .into_iter()
+            .partition(|entry| !entry.files.is_empty());
+        self.outbox = kept;
+        let found = !lost.is_empty();
+        let mut texts: Vec<_> = lost.into_iter().map(|entry| entry.text).collect();
+        if !self.text.is_empty() {
+            texts.push(std::mem::take(&mut self.text));
+        }
+        self.text = texts.join("\n\n");
+        found
+    }
+
     /// Shown under Drafts in the sidebar.
     pub fn listed(&self) -> bool {
         !self.board && self.worth_saving()
@@ -82,6 +98,9 @@ pub struct OutboxPrompt {
     /// Sent while a turn ran, so it does not wait for that turn to end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<BusySend>,
+    /// Composer files (`PastedImage::id`) this message waits for; it goes once they are uploaded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -414,6 +433,29 @@ mod tests {
     }
 
     #[test]
+    fn a_message_whose_files_never_uploaded_returns_to_the_composer() {
+        let entry = |id: &str, files: Vec<u64>| OutboxPrompt {
+            id: id.into(),
+            text: id.into(),
+            typed: false,
+            attachments: Vec::new(),
+            busy: Some(BusySend::Steer),
+            files,
+            delivery: OutboxDelivery::Queued,
+        };
+        let mut draft = TileDraft {
+            text: "next".into(),
+            outbox: vec![entry("with file", vec![1]), entry("plain", Vec::new())],
+            ..TileDraft::default()
+        };
+        assert!(draft.reclaim_unuploaded());
+        assert_eq!(draft.text, "with file\n\nnext");
+        assert_eq!(draft.outbox, [entry("plain", Vec::new())]);
+        assert!(!draft.reclaim_unuploaded());
+        assert_eq!(draft.text, "with file\n\nnext");
+    }
+
+    #[test]
     fn offline_outbox_reloads_the_in_flight_prompt_with_its_original_input_id() {
         let prompt = OutboxPrompt {
             id: "reliable-input".into(),
@@ -421,6 +463,7 @@ mod tests {
             typed: true,
             attachments: Vec::new(),
             busy: None,
+            files: Vec::new(),
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)
                 .unwrap(),

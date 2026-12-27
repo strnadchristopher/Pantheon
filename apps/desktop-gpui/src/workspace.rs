@@ -328,6 +328,9 @@ pub struct Tile {
     pub next_image: u64,
     /// Images are uploading ahead of a submit; further sends wait.
     pub staging: bool,
+    /// A normal send (its text, and whether it was typed) waiting for files that were already
+    /// being read or uploaded when it was sent.
+    send_waits: Option<(String, bool)>,
     picking_attachments: bool,
     media_input: attachments::MediaInput,
     pub title: String,
@@ -2568,12 +2571,8 @@ The quick brown fox jumps over the lazy dog.
         }
         let draft = tile.draft.read(cx);
         if draft.is_composing()
-            || (draft.text.trim().is_empty() && tile.images.is_empty())
-            || tile.staging
-            || tile
-                .images
-                .iter()
-                .any(|image| image.uploading || image.error.is_some())
+            || (draft.text.trim().is_empty() && tile.own_images().next().is_none())
+            || tile.files_block_send()
             || tile.submission.pending().is_some()
             || tile.submission.recovery().is_some()
             || tile.refreshing
@@ -2634,6 +2633,9 @@ The quick brown fox jumps over the lazy dog.
             .iter()
             .any(|image| image.staged.is_none() && image.reference.is_none())
         {
+            if self.wait_for_files(key, &text, typed) {
+                return true;
+            }
             let staged = self.stage_attachment(key, Some((text, typed)), cx);
             if !staged {
                 self.fail_optimistic_send(key, false, cx);
