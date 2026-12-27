@@ -612,9 +612,10 @@ def session_provider_identity(provider: Any, requested_provider: Any, base_url: 
     endpoint on resume, so with an endpoint known the model and config fallbacks never apply."""
     adapter = _clean(provider)
     requested = _clean(requested_provider)
-    from hermes_cli.fork_subscriptions import CLAUDE_SEATS, DIRECTSDK, OPENAI_ROUTE, SWITCHBOARD
+    from hermes_cli.fork_subscriptions import CLAUDE_SEATS, DEEPSEEK, DEEPSEEK_ROUTE, DIRECTSDK, OPENAI_ROUTE, SWITCHBOARD
     if ((adapter == DIRECTSDK and requested in CLAUDE_SEATS)
-            or (adapter, requested) in (("openai-codex", OPENAI_ROUTE), ("custom", SWITCHBOARD))):
+            or (adapter, requested) in (
+                ("openai-codex", OPENAI_ROUTE), (DEEPSEEK, DEEPSEEK_ROUTE), ("custom", SWITCHBOARD))):
         return requested
     if adapter.lower() != "custom":
         return adapter

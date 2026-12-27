@@ -87,7 +87,9 @@ def _who(surface: Mapping[str, Any], label: Optional[str]) -> str:
     if not provider:
         return 'The model'
     try:
-        from hermes_cli.fork_subscriptions import LABELS, OPENAI_ROUTE
+        from hermes_cli.fork_subscriptions import DEEPSEEK_ROUTE, LABELS, OPENAI_ROUTE
+        if provider == DEEPSEEK_ROUTE:
+            return 'DeepSeek'
         if provider in LABELS or provider == OPENAI_ROUTE:
             return LABELS.get(provider) or 'OpenAI'
     except Exception:  # not a fork build: fall through to the upstream provider labels
