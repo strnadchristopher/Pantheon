@@ -230,7 +230,7 @@ pub fn render_background_result(
                         hermes_desktop_gpui::markdown::parse(&msg.text())
                             .iter()
                             .map(|block| {
-                                crate::ui::render_md_block(block, palette, None, None, false, None)
+                                crate::ui::render_md_block(block, palette, None, None, &[], None)
                             }),
                     )
                     .scrollbar(palette),

@@ -5,12 +5,15 @@ use std::time::{Duration, Instant};
 pub const BASE_CPS: f32 = 220.;
 pub const CATCH_UP: Duration = Duration::from_millis(250);
 pub const FADE_CHARS: usize = 14;
+pub const FADE_IN: Duration = Duration::from_millis(150);
 
 #[derive(Debug, Clone, Default)]
 pub struct Reveal {
     shown: usize,
     carry: f32,
     last: Option<Instant>,
+    /// How many characters each recent tick showed, and when, until they have faded in.
+    fresh: Vec<(usize, Instant)>,
 }
 
 impl Reveal {
@@ -31,6 +34,7 @@ impl Reveal {
         self.shown = text.len();
         self.carry = 0.;
         self.last = None;
+        self.fresh.clear();
     }
 
     /// Advance by elapsed time. Returns true if more frames are needed.
@@ -40,56 +44,71 @@ impl Reveal {
             .map_or(0., |t| now.saturating_duration_since(t).as_secs_f32())
             .min(0.1);
         self.last = Some(now);
+        self.fresh
+            .retain(|&(_, at)| now.saturating_duration_since(at) < FADE_IN);
         if self.shown >= text.len() {
             self.shown = text.len();
-            return false;
+            return self.fading();
         }
         while self.shown > 0 && !text.is_char_boundary(self.shown) {
             self.shown -= 1;
         }
-        let backlog = text[self.shown..].chars().count() as f32;
+        let hidden = text[self.shown..].chars().count();
+        let backlog = hidden as f32;
         // Scale by 1.5 so exponential backlog decay clears >75% within CATCH_UP (0.25s).
         let cps = BASE_CPS.max(backlog * 1.5 / CATCH_UP.as_secs_f32());
         self.carry += cps * dt;
         let step = self.carry.floor() as usize;
         self.carry -= step as f32;
+        if step > 0 {
+            self.fresh.push((step.min(hidden), now));
+        }
         self.shown = text[self.shown..]
             .char_indices()
             .nth(step)
             .map_or(text.len(), |(i, _)| self.shown + i);
-        self.shown < text.len()
+        self.shown < text.len() || self.fading()
     }
 
-    /// Opacity (0..1) for the char starting at byte `at`, fading the newest FADE_CHARS.
-    pub fn alpha(&self, text: &str, at: usize) -> f32 {
-        let mut end = self.shown.min(text.len());
-        while end > 0 && !text.is_char_boundary(end) {
-            end -= 1;
-        }
-        let mut start = at.min(end);
-        while start > 0 && !text.is_char_boundary(start) {
-            start -= 1;
-        }
-        let behind = text[start..end].chars().count();
-        ((behind as f32 + 1.) / FADE_CHARS as f32).min(1.)
+    /// Whether the newest characters are still fading in.
+    pub fn fading(&self) -> bool {
+        !self.fresh.is_empty()
     }
 
-    /// Precompute `(fade_tail_bytes, per_char_alphas)` for the newest `FADE_CHARS` chars
-    /// of a rendered block slice.
-    pub fn tail_fade(text: &str) -> (usize, Vec<f32>) {
-        if text.is_empty() {
-            return (0, Vec::new());
-        }
-        let tail_start = text
-            .char_indices()
+    /// Opacity of the newest characters, newest first. A character brightens as others follow it,
+    /// and with time, so the last word settles when the stream pauses.
+    pub fn tail_alphas(&self) -> Vec<f32> {
+        let Some(now) = self.last else {
+            return Vec::new();
+        };
+        self.fresh
+            .iter()
             .rev()
-            .nth(FADE_CHARS.saturating_sub(1))
-            .map_or(0, |(i, _)| i);
-        let tail = &text[tail_start..];
-        let mut r = Self::default();
-        r.skip_to_end(tail);
-        let alphas = tail.char_indices().map(|(i, _)| r.alpha(tail, i)).collect();
-        (tail.len(), alphas)
+            .flat_map(|&(chars, at)| {
+                let age = now.saturating_duration_since(at).as_secs_f32() / FADE_IN.as_secs_f32();
+                std::iter::repeat_n(age, chars)
+            })
+            .take(FADE_CHARS)
+            .enumerate()
+            .map(|(behind, age)| age.max((behind as f32 + 1.) / FADE_CHARS as f32).min(1.))
+            .collect()
+    }
+
+    /// `(fade_tail_bytes, per_char_alphas)` in reading order for a rendered block, from
+    /// [`Self::tail_alphas`].
+    pub fn tail_fade(text: &str, newest_first: &[f32]) -> (usize, Vec<f32>) {
+        let mut bytes = 0;
+        let mut alphas: Vec<_> = text
+            .chars()
+            .rev()
+            .zip(newest_first)
+            .map(|(ch, alpha)| {
+                bytes += ch.len_utf8();
+                *alpha
+            })
+            .collect();
+        alphas.reverse();
+        (bytes, alphas)
     }
 }
 
@@ -130,6 +149,30 @@ mod tests {
             r.tick(&s, t0 + Duration::from_millis(7 * i));
             assert!(s.is_char_boundary(r.shown()));
         }
+    }
+
+    #[test]
+    fn the_last_word_settles_when_the_stream_pauses() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut r = Reveal::default();
+        let s = "the last word";
+        r.tick(s, t0);
+        let mut ms = 0;
+        while !r.done(s) {
+            ms += 16;
+            assert!(r.tick(s, at(ms)));
+        }
+        let mut before = r.tail_alphas();
+        assert!(before[0] < 0.5);
+        while r.tick(s, at(ms + 16)) {
+            ms += 16;
+            let now = r.tail_alphas();
+            assert!(now.iter().zip(&before).all(|(now, before)| now >= before));
+            before = now;
+        }
+        assert!(!r.fading() && r.tail_alphas().is_empty());
+        assert_eq!(Reveal::tail_fade(s, &r.tail_alphas()), (0, Vec::new()));
     }
 
     #[test]

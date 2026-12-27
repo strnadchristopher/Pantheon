@@ -232,7 +232,7 @@ fn node(
             palette,
             None,
             model.as_ref().map(|m| (m, &**cx)),
-            false,
+            &[],
             None,
         )
         .into_any_element()
@@ -393,7 +393,7 @@ fn inspect(
             palette,
             None,
             None,
-            false,
+            &[],
             None,
         )));
     } else {
@@ -598,7 +598,7 @@ pub(crate) fn thinking(
                                     },
                                     None,
                                     None,
-                                    false,
+                                    &[],
                                     None,
                                 )
                             }),
