@@ -13,11 +13,11 @@ from agent.janitor.ledger import record_created, touch
 from agent.janitor.policy import Kind
 from hermes_dir_acl import make_user_dir
 
+from agent.redaction.as_read import strip_codes
 from agent.redaction.cut import CONTEXT_CHARS, LONG_RUN_CHARS, Hide, seal
 from hermes_constants import get_hermes_home
 from persistence import STORE_FAILURES
 from utils import atomic_json_write
-from utils.text import strip_ansi
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -59,7 +59,12 @@ def raw_output_tail(session, n: int, hide: Hide | None = None) -> str:
 
 def output_tail(session, n: int, hide: Hide | None = None) -> str:
     """``raw_output_tail`` with ANSI sequences stripped."""
-    return strip_ansi(raw_output_tail(session, n, hide))
+    return plain_output(session, raw_output_tail(session, n, hide))
+
+
+def plain_output(session, text: str) -> str:
+    """*text*, output of *session*, without its control codes."""
+    return strip_codes(text, secret_hider(getattr(session, "command", "")))
 
 
 def _completion_output(session) -> dict:
@@ -71,7 +76,7 @@ def _completion_output(session) -> dict:
     limit = session.completion_output_chars or COMPLETION_OUTPUT_CHARS
     output = raw_output_tail(session, limit)
     cut = len(session.output_buffer) - len(output) if len(session.output_buffer) > limit else 0
-    return {"output": strip_ansi(output), **({"output_cut": cut} if cut > 0 else {})}
+    return {"output": plain_output(session, output), **({"output_cut": cut} if cut > 0 else {})}
 
 
 def _result_paths():
