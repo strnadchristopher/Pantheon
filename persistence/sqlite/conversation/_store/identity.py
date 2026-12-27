@@ -10,9 +10,19 @@ from persistence.sqlite._state.common import _json_or
 from persistence.sqlite.conversation._store.rules import TOOL_CALL_UID
 
 
+_HASH_STEP = 2047
+
+
 def _display_identity(key: tuple[Any, ...]) -> bytes:
     """Fixed-width durable identity for indexed display-generation lookup."""
-    return hashlib.sha256(repr(key).encode("utf-8", "surrogatepass")).digest()
+    data = repr(key).encode("utf-8", "surrogatepass")
+    digest = hashlib.sha256()
+    # hashlib gives up the GIL for 2,048 bytes and more, and getting it back beside a busy thread takes up to
+    # a switch interval (5 ms): far longer than hashing a message. Feed ordinary bodies below that size.
+    step = _HASH_STEP if len(data) <= _HASH_STEP * 64 else len(data)
+    for start in range(0, len(data), step):
+        digest.update(data[start:start + step])
+    return digest.digest()
 
 
 def _live_or_column(msg: Mapping[str, Any], live_key: str, column: str) -> Any:
