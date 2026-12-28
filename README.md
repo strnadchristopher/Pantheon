@@ -41,41 +41,63 @@ The repository benchmarks cover startup, opening and reopening chats, and traffi
 
 ## Install Pantheon
 
-Get the desktop client from the [Pantheon Releases page](https://github.com/strnadchristopher/Pantheon/releases/latest). The installers verify the archive and install without administrator rights. Release assets and executable names may still say Hermes.
+You need about 3 GB of disk space and one model provider: an API key, a supported subscription, or a local OpenAI-compatible server. No administrator rights are needed once the prerequisites are present.
 
-**Linux x64** (glibc 2.35 or later)
+### Linux x64
 
-```bash
-curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash
-```
+Needs glibc 2.35 or later (Ubuntu 22.04, Debian 12, Fedora 36, or newer) and a graphical desktop.
 
-Open **Pantheon** from your application menu or run `~/.local/bin/pantheon-gpui`. Desktop routine notifications use `notify-send` and the desktop notification service. Audio and video duration and thumbnails use FFmpeg when it is installed.
+1. Install the prerequisites. On Debian or Ubuntu:
 
-**Windows x64**
+   ```bash
+   sudo apt-get install -y curl git python3
+   ```
 
-Download `install-gpui.ps1` from the release and run:
+2. Install Pantheon. This installs the desktop app, then Hermes (the agent it runs on), then asks you to choose a model provider:
+
+   ```bash
+   curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash
+   ```
+
+3. Open **Pantheon** from your application menu, or run `~/.local/bin/pantheon-gpui`. Type a message and press Enter.
+
+If you already have Hermes, the installer keeps it and adds only the app. Set `PANTHEON_APP_ONLY=1` to skip Hermes, for example when you connect to a gateway on another machine.
+
+### Windows x64
+
+In PowerShell, install Hermes and choose a provider, then install the app:
 
 ```powershell
+$env:HERMES_REPO_URL = 'https://github.com/strnadchristopher/Pantheon.git'
+irm https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.ps1 | iex
+irm https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.ps1 -OutFile install-gpui.ps1
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File install-gpui.ps1
 ```
 
-Open **Pantheon** from the Start menu. With the CLI installed, `hermes desktop` also launches the native client. See the [desktop packaging guide](apps/desktop-gpui/packaging/README.md) for update and rollback instructions.
+Open **Pantheon** from the Start menu.
 
-### Gateway and CLI
+### macOS, WSL2, and servers
 
-The command is still `hermes` and the data directory is still `~/.hermes`. Existing Hermes profiles, skills, memory, and configuration keep their established locations. A separately managed gateway determines which features connected clients can use.
-
-For a source installation on Linux, macOS, or WSL2, review the installer and run:
+There is no packaged macOS app. The gateway and command line run on macOS, WSL2, and headless Linux:
 
 ```bash
-git clone https://github.com/strnadchristopher/Pantheon.git pantheon
-cd pantheon
-HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash scripts/install.sh
-hermes setup
-hermes
+curl -fsSL https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash
 ```
 
-Use `hermes model` to select a provider and `hermes gateway setup` to configure messaging platforms. See the [Hermes documentation](https://hermes-agent.nousresearch.com/docs/) for the shared agent and CLI.
+Open a new terminal and run `hermes`.
+
+### After installing
+
+| To | Do this |
+|---|---|
+| Change the model or provider | `hermes model` |
+| Run setup again | `hermes setup` |
+| Update the app | Use the update prompt in the app |
+| Update Hermes | `hermes update` |
+| Repair the app | Run the install command again |
+| Fix a problem | `hermes doctor` |
+
+The command is `hermes` and your data lives in `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows). Some file names still say Hermes. Desktop notifications use `notify-send`, and media previews use FFmpeg when it is installed. The [packaging guide](apps/desktop-gpui/packaging/README.md) covers rollback, and the [Hermes documentation](https://hermes-agent.nousresearch.com/docs/) covers the shared agent and CLI.
 
 ## Develop Pantheon
 

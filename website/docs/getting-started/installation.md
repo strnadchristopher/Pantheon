@@ -35,8 +35,9 @@ On Windows, download `install-gpui.ps1` from the release and run it with
 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File install-gpui.ps1`.
 See [Desktop & Webapp → Install](../user-guide/desktop.md#install) for details.
 
-The desktop connects to a Hermes backend: the local one the CLI install below
-provides, or one on another machine
+On Linux the same command also installs Hermes when the machine has none, and asks
+for a model provider; `PANTHEON_APP_ONLY=1` skips that. On Windows, run the
+command-line install below first. The desktop can also use a backend on another machine
 ([Connecting to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend)).
 Pantheon does not ship upstream's packaged Electron bundles (macOS app, MSIX /
 Microsoft Store, AppImage).
@@ -46,14 +47,15 @@ For the agent, CLI and gateway (which the desktop connects to), run:
 
 #### Linux / macOS / WSL2
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash
 ```
 
 #### Windows (native)
 
 Run in powershell:
 ```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1) 
+$env:HERMES_REPO_URL = 'https://github.com/strnadchristopher/Pantheon.git'
+irm https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.ps1 | iex
 ```
 
 Once the desktop is installed, `hermes desktop` (or `hermes gui`) launches it:
@@ -201,7 +203,7 @@ configuration, and launcher must belong to that user.
 2. As the service user, run the regular installer:
 
    ```bash
-   curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash
    ```
 
 3. Add the actual launcher directory to the service user's shell environment:

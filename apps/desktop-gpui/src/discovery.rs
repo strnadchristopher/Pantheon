@@ -117,7 +117,9 @@ impl Workspace {
                     .child(mono_description(if style { "Click anywhere in the nav to close. Find this again in notifications." }
                         else { "Theme and choose your Hermes artwork." }, palette)))
                 .child(div().flex().gap(px(12.)).px(px(landing::LEADING_INSET))
-                    .child(control("welcome-action", if style { "Let’s get to work" } else { "Make it yours" }, palette, true)
+                    .when(!style, |actions| actions.child(control("welcome-start", "Start chatting", palette, true)
+                        .on_click(cx.listener(|app, _, _, cx| app.close_welcome(cx)))))
+                    .child(control("welcome-action", if style { "Let’s get to work" } else { "Make it yours" }, palette, style)
                         .relative().children(probe::region(&self.probe, "welcome-action", None))
                         .on_click(cx.listener(move |app, _, window, cx| {
                             if style { app.close_welcome(cx); }

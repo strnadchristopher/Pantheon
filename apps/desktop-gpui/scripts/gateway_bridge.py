@@ -25,6 +25,7 @@ if "native_plugin_request" not in globals():
 if "workflow_request" not in globals():
     from workflow_routes import workflow_reply, workflow_request
 
+START_TIMEOUT = 60  # the first start on a new machine compiles its bytecode
 FRAME_LIMIT = 8 * 1024 * 1024
 OUTPUT_LIMIT = 64 * 1024 * 1024
 OUTPUT_FRAMES = 8192
@@ -507,9 +508,36 @@ def local_target(url):
             and not (target.username or target.password or target.query or target.fragment))
 
 
+def unmanaged(home):
+    """True when no service manager owns this home's gateway (or its multiplexer's).
+
+    The app starts a gateway only then: a service someone stopped stays stopped.
+    """
+    from hermes_cli.gateway_runtime import gateway_profile_home
+    from hermes_cli.gateway_runtime_multiplex import implied_host_root, multiplexer_serves_home
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service
+
+    home = gateway_profile_home(home)
+    owners = {home, multiplexer_serves_home(home), implied_host_root(home)} - {None}
+    try:
+        return all(discover_existing_gateway_service(owner, deadline=time.monotonic() + 5) is None
+                   for owner in owners)
+    except (RuntimeStartError, TimeoutError):
+        return False
+
+
+def attach(home, start):
+    from hermes_cli.gateway_runtime_attach import attach_gateway
+
+    attached = attach_gateway(home, start=start, timeout=START_TIMEOUT)
+    if not start and attached.ticket is None and attached.receipt.state == "absent" and unmanaged(home):
+        attached = attach_gateway(home, start=True, timeout=START_TIMEOUT)
+    return attached
+
+
 async def connect(start, output):
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, gateway_ws_target
-    from hermes_cli.gateway_runtime_attach import attach_gateway, scrub_client_launch_env
+    from hermes_cli.gateway_runtime_attach import scrub_client_launch_env
     from hermes_constants import get_hermes_home
     from websockets.asyncio.client import connect as WebSocket
 
@@ -519,7 +547,7 @@ async def connect(start, output):
             return exc
 
     scrub_client_launch_env()
-    attached = await asyncio.to_thread(attach_gateway, get_hermes_home(), start=start, timeout=20)
+    attached = await asyncio.to_thread(attach, get_hermes_home(), start)
     if attached.ticket is None:
         reason = attached.receipt.reason_code or attached.receipt.state
         safe_reason = reason if re.fullmatch(r"[a-z0-9_]{1,80}", reason) else "unavailable"

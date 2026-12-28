@@ -1276,7 +1276,7 @@ impl Workspace {
             Boot::Welcome => unreachable!("rendered by the discovery surface"),
             Boot::Setup => (
                 "Set up Hermes",
-                "Choose a model provider with hermes setup, then check again.",
+                "Run `hermes setup` in a terminal to connect a model provider, then check again.",
             ),
             Boot::Ready => unreachable!("rendered by the chat stage"),
             Boot::Reconnecting => unreachable!("rendered by the existing chat"),

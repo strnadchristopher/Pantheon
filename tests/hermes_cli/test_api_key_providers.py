@@ -352,6 +352,19 @@ class TestHasAnyProviderConfigured:
             f"provider registry sweep ran before config short-circuit: {sweep_calls}"
         )
 
+    def test_untouched_config_template_is_not_configured(self, monkeypatch, tmp_path):
+        """The installer copies cli-config.yaml.example; its model block must still route to setup."""
+        import hermes_yaml as yaml
+        from pathlib import Path
+        template = Path(__file__).resolve().parents[2] / "cli-config.yaml.example"
+        hermes_home = self._setup_home(monkeypatch, tmp_path)
+        model = yaml.safe_load(template.read_text(encoding="utf-8"))["model"]
+        (hermes_home / "config.yaml").write_text(yaml.safe_dump({"model": model}))
+        monkeypatch.setattr("hermes_cli.auth.get_auth_status", lambda _pid: {})
+        monkeypatch.setattr("agent.anthropic_credentials.read_claude_code_credentials", lambda: None)
+        from hermes_cli.main import _has_any_provider_configured
+        assert _has_any_provider_configured() is False
+
     def test_config_base_url_api_key_skips_registry_sweep(self, monkeypatch, tmp_path):
         """Custom endpoint (base_url/api_key in config, no provider) must also
         short-circuit before the registry sweep."""
