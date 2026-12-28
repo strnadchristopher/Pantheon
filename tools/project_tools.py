@@ -12,8 +12,10 @@ import logging
 import os
 from typing import Callable, Optional
 
+from agent.delegation_context import is_delegated_child_context
 from gateway import project_board_sessions
 from gateway.local_desktop_ui import project_session, project_turn
+from gateway.session_agent_message import send as send_agent_message
 from hermes_cli import project_board as board, project_places as places, projects_db as pdb
 from tools.registry import registry
 
@@ -212,7 +214,19 @@ def _complete_action(args, task_id):
     return json.dumps({'success': True, 'note': 'The card moves to Done when this turn ends.'})
 
 
+def _message_action(args, task_id):
+    """Hand another agent of this project a message; it runs as that agent's own turn."""
+    turn = project_turn(task_id)
+    if turn is None or is_delegated_child_context():
+        return json.dumps({'success': False, 'error': 'Only a project thread can message another agent'})
+    try:
+        return json.dumps(send_agent_message(*turn, args.get('name'), args.get('text')))
+    except (OSError, ValueError) as exc:
+        return json.dumps({'success': False, 'error': str(exc)})
+
+
 _ACTIONS = {
+    "message": _message_action,
     "complete": _complete_action,
     "configure": _repository_action,
     "link_pr": _repository_action,
@@ -245,14 +259,17 @@ registry.register(
             "list: all projects + which one this chat is in. configure: set repo/base_branch. "
             "link_pr: bind an opened pull request number to this chat. complete: this board task is "
             "finished and verified and the user has nothing left to decide or review, including after "
-            "you carry out their closing instruction (file it, send it, drop it)."
+            "you carry out their closing instruction (file it, send it, drop it). "
+            "message: send text to another agent in this project, only when their work needs it; "
+            "any answer arrives later as its own turn, so do not wait."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {"type": "string",
-                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete"]},
-                "name": {"type": "string", "description": "create: human name. switch: name, slug, or id."},
+                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "message"]},
+                "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
+                "text": {"type": "string"},
                 "repo": {"type": "string", "description": "GitHub owner/repository"},
                 "base_branch": {"type": "string"},
                 "number": {"type": "integer"},

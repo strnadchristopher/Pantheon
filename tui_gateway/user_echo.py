@@ -38,7 +38,7 @@ def _attachment(path: str, mime: str | None) -> dict[str, str]:
 
 
 def user_echo(text: Any, *, attachments: Sequence[tuple[str | None, str | None]] = (), submission_id: str | None = None,
-              message_uid: str | None = None) -> dict[str, Any] | None:
+              message_uid: str | None = None, agent_sender: dict[str, str] | None = None) -> dict[str, Any] | None:
     """The ``user_message`` object, or ``None`` when there is no person text to show."""
     if not isinstance(text, str):
         return None
@@ -46,7 +46,8 @@ def user_echo(text: Any, *, attachments: Sequence[tuple[str | None, str | None]]
     if not text.strip() and not files:
         return None
     return {"text": text, "submission_id": submission_id or None, "message_uid": message_uid or None,
-            "attachments": files, "session_refs": _session_refs(text)}
+            "attachments": files, "session_refs": _session_refs(text),
+            **({"agent_sender": agent_sender} if agent_sender else {})}
 
 
 def admission_user_echo(row: dict) -> dict[str, Any] | None:
@@ -66,4 +67,5 @@ def admission_user_echo(row: dict) -> dict[str, Any] | None:
     types = list(committed.get("media_types") or ())
     files = [(item.get("path"), types[index] if index < len(types) else None)
              for index, item in enumerate(media) if isinstance(item, dict)]
-    return user_echo(text, attachments=files, submission_id=row.get("request_id"))
+    return user_echo(text, attachments=files, submission_id=row.get("request_id"),
+                     agent_sender=(payload.get("display_v1") or {}).get("sender"))

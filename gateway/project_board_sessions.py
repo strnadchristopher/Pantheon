@@ -289,11 +289,11 @@ def latest_turn_seq(authority, sid):
 
 
 def _machinery_payload(payload):
-    return bool(payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+    return bool(payload.get('local_automation_v1') or payload.get('agent_message_v1') or (payload.get('native_text_v1') or {}).get('automation'))
 
 
 def _machinery(admission):
-    """A background notification or other automation wake, not something the user said."""
+    """A background notification, another agent's message or other automation wake, not something the user said."""
     return _machinery_payload(admission.payload)
 
 

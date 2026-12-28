@@ -119,8 +119,9 @@ class CanonicalPendingAdmission(AdmissionStatus):
     client: CanonicalClientLabel | None = None
     automation: bool | None = None
     #: ``hidden``: model-facing text (a widget intent, a goal control) no client shows as a user bubble.
+    #: ``agent_message``: another project agent wrote it (server-side only).
     #: ``oracle_handoff``: Oracle sent it to a Project Manager on the user's behalf (server-side only).
-    display_kind: Literal['hidden', 'oracle_handoff'] | None = None
+    display_kind: Literal['hidden', 'oracle_handoff', 'agent_message'] | None = None
 
 
 class CanonicalPendingPrompt(Result):
