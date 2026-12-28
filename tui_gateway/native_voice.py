@@ -48,8 +48,27 @@ _TRANSCRIPTS = {"session.input_transcript.delta", "session.output_transcript.del
 _KEY_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_.]{0,63}")
 # Nous gateway closes still running after their call ended (held so they are not collected).
 _RELEASES: set[asyncio.Task] = set()
+# Microphone frames (20 ms each) held while the event loop is busy or a reconnected call catches up on
+# what was said meanwhile. One second of it ended calls on any longer stall.
+_INPUT_FRAMES = 1500
+_log = logging.getLogger(__name__)
 # WebSocket DEBUG includes request headers, URLs, and audio payloads.
 _VENDOR_LOG = logging.Logger("hermes.voice.vendor", level=logging.CRITICAL + 1)
+
+
+async def _patient(work, seconds):
+    """``wait_for``, except that a stalled event loop does not count as a silent peer: every timer is
+    overdue when it wakes, before the frames that arrived meanwhile are read."""
+    task = asyncio.ensure_future(work)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=seconds)
+        if not done:
+            done, _ = await asyncio.wait({task}, timeout=1)
+        if not done:
+            raise TimeoutError
+        return task.result()
+    finally:
+        task.cancel()
 
 
 class MissingWebRTC(RuntimeError):
@@ -243,7 +262,7 @@ class NativeVoice:
             self.engine = engine
             self.billing = billing
             self.explicit_engine = "engine" in frame and not self.auto
-            self.queue = asyncio.Queue(50)
+            self.queue = asyncio.Queue(_INPUT_FRAMES)
             self.task = asyncio.create_task(self._run(stream, _history(frame.get("history"))))
             return
         if stream != self.stream:
@@ -263,6 +282,7 @@ class NativeVoice:
             try:
                 queue.put_nowait(event)
             except asyncio.QueueFull:
+                _log.warning("live voice ended engine=%s reason=backlog", self.engine)
                 await self.close()
                 await self._write_audio_frame("closed", stream, reason="backlog")
 
@@ -325,8 +345,7 @@ class NativeVoice:
         idle = 8 if gpt_wire else socket.idle_audio
         while True:
             try:
-                async with asyncio.timeout(idle):
-                    command = await queue.get()
+                command = await _patient(queue.get(), idle)
             except TimeoutError:
                 if not self._attached():
                     return "unauthorized"
@@ -339,8 +358,7 @@ class NativeVoice:
             if gpt_wire and command["type"] in _APPEND_EVENTS:
                 self.append_sequence += 1
                 command["event_id"] = f"append_{self.append_sequence}"
-            async with asyncio.timeout(2):
-                await socket.send(json.dumps(command, ensure_ascii=True))
+            await _patient(socket.send(json.dumps(command, ensure_ascii=True)), 2)
 
     async def _receive(self, socket, stream):
         async for raw in socket:
@@ -501,6 +519,7 @@ class NativeVoice:
         home = self.connection.actor.profile_id if self.connection is not None else None
         engines = voice_default.candidates(home) if self.auto and home is not None else [self.engine]
         reason, detail = "provider_error", {}
+        began = monotonic()
         try:
             for index, engine in enumerate(engines):
                 self.engine, self.started = engine, False
@@ -516,6 +535,8 @@ class NativeVoice:
             try:
                 await self._end_attempt(home)
             finally:
+                _log.info("live voice ended engine=%s reason=%s started=%s seconds=%.1f",
+                          self.engine, reason, self.started, monotonic() - began)
                 self._reset()
         await self._write_audio_frame("closed", stream, reason=reason, **detail)
 

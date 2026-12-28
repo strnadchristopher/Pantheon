@@ -148,7 +148,6 @@ impl Workspace {
                 .when(!self.is_home(tile), |view| {
                     view.children(self.status_stack(tile, palette, cx))
                 })
-                .children(self.voice_panel(tile, palette, cx))
                 .when_some(tile.notice.clone(), |view, notice| {
                     view.child(muted(notice, palette))
                 })

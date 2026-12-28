@@ -344,7 +344,8 @@ def conversation_continuity(window, out, log):
     wait_event(log, "session.thinking.append", session=session, delegation="task-work",
                content="The agent is using a tool for your request.", final=None)
     window.state(running=True)
-    anchors(window, "voice-task", "voice-stop")
+    anchors(window, "voice-bar", "voice-task", "voice-stop")
+    window.png(out / "voice-working.png")
     log.with_name("voice-play-output").touch()
     anchors(window, "voice-speaking")
     status_stream = say("status", "How far along are you?")

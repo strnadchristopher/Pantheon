@@ -473,14 +473,23 @@ impl Conversation {
     }
 
     /// What the voice said since `start` on the input timeline (its reply to words said then),
-    /// and whether it has been quiet long enough for that reply to be over.
+    /// and whether it has been quiet long enough for that reply to be over. The rest of a
+    /// sentence it was already saying when they were said is not a reply to them.
     pub fn voice_reply(&self, start: u64, now: Instant) -> (String, bool) {
-        let mut parts: Vec<_> = self
-            .fragments
-            .iter()
-            .filter(|item| !item.user && item.start >= start)
-            .collect();
+        let mut parts: Vec<_> = self.fragments.iter().filter(|item| !item.user).collect();
         parts.sort_by_key(|item| (item.start, item.end));
+        let mut replying = parts.partition_point(|item| item.start < start);
+        while replying > 0
+            && replying < parts.len()
+            && !ends_sentence(&parts[replying - 1].text)
+            && parts[replying]
+                .start
+                .saturating_sub(parts[replying - 1].end)
+                <= END_MS.into()
+        {
+            replying += 1;
+        }
+        parts.drain(..replying);
         let reply: String = parts
             .into_iter()
             .flat_map(|item| item.text.chars())
@@ -489,6 +498,16 @@ impl Conversation {
             .last_output
             .is_none_or(|last| now.duration_since(last) >= Duration::from_millis(REPLY_QUIET_MS));
         (reply.trim().to_owned(), quiet)
+    }
+
+    /// The user talked over the voice: it was speaking when words began at `start`.
+    pub fn talked_over(&self, start: u64) -> bool {
+        self.fragments.iter().any(|item| {
+            !item.user
+                && item.start < start
+                && item.end.saturating_add(END_MS.into()) > start
+                && !ends_sentence(&item.text)
+        })
     }
 
     pub fn consume(&mut self, speech: &Speech) {
@@ -582,6 +601,10 @@ impl Conversation {
         }
         lines.join("\n")
     }
+}
+
+pub(super) fn ends_sentence(text: &str) -> bool {
+    text.trim_end().ends_with(['.', '?', '!', '…'])
 }
 
 fn bounded_name(name: &str) -> String {
@@ -1129,6 +1152,7 @@ pub fn failure_label(reason: &str) -> &'static str {
         "provider_error" => {
             "The selected voice provider could not continue. Check the gateway profile and try again."
         }
+        "backlog" => "The gateway was too busy to keep up with voice. Try again.",
         _ => "Voice ended. Start again to reconnect.",
     }
 }
@@ -1500,6 +1524,19 @@ mod tests {
             judge_undelegated("", true, UNDELEGATED_WAIT),
             Undelegated::Voice
         );
+        // Talked over: the end of the sentence the voice was already saying answers nothing.
+        let mut conversation = Conversation::default();
+        for (start, end, text, user) in [
+            (0, 900, "The decisions that", false),
+            (700, 1000, "Open", true),
+            (900, 1200, " need you.", false),
+            (1000, 1500, " YouTube", true),
+        ] {
+            let message = json!({"start_ms":start,"end_ms":end,"delta":text});
+            conversation.transcript(&message, user, now);
+        }
+        assert!(conversation.talked_over(700));
+        assert_eq!(conversation.voice_reply(700, later).0, "");
         // The recorded GTA take: "Mm." after half a request is listening, not an answer.
         assert_eq!(
             judge_undelegated("Mm.", true, Duration::from_secs(1)),

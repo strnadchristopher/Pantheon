@@ -1085,7 +1085,16 @@ impl Workspace {
             };
             let (reply, quiet) = call.conversation.voice_reply(range.0, now);
             let quiet = quiet && !call.duplex.speaking(now);
-            match voice::judge_undelegated(&reply, quiet, now.duration_since(since)) {
+            let verdict = match voice::judge_undelegated(&reply, quiet, now.duration_since(since)) {
+                // Said over the voice and answered by nothing: it was never heard as a request.
+                voice::Undelegated::Voice
+                    if reply.is_empty() && call.conversation.talked_over(range.0) =>
+                {
+                    voice::Undelegated::Recover
+                }
+                verdict => verdict,
+            };
+            match verdict {
                 voice::Undelegated::Wait => return,
                 voice::Undelegated::Voice => {
                     call.undelegated = None;
@@ -1761,17 +1770,37 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let key = tile.key;
+        let inset = if self.tight_composer {
+            12.
+        } else {
+            crate::theme::CONTENT_PAD
+        };
+        // The text box's own edge and material, one strip higher.
         let panel = column()
             .w_full()
+            .flex_none()
             .relative()
-            .gap(px(5.))
-            .p(px(8.))
-            .rounded(px(8.))
-            .bg(palette.ink.opacity(0.05))
-            .text_size(crate::theme::scaled(12.));
+            .border_t_1()
+            .border_color(palette.line.opacity(0.55))
+            .when(palette.glass, |bar| bar.bg(palette.elevated.opacity(0.28)))
+            .text_size(crate::theme::scaled(12.5))
+            .line_height(crate::theme::scaled(20.))
+            .children(probe::region(&self.probe, "voice-bar", None));
+        let line = |tone: Hsla| {
+            row()
+                .w_full()
+                .min_h(px(36.))
+                .px(px(inset))
+                .gap(px(8.))
+                .child(div().size(px(6.)).flex_none().rounded_full().bg(tone))
+                .child(crate::icons::icon("pulse", palette.muted, 12.))
+        };
         if self.voice.consent_for == Some(key) {
             let selected = self.voice.choice;
             return Some(panel
+                .px(px(inset))
+                .py(px(12.))
+                .gap(px(10.))
                 .child("Live voice provider")
                 .child(row().gap(px(6.)).flex_wrap().children(EngineChoice::ALL.into_iter().filter(|choice| {
                     self.engine_supported(*choice)
@@ -1810,13 +1839,13 @@ impl Workspace {
                 panel
                     .children(probe::region(&self.probe, "voice-failure", None))
                     .child(
-                        row()
-                            .gap(px(8.))
+                        line(palette.error)
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_color(palette.muted)
+                                    .py(px(8.))
+                                    .text_color(palette.ink.opacity(0.86))
                                     .child(sentence.clone()),
                             )
                             .child(
@@ -1856,14 +1885,24 @@ impl Workspace {
                     "Working on it · say “stop” to stop"
                 }
             });
+        let tone = if call.devices.is_none() || call.muted {
+            palette.muted
+        } else if working.is_some() {
+            palette.brand_ink
+        } else {
+            palette.online
+        };
         let user_caption = call.conversation.caption(true);
         let voice_caption = call.conversation.caption(false);
+        let waiting = call.replies.waiting_for_route(call.stream);
+        // Lines under the bar start where its words do: past the dot and the glyph.
+        let note = || div().pl(px(inset + 34.)).pr(px(inset));
+        let notes = waiting || !user_caption.is_empty() || !voice_caption.is_empty();
         Some(
             panel
                 .children(probe::region(&self.probe, anchor, None))
                 .child(
-                    row()
-                        .gap(px(6.))
+                    line(tone)
                         .when(call.engine.is_some() || !call.auto_engine, |line| {
                             line.child(crate::agent_avatar_ui::avatar(
                                 &call.agent,
@@ -1875,13 +1914,30 @@ impl Workspace {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_color(palette.muted)
+                                .text_color(palette.ink.opacity(0.86))
                                 .child(match call.engine {
+                                    _ if working.is_some() => working.unwrap_or_default().to_owned(),
                                     Some(engine) => format!("{} · {} · {status}", call.agent, engine.label()),
                                     None if call.auto_engine => status.to_owned(),
                                     None => format!("{} · {} · {status}", call.agent, EngineChoice::Gpt.label()),
                                 }),
                         )
+                        .when(working.is_some(), |line| {
+                            line.children(probe::region(&self.probe, "voice-task", None)).child(
+                                button("voice-stop", "Stop", palette)
+                                    .relative()
+                                    .children(probe::region(&self.probe, "voice-stop", None))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(call) =
+                                            app.voice.call.as_mut().filter(|call| call.tile == key)
+                                        {
+                                            call.stopping = true;
+                                        }
+                                        app.press_voice_stop(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
                         .when(call.devices.is_some(), |line| {
                             line.child(
                                 div()
@@ -1929,44 +1985,22 @@ impl Workspace {
                                 ),
                         ),
                 )
-                .when_some(working, |panel, working| {
-                    panel.child(
-                        row()
-                            .relative()
-                            .gap(px(6.))
-                            .children(probe::region(&self.probe, "voice-task", None))
-                            .child(div().flex_1().min_w_0().truncate().child(working))
-                            .child(
-                                button("voice-stop", "Stop", palette)
-                                    .relative()
-                                    .children(probe::region(&self.probe, "voice-stop", None))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        if let Some(call) =
-                                            app.voice.call.as_mut().filter(|call| call.tile == key)
-                                        {
-                                            call.stopping = true;
-                                        }
-                                        app.press_voice_stop(cx);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                })
-                .when(!user_caption.is_empty(), |panel| panel.child(div().relative()
+                .when(!user_caption.is_empty(), |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-user-caption", None))
                     .child(format!("You · {user_caption}"))))
-                .when(!voice_caption.is_empty(), |panel| panel.child(div().relative()
+                .when(!voice_caption.is_empty(), |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-output-caption", None))
                     .child(format!("Voice · {voice_caption}"))))
-                .when(call.replies.waiting_for_route(call.stream), |panel| panel.child(div().relative()
+                .when(waiting, |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-unheard-result", None))
                     .text_color(palette.muted).child("Result in chat. Say “repeat the result” to hear it.")))
                 .when(call.task.as_ref().and_then(|task| task.prompt.as_ref()).is_some_and(|offer| {
                     matches!(tile.prompts.as_slice(), [prompt] if prompt.prompt_id == offer.id && prompt.kind == PromptKind::Clarify
                         && prompt.multi_select != Some(true) && prompt.edit.is_none() && !prompt.choices.is_empty())
-                }), |panel| panel.child(div().relative()
+                }), |panel| panel.child(note().relative()
                     .children(probe::region(&self.probe, "voice-clarify-choice", None))
                     .text_color(palette.muted).child("Read the choices in chat and say “answer option two” to select the second.")))
+                .when(notes, |panel| panel.pb(px(8.)))
                 .into_any_element(),
         )
     }
