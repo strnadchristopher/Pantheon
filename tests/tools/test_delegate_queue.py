@@ -38,6 +38,7 @@ class _Child:
         with _Child.lock:
             _Child.running += 1
             _Child.peak = max(_Child.peak, _Child.running)
+        self.prompt = str(_kwargs.get("user_message"))
         self.started.set()
         try:
             while not self.release.wait(0.02):
@@ -229,6 +230,23 @@ def test_stopping_a_joined_parent_never_starts_its_queued_children(results):
     assert not worker.is_alive()
     assert [r["status"] for r in out.value["results"]] == ["interrupted"] * 5
     assert not any(child.started.is_set() for child in children[2:])
+
+
+def test_steer_all_reaches_only_the_callers_children_and_queued_ones_start_with_it(results):
+    mine, theirs = _Parent("steer-mine"), _Parent("steer-theirs")
+    own, other = [_Child(i) for i in range(3)], [_Child(i) for i in range(10, 12)]
+    _dispatch(_batch(mine, own))
+    _dispatch(_batch(theirs, other))
+    _wait(lambda: own[0].started.is_set() and own[1].started.is_set())
+    out = json.loads(registry._handle_control_action("steer", "all", "use the v2 API", mine))
+    assert {r["subagent_id"]: r["status"] for r in out["results"]} == {
+        own[0]._subagent_id: "steered", own[1]._subagent_id: "steered", own[2]._subagent_id: "added_to_task"}
+    assert [c.steers for c in own] == [["use the v2 API"], ["use the v2 API"], []]
+    for child in own + other:
+        child.release.set()
+    results.get(timeout=10), results.get(timeout=10)
+    assert "use the v2 API" in own[2].prompt
+    assert all(not c.steers and "v2" not in c.prompt for c in other)
 
 
 def test_a_ticket_released_before_its_turn_does_not_block_the_line():

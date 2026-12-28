@@ -24,7 +24,7 @@ from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
     format_batch_tag,
 )
-from agent.subagents.registry import _capture_gateway_steer_authority, _drop_queued
+from agent.subagents.registry import _capture_gateway_steer_authority, _drop_queued, _start_queued
 from agent.subagents.run_queue import BACKGROUND, RunQueue, Ticket, stop_requested
 from agent.subagents.results import _finalize_child_results
 
@@ -82,7 +82,8 @@ class _Batch:
             if ticket is not None and not ticket.wait(lambda: stop_requested(child, parent)):
                 return _skip_queued(self, i, child)
             return _run_single_child(
-                task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
+                task_index=i, goal=task["goal"] + _start_queued(child), child=child, parent_agent=self.parent_agent,
+                **self.owner_kwargs())
         finally:
             if ticket is not None:
                 ticket.release()

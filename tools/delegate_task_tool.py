@@ -193,7 +193,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                 "Control actions return immediately; tasks are ignored unless spawning.",
                 enum=["spawn", "list", "steer", "stop", "continue"], default="spawn",
             ),
-            "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list')."),
+            "subagent_id": _p("string", "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list'; steer also takes 'all')."),
             "message": _p(
                 "string",
                 "Required for action='steer': the course correction, delivered to the child as a user "
