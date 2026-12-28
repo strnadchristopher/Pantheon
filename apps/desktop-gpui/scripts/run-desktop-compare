@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Whole-app comparison (start time, memory, idle CPU) of packaged desktop apps on one isolated gateway.
+#
+#   apps/desktop-gpui/scripts/run-desktop-compare TREE LABEL=KIND:EXECUTABLE [LABEL=KIND:EXECUTABLE ...]
+#   e.g. run-desktop-compare ~/src/tag gpui=gpui:~/rel/Hermes-gpui/hermes-desktop-gpui electron=electron:~/rel/Hermes-fork/Hermes
+#
+# TREE is the source of the release both apps came from; its gateway serves them. Sealed like run-kpi-bench:
+# loopback only, a disposable home under the artifact directory, a headless Gamescope display. Never the live
+# desktop or ~/.hermes. See desktop_compare.py for what is measured and how.
+#
+# Environment: COMPARE_RUNS (default 5), REAL_PAIR_PYTHON, REAL_PAIR_OUT, REAL_PAIR_TOOLS as in run-kpi-bench.
+set -euo pipefail
+umask 077
+scripts=$(dirname "$(realpath "$0")")
+(($# > 1)) || { echo "usage: run-desktop-compare TREE LABEL=KIND:EXECUTABLE [...]" >&2; exit 2; }
+tree=$(realpath "$1"); shift
+[[ -f $tree/apps/desktop-gpui/scripts/real_pair_backend.py ]] || { echo "no source tree at $tree" >&2; exit 2; }
+pairs=()
+for pair in "$@"; do
+  executable=$(realpath "${pair#*:}")
+  [[ -x $executable ]] || { echo "no executable at $executable" >&2; exit 2; }
+  pairs+=("${pair%%:*}:$executable")
+done
+python=${REAL_PAIR_PYTHON:-$HOME/.cache/pantheon-ship-venv/bin/python}
+[[ -x $python ]] || python=$(command -v python3)
+parent=${REAL_PAIR_OUT:-${LANE_DIR:-/tmp}}
+out=$(mktemp -d "$parent/desktop-compare.XXXXXXXX")
+mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp,x11}
+chmod 1777 "$out/x11"
+printf 'Artifacts: %s\n' "$out"
+s=$tree/apps/desktop-gpui/scripts  # the bridge exactly as the client embeds it (src/gateway.rs: BRIDGE)
+cat "$s/plugin_routes.py" <(echo) "$s/workflow_routes.py" <(echo) "$s/gateway_bridge.py" > "$out/bridge.py"
+export REAL_PAIR_PYTHON=$python REAL_PAIR_TREE=$tree REAL_PAIR_BRIDGE=$out/bridge.py COMPARE_RUNS=${COMPARE_RUNS:-5}
+export REAL_PAIR_EXTRA_PATH=${REAL_PAIR_TOOLS:-}
+inner=$(cat <<'EOF'
+set -euo pipefail
+out=$1; scripts=$2; shift 2
+unset DISPLAY WAYLAND_DISPLAY WAYLAND_SOCKET HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID NOTIFY_SOCKET
+[[ -n $REAL_PAIR_EXTRA_PATH ]] && export PATH="$REAL_PAIR_EXTRA_PATH:$PATH"
+export XDG_RUNTIME_DIR="$out/runtime" HOME="$out/home" XDG_CONFIG_HOME="$out/config" XDG_CACHE_HOME="$out/cache" \
+       XDG_DATA_HOME="$out/data" XDG_STATE_HOME="$out/state" TMPDIR="$out/tmp" PYTHONDONTWRITEBYTECODE=1 \
+       HERMES_HOME="$out/home/hermes"
+rc=0
+timeout 3600s dbus-run-session -- gamescope --backend headless --expose-wayland -W 1600 -H 1200 -w 1600 -h 1200 -- \
+  /usr/bin/python3 "$scripts/desktop_compare.py" "$out" "$@" > "$out/runner.log" 2>&1 || rc=$?
+exit $rc
+EOF
+)
+rc=0
+unshare --user --map-root-user --net --mount -- sh -c \
+  'ip link set lo up && mount --bind "$1/x11" /tmp/.X11-unix || exit 1; o=$1 s=$2 u=$3 g=$4; shift 4
+   exec unshare --user --map-user="$u" --map-group="$g" -- bash -c "$0" desktop-compare "$o" "$s" "$@"' \
+  "$inner" "$out" "$scripts" "$(id -u)" "$(id -g)" "${pairs[@]}" || rc=$?
+grep -a -E '^(STEP|RUN|SUMMARY)' "$out/runner.log" || tail -30 "$out/runner.log"
+printf 'Artifacts: %s\n' "$out"
+exit $rc
