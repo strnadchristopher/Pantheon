@@ -1,5 +1,6 @@
 """Oracle's attention list (``home_attention``) through the canonical gateway: grouping, asks, the
 person's choices about the feed, answers that are safe to repeat, the change push, and compatibility."""
+import asyncio
 import json
 import threading
 import time
@@ -17,6 +18,7 @@ from hermes_cli.sqlite_util import write_txn
 from tests.gateway.test_home_dispatch import rpc
 from tests.gateway.test_project_manager import project_gateway
 from tests.gateway.test_shared_home import _resume, _viewer, synthetic_owner
+from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 
@@ -244,6 +246,55 @@ async def test_the_change_push_and_older_clients(tmp_path, monkeypatch):
         needs = json.loads(next(line for line in text.splitlines()
                                 if line.startswith('Waiting on the user')).split(': ', 1)[1])
         assert needs[0]['key'] == sid
+
+
+@pytest.mark.asyncio
+async def test_clients_reading_at_once_share_a_read_that_began_after_they_asked(monkeypatch):
+    started, release, running = [], threading.Event(), []
+
+    def slow(authority, principal):
+        running.append(1)
+        assert len(running) == 1, 'one read at a time'
+        started.append(principal)
+        release.wait(5)
+        running.pop()
+        return {'revision': str(len(started)), 'groups': []}
+
+    monkeypatch.setattr(attention, 'snapshot', slow)
+    authority = SimpleNamespace()
+    first = asyncio.create_task(attention._next_snapshot(authority, 'me'))
+    await async_wait_until(lambda: started)
+    late = [asyncio.create_task(attention._next_snapshot(authority, 'me')) for _ in range(6)]
+    await async_wait_until(lambda: 'me' in authority._attention_reads)  # the late readers are queued
+    late.pop().cancel()
+    release.set()
+    assert (await first)['revision'] == '1'
+    assert {(await task)['revision'] for task in late} == {'2'}
+    assert len(started) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_feed_opens_the_board_store_as_often_for_many_cards_as_for_one(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        opened, connect = [], projects_db.connect
+
+        def counted(*args, **kwargs):
+            opened.append(1)
+            return connect(*args, **kwargs)
+
+        def cost(names):
+            for name in names:
+                sid = _chat(env, name, project_id=env.pid)
+                with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+                    _card(db, env, env.pid, name, 'done', session=sid)
+            opened.clear()
+            attention.snapshot(env.authority, env.owner.subject)
+            return len(opened)
+
+        monkeypatch.setattr(projects_db, 'connect', counted)
+        one = cost(['a'])
+        assert one and cost(['b', 'c', 'd', 'e']) == one
 
 
 def test_pull_request_lines_and_check_states():

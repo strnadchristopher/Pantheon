@@ -62,10 +62,10 @@ async def create_task_chat(authority, actor, request_id, project, *, client_loca
     return staged
 
 
-def named_card(authority, card):
+def named_card(authority, card, *, agent=True):
     """Project the current session name, its agent (and, In Progress, its latest step) without changing
-    the saved task or its revision."""
-    if card['session_id'] and (name := agent_name(authority, card['session_id'])):
+    the saved task or its revision. ``agent=False`` leaves the agent to a caller that reads them in one go."""
+    if agent and card['session_id'] and (name := agent_name(authority, card['session_id'])):
         card = dict(card, agent_name=name)
     if card['session_id'] and card['status'] != 'todo':
         title = authority_persistence(authority).sessions.get_title(card['session_id'])

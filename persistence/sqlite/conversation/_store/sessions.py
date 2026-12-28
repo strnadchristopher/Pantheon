@@ -1590,12 +1590,15 @@ def search_sessions(
         ws_clause, ws_params = _workspace_key_clause(workspace_key)
         where_clauses.append(ws_clause)
         params.extend(ws_params)
+    # Pick the page from ids alone: sorting whole rows carried every match's system prompt through the sort.
     return [_session_row_dict(row) for row in holder._read_all(
-        "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved, "
-        f"{_sql_session_last_active('s')} AS last_active "
-        "FROM sessions s LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
-        f"{_where_sql(where_clauses, ' ')} "
-        "ORDER BY last_active DESC, s.started_at DESC, s.id DESC LIMIT ? OFFSET ?",
+        "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved, page.last_active "
+        f"FROM (SELECT s.id, {_sql_session_last_active('s')} AS last_active "
+        f"FROM sessions s {_where_sql(where_clauses, ' ')} "
+        "ORDER BY last_active DESC, s.started_at DESC, s.id DESC LIMIT ? OFFSET ?) page "
+        "JOIN sessions s ON s.id = page.id "
+        "LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
+        "ORDER BY page.last_active DESC, s.started_at DESC, s.id DESC",
         [*params, limit, offset],
     )]
 
