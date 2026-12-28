@@ -211,6 +211,7 @@ src/update_panel.rs PARITY_APP_UPDATE_ONLY=1,PARITY_UPDATER_ONLY=1
 src/updates_page.rs PARITY_APP_UPDATE_ONLY=1
 src/updates_ui.rs PARITY_FIVE_ONLY=1
 src/usage_hold.rs logic
+src/user_device.rs logic
 src/user_echo.rs logic
 src/voice.rs logic
 src/voice/continuity.rs logic
@@ -237,6 +238,7 @@ src/workspace_replies.rs full
 src/workspace_state.rs logic
 src/workspace_suggest.rs logic
 src/workspace_tile.rs full
+src/workspace_user_device.rs PARITY_APPROVALS_ONLY=1
 src/workspace_voice.rs PARITY_PRAXIS_VOICE=1
 src/workspace_voice_settings.rs PARITY_VOICEUX_ONLY=1
 # Journey scripts, fixtures and plugins: the journey that runs them.

@@ -494,6 +494,7 @@ impl Workspace {
                     | Operation::NativeInventory
                     | Operation::NativeToggle
                     | Operation::Capabilities
+                    | Operation::DeclareDevice
                     | Operation::Manage(..)
                     | Operation::Workflow(..)
                     | Operation::Routines(_)

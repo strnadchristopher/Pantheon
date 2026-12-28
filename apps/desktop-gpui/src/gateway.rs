@@ -108,6 +108,7 @@ pub enum Incoming {
     ServerRequest {
         id: String,
         method: String,
+        params: Value,
     },
     Disconnected(String),
     SignInRequired,
@@ -454,6 +455,11 @@ impl Gateway {
         }))
     }
 
+    /// Answers a server request later, from another thread.
+    pub fn responder(&self) -> Responder {
+        Responder(self.outgoing.clone())
+    }
+
     fn send(&self, frame: Value) -> Result<(), String> {
         let text = frame.to_string();
         if text.len() + 1 > MAX_FRAME as usize {
@@ -462,6 +468,21 @@ impl Gateway {
         self.outgoing
             .try_send(text)
             .map_err(|_| "Gateway connection cannot accept the request".into())
+    }
+}
+
+pub struct Responder(Sender<String>);
+
+impl Responder {
+    /// Blocks while the connection is busy; an answer to a closed connection is dropped.
+    pub fn answer(self, id: &str, answer: Result<Value, (i64, String)>) {
+        let frame = match answer {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+            Err((code, message)) => {
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+            }
+        };
+        let _ = self.0.send_blocking(frame.to_string());
     }
 }
 
@@ -738,7 +759,11 @@ fn decode_frame(
                 .map(Some)
         }
         (Some(method), Some(Value::String(id))) if id.starts_with("srq-") => {
-            Ok(Some(Incoming::ServerRequest { id, method }))
+            Ok(Some(Incoming::ServerRequest {
+                id,
+                method,
+                params: frame.params.unwrap_or_default(),
+            }))
         }
         (None, Some(Value::Number(id))) => {
             let Some(req_id) = id.as_u64() else {

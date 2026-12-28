@@ -72,6 +72,7 @@ pub mod praxis;
 pub mod prompt_history;
 pub mod stt_settings;
 pub mod usage_hold;
+pub mod user_device;
 pub mod user_echo;
 
 pub mod artifacts;

@@ -1332,7 +1332,7 @@ mod tests {
             .unwrap()
             .unwrap()
         {
-            Incoming::ServerRequest { id, method } => {
+            Incoming::ServerRequest { id, method, .. } => {
                 assert_eq!(method, "secret");
                 gateway.unsupported_request(&id).unwrap();
             }
