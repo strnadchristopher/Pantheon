@@ -15,6 +15,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
+from hermes_constants import get_hermes_home
 from agent.subagents.background import ADMISSION_FAILED, QUEUE_FULL, RETIRING, _new_delegation_id, record_unit_child
 from agent.subagents.child_run import (
     _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
@@ -24,7 +25,8 @@ from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
     format_batch_tag,
 )
-from agent.subagents.registry import _capture_gateway_steer_authority, _drop_queued, _start_queued
+from agent.subagents.registry import _capture_gateway_steer_authority, _drop_queued, _mark_held, _start_queued
+from agent.subagents.resumable import AUTO_AT, classify
 from agent.subagents.run_queue import BACKGROUND, RunQueue, Ticket, stop_requested
 from agent.subagents.results import _finalize_child_results
 
@@ -81,18 +83,42 @@ class _Batch:
             parent = self.parent_agent if ticket is not None and ticket.follows_parent else None
             if ticket is not None and not ticket.wait(lambda: stop_requested(child, parent)):
                 return _skip_queued(self, i, child)
-            return _run_single_child(
+            entry = _run_single_child(
                 task_index=i, goal=task["goal"] + _start_queued(child), child=child, parent_agent=self.parent_agent,
                 **self.owner_kwargs())
+            if ticket is not None and not ticket.follows_parent:  # before this slot is given to the next in line
+                _hold_route(ticket, entry)
+            return entry
         finally:
             if ticket is not None:
                 ticket.release()
 
 
+def _route_key(child: Any) -> Optional[str]:
+    """What shares a provider limit: the endpoint, the profile whose credentials it uses, and the fallback chain
+    (a child with another chain still has somewhere to go). None when the child has no known endpoint."""
+    build = getattr(child, "_delegate_resume", None)
+    if not isinstance(build, dict) or not build.get("endpoint"):
+        return None
+    home = getattr(child, "_delegate_profile_home", None) or get_hermes_home()
+    return json.dumps([build["endpoint"], str(home), getattr(child, "_fallback_chain", None)],
+                      sort_keys=True, default=str)
+
+
+def _hold_route(ticket: Ticket, entry: dict[str, Any]) -> None:
+    """A child ended on a limit that names its reset (its own fallback chain already tried): queued tasks on the
+    same route wait for it instead of starting and failing in turn."""
+    _, mode, resets_at = classify(entry, None)
+    if mode == AUTO_AT and ticket.route is not None and resets_at > time.time():
+        for child in ticket.queue.hold(ticket.route, resets_at):
+            _mark_held(child, resets_at)
+
+
 def _enqueue(batch: _Batch, queue: RunQueue, *, follows_parent: bool = False) -> None:
     """Give every child a place in line; those with no free slot are listed as queued until they start."""
     for _, task, child in batch.children:
-        child._delegate_ticket, must_wait = queue.join(batch.max_children, follows_parent=follows_parent)
+        child._delegate_ticket, must_wait = queue.join(
+            batch.max_children, follows_parent=follows_parent, child=child, route=_route_key(child))
         if must_wait:
             _register_child(child, batch.parent_agent, task["goal"], queued=True, **batch.owner_kwargs())
 

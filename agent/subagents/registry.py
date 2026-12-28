@@ -118,6 +118,14 @@ def _drop_queued(agent: Any) -> None:
         if record is not None and record.get("agent") is agent:
             del _active_subagents[sid]
 
+def _mark_held(agent: Any, until: float) -> None:
+    """A queued child is waiting for a provider limit to reset: ``action='list'`` says until when."""
+    sid = getattr(agent, "_subagent_id", None)
+    with _active_subagents_lock:
+        record = _active_subagents.get(sid) if isinstance(sid, str) else None
+        if record is not None and record.get("agent") is agent:
+            record["held_until"] = until
+
 def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
     """Atomically close steer acceptance and drain its final durable artifact. ``steer_subagent`` holds the same
     registry lock through ``agent.steer``, so either acceptance wins and this drain sees its exact text, or closure
@@ -223,6 +231,7 @@ def _start_queued(agent: Any) -> str:
         record = _active_subagents.get(sid) if isinstance(sid, str) else None
         if record is not None and record.get("agent") is agent:
             record["status"] = "running"
+            record.pop("held_until", None)
         notes = getattr(agent, "_delegate_queued_steer", None)
         if not isinstance(notes, list) or not notes:
             return ""
@@ -330,6 +339,8 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),
             "live_transcript": getattr(r.get("agent"), "_live_transcript_path", None),
+            # Set while a provider limit keeps a queued child from starting (epoch seconds).
+            **({"held_until": r["held_until"]} if r.get("held_until") else {}),
         })
     from agent.subagents.auto_resume import waiting_entries
     live = {e["subagent_id"] for e in entries}

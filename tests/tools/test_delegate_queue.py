@@ -33,6 +33,12 @@ class _Child:
         self._interrupt_requested = False
         self.started, self.release, self.closed = threading.Event(), threading.Event(), threading.Event()
         self.steers = []
+        self.limit_resets_at = None
+
+    def on_route(self, name, fallback=None):
+        self._delegate_resume = {"endpoint": [name, None]}
+        self._fallback_chain = fallback or []
+        return self
 
     def run_conversation(self, **_kwargs):
         with _Child.lock:
@@ -44,6 +50,10 @@ class _Child:
             while not self.release.wait(0.02):
                 if self._interrupt_requested:
                     return {"final_response": "", "completed": False, "interrupted": True, "api_calls": 1, "messages": []}
+            if self.limit_resets_at:
+                return {"final_response": "", "completed": False, "failed": True, "error": "usage limit reached",
+                        "failure_reason": "rate_limit", "failure_resets_at": self.limit_resets_at, "api_calls": 1,
+                        "messages": []}
             return {"final_response": "done", "completed": True, "api_calls": 1, "messages": []}
         finally:
             with _Child.lock:
@@ -116,6 +126,14 @@ def _batch(parent, children):
 
 def _dispatch(batch):
     return json.loads(spawn._run_batch(batch, background=True))
+
+
+def _completion(completions):
+    """The unit's final event, past any early per-task failure notice."""
+    while True:
+        event = completions.get(timeout=10)
+        if not event.get("task_failure_notice"):
+            return event
 
 
 def _wait(predicate):
@@ -247,6 +265,52 @@ def test_steer_all_reaches_only_the_callers_children_and_queued_ones_start_with_
     results.get(timeout=10), results.get(timeout=10)
     assert "use the v2 API" in own[2].prompt
     assert all(not c.steers and "v2" not in c.prompt for c in other)
+
+
+def test_a_provider_limit_holds_queued_tasks_on_that_route_only_until_the_reset(results):
+    parent = _Parent()
+    limited = [_Child(0).on_route("anthropic"), _Child(1).on_route("anthropic")]
+    queued = [_Child(2).on_route("anthropic"), _Child(3).on_route("openai"),
+              _Child(4).on_route("anthropic", fallback=[{"provider": "openai"}])]
+    _dispatch(_batch(parent, limited + queued))
+    _wait(lambda: _Child.running == 2)
+    resets_at = time.time() + 2
+    limited[0].limit_resets_at = resets_at
+    for child in queued[1:]:
+        child.release.set()
+    limited[0].release.set()
+    # The other route and the child with somewhere else to go pass the held one.
+    assert queued[1].started.wait(10) and queued[2].started.wait(10)
+    limited[1].release.set()
+    _wait(lambda: len(_statuses()) == 1)
+    assert not queued[0].started.is_set()
+    row, = registry._list_payload(parent)["subagents"]
+    assert (row["status"], row["held_until"]) == ("queued", resets_at)
+    assert queued[0].started.wait(10) and time.time() >= resets_at
+    queued[0].release.set()
+    event = _completion(results)
+    assert [r["status"] for r in sorted(event["results"], key=lambda r: r["task_index"])] == [
+        "failed", "completed", "completed", "completed", "completed"]
+
+
+def test_a_held_task_can_still_be_stopped_and_a_joined_call_is_never_held(results):
+    children = [_Child(i).on_route("anthropic") for i in range(3)]
+    children[0].limit_resets_at = time.time() + 3600
+    _dispatch(_batch(_Parent(), children))
+    _wait(lambda: _Child.running == 2)
+    children[0].release.set()
+    children[1].release.set()
+    _wait(lambda: len(_statuses()) == 1 and _Child.running == 0)
+    assert registry.interrupt_subagent(children[2]._subagent_id)
+    assert {r["status"] for r in _completion(results)["results"]} == {"failed", "completed", "interrupted"}
+    assert not children[2].started.is_set()
+
+    joined = [_Child(i).on_route("anthropic") for i in range(10, 13)]
+    joined[0].limit_resets_at = time.time() + 3600
+    for child in joined:
+        child.release.set()
+    out = _execute_and_aggregate(_batch(_Parent("joined"), joined))
+    assert [r["status"] for r in out["results"]] == ["failed", "completed", "completed"]
 
 
 def test_a_ticket_released_before_its_turn_does_not_block_the_line():
