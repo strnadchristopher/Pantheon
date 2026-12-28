@@ -16,6 +16,7 @@ import difflib
 import hashlib
 import json
 import logging
+from dataclasses import dataclass, field
 import secrets
 import time
 from abc import ABC, abstractmethod
@@ -24,6 +25,7 @@ from pathlib import Path
 
 from tools.binary_extensions import has_binary_extension
 from agent.file_safety import get_write_denied_error
+from agent.redaction.cut import CONTEXT_CHARS, CUT_LINE_MARK
 from tools.file_operations_common import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings, _strip_bom,
@@ -93,6 +95,21 @@ def describe_binary_file(sample: Optional[bytes], file_size: int) -> str:
     else:
         size = f"{file_size} bytes"
     return f"Binary file ({kind}, {size}) — cannot display as text."
+
+
+@dataclass
+class PageResult(ReadResult):
+    """A page some of whose lines were cut: line number -> what followed the shown part."""
+    _cut_lines: dict[int, str] = field(default_factory=dict)
+
+
+def cut_line_rests(content: str, start_line: int) -> dict[int, str]:
+    """Line number -> what followed the shown part, for each line ``_add_line_numbers`` clamps: the
+    redaction check needs it to find a secret the clamp split."""
+    from tools.results import get_max_line_length  # health: allow PLC0415 -- lazy like the other limit reads here
+    limit = get_max_line_length()
+    return {number: line[limit:limit + CONTEXT_CHARS]
+            for number, line in enumerate(content.split('\n'), start=start_line) if len(line) > limit}
 
 
 class FileOperations(ABC):
@@ -528,7 +545,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # blank line in a page keeps its own number.
         content = content.removesuffix('\n')
         return '\n'.join(
-            f"{i}|{line if len(line) <= max_line_length else line[:max_line_length] + '... [truncated]'}"
+            f"{i}|{line if len(line) <= max_line_length else line[:max_line_length] + CUT_LINE_MARK}"
             for i, line in enumerate(content.split('\n'), start=start_line))
 
     def _expand_path(self, path: str) -> str:
@@ -840,13 +857,12 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in content.split('\n'))
-        return ReadResult(
+        cut_lines = cut_line_rests(content, offset)
+        return PageResult(
+            _cut_lines=cut_lines,
             content=self._add_line_numbers(content, offset), total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),
-            truncated_lines=True if truncated_lines else None)
+            truncated_lines=True if cut_lines else None)
 
     def read_file(self, path: str, offset: int = 1, limit: int = 2000) -> ReadResult:
         """Read a file with pagination, binary detection, and line numbers.
@@ -870,7 +886,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return self._read_file_sequential(path, offset, limit)
 
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         sentinel = _new_sentinel(_READ_SENTINEL_PREFIX)
         probe = self._exec(self._read_probe_cmd(path, offset, end_line, line_clamp_bytes, sentinel))
@@ -984,7 +1000,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
             return self._image_redirect_result(file_size)
 
         from tools.results import get_max_line_length
-        clamp = 4 * get_max_line_length() + 1
+        clamp = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
 
         page: list[bytes] = []
@@ -1063,7 +1079,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         reaches ``head``/``sed``. A missing path echoes ``MISSING_SENTINEL`` (a compound
         command only reports its last status). Every stage silences stderr: the local
         backend merges stderr into stdout and a stray diagnostic would land inside a
-        segment. The byte clamp is ``4 * max_line_length + 1``; see ``_read_file_sequential``."""
+        segment. The byte clamp is ``4 * max_line_length + 1`` plus the text the redaction check reads; see ``_read_file_sequential``."""
         arg = self._escape_shell_arg(path)
         mark = f"echo {sentinel}"
         return (
@@ -1136,7 +1152,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         # (silent truncation). UTF-8 codepoints are ≤4 bytes, so every over-long
         # line still trips the char clamp, which also drops a boundary-split U+FFFD.
         from tools.results import get_max_line_length
-        line_clamp_bytes = 4 * get_max_line_length() + 1
+        line_clamp_bytes = 4 * get_max_line_length() + 1 + CONTEXT_CHARS
         end_line = offset + limit - 1
         read_result = self._exec(
             f"sed -n '{offset},{end_line}p' {self._escape_shell_arg(path)}"
@@ -1197,13 +1213,12 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
                     f"Note: offset {offset} is beyond the end of the file "
                     f"({total_lines} lines total). Retry with offset <= "
                     f"{total_lines}."))
-        from tools.results import get_max_line_length
-        max_line_length = get_max_line_length()
-        truncated_lines = any(len(line) > max_line_length for line in read_output.split('\n'))
-        return ReadResult(
+        cut_lines = cut_line_rests(read_output, offset)
+        return PageResult(
+            _cut_lines=cut_lines,
             content=self._add_line_numbers(read_output, offset), total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=hint,
-            truncated_lines=True if truncated_lines else None)
+            truncated_lines=True if cut_lines else None)
 
     def _unicode_variant_match(self, path: str) -> Optional[str]:
         """On-disk spelling of a file whose name is unicode-equivalent to ``path``
@@ -1613,7 +1628,7 @@ class ShellFileOperations(LintMixin, SearchMixin, FileOperations):
         and a success-shaped no-op stops the model burning turns on re-reads.
         Otherwise attach a best-effort "Did you mean?" snippet to the error."""
         from tools.fuzzy_match import format_no_match_hint, is_already_applied
-        if is_already_applied(content, old_string, new_string):
+        if is_already_applied(content, old_string, new_string, error):
             return PatchResult(
                 success=True, no_change=True,
                 note=(

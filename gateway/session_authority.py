@@ -28,6 +28,7 @@ from gateway.session_contract import (
 )
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
+from gateway.session_keyed_turn import keyed_turn
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
@@ -100,6 +101,10 @@ class LiveSession:
     # claim is still started, but receipt and pending readers see the turn its viewers saw end
     # (``session_settlement_recovery._settle_when_space_returns``) until the settlement commits.
     shown: dict = field(default_factory=dict)
+    # The last claim, and its generation once a stop sent it back to the queue (gateway/session_claim_return.py).
+    claim: object = None
+    returned_generation: int | None = None
+    return_task: object = None  # that return's write
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
@@ -167,25 +172,6 @@ def _log_drain_failure(task):
         return
     import logging
     logging.getLogger(__name__).error('Session drain task died: %r', task.exception())
-
-
-
-@contextlib.asynccontextmanager
-async def keyed_turn(table, key, *, queued=None):
-    """One FIFO turn per *key*: ``table[key]`` is ``[asyncio.Lock(), holder + waiters]``, created on
-    first use and deleted when the last one leaves. asyncio's Lock is FIFO and a cancelled waiter gives
-    up only its own place. *queued* runs (before waiting) when an earlier turn holds or awaits the key."""
-    entry = table.setdefault(key, [asyncio.Lock(), 0])
-    entry[1] += 1
-    if queued is not None and entry[1] > 1:
-        queued()
-    try:
-        async with entry[0]:
-            yield
-    finally:
-        entry[1] -= 1
-        if not entry[1]:
-            del table[key]
 
 
 class SessionAuthority:
@@ -1151,9 +1137,9 @@ class SessionAuthority:
         return self._receipt(row)
 
     async def cancel_or_claimed(self, actor, ref, admission_id):
-        """Cancel a row the caller read ``queued``: None once cancelled, else the started row the
-        drain claimed between that read and the cancel commit (``stale_generation``), which the
-        caller must stop instead of refusing a live execution."""
+        """Cancel a row the caller read ``queued``: None once cancelled, else the started row the drain claimed
+        meanwhile, which the caller must stop instead of refusing a live execution. A claim that a gateway stop put
+        back in the queue (``session_claim_return``) is cancelled there: refused, it would run after the restart."""
         try:
             await self.cancel_queued(actor, ref, admission_id)
             return None
@@ -1161,9 +1147,9 @@ class SessionAuthority:
             if exc.reason != 'stale_generation':
                 raise
         row = admission_row(await authority_persistence(self).aio.admissions.get(admission_id=admission_id))
-        if row is None or row['status'] != 'started':
+        if row is None or row['status'] not in ('queued', 'started'):
             raise AuthorityRefusal('stale_generation')
-        return row
+        return row if row['status'] == 'started' else await self.cancel_or_claimed(actor, ref, admission_id)
 
     async def _commit_cancel(self, ref, admission_id, before):
         if before.status == 'queued':
@@ -1288,6 +1274,9 @@ class SessionAuthority:
         """Stop this claim. ``on_stopped(landed)`` runs in the same loop step: whether the Stop was delivered
         to the turn's agent or latched for the one it adopts (a turn that already returned is not stopped)."""
         self.authorize(actor, ref, 'session:control')
+        if generation is not None and self.sessions[ref.session_id].returned_generation == generation:
+            from gateway.session_claim_return import stop_returned
+            return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
@@ -1358,9 +1347,11 @@ class SessionAuthority:
         already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
         awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
         stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
-        execution = self.sessions[ref.session_id].event_stream.execution
-        return (execution.get('execution_generation') == generation
-                and execution.get('admission_id') in self.pending_results)
+        live = self.sessions[ref.session_id]
+        execution = live.event_stream.execution
+        return live.returned_generation == generation or (
+            execution.get('execution_generation') == generation
+            and execution.get('admission_id') in self.pending_results)
 
     def steer_agent(self, ref, generation, text, voice=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
@@ -1632,13 +1623,16 @@ class SessionAuthority:
                     try:
                         self._require_admission_open()
                     except AuthorityRefusal:
-                        await self._return_claim(store, claimed)
-                        raise
+                        from gateway.session_claim_return import return_unstamped
+                        if await return_unstamped(self, ref, live, claimed):
+                            raise
                     if claimed.request_id in live.held_requests:
                         await self._return_claim(store, claimed)
                         # The Stop's hold may have published this row as started: show it queued (held).
                         self._publish_pending(ref)
                         return 'held'
+                    # A stop that was called off can claim the returned message again, under the same generation.
+                    live.claim, live.returned_generation = claimed, None
                 return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
             row = await tracked_write(self, lambda: store.admissions.claim(
                 epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head),
@@ -1800,6 +1794,7 @@ class SessionAuthority:
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
         the FIFO and re-raises ManagedExecutionUnknown."""
+        from gateway.session_claim_return import ClaimReturned
         from gateway.session_finite import execute_finite_admission
         from gateway.session_managed_worker import ManagedExecutionUnknown
         review = getattr(live.review, '_background_review_run', None)
@@ -1832,12 +1827,15 @@ class SessionAuthority:
                 return None, 'settled_unknown'
             self._pause(ref, 'unknown_execution')
             raise
+        except ClaimReturned:
+            raise
         except Exception:
             import logging
             logging.getLogger(__name__).exception('Admitted turn %s failed', row['admission_id'])
             return 'The admitted turn failed.', 'failed'
 
     async def _drain(self, ref):
+        from gateway.session_claim_return import ClaimReturned, release_returned
         from gateway.session_managed_worker import ManagedExecutionUnknown
         live = self.sessions[ref.session_id]
         while True:
@@ -1887,6 +1885,9 @@ class SessionAuthority:
                 self.deferred_resets.pop(live.route, None)
                 from gateway.session_ingress import fire_post_delivery
                 await fire_post_delivery(self, admission_id)  # cancelled mid-turn: as an adapter task's finally
+                if isinstance(exc, ClaimReturned):
+                    release_returned(self, ref, live)
+                    return
                 if isinstance(exc, ManagedExecutionUnknown):
                     return
                 raise
@@ -1907,17 +1908,6 @@ class SessionAuthority:
                 raise
             if not advance:
                 return
-
-    @staticmethod
-    async def _run_deferred_reset(route, reset):
-        """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
-        waiter wakes: a delivery retry or the next DM then reads the fresh target."""
-        if reset is not None:
-            try:
-                await reset()
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)
 
     async def _resolve_settled_waiter(self, admission_id, response):
         """Hand the settled reply to its waiter. The adapter sending it adopted the turn's crash marker

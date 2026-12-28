@@ -40,7 +40,8 @@ def rows(frame):
     _, sidebar_top, _, sidebar_bottom = apply_rect(anchors["sidebar"])
     visible = []
     for name, anchor in anchors.items():
-        if name.startswith("stored:synthetic-"):
+        # Gwen's running chat (see `agent_names`) sorts first and has its own title.
+        if name.startswith("stored:synthetic-") and name != "stored:synthetic-081":
             _, top, _, bottom = apply_rect(anchor)
             if sidebar_top <= top and bottom <= sidebar_bottom:
                 visible.append((top, name.removeprefix("stored:")))
@@ -79,7 +80,7 @@ def journey(window, out, _log):
     open_chat(window, target)
     window.click("draft")
     window.state(draftFocused=True)
-    prefix, suffix = "Compare with", " details"
+    prefix, suffix = "compare with", " details"
     window.ids.type_ascii(prefix + suffix)
     window.state(draft=prefix + suffix)
     for _ in suffix:
@@ -107,6 +108,7 @@ def journey(window, out, _log):
     window.state(session=target, draft=prefix + suffix, draftFocused=True)
     shot(window, out, "dropped-header")
     transcript_links(window, out)
+    agent_names(window, out)
     print("Session reference drag acceptance passed", flush=True)
 
 
@@ -151,4 +153,46 @@ def transcript_links(window, out):
     window.ids.button(False)
     window.state(session="synthetic-005")
     shot(window, out, "transcript-link-opened")
-    print("Session reference transcript link acceptance passed", flush=True)
+    print("Session reference transcript links ok", flush=True)
+
+
+NAMES = "fixture-agent-names"
+MARK = "\u2030"
+
+
+def agent_names(window, out):
+    """An agent's name in chat links to its thread; resting on it shows what it is doing."""
+    window.click(f"stored:{NAMES}", from_edge=(18, 18))
+    window.state(session=NAMES, refreshing=False)
+
+    def body(frame):
+        texts = [a.get("text") or {} for n, a in frame["anchors"].items() if n.startswith("transcript-text/")]
+        return "\n".join(t.get("value", "") for t in texts)
+
+    link = "session-link/synthetic-081"
+    frame = window.wait(lambda f: link in f["anchors"] and "session-link/synthetic-080" in f["anchors"],
+                        "agent names did not become links")
+    # The question may be scrolled out of view: count the reply alone.
+    text = body(frame).split("What are", 1)[-1].partition("doing?")[2] or body(frame)
+    require(text.count(f"{MARK}Gwen") == 3, f"every mention of Gwen is a link: {text!r}")
+    require(text.count(f"{MARK}Hope") == 2, f"every mention of Hope is a link: {text!r}")
+    require("Hope that helps" in text and f"{MARK}Hope that" not in text, "an ordinary word is not a name")
+    require(f"{MARK}Humphrey" not in text, "an agent without a thread is plain text")
+    require("docs/Gwen.md" in text, "a file name is not a link")
+    shot(window, out, "agent-names")
+    require(not any(n.startswith("agent-card/") for n in window.read()["anchors"]), "a card shows only on hover")
+
+    x, y = centre(window.read()["anchors"][link])
+    window.ids.move_in_client(window.window, round(x), round(y))
+    frame = window.wait(lambda f: "agent-card/synthetic-081" in f["anchors"], "resting on a name showed no card")
+    card = frame["anchors"]["agent-card/synthetic-081"]["text"]
+    require(card == {"name": "Gwen", "title": "Polish the release notes", "status": "Working",
+                     "activity": "Running the changelog check"}, f"the card is out of date: {card}")
+    time.sleep(.3)
+    window.png(out / "session-ref-agent-card.png")
+    window.ids.button(True)
+    time.sleep(.05)
+    window.ids.button(False)
+    window.state(session="synthetic-081")
+    window.wait(lambda f: not any(n.startswith("agent-card/") for n in f["anchors"]), "the card outlived its chat")
+    print("Agent names ok", flush=True)

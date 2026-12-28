@@ -187,7 +187,7 @@ def long_history(window, out, log):
 
 def journey(window, out, log):
     label = window.wait(lambda f: 'home-row-label' in f['anchors'], 'Oracle sidebar row did not paint')
-    require(label['anchors']['home-row-label']['text'] == {'label': 'Oracle'}, 'sidebar row is not named Oracle')
+    require(label['anchors']['home-row-label']['text'] == {'label': 'Hermes'}, 'sidebar row does not show the main agent\'s configured name')
     if os.environ.get('PARITY_HOME_STEP') == 'subagents':
         subagents_alone(window, out, log)
         return

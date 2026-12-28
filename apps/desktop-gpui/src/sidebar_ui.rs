@@ -1,5 +1,6 @@
 use super::{
-    Layout, SESSION_ROW_HEIGHT, SESSION_ROW_TWO_LINE_HEIGHT, button, column, muted, probe, row,
+    Layout, SESSION_ROW_HEIGHT, SESSION_ROW_PILLS, SESSION_ROW_TWO_LINE_HEIGHT, button, column,
+    muted, probe, row,
 };
 use crate::{
     portal_background::sidebar_surface,
@@ -505,7 +506,79 @@ impl Workspace {
         rows
     }
 
-    /// One 40px chat row: title, optional trailing status, and hover actions
+    /// A section's heading: press it to fold the section away and again to bring it back.
+    pub(crate) fn section_heading(
+        &self,
+        key: &str,
+        label: &str,
+        name: Div,
+        first: bool,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let folded = self.ui_settings.section_collapsed(key);
+        let section = key.to_owned();
+        // Groups breathe: more air above a heading than below it.
+        div()
+            .w_full()
+            .flex_none()
+            .pt(px(if first { 0. } else { 12. }))
+            .child(
+                button(SharedString::from(format!("section:{key}")), "", palette)
+                    .relative()
+                    .w_full()
+                    .h(px(28.))
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .children(probe::region(&self.probe, format!("group-{label}"), None))
+                    .child(name.flex_1().min_w_0())
+                    .child(crate::icons::icon(
+                        if folded {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        },
+                        palette.muted,
+                        14.,
+                    ))
+                    .on_click(cx.listener(move |app, _, _, cx| {
+                        app.ui_settings.toggle_section(&section);
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// A project section's name, and how many of its chats are unread.
+    pub(crate) fn project_group_name(
+        &self,
+        project: Option<&hermes_desktop_gpui::wire::ProjectRef>,
+        label: &str,
+        unread: usize,
+        palette: Palette,
+    ) -> Div {
+        row()
+            .gap(px(10.))
+            .children(
+                project.map(|project| {
+                    self.project_badge(&project.id, &project.color, 7., 16., palette)
+                }),
+            )
+            .child(
+                crate::ui::row_title(label.to_owned())
+                    .text_size(crate::theme::scaled(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(palette.ink),
+            )
+            .when(unread > 0, |name| {
+                name.child(
+                    muted(format!("{unread} new"), palette).text_size(crate::theme::scaled(12.)),
+                )
+            })
+    }
+
+    /// One chat row: its project's and agent's pills over the title, optional trailing status, and hover actions
     /// (an optional `control`, then archive or restore) that replace the
     /// status while the row is hovered.
     #[allow(clippy::too_many_arguments)]
@@ -541,10 +614,15 @@ impl Workspace {
         // Only live chats get the menu; archived rows keep Restore alone.
         let has_menu = archive;
         let note = self.pantheon.note(&sid).map(str::to_owned);
-        let project_bar = view
-            .project
-            .as_ref()
-            .map(|project| crate::ui::pantheon_ui::project_fill(Some(project), palette.muted));
+        let pills = (view.project.is_some() || view.agent.is_some()).then(|| {
+            crate::ui::pantheon_ui::owner_pills(
+                view.project.as_ref(),
+                view.agent.as_deref(),
+                palette,
+            )
+            .children(probe::region(&self.probe, format!("pills:{sid}"), None))
+        });
+        let has_pills = pills.is_some();
         let name = self.row_label(&sid, &view, selected, palette, cx);
         // The chat's newest action or message under its title (`session_latest`). Every row
         // keeps the second line's room once the gateway sends lines, so a line that arrives
@@ -583,7 +661,7 @@ impl Workspace {
                 SESSION_ROW_TWO_LINE_HEIGHT
             } else {
                 SESSION_ROW_HEIGHT
-            }))
+            } + if has_pills { SESSION_ROW_PILLS } else { 0. }))
             .w_full()
             .flex_none()
             .gap(px(8.))
@@ -602,20 +680,6 @@ impl Workspace {
             .children(probe::region(&self.probe, format!("stored:{sid}"), None))
             .when(selected, |item| item.bg(palette.selected))
             .when(busy, |item| item.opacity(0.5))
-            // The project's colour as an inset bar on the row's leading edge.
-            // Absolute, so the title never moves for it.
-            .when_some(project_bar, |item, fill| {
-                item.child(
-                    div()
-                        .absolute()
-                        .left(px(2.))
-                        .top(px(11.))
-                        .bottom(px(11.))
-                        .w(px(3.))
-                        .rounded_full()
-                        .bg(fill),
-                )
-            })
             .child(
                 canvas(
                     move |bounds, _, _| {
@@ -635,7 +699,7 @@ impl Workspace {
                     }
                 }
             }))
-            .child(if two_lines {
+            .child(
                 div()
                     .flex_1()
                     .min_w_0()
@@ -643,13 +707,13 @@ impl Workspace {
                     .flex_col()
                     .justify_center()
                     .gap(px(1.))
-                    .child(div().flex().items_center().min_w_0().child(name))
-                    .child(
+                    .children(pills.map(|pills| pills.mb(px(3.))))
+                    .child(div().w_full().flex().items_center().min_w_0().child(name))
+                    .children(two_lines.then(|| {
                         div()
                             .relative()
                             .w_full()
                             .h(px(16.))
-                            .pl(px(14.))
                             .pr(px(6.))
                             .min_w_0()
                             .line_clamp(1)
@@ -665,11 +729,9 @@ impl Workspace {
                                         None,
                                     ))
                                     .child(line)
-                            }),
-                    )
-            } else {
-                div().flex_1().min_w_0().flex().items_center().child(name)
-            })
+                            })
+                    })),
+            )
             .when_some(note, |item, note| {
                 // A refused change: quiet, on the row it concerns, then gone.
                 item.child(
@@ -726,7 +788,8 @@ impl Workspace {
                     row()
                         .absolute()
                         .right(px(6.))
-                        .top_0()
+                        // Beside the title, clear of the pills.
+                        .top(px(if has_pills { SESSION_ROW_PILLS } else { 0. }))
                         .bottom_0()
                         .gap(px(2.))
                         .invisible()

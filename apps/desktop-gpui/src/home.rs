@@ -40,7 +40,10 @@ impl Workspace {
     }
 
     pub(crate) fn home_name(&self) -> &str {
-        "Oracle"
+        super::main_agent_name(
+            self.agent_name.as_ref().map(|name| name.as_ref()),
+            self.home.saved.agent_name.as_deref(),
+        )
     }
 
     pub(crate) fn is_home(&self, tile: &Tile) -> bool {
@@ -98,8 +101,9 @@ impl Workspace {
         } else if !self.overview_supported() && self.layout_count() >= 8 {
             // Oracle covers the chats and takes no place among them. Only where it is an ordinary
             // tile (Classic, a gateway without its overview) does the limit apply.
+            let notice = format!("Close a tile to open {}.", self.home_name());
             if let Some(tile) = self.tile_mut(self.active) {
-                tile.notice = Some("Close a tile to open Oracle.".into());
+                tile.notice = Some(notice);
             }
             cx.notify();
             return;

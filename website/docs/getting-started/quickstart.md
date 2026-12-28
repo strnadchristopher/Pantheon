@@ -52,7 +52,7 @@ Pick the row that matches your goal:
 
 ## 1. Install Hermes Agent
 ### Desktop app
-Pantheon's desktop is the native GPUI client for Linux x64 and Windows x64. Install it from this fork's [GitHub Releases](https://github.com/strnadchristopher/Pantheon/releases/latest) with `install-gpui.sh` (Linux) or `install-gpui.ps1` (Windows); see [Desktop & Webapp → Install](../user-guide/desktop.md#install). It connects to the agent the command-line install below provides, or to one on another machine.
+Pantheon's desktop is the native GPUI client for Linux x64 and Windows x64. Install it from this fork's [GitHub Releases](https://github.com/strnadchristopher/Pantheon/releases/latest) with `install-gpui.sh` (Linux) or `install-gpui.ps1` (Windows); see [Desktop & Webapp → Install](../user-guide/desktop.md#install). On Linux that one command also installs Hermes when it is missing. On Windows, run the command-line install below first.
 
 ### Command line
 For the agent, CLI and gateway, run:
@@ -61,14 +61,15 @@ For aarch64 Android devices, use the separate [Termux APT guide](./termux.md).
 
 #### Linux / macOS / WSL2
 ```bash
-curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash
 ```
 
 #### Windows (native)
 
 Run in powershell:
 ```powershell
-iex (irm https://hermes-agent.nousresearch.com/install.ps1) 
+$env:HERMES_REPO_URL = 'https://github.com/strnadchristopher/Pantheon.git'
+irm https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.ps1 | iex
 ```
 
 After it finishes, reload your shell:

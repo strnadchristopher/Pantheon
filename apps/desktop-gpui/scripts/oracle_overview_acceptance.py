@@ -153,7 +153,7 @@ def check_threads(window, out):
     # Oracle's own thread at work opens the same way; Escape goes back.
     window.click(f"oracle-working:{NEWSLETTER}")
     frame = window.wait(lambda f: thread_open(f, "oracle-newsletter"), "a working thread did not open in the pane")
-    require(oracle(frame)["thread"]["context"] == "Oracle", "Oracle's own thread is not marked as Oracle's")
+    require(oracle(frame)["thread"]["context"] == "Hermes", "Oracle's own thread does not carry the main agent's configured name")
     window.ids.key("Escape")
     window.wait(back_on_oracle, "Escape did not return to the overview")
 

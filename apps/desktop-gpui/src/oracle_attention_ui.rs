@@ -42,6 +42,7 @@ fn group_name(key: GroupKey, count: usize, palette: Palette) -> Div {
         .child(
             div()
                 .flex_none()
+                .mr(px(4.))
                 .size(px(6.))
                 .rounded_full()
                 .bg(group_tone(key, palette)),
@@ -699,7 +700,9 @@ impl Workspace {
                             12.,
                         ))
                     })
-                    .child(
+                    .child(crate::agent_avatar_ui::beside(
+                        row_data.agent_name.as_deref(),
+                        16.,
                         div()
                             .flex_1()
                             .min_w_0()
@@ -712,7 +715,7 @@ impl Workspace {
                                 row_data.agent_name.as_deref(),
                                 &row_data.title,
                             )),
-                    )
+                    ))
                     .when(!elapsed.is_empty(), |line| {
                         line.child(
                             div()

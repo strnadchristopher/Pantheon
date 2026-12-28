@@ -1,3 +1,5 @@
+pub mod agent_avatar;
+pub mod agent_mentions;
 pub mod backend_update;
 pub mod frontend_switch;
 pub mod gateway;

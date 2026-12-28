@@ -423,6 +423,11 @@ impl Workspace {
                 .justify_center()
                 .child(crate::theme::icon(icon, palette.ink.opacity(0.6), 16.))
         };
+        let close_label = if covers {
+            format!("Close {}", self.home_name())
+        } else {
+            "Close chat".to_owned()
+        };
         row()
             .id(("chat-header", key as usize))
             .when_some(drag, |header, drag| {
@@ -504,7 +509,11 @@ impl Workspace {
                 header.child(
                     icon_button("back-to-home".into(), "chevron-left")
                         .children(probe::region(&self.probe, "back-to-home", None))
-                        .tooltip(tooltip_with("Back to Oracle", None::<&str>, palette))
+                        .tooltip(tooltip_with(
+                            format!("Back to {}", self.home_name()),
+                            None::<&str>,
+                            palette,
+                        ))
                         .on_click(cx.listener(|app, _, window, cx| app.open_home(window, cx))),
                 )
             })
@@ -519,8 +528,8 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::brand::eye(
-                            palette.ink,
+                        .child(crate::agent_avatar_ui::avatar(
+                            self.home_name(),
                             if covers { 20. } else { 24. },
                         ))
                         .child(
@@ -564,16 +573,12 @@ impl Workspace {
                         format!("tile-close-{key}"),
                         Some(probe::Control {
                             role: "button",
-                            name: if covers { "Close Oracle" } else { "Close chat" }.into(),
+                            name: close_label.clone(),
                             focus: tile.close_focus.clone(),
                             disabled: false,
                         }),
                     ))
-                    .tooltip(tooltip_with(
-                        if covers { "Close Oracle" } else { "Close chat" },
-                        Some("Ctrl W"),
-                        palette,
-                    ))
+                    .tooltip(tooltip_with(close_label, Some("Ctrl W"), palette))
                     .on_click(cx.listener(move |app, _, w, cx| {
                         app.close_tile(key, w, cx);
                         // The clicked button is gone; hand focus to the draft.

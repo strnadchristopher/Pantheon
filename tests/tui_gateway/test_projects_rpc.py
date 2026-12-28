@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import shutil
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from hermes_cli import project_logos, projects_db
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence.conversation.sessions import NewSession
 from tui_gateway import server
@@ -959,3 +961,28 @@ def test_project_tree_rows_name_every_lineage_segment():
         "comp-tip": ("comp-root", ["comp-root", "comp-tip"]),
         "loc-b": (None, ["loc-a", "loc-b"]),
     }
+
+
+def test_logo_is_hermes_own_copy_and_goes_with_its_project():
+    png = b"\x89PNG\r\n\x1a\n" + b"x" * 40
+    pid = _call("projects.create", {"name": "Garden"})["project"]["id"]
+    stored = projects_db.projects_db_path().parent / "project-logos" / f"{pid}.png"
+
+    icon = _call("projects.set_logo", {"id": pid, "data": base64.b64encode(png).decode()})["project"]["icon"]
+    assert icon.startswith("logo:") and stored.read_bytes() == png
+    assert [p["icon"] for p in _call("projects.list")["projects"] if p["id"] == pid] == [icon]
+    assert base64.b64decode(_call("projects.get_logo", {"id": pid})["data"]) == png
+
+    for refused in ("not base64!", base64.b64encode(b"GIF89a").decode(),
+                    base64.b64encode(png + b"x" * project_logos.MAX_BYTES).decode()):
+        assert "error" in server._methods["projects.set_logo"](1, {"id": pid, "data": refused})
+    assert stored.read_bytes() == png
+
+    # A file someone removed by hand reads as no logo, not as a failure.
+    stored.unlink()
+    assert _call("projects.get_logo", {"id": pid}) == {"data": None}
+    assert not _call("projects.set_logo", {"id": pid, "data": None})["project"].get("icon")
+
+    _call("projects.set_logo", {"id": pid, "data": base64.b64encode(png).decode()})
+    _call("projects.delete", {"id": pid})
+    assert not stored.exists()

@@ -402,6 +402,19 @@ uv_bootstrap_target() {
 # (<store>/uv-<version>-<target>/, the store pm's store_root() resolves),
 # sha256-verified, so the byte authority is pm/lock.json - no astral-latest,
 # no curl|sh.
+# Some connections to GitHub's CDN crawl. Drop a slow one and resume on a new
+# one; the last try has no speed floor, so a slow line still finishes.
+fetch_uv() {
+    local _try _rc
+    rm -f "$2"
+    for _try in 1 2 3 4; do
+        _rc=0
+        curl -LsSf --speed-limit 131072 --speed-time 8 -C - "$1" -o "$2" || _rc=$?
+        [ "$_rc" -eq 28 ] || return "$_rc"
+    done
+    curl -LsSf -C - "$1" -o "$2"
+}
+
 UV_CMD=""
 ensure_uv() {
     [ -n "$UV_CMD" ] && return 0
@@ -425,7 +438,7 @@ ensure_uv() {
         mkdir -p "$_tmp"
         local _fetched_from="$UV_PIN_URL"
         # Only network availability failures permit trying identical mirrored bytes.
-        if curl -LsSf "$UV_PIN_URL" -o "$_tmp/uv.tar.gz"; then
+        if fetch_uv "$UV_PIN_URL" "$_tmp/uv.tar.gz"; then
             :
         else
             local _curl_status=$?
@@ -433,7 +446,7 @@ ensure_uv() {
                 5|6|7|18|22|28|52|55|56) ;;
                 *) rm -rf "$_tmp"; fail "failed to download pinned uv from $UV_PIN_URL (curl $_curl_status)" download_failed ;;
             esac
-            if [ -n "${UV_PIN_MIRROR:-}" ] && curl -LsSf "$UV_PIN_MIRROR" -o "$_tmp/uv.tar.gz"; then
+            if [ -n "${UV_PIN_MIRROR:-}" ] && fetch_uv "$UV_PIN_MIRROR" "$_tmp/uv.tar.gz"; then
                 _fetched_from="$UV_PIN_MIRROR"
             else
                 rm -rf "$_tmp"

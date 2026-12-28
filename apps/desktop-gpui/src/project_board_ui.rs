@@ -1,8 +1,9 @@
 //! Project boards, drawn: the sidebar's Projects menu, the board that slides
 //! over the sessions, its six columns and cards, and the one panel on the
 //! right that shows a card's text or its real chat.
+use super::Workspace;
 use super::approval_ui::wait_label;
-use super::{Overlay, Workspace};
+use super::pantheon_state::MenuPage;
 use crate::{
     probe::{self, Control},
     scrollbar::{Scrollbar, Scrolls},
@@ -281,6 +282,8 @@ impl Workspace {
         if open {
             for (index, project) in projects.iter().enumerate() {
                 let id = project.id.clone();
+                let (menu_id, key_id, bounds_id) = (id.clone(), id.clone(), id.clone());
+                let bounds_store = self.pantheon.row_bounds.clone();
                 let selected = current == Some(project.id.as_str());
                 items.push(
                     button(("projects-menu-item", index), "", palette)
@@ -297,10 +300,35 @@ impl Workspace {
                             format!("projects-menu-item:{}", project.name),
                             None,
                         ))
-                        .child(
-                            crate::ui::pantheon_ui::project_dot(&project.color, palette)
-                                .size(px(8.)),
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(move |app, event: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                let page = MenuPage::Project;
+                                app.open_menu(menu_id.clone(), page, event.position, window, cx);
+                            }),
                         )
+                        .on_key_down(cx.listener(move |app, event: &KeyDownEvent, window, cx| {
+                            let key = event.keystroke.key.as_str();
+                            if matches!(key, "menu" | "contextmenu")
+                                || (key == "f10" && event.keystroke.modifiers.shift)
+                            {
+                                cx.stop_propagation();
+                                app.row_menu_from_keys(key_id.clone(), window, cx);
+                            }
+                        }))
+                        // Where the keyboard opens this row's menu.
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    bounds_store.borrow_mut().insert(bounds_id, bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(self.project_badge(&project.id, &project.color, 8., 16., palette))
                         .child(row_title(project.name.clone()).text_color(palette.ink))
                         .when(self.boards.unread_in(&project.id) > 0, |item| {
                             let count = self.boards.unread_in(&project.id);
@@ -381,8 +409,7 @@ impl Workspace {
                                 .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-menu-new", None))
                                 .on_click(cx.listener(|app, _, window, cx| {
-                                    app.show(Overlay::Appearance, window, cx);
-                                    app.settings_tab = 1;
+                                    app.show_project_settings(window, cx);
                                     app.create_project(window, cx);
                                 })),
                         )
@@ -519,9 +546,11 @@ impl Workspace {
             })
             .when(self.boards.picker, |picker| picker.bg(palette.selected))
             .children(probe::region(&self.probe, "board-picker", None))
-            .children(project.map(|project| {
-                crate::ui::pantheon_ui::project_dot(&project.color, palette).size(px(8.))
-            }))
+            .children(
+                project.map(|project| {
+                    self.project_badge(&project.id, &project.color, 8., 16., palette)
+                }),
+            )
             .child(
                 row_title(project.map_or_else(|| "Projects".to_owned(), |p| p.name.clone()))
                     .text_size(crate::theme::scaled(14.))
@@ -636,16 +665,7 @@ impl Workspace {
                 let Some(id) = app.boards.project.clone() else {
                     return;
                 };
-                app.show(Overlay::Appearance, window, cx);
-                app.settings_tab = 1;
-                if app
-                    .pantheon
-                    .editing
-                    .as_ref()
-                    .is_none_or(|edit| edit.id != id)
-                {
-                    app.open_project_editor(id, window, cx);
-                }
+                app.open_project_settings(id, window, cx);
             }))
     }
 
@@ -1432,7 +1452,9 @@ impl Workspace {
                 row()
                     .items_start()
                     .gap(px(8.))
-                    .child(
+                    .child(crate::agent_avatar_ui::beside(
+                        view.card.agent_name.as_deref(),
+                        16.,
                         div()
                             .flex_1()
                             .min_w_0()
@@ -1446,7 +1468,7 @@ impl Workspace {
                             } else {
                                 view.label()
                             }),
-                    )
+                    ))
                     // Unread until the person opens it.
                     .when(unread, |title| {
                         title.child(
@@ -1745,14 +1767,16 @@ impl Workspace {
                             spread_radius: px(0.),
                         }])
                         .children(probe::region(&self.probe, "board-ghost", None))
-                        .child(
+                        .child(crate::agent_avatar_ui::beside(
+                            view.card.agent_name.as_deref(),
+                            16.,
                             div()
                                 .text_size(crate::theme::scaled(14.))
                                 .line_height(crate::theme::scaled(20.))
                                 .line_clamp(2)
                                 .text_color(palette.ink)
                                 .child(view.label()),
-                        ),
+                        )),
                 )
                 .into_any_element(),
         )
@@ -1892,7 +1916,9 @@ impl Workspace {
                     ),
             )
             .when(!todo, |header| {
-                header.child(
+                header.child(crate::agent_avatar_ui::beside(
+                    view.card.agent_name.as_deref(),
+                    18.,
                     div()
                         .text_size(crate::theme::scaled(15.))
                         .line_height(crate::theme::scaled(22.))
@@ -1900,7 +1926,7 @@ impl Workspace {
                         .line_clamp(2)
                         .text_color(palette.ink)
                         .child(view.label()),
-                )
+                ))
             })
             .children(dates.map(|dates| {
                 div()

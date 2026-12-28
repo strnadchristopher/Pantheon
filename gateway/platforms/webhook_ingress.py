@@ -227,7 +227,7 @@ async def _delivery_turn(key):
     if not key[2]:  # no provider id: admission mints one, nothing can overlap
         yield
         return
-    from gateway.session_authority import keyed_turn
+    from gateway.session_keyed_turn import keyed_turn
     async with keyed_turn(_deliveries, key):
         yield
 

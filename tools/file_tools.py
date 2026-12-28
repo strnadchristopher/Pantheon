@@ -17,6 +17,7 @@ import stat
 import threading
 import time
 from contextlib import ExitStack
+from functools import partial
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
@@ -27,13 +28,15 @@ from tools.patch_parser import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 from tools.binary_extensions import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.file_operations import (
-    ShellFileOperations, normalize_read_pagination, normalize_search_pagination)
+    ShellFileOperations, cut_line_rests, normalize_read_pagination, normalize_search_pagination)
+from tools.file_operations_search import PreviewMatch
 from tools.file_operations_common import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing, settle_tail, tail_offset,
     tail_request, tail_start)
 from tools import file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
+from agent.redaction.cut import CUT_LINE_MARK, seal
 from terminal_backends.backends import task_env_type
 from terminal_backends.workspace_paths import (
     _expand_tilde, _hosted_tilde, _path_resolution_warning, _resolve_base_dir, _resolve_entry_for_task,
@@ -121,6 +124,25 @@ def _apply_char_budget(result_dict: dict, content: str, offset: int, total_lines
             " Note: the first line alone exceeded the budget and was "
             "clamped mid-line; its remainder is not retrievable via offset.")
     return trimmed
+
+
+def _redact_page(content: str, uncut: str, cut_lines: dict[int, str], offset: int, secret_file: bool) -> str:
+    """*content* with its secrets hidden, without the part of one that a shortened line ends in. *uncut* is the
+    page before the char budget."""
+    def hide(text: str) -> str:
+        return redact_sensitive_text(text, file_read=True, secret_file=secret_file)
+
+    rows = content.split("\n")
+    first = uncut.split("\n", 1)[0]
+    if len(rows) == 1 and len(rows[0]) < len(first):
+        rest = first[len(rows[0]):].removesuffix(CUT_LINE_MARK) + cut_lines.get(offset, "")
+        rows[0] = hide(seal("", rows[0], rest, hide))
+    for number, after in cut_lines.items():
+        row = number - offset
+        if row < len(rows) and rows[row].endswith(CUT_LINE_MARK):
+            # Hidden before the mark goes on: "...", put right after a value, reads as already shortened.
+            rows[row] = hide(seal("", rows[row].removesuffix(CUT_LINE_MARK), after, hide)) + CUT_LINE_MARK
+    return hide("\n".join(rows))
 
 
 # Above this size, a wide read (limit > 200) gets a hint toward targeted reads.
@@ -496,10 +518,10 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
     page_text = "\n".join(lines[offset - 1:end_line])
-    max_line_length = get_max_line_length()
-    truncated_lines = any(len(line) > max_line_length for line in page_text.split('\n'))
+    cut_lines = cut_line_rests(page_text, offset)
+    numbered = file_ops._add_line_numbers(page_text, offset) if page_text else ""
     result_dict = {
-        "content": file_ops._add_line_numbers(page_text, offset) if page_text else "",
+        "content": numbered,
         "total_lines": total_lines,
         "file_size": binary.file_size,
         "truncated": total_lines > end_line,
@@ -515,15 +537,13 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         _apply_char_budget(result_dict, result_dict["content"], offset, total_lines, max_chars)
     if result_dict["content"]:
         rendered = result_dict["content"]
-        result_dict["content"] = redact_sensitive_text(
-            rendered, file_read=True,
-            secret_file=_is_secret_file_arg(str(_resolved)))
+        result_dict["content"] = _redact_page(rendered, numbered, cut_lines, offset, _is_secret_file_arg(str(_resolved)))
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
     result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
     if (offset == 1 and not result_dict["truncated"] and not redacted
-            and not truncated_lines and not result_dict.get("truncated_lines")):
+            and not cut_lines and not result_dict.get("truncated_lines")):
         # The whole document was shown, so a text-authorable format (.ipynb)
         # may later be overwritten by write_file; the binary-container guard
         # keeps refusing .docx/.xlsx/.pdf regardless of this baseline. A SQLite
@@ -764,15 +784,16 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         file_size = result_dict.get("file_size", 0)
         max_chars = _get_max_read_chars()
         # A cell's read is consumed by code (only what it prints enters context): no char budget.
-        if len(result.content or "") > max_chars and not is_programmatic_read():
+        uncut = result.content or ""
+        if len(uncut) > max_chars and not is_programmatic_read():
             result.content = _apply_char_budget(
                 result_dict, result.content or "", offset,
                 result_dict.get("total_lines", "unknown"), max_chars)
         redacted = False
         if result.content:
             unredacted = result.content
-            result.content = redact_sensitive_text(
-                unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
+            result.content = _redact_page(
+                unredacted, uncut, getattr(result, "_cut_lines", {}), offset, _is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
         result_dict.update(cell_read_fields(result.content, is_programmatic_read()))
@@ -1179,9 +1200,11 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         omitted = _filter_read_blocked_search_results(result, task_id)
         for m in getattr(result, "matches", None) or ():
             if getattr(m, "content", None):
-                m.content = redact_sensitive_text(
-                    m.content, file_read=True,
-                    secret_file=_is_secret_file_arg(_resolved_match_path(m.path, task_id)))
+                hide = partial(redact_sensitive_text, file_read=True,
+                               secret_file=_is_secret_file_arg(_resolved_match_path(m.path, task_id)))
+                if isinstance(m, PreviewMatch):
+                    m.seal(hide)
+                m.content = hide(m.content)
         # The path-grouped text block saves the model tokens; a cell also gets the match dicts, always
         # present for a content search (an empty list when nothing matched) so code can iterate them,
         # beside the grouped keys existing cells already read.

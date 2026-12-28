@@ -109,6 +109,12 @@ impl Workspace {
                     self.disconnected(reason, cx);
                 }
             }
+            Operation::WriteUiSettings if self.ui_settings_unsaved => {
+                if let Ok(doc) = reply.decode::<ReadUiSettings>() {
+                    self.ui_settings_revision = Some(doc.revision);
+                }
+                self.save_ui_settings(cx);
+            }
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
                 if let Ok(doc) = reply.decode::<ReadUiSettings>() {
                     let channel = self.update_channel();
@@ -172,6 +178,11 @@ impl Workspace {
                     self.landing_model = matched.as_ref().and_then(|row| row.model.clone());
                     self.agent_name = matched.as_ref().and_then(profile_agent_name);
                     self.profile_name = matched.map(|row| row.name);
+                    let name = self.agent_name.as_ref().map(ToString::to_string);
+                    if self.home.saved.agent_name != name {
+                        self.home.saved.agent_name = name;
+                        self.schedule_save(cx);
+                    }
                 }
             }
             Operation::ReadApproval => {

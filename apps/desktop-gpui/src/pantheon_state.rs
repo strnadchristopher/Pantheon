@@ -4,7 +4,9 @@
 //! catches up, and a refusal reverts with a quiet note on the row.
 use super::{Operation, Workspace};
 use crate::editor::Editor;
-use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, Point, Window};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle, Window,
+};
 pub(crate) use hermes_desktop_gpui::wire::Project;
 use hermes_desktop_gpui::{
     gateway::Reply,
@@ -182,6 +184,7 @@ impl RowChange {
 
 pub(crate) enum PantheonOp {
     Projects,
+    Logo(super::project_logo::LogoOp),
     Palette,
     Helper,
     HelperSet {
@@ -258,6 +261,8 @@ pub(crate) struct RowView {
 pub(crate) enum MenuPage {
     Main,
     Projects,
+    /// A project's own menu: `RowMenu::sid` is the project's id.
+    Project,
 }
 
 pub(crate) struct RowMenu {
@@ -391,12 +396,30 @@ pub(crate) struct Pantheon {
     pub undo_focus: Option<FocusHandle>,
     pub editing: Option<ProjectEdit>,
     pub project_note: Option<String>,
+    pub projects_place: ProjectsPlace,
+    pub logos: super::project_logo::Logos,
     save_token: u64,
     /// Live `prompt.enhanced` texts by what was typed, until history carries them.
     pub enhanced: BTreeMap<String, String>,
     /// Transcript rows whose sent text is unfolded.
     pub enhanced_open: BTreeSet<(u64, usize)>,
     token: u64,
+}
+
+/// Where Projects sits in the Chats settings, which start above it.
+pub(crate) struct ProjectsPlace {
+    pub scroll: ScrollHandle,
+    pub anchor: ScrollAnchor,
+}
+
+impl Default for ProjectsPlace {
+    fn default() -> Self {
+        let scroll = ScrollHandle::new();
+        Self {
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+        }
+    }
 }
 
 impl Pantheon {
@@ -785,6 +808,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_menu(sid, MenuPage::Main, position, window, cx);
+    }
+
+    /// A chat's menu, or a project's when `page` says so.
+    pub(crate) fn open_menu(
+        &mut self,
+        sid: String,
+        page: MenuPage,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.cancel_rename(cx);
         let focus = self
             .pantheon
@@ -794,7 +829,7 @@ impl Workspace {
         self.pantheon.menu = Some(RowMenu {
             sid,
             position,
-            page: MenuPage::Main,
+            page,
             index: 0,
         });
         focus.focus(window);
@@ -1182,6 +1217,21 @@ impl Workspace {
 
     // --- projects in Settings -----------------------------------------------
 
+    /// Settings opened at Projects, scrolled into view.
+    pub(crate) fn show_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(super::Overlay::Appearance, window, cx);
+        self.settings_tab = 1;
+        // The anchor knows its place only once Settings has been drawn.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |app, window, cx| {
+                app.pantheon.projects_place.anchor.scroll_to(window, cx);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+                cx.notify();
+            });
+            cx.notify();
+        });
+    }
+
     pub(crate) fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pantheon.supported {
             return;
@@ -1208,6 +1258,7 @@ impl Workspace {
             instructions: None,
             auto_created: false,
             manager_name: None,
+            icon: None,
         });
         self.pantheon.project_note = None;
         if !self.call(
@@ -1224,6 +1275,24 @@ impl Workspace {
             return;
         }
         self.open_project_editor(temp, window, cx);
+    }
+
+    /// Settings → Projects, with this project's editor open.
+    pub(crate) fn open_project_settings(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_project_settings(window, cx);
+        if self
+            .pantheon
+            .editing
+            .as_ref()
+            .is_none_or(|edit| edit.id != id)
+        {
+            self.open_project_editor(id, window, cx);
+        }
     }
 
     pub(crate) fn open_project_editor(
@@ -1583,6 +1652,7 @@ impl Workspace {
                                 instructions: None,
                                 auto_created: true,
                                 manager_name: None,
+                                icon: None,
                             });
                         }
                         self.invalidate_projects(cx);
@@ -1669,6 +1739,7 @@ impl Workspace {
                     self.pantheon.projects.extend(pending);
                     self.pantheon.projects_loaded = true;
                     self.pantheon.projects_error = None;
+                    self.load_logos(cx);
                     if self.pantheon.project_refresh.recovered() {
                         self.load_projects(cx);
                     }
@@ -1681,6 +1752,7 @@ impl Workspace {
                     self.fail_projects(reason, transient, cx);
                 }
             },
+            PantheonOp::Logo(op) => self.finish_logo(op, reply),
             PantheonOp::Palette => {
                 if let Ok(palette) = reply.decode::<ProjectPalette>() {
                     self.pantheon.palette = palette
@@ -2043,7 +2115,8 @@ impl Workspace {
             "supported": pantheon.supported,
             "projects": pantheon.projects.iter().map(|p| serde_json::json!({
                 "id": p.id, "name": p.name, "color": p.color,
-                "instructions": p.instructions, "auto": p.auto_created})).collect::<Vec<_>>(),
+                "instructions": p.instructions, "auto": p.auto_created,
+                "icon": p.icon})).collect::<Vec<_>>(),
             "helper": pantheon.helper.as_ref().map(|h| serde_json::json!({
                 "provider": h.current.provider, "model": h.current.model,
                 "options": h.options.len()})),
@@ -2068,6 +2141,7 @@ impl Workspace {
             "editingProject": pantheon.editing.as_ref().map(|e| e.id.clone()),
             "confirmDelete": pantheon.editing.as_ref().is_some_and(|e| e.confirm_delete),
             "projectNote": pantheon.project_note,
+            "logoNote": pantheon.logos.note(),
             "enhance": self.ui_settings.enhance_prompts,
             "enhanced": pantheon.enhanced.len(),
             "enhancedOpen": pantheon.enhanced_open.len(),
@@ -2204,6 +2278,7 @@ mod tests {
             instructions: None,
             auto_created: true,
             manager_name: None,
+            icon: None,
         });
         assert!(pantheon.colors().iter().any(|color| color == "#123456"));
     }
@@ -2252,6 +2327,7 @@ mod tests {
             instructions: None,
             auto_created: false,
             manager_name: None,
+            icon: None,
         });
         assert_eq!(next_project_name(&projects), "New project 2");
         assert_eq!(

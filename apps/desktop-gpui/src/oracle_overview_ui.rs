@@ -270,7 +270,13 @@ impl Workspace {
     }
 
     /// One calm line where a section has nothing to show.
-    fn calm_line(&self, name: &'static str, text: &'static str, palette: Palette) -> Div {
+    fn calm_line(
+        &self,
+        name: &'static str,
+        text: impl Into<SharedString>,
+        palette: Palette,
+    ) -> Div {
+        let text: SharedString = text.into();
         div()
             .relative()
             .px(px(4.))
@@ -320,7 +326,7 @@ impl Workspace {
             }))
     }
 
-    /// Where a card comes from, quietly: the project's dot and name, or Oracle's eye.
+    /// Where a card comes from, quietly: the project's dot and name, or the main agent's avatar.
     fn origin_label(&self, origin: &Origin, palette: Palette) -> Div {
         let (mark, name) = match origin {
             Origin::Project { id, name } => (
@@ -328,7 +334,7 @@ impl Workspace {
                 name.clone(),
             ),
             Origin::Oracle => (
-                crate::brand::eye(palette.muted, 12.).into_any_element(),
+                crate::agent_avatar_ui::avatar(self.home_name(), 14.).into_any_element(),
                 self.home_name().to_owned(),
             ),
         };
@@ -409,7 +415,9 @@ impl Workspace {
                     .bg(tone.opacity(0.75)),
             )
             .child(self.origin_label(&card.origin, palette))
-            .child(
+            .child(crate::agent_avatar_ui::beside(
+                card.agent.as_deref(),
+                16.,
                 div()
                     .min_w_0()
                     .text_size(crate::theme::scaled(13.5))
@@ -420,7 +428,7 @@ impl Workspace {
                         card.agent.as_deref(),
                         &card.title,
                     )),
-            )
+            ))
             .children(wait)
             .child(
                 row()
@@ -709,7 +717,10 @@ impl Workspace {
             .when(read.projects.is_empty(), |section| {
                 section.child(self.calm_line(
                     "oracle-projects-calm",
-                    "No projects yet. Oracle keeps your work here until you start one.",
+                    format!(
+                        "No projects yet. {} keeps your work here until you start one.",
+                        self.home_name()
+                    ),
                     palette,
                 ))
             })
@@ -870,6 +881,7 @@ impl Workspace {
                                         .on_click(cx.listener(|app, _, window, cx| {
                                             app.close_oracle_thread(window, cx)
                                         })),
+                                    agent.as_deref(),
                                     &hermes_desktop_gpui::wire::thread_label(
                                         agent.as_deref(),
                                         &thread.title,
@@ -1051,7 +1063,7 @@ impl Workspace {
                     .pt(px(4.))
                     .mb(px(-lift))
                     .children(record)
-                    .child(crate::brand::eye(palette.muted, 13.))
+                    .child(crate::agent_avatar_ui::avatar(self.home_name(), 14.))
                     .child(
                         div()
                             .text_size(crate::theme::scaled(12.))

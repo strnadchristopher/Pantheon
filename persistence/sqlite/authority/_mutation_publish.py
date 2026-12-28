@@ -30,7 +30,7 @@ def _profile_from_session_key(session_key):
     return "main" if namespace == "main~" else namespace
 
 
-def compress_in_transaction(holder, conn, session_id, payload, prepared):
+def compress_in_transaction(holder, conn, session_id, payload, prepared, display_check=None):
     snapshot = validate_prepared(holder, conn, session_id, prepared)
     policy = snapshot['receipt']['policy']
     target = snapshot['target']
@@ -39,7 +39,7 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
     # obligations on this exact connection. No separate transaction runs.
     if prepared['in_place']:
         child = target
-        archive_on_connection(holder, conn, target, prepared['messages'])
+        archive_on_connection(holder, conn, target, prepared['messages'], display_check=display_check)
         affected = {session_id, target}
     else:
         child = uuid.uuid4().hex

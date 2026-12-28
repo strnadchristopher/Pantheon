@@ -199,8 +199,8 @@ On Windows, a Desktop reopened during packaging is stopped again immediately bef
 
 Run the installer again to repair it. It moves the damaged checkout aside as `hermes-agent.broken-<timestamp>` (nothing is deleted) and clones fresh; your config, sessions and other data live outside the checkout and are kept. The error prints the exact command for your checkout. For the default location it is:
 
-- Linux / macOS / WSL2: `curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash`
-- Windows (PowerShell): `iex (irm https://hermes-agent.nousresearch.com/install.ps1)`
+- Linux / macOS / WSL2: `curl -fsSL https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.sh | HERMES_REPO_URL=https://github.com/strnadchristopher/Pantheon.git bash`
+- Windows (PowerShell): `$env:HERMES_REPO_URL = 'https://github.com/strnadchristopher/Pantheon.git'; irm https://raw.githubusercontent.com/strnadchristopher/Pantheon/main/scripts/install.ps1 | iex`
 
 A checkout installed somewhere else needs its directory passed again (`bash -s -- --dir <path>` on Linux/macOS, `-InstallDir <path>` on Windows), as in the printed command; without it the installer repairs the default location instead.
 

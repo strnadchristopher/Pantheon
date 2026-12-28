@@ -5,6 +5,7 @@ from Hermes. The observation mode reads only the supplied synthetic fixture
 content and stream gate.
 """
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,6 +32,8 @@ if "ProjectManagerLane" not in globals():
     from project_manager_fixture import ProjectManagerLane
 if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
+if "SidebarGroupsLane" not in globals():
+    from sidebar_groups_fixture import SidebarGroupsLane, sidebar_groups_enabled
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "OracleAttentionLane" not in globals():
@@ -61,6 +64,8 @@ if "GenUiAppLane" not in globals():
     from genui_app_fixture import GenUiAppLane
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
+if "seed_session_links" not in globals():
+    from session_links_fixture import seed_session_links
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -219,7 +224,7 @@ class Fixture:
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.r5_seed(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if os.environ.get("PARITY_SESSION_REF") == "1":
-            self.seed_session_links()
+            seed_session_links(self.sessions)
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
@@ -286,6 +291,7 @@ class Fixture:
         self.board = ProjectBoardLane(self)
         self.pm = ProjectManagerLane(self)
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
+        self.sidebar_groups = SidebarGroupsLane(self) if sidebar_groups_enabled() else None
         self.oracle = OracleOverviewLane(self)
         self.attention = OracleAttentionLane(self, write)
         self.notices = NotificationsLane(self, write)
@@ -452,6 +458,10 @@ class Fixture:
             if p.get("base_revision") not in (None, current["revision"]):
                 return current
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
+            if self.sidebar_groups:
+                self.sidebar_groups.save()
+                if p["settings"].get("collapsed_sections") != current["settings"].get("collapsed_sections"):
+                    time.sleep(0.6)  # slow enough to fold another section before the answer
             return self.shell_ui_settings
         key = p.get("key")
         if (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
@@ -577,6 +587,16 @@ class Fixture:
                 project[key] = p[key]
         return {"project": project}
 
+    def r5_projects_set_logo(self, p, sid, row):
+        self.r5_refuse()
+        project, data = self.projects[p["id"]], p.get("data")
+        project["logo"] = data
+        project["icon"] = f"logo:{hashlib.sha256(data.encode()).hexdigest()[:12]}" if data else ""
+        return {"project": project}
+
+    def r5_projects_get_logo(self, p, sid, row):
+        return {"data": self.projects[p["id"]].get("logo")}
+
     def r5_projects_delete(self, p, sid, row):
         self.r5_refuse()
         if self.projects.pop(p.get("id"), None) is None:
@@ -664,6 +684,7 @@ class Fixture:
     R5_VERBS = {
         "projects.list": (r5_projects_list, False), "projects.palette": (r5_projects_palette, False),
         "projects.create": (r5_projects_create, False), "projects.update": (r5_projects_update, False),
+        "projects.set_logo": (r5_projects_set_logo, False), "projects.get_logo": (r5_projects_get_logo, False),
         "projects.delete": (r5_projects_delete, False), "session.set_project": (r5_set_project, True),
         "session.read": (r5_read, True), "helper.options": (r5_helper_options, False),
         "helper.set": (r5_helper_set, False), "session.info": (r5_info, False),
@@ -704,23 +725,6 @@ class Fixture:
                                                 "prompt_id": p["input_id"], "text": sent, "original_text": text})
         return sent
     # --- end round 5 lane ----------------------------------------------------
-
-    SESSION_LINKS = "fixture-session-links"
-
-    def seed_session_links(self):
-        """A reply citing stored chats: one past the first sidebar page (titled by
-        the stored listing), one in it, a missing one, another profile's, and one in code."""
-        if "synthetic-005" not in self.sessions:
-            return
-        self.sessions["synthetic-005"]["title"] = "Root-cause the Dec 15 gateway outage and harden rollback and cutover"
-        reply = ("Earlier work: @session:default/synthetic-005, then @session:default/synthetic-090. "
-                 "Again (@session:synthetic-005).\n\n"
-                 "Gone: @session:default/missing-404; elsewhere: @session:work/synthetic-006.\n\n"
-                 "Literal: `@session:default/synthetic-007`")
-        self.sessions[self.SESSION_LINKS] = {"title": "Session links", "messages": [
-            {"role": "user", "content": "Which chats covered the outage?"},
-            {"role": "assistant", "content": reply}],
-            "running": False, "seq": 0, "generation": 0, "prompts": []}
 
     def seed_history(self, count):
         """Synthetic stored chats for list geometry: short, long and unbroken titles."""
@@ -1340,6 +1344,7 @@ class Fixture:
         now = time.time()
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
                  "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
+                 **{key: row[key] for key in ("agent_name", "latest") if row.get(key)},
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {}),
                  **({"project_manager": row["project_manager"]}
@@ -1356,6 +1361,8 @@ class Fixture:
         end = start + limit
         if self.active_chats:
             self.active_chats.decorate(rows)
+        if self.sidebar_groups:
+            self.sidebar_groups.decorate(rows)
         return {"sessions": rows[start:end], "scope": "stored",
                 "next_cursor": str(end) if end < len(rows) else None}
 
@@ -1941,6 +1948,8 @@ def main():
     features = []
     if fixture.active_chats:
         features.extend(("active_chats", "session_latest"))
+    elif fixture.sidebar_groups:
+        features.extend(("session_latest", "project_logos"))
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
     if routines_enabled():

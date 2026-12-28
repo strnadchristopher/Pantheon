@@ -983,6 +983,9 @@ pub struct Project {
     /// Its Project Manager's name. Absent on older gateways.
     #[serde(default)]
     pub manager_name: Option<String>,
+    /// `logo:<hash>` when the gateway keeps a logo for it; anything else is not a picture.
+    #[serde(default)]
+    pub icon: Option<String>,
 }
 
 impl Project {

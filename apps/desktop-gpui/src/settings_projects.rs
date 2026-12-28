@@ -20,6 +20,8 @@ impl Workspace {
         }
         let mut rows = vec![
             row()
+                .id("projects-settings")
+                .anchor_scroll(Some(self.pantheon.projects_place.anchor.clone()))
                 .justify_between()
                 .pr(px(4.))
                 .child(section("Projects", palette))
@@ -99,7 +101,7 @@ impl Workspace {
                         format!("project-{}", project.name),
                         None,
                     ))
-                    .child(project_dot(&project.color, palette).size(px(9.)))
+                    .child(self.project_badge(&project.id, &project.color, 9., 18., palette))
                     .child(row_title(project.name.clone()).text_color(palette.ink))
                     .when(project.auto_created, |row| {
                         row.child(
@@ -150,6 +152,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let logo = self.logo_field(project, palette, cx);
         let label = |text: &'static str| {
             div()
                 .text_size(crate::theme::scaled(12.))
@@ -270,7 +273,7 @@ impl Workspace {
             .gap(px(10.))
             .mx(px(10.))
             .mb(px(8.))
-            .pl(px(19.))
+            .pl(px(28.))
             .pt(px(6.))
             .child(
                 column().gap(px(4.)).child(label("Name")).child(
@@ -279,6 +282,7 @@ impl Workspace {
                         .children(probe::region(&self.probe, "project-name", None)),
                 ),
             )
+            .children(logo.map(|logo| column().gap(px(6.)).child(label("Logo")).child(logo)))
             .child(
                 column()
                     .gap(px(6.))

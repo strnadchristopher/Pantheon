@@ -215,7 +215,8 @@ def _facing(store, sid):
 
 def _name(store, sid, row):
     from gateway.session_home import is_home
-    return 'Oracle' if is_home(store, sid) else row.title or 'Untitled chat'
+    from gateway.agent_identity import main_agent_name
+    return main_agent_name(store) if is_home(store, sid) else row.title or 'Untitled chat'
 
 
 def _prompts(authority):

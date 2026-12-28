@@ -37,6 +37,10 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/active_chats_fixture.py"),
     "\n",
+    include_str!("../scripts/sidebar_groups_fixture.py"),
+    "\n",
+    include_str!("../scripts/session_links_fixture.py"),
+    "\n",
     include_str!("../scripts/oracle_overview_fixture.py"),
     "\n",
     include_str!("../scripts/oracle_attention_fixture.py"),
@@ -594,7 +598,8 @@ fn a_refused_transcription_keeps_its_reason_and_nothing_else_does() {
 fn old_gateway_home_refusal_explains_how_to_open_home() {
     let frame = br#"{"jsonrpc":"2.0","id":1,"error":{"code":4001,"message":"invalid_params","data":{"reason":"invalid_params","fields":["home","display_only","include_inventory"]}}}"#;
     let hint = Mutex::new(HashMap::from([(1, ReplyHint::Snapshot("session.resume"))]));
-    let expected = "This gateway does not support Oracle. Update the gateway to open it.";
+    let expected =
+        "This gateway does not support the main agent view. Update the gateway to open it.";
     for hints in [None, Some(&hint)] {
         assert!(matches!(decode_with_hints(frame, hints).unwrap(),
             Some(Incoming::Reply { reply: Reply::Refused(reason), .. }) if reason == expected));
@@ -615,7 +620,8 @@ fn refused_from_error(error: &Value) -> Reply {
             .is_some_and(|fields| fields.iter().any(|field| field.as_str() == Some("home")))
     {
         return Reply::Refused(
-            "This gateway does not support Oracle. Update the gateway to open it.".into(),
+            "This gateway does not support the main agent view. Update the gateway to open it."
+                .into(),
         );
     }
     // The one free-text reason that crosses: a refused transcription, as one short line.
@@ -704,7 +710,15 @@ fn decode_frame(
                     })
                     .map_or_else(
                         || "Gateway connection failed".into(),
-                        |reason| reason.replace('_', " "),
+                        |reason| match reason.as_str() {
+                            "hermes_runtime_missing" => {
+                                "Hermes isn't installed on this computer yet. Open the install guide to add it.".into()
+                            }
+                            "absent" => {
+                                "The Hermes gateway service is stopped. Run `hermes gateway start` in a terminal.".into()
+                            }
+                            _ => reason.replace('_', " "),
+                        },
                     ),
             )));
         }

@@ -37,4 +37,6 @@ FEATURES = (
     'routine_push',
     # routines.chat.resolve: each job's own ongoing chat, opened from the job's details.
     'routine_chat',
+    # projects.set_logo / .get_logo: a project's picture, kept by the gateway.
+    'project_logos',
 )

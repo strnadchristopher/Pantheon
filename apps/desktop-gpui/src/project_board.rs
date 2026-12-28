@@ -1192,6 +1192,10 @@ impl Board {
     }
 
     /// Every card, as shown: new local items first, then the gateway's order.
+    pub fn cards(&self) -> &[Card] {
+        &self.cards
+    }
+
     pub fn views(&self, project_id: &str) -> Vec<CardView> {
         let local = self.created.iter().filter_map(|id| {
             let draft = self.drafts.get(id)?;

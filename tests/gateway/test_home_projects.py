@@ -8,7 +8,8 @@ import pytest
 
 from agent.model_metadata import estimate_messages_tokens_rough
 from gateway import session_home_dispatch as dispatch, session_home_overview as overview
-from gateway import session_home_projects as reports, session_project_manager_supervisor as supervisor
+from gateway import notifications, session_home_projects as reports
+from gateway import session_project_manager_supervisor as supervisor, session_project_manager_tools as manager_tools
 from gateway.response_filters import display_kind_for_event
 from gateway.run import _build_gateway_agent_history
 from gateway.session_authority import SessionAuthority
@@ -27,6 +28,7 @@ from tests.gateway.test_home_dispatch import _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, _viewer, synthetic_owner
 from tests.waiting import async_wait_until
+from tools.registry import registry
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 
@@ -50,6 +52,7 @@ def _card(db, env, pid, cid, status, *, session=None, at=None):
 
 @pytest.mark.asyncio
 async def test_oracle_handoff_is_authorized_idempotent_and_gets_one_reply(tmp_path, monkeypatch):
+    (tmp_path / 'profile.yaml').write_text('display_name: Juniper\n')
     async with project_gateway(tmp_path, monkeypatch) as env:
         monkeypatch.setattr(dispatch, 'host_owner_subject', lambda: env.owner.subject)
         monkeypatch.setattr(reports, 'WINDOW', 0)
@@ -63,7 +66,7 @@ async def test_oracle_handoff_is_authorized_idempotent_and_gets_one_reply(tmp_pa
         async def model(event):
             sid = event.source.chat_id
             if sid != parent:
-                assert event.text == "From Oracle, on the user's behalf:\n\n" + message
+                assert event.text == "From Juniper, on the user's behalf:\n\n" + message
                 assert display_kind_for_event(event) == 'oracle_handoff'
                 seed_messages(env.store, sid, {'role': 'user', 'content': event.text,
                                                'display_kind': display_kind_for_event(event)})
@@ -77,6 +80,7 @@ async def test_oracle_handoff_is_authorized_idempotent_and_gets_one_reply(tmp_pa
             if event.internal:
                 assert event.turn_origin() == 'home_completion'
                 assert event.reply_expected
+                assert event.text.startswith('You are Juniper.')
                 await asyncio.to_thread(_tool, env.authority, env.runner, event)
                 updates.extend(json.loads(event.text.partition('\n\n')[2]))
                 return 'The manager verified the sample.'
@@ -118,6 +122,25 @@ async def test_oracle_handoff_is_authorized_idempotent_and_gets_one_reply(tmp_pa
                                              'kind': 'reply', 'line': answer[:280]}]
         assert len(updates) == 1 and updates[0]['session_ref'] == f'@session:{sid}'
         assert len(env.store.admissions.list(session_id=sid, pending_only=False)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('profile', 'name'), [
+    ('display_name: Juniper\n', 'Juniper'), ('display_name: "  "\n', 'Main Agent'), (None, 'Main Agent')])
+async def test_prompts_and_notifications_use_the_main_agents_name(tmp_path, monkeypatch, profile, name):
+    if profile:
+        (tmp_path / 'profile.yaml').write_text(profile)
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(dispatch, 'host_owner_subject', lambda: env.owner.subject)
+        home = (await _resume(env.viewer))['session_id']
+        manager = (await resolve(env))['session_id']
+        monkeypatch.setattr(registry, 'get_entry', lambda tool: object())  # as inside the manager's tool turn
+        spoken = await asyncio.to_thread(dispatch.guidance, env.authority, home)
+        told = await asyncio.to_thread(manager_tools.guidance, env.authority, manager)
+        assert spoken.startswith(f'You are {name}, ')
+        assert f'For a handoff from {name}, ' in told
+        assert 'Oracle' not in spoken + told
+        assert notifications._name(env.store, home, None) == name
 
 
 @pytest.mark.asyncio

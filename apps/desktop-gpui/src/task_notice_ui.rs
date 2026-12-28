@@ -61,7 +61,8 @@ impl Workspace {
                 app.open_thread_note(session.clone(), card.clone(), title.clone(), window, cx);
             } else {
                 // In Oracle's view the subagent opens in its pane; elsewhere, as a chat.
-                app.open_oracle_thread(session.clone(), title.clone(), "Oracle".into(), window, cx);
+                let from = app.home_name().to_owned();
+                app.open_oracle_thread(session.clone(), title.clone(), from, window, cx);
             }
         };
         let open_click = opens.clone();
@@ -163,7 +164,9 @@ impl Workspace {
                         task.state.status()
                     }),
             )
-            .child(
+            .child(crate::agent_avatar_ui::beside(
+                task.agent.as_deref(),
+                18.,
                 div()
                     .w_full()
                     .min_w_0()
@@ -177,7 +180,7 @@ impl Workspace {
                         task.agent.as_deref(),
                         &task.title,
                     )),
-            )
+            ))
             // The recap: one short sentence (gateway/session_home_dispatch.py `recap`), full width
             // so it wraps on a narrow card. GPUI text sized as a flex item beside a link collapses,
             // so the PR link sits with the actions instead of trailing the recap.

@@ -12,10 +12,12 @@ import logging
 import os
 import re
 import shlex
+from functools import partial
 from pathlib import Path
 from dataclasses import dataclass
 from dataclasses import replace as _dc_replace
 from typing import Literal as _Literal
+from agent.redaction.cut import hidden_head
 from hermes_platform import declaration
 from hermes_platform.declaration import KEY_NAME_RE, location_is_rooted
 from hermes_platform.host import facts
@@ -240,9 +242,10 @@ def _make_http_rejection_recorder(sink: dict):
             except Exception:
                 body = ""
         from agent.redact import redact_sensitive_text
+        hide = partial(redact_sensitive_text, redact_url_credentials=True)
         sink.update(status=response.status_code, method=response.request.method,
                     url=_shown_url(str(response.request.url)),
-                    body=redact_sensitive_text(body[:_HTTP_REJECTION_BODY_CHARS], redact_url_credentials=True))
+                    body=hidden_head(body, _HTTP_REJECTION_BODY_CHARS, hide))
 
     return _record
 

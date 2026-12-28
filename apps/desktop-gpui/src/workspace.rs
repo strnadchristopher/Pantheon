@@ -3,6 +3,8 @@ mod transcript_live;
 
 #[path = "workspace_active_chats.rs"]
 pub(crate) mod active_chats;
+#[path = "agent_roster.rs"]
+pub(crate) mod agent_roster;
 #[path = "approval_settings.rs"]
 pub(crate) mod approval_settings;
 #[path = "approval_ui.rs"]
@@ -91,6 +93,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "project_logo.rs"]
+mod project_logo;
 #[path = "board_project_picker.rs"]
 mod project_picker;
 #[path = "prompt_cap_settings.rs"]
@@ -743,6 +747,8 @@ pub struct Workspace {
     pub(crate) boards: board::Boards,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
+    /// Changed since the last write went out; that write's answer is older than what is on screen.
+    ui_settings_unsaved: bool,
     pub(crate) sidebar_width_dirty: bool,
     pub release_available: Option<String>,
     /// Generation of the native release watch loop.
@@ -912,6 +918,7 @@ impl Workspace {
             boards: board::Boards::new(),
             ui_settings_revision: None,
             ui_settings_save: None,
+            ui_settings_unsaved: false,
             sidebar_width_dirty: false,
             release_available: None,
             release_watch: 0,
@@ -3039,10 +3046,18 @@ The quick brown fox jumps over the lazy dog.
     pub(crate) fn save_ui_settings(&mut self, cx: &mut Context<Self>) {
         self.ui_settings.status_open = self.status_open;
         self.ui_settings.sidebar_width = Some(self.sidebar_width);
+        self.ui_settings_unsaved = true;
         let timer = cx.background_executor().timer(Duration::from_millis(400));
         self.ui_settings_save = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |app, cx| {
+                // One write at a time: a second would carry a revision the first is replacing.
+                let writing =
+                    |operation: &Operation| matches!(operation, Operation::WriteUiSettings);
+                if app.requests.values().any(writing) {
+                    return;
+                }
+                app.ui_settings_unsaved = false;
                 let settings = serde_json::to_value(&app.ui_settings).unwrap_or_default();
                 let base_revision = app.ui_settings_revision;
                 app.call(
@@ -3117,6 +3132,15 @@ The quick brown fox jumps over the lazy dog.
     }
 }
 
+/// The main agent's name while the person has not given it one.
+const MAIN_AGENT: &str = "Main Agent";
+
+/// The one name every surface shows for the main agent (`oracle` in code, wire and saved state):
+/// what the gateway's profile says, else what it said last time, else `MAIN_AGENT`.
+fn main_agent_name<'a>(live: Option<&'a str>, remembered: Option<&'a str>) -> &'a str {
+    live.or(remembered).unwrap_or(MAIN_AGENT)
+}
+
 fn profile_agent_name(row: &ProfileRow) -> Option<SharedString> {
     if let Some(display) = row
         .display_name
@@ -3133,7 +3157,7 @@ fn profile_agent_name(row: &ProfileRow) -> Option<SharedString> {
 
 #[cfg(test)]
 mod agent_name_tests {
-    use super::profile_agent_name;
+    use super::{main_agent_name, profile_agent_name};
     use hermes_desktop_gpui::wire::ProfileRow;
 
     fn row(name: &str, display_name: Option<&str>) -> ProfileRow {
@@ -3161,6 +3185,18 @@ mod agent_name_tests {
         );
         assert_eq!(profile_agent_name(&row("default", None)), None);
         assert_eq!(profile_agent_name(&row("default", Some("   "))), None);
+    }
+
+    #[test]
+    fn the_main_agent_shows_its_configured_name_or_the_fallback() {
+        let shown = |row: &ProfileRow, remembered| {
+            let live = profile_agent_name(row);
+            main_agent_name(live.as_ref().map(|name| name.as_ref()), remembered).to_owned()
+        };
+        assert_eq!(shown(&row("default", Some("Juniper")), None), "Juniper");
+        assert_eq!(shown(&row("default", None), None), "Main Agent");
+        // Before the gateway answers, the last name it gave stands.
+        assert_eq!(main_agent_name(None, Some("Juniper")), "Juniper");
     }
 }
 

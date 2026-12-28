@@ -139,9 +139,15 @@ impl Workspace {
             .when(width >= 560., |header| {
                 header.child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
                         .flex_none()
                         .text_size(crate::theme::scaled(13.))
                         .text_color(palette.muted)
+                        .children(self.manager_name().map(|name| {
+                            crate::agent_avatar_ui::avatar(name, crate::agent_avatar_ui::INLINE)
+                        }))
                         .child(match self.manager_name() {
                             Some(name) => format!("{name}, Project Manager"),
                             None => "Project Manager".to_owned(),
@@ -1009,7 +1015,9 @@ impl Workspace {
                 row()
                     .items_start()
                     .gap(px(8.))
-                    .child(
+                    .child(crate::agent_avatar_ui::beside(
+                        view.card.agent_name.as_deref(),
+                        16.,
                         div()
                             .flex_1()
                             .min_w_0()
@@ -1023,7 +1031,7 @@ impl Workspace {
                             } else {
                                 view.label()
                             }),
-                    )
+                    ))
                     .when(unread, |title| {
                         title.child(
                             div()
@@ -1149,6 +1157,7 @@ impl Workspace {
         &self,
         prefix: &str,
         back: Stateful<Div>,
+        agent: Option<&str>,
         title: &str,
         context: Option<String>,
         (chip, tone): (SharedString, Hsla),
@@ -1164,6 +1173,11 @@ impl Workspace {
                 format!("{prefix}-thread-back"),
                 None,
             )))
+            .children(
+                agent.map(|agent| {
+                    crate::agent_avatar_ui::avatar(agent, crate::agent_avatar_ui::INLINE)
+                }),
+            )
             .child(
                 div()
                     .relative()
@@ -1293,6 +1307,7 @@ impl Workspace {
                     icon_button("pm-thread-back", "chevron-left", palette)
                         .tooltip(tooltip_with("Back to the board", Some("Esc"), palette))
                         .on_click(cx.listener(|app, _, _, cx| app.close_board_panel(cx))),
+                    view.card.agent_name.as_deref(),
                     &thread,
                     None,
                     (chip_label.into(), tone),

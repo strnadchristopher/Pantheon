@@ -210,6 +210,8 @@ pub struct UiSettings {
     pub expand_thinking: bool,
     /// Sidebar grouping: by date (the original) or by project.
     pub session_grouping: SessionGrouping,
+    /// The sidebar sections folded to their heading (`sidebar_groups::section`).
+    pub collapsed_sections: Vec<String>,
     /// The app-wide text size.
     pub text_size: TextSize,
     /// The release channel this app updates from. Unset follows the installed build's own
@@ -246,6 +248,7 @@ impl Default for UiSettings {
             enhance_prompts: true,
             expand_thinking: false,
             session_grouping: SessionGrouping::Status,
+            collapsed_sections: Vec::new(),
             text_size: TextSize::Default,
             update_channel: None,
             backend_update_channel: None,
@@ -325,6 +328,18 @@ impl UiSettings {
         self.backdrop_veil = look.backdrop_veil.clamp(VEIL_MIN, VEIL_MAX);
     }
 
+    pub fn section_collapsed(&self, section: &str) -> bool {
+        self.collapsed_sections.iter().any(|known| known == section)
+    }
+
+    pub fn toggle_section(&mut self, section: &str) {
+        if self.section_collapsed(section) {
+            self.collapsed_sections.retain(|known| known != section);
+        } else {
+            self.collapsed_sections.push(section.to_owned());
+        }
+    }
+
     pub fn shows(&self, item: StatusItem) -> bool {
         self.status_items.contains(&item)
     }
@@ -360,6 +375,17 @@ mod tests {
                 .all(|v| v != "context")
         );
         assert!(UiSettings::from_value(saved).context_meter);
+    }
+
+    #[test]
+    fn folded_sections_round_trip_and_start_open() {
+        let mut settings = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert!(!settings.section_collapsed("status:done"));
+        settings.toggle_section("status:done");
+        let mut settings = UiSettings::from_value(serde_json::to_value(&settings).unwrap());
+        assert!(settings.section_collapsed("status:done"));
+        settings.toggle_section("status:done");
+        assert!(settings.collapsed_sections.is_empty());
     }
 
     #[test]
