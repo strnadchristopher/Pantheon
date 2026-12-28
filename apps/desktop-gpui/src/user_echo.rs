@@ -65,7 +65,16 @@ pub fn echoed_message(payload: &Value, own: &OwnInputs, awaiting_own: bool) -> O
         }
         text.push_str(&refs.join("\n"));
     }
-    (!text.trim().is_empty()).then(|| Message::plain("user", text))
+    if text.trim().is_empty() {
+        return None;
+    }
+    let mut message = Message::plain("user", text);
+    // Another project agent wrote it: the live row carries what the stored one will.
+    if let Some(sender) = echo.get("agent_sender").filter(|sender| sender.is_object()) {
+        message.display_kind = Some(crate::agent_messages::KIND.to_owned());
+        message.display_metadata = serde_json::json!({ crate::agent_messages::KIND: sender });
+    }
+    Some(message)
 }
 
 #[cfg(test)]
@@ -88,6 +97,18 @@ mod tests {
         assert_eq!(message.role, "user");
         assert_eq!(message.text(), "look at this\n\n@image:/x/a.png");
         assert_eq!(message.display_kind, None);
+    }
+
+    #[test]
+    fn an_agents_message_arrives_live_with_its_sender() {
+        let mut payload = start(json!("agent-message:1"));
+        payload["user_message"]["agent_sender"] = json!({"agent_name": "Ada", "session_id": "s1"});
+        let message = echoed_message(&payload, &OwnInputs::default(), false).expect("echo");
+        let (sender, _) = crate::agent_messages::agent_message(&message).expect("sender");
+        assert_eq!(
+            (sender.name.as_str(), sender.session.as_str()),
+            ("Ada", "s1")
+        );
     }
 
     #[test]

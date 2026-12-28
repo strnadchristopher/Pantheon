@@ -230,7 +230,7 @@ impl Workspace {
                 };
                 let item = worded.as_ref().unwrap_or(item);
                 // The message with its words replaced, rendered plain.
-                let plain = |text: String, cx: &App| {
+                let plain = |text: String, palette: Palette, cx: &App| {
                     let mut shown = item.clone();
                     shown.text = Some(text);
                     shown.content = None;
@@ -247,7 +247,7 @@ impl Workspace {
                 };
                 // What Oracle told a Project Manager on the person's behalf, labelled as Oracle's.
                 if let Some(text) = hermes_desktop_gpui::oracle_overview::oracle_handoff(item) {
-                    let bubble = plain(text.clone(), cx);
+                    let bubble = plain(text.clone(), palette, cx);
                     return self.thread_row(self.oracle_handoff_row(
                         msg_ix,
                         &text,
@@ -255,6 +255,18 @@ impl Workspace {
                         came_through(item, msg_ix, palette, probe),
                         self.turn_shown(tile),
                         palette,
+                    ));
+                }
+                // What another project agent sent this thread: in that agent's colour, linked to it.
+                if let Some((sender, text)) =
+                    hermes_desktop_gpui::agent_messages::agent_message(item)
+                {
+                    let tinted = crate::agent_message_ui::tinted(&sender, palette);
+                    let bubble = plain(text.clone(), tinted, cx);
+                    let came = came_through(item, msg_ix, palette, probe);
+                    let running = self.turn_shown(tile);
+                    return self.thread_row(self.agent_message_row(
+                        msg_ix, sender, &text, bubble, came, running, palette, cx,
                     ));
                 }
                 // Thinking reads as its own row (open per the Expand thinking
