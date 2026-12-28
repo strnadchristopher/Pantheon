@@ -172,13 +172,22 @@ def activity_journey(window, out, log):
         time.sleep(0.12)
         window.png(out / name)
 
-    def open_tracker(evidence=False):
+    def open_tracker():
         window.click("composer-activity-pill")
-        window.wait(lambda f: "activity-scroll" in f["anchors"], "activity panel did not open")
+        window.wait(lambda f: "activity-process-watch" in f["anchors"], "process evidence did not open")
         time.sleep(0.25)
-        if evidence and "activity-switch" in window.read()["anchors"]:
-            window.click("activity-switch")
-            window.wait(lambda f: "activity-process-watch" in f["anchors"], "process evidence did not open")
+        require(not any(k.startswith("session-card/") for k in window.read()["anchors"]),
+                "the activity tracker still lists subagents")
+
+    def open_subagents():
+        window.click(f"subagent-bar/{window.read()['state']['activeKey']}")
+        window.wait(lambda f: "subagent-list" in f["anchors"], "the subagent list did not open")
+        time.sleep(0.3)
+
+    def close_subagents():
+        window.ids.key("Escape")
+        window.wait(lambda f: "subagent-list" not in f["anchors"] and f["state"]["draftFocused"],
+                    "Escape did not close the subagent list and return to the draft")
 
     def close_tracker():
         window.ids.key("Escape")
@@ -215,11 +224,14 @@ def activity_journey(window, out, log):
     frame = window.wait(lambda f: [c["title"] for c in f["state"]["activityStack"]["cards"]]
                         == ["Lifecycle review", "Verify session recovery after…"],
                         "session cards did not show the title, then the short fallback")
-    open_tracker()
+    bar = frame["anchors"][f"subagent-bar/{frame['state']['activeKey']}"]["text"]["label"]
+    require(bar == "2 Active Subagents", f"the bar reads {bar!r}")
+    capture("subagent-bar-closed.png")
+    open_subagents()
     check_session_cards(window.read(), ["reader", "tester"])
     capture("activity-two-subagents.png")
     capture("session-cards-two.png")
-    close_tracker()
+    close_subagents()
     # Each card says what its worker is doing, in the transcript's words.
     actions = [c["action"] for c in frame["state"]["activityStack"]["cards"]]
     require(actions == ["Reading ui.rs…", "Reading logs on archie…"], f"cards read {actions}")
@@ -243,25 +255,6 @@ def activity_journey(window, out, log):
     capture("running-turn-thinking-expanded.png")
     set_expand_thinking(window, False)
     require(window.read()["state"]["messages"][0][0] == "user", "tool events appeared before admission's user row")
-    window.click("draft")
-    window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
-    window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
-    time.sleep(0.2)
-    require(all(name in window.read()["anchors"] for name in ("code", "draft", "composer-activity-pill")),
-            "combined chat is missing transcript, composer or activity")
-    capture("integration-combined-dark.png")
-    theme(True)
-    open_tracker()
-    check_session_cards(window.read(), ["reader", "tester"])
-    capture("activity-glass-two-subagents.png")
-    capture("session-cards-two-glass.png")
-    capture("integration-combined-glass.png")
-    close_tracker()
-    theme(False)
-    window.click("draft")
-    window.ids.key("a", "Control_L")
-    window.ids.key("BackSpace")
-    window.state(draft="")
 
     stack_toggle("activity-todos", "todos", True)
     time.sleep(0.2)
@@ -269,7 +262,7 @@ def activity_journey(window, out, log):
     stack_toggle("activity-todos", "todos", False)
     # Background commands and Stop controls are reachable from Activity evidence.
     require("activity-process-watch" not in window.read()["anchors"], "command leaked into the composer")
-    open_tracker(evidence=True)
+    open_tracker()
     anchors = window.read()["anchors"]
     require("activity-process-watch" in anchors and "activity-stop-process-watch" in anchors,
             "the background process has no row with Stop in Activity evidence")
@@ -284,8 +277,8 @@ def activity_journey(window, out, log):
 
     stage.write_text("three")
     window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 3, "third child did not start")
-    time.sleep(0.35)  # Let the review list finish closing before clicking the moving tracker.
-    open_tracker()
+    time.sleep(0.35)  # Let the review list finish closing before clicking the moving bar.
+    open_subagents()
     window.wait(lambda f: "session-card/reviewer" in f["anchors"], "a third worker did not add a card")
     time.sleep(0.25)
     frame = window.read()
@@ -293,7 +286,7 @@ def activity_journey(window, out, log):
     require(frame["state"]["activityStack"]["subagentTree"] == [["reader", 0], ["reviewer", 1], ["tester", 0]],
             f"nested subagent is not under its parent: {frame['state']['activityStack']['subagentTree']}")
     reader, reviewer = (apply_rect(frame["anchors"][f"session-card/{i}"]) for i in ("reader", "reviewer"))
-    require(14 <= reviewer[0] - reader[0] <= 18 and reader[3] < reviewer[1],
+    require(14 <= reviewer[0] - reader[0] <= 18 and reader[3] <= reviewer[1] + 0.5,
             f"nested subagent is not indented directly under its parent: {reader} vs {reviewer}")
     capture("activity-three-subagents.png")
     window.click("activity-stop-subagent-reader")
@@ -304,7 +297,7 @@ def activity_journey(window, out, log):
     require(window.read()["state"]["activityStack"]["subagentTree"] == [["tester", 0], ["reviewer", 0]],
             "a subagent whose parent stopped did not move to the top level")
     capture("activity-subagent-stopped.png")
-    # A pill follows its worker in the parent's pane.
+    # A row opens its worker in the parent's pane.
     state = window.read()["state"]
     parent, tabs = state["session"], state["tabs"]
     window.click("session-card/tester")
@@ -315,6 +308,26 @@ def activity_journey(window, out, log):
     capture("subagent-tile-header.png")
     window.click("child-session-back")
     window.state(session=parent, tabs=tabs, childSession=None)
+
+    window.click("draft")
+    window.ids.type_ascii("Keep the activity scope small.\nPreserve session ownership.")
+    window.state(draft="Keep the activity scope small.\nPreserve session ownership.")
+    time.sleep(0.2)
+    require(all(name in window.read()["anchors"] for name in ("code", "draft", "composer-activity-pill")),
+            "combined chat is missing transcript, composer or activity")
+    capture("integration-combined-dark.png")
+    theme(True)
+    open_subagents()
+    check_session_cards(window.read(), ["tester", "reviewer"])
+    capture("activity-glass-two-subagents.png")
+    capture("session-cards-two-glass.png")
+    capture("integration-combined-glass.png")
+    close_subagents()
+    theme(False)
+    window.click("draft")
+    window.ids.key("a", "Control_L")
+    window.ids.key("BackSpace")
+    window.state(draft="")
 
     stage.write_text("tools-done")
     window.wait(lambda f: sum(role == "tool" for role, _ in f["state"]["messages"]) == 2,
@@ -335,11 +348,14 @@ def activity_journey(window, out, log):
     window.ids.key("f", "Control_L", "Alt_L")
     window.wait(lambda f: f["state"]["fullscreen"] is not None, "reopened pane did not focus")
     time.sleep(0.25)
-    open_tracker()
+    open_subagents()
     capture("activity-reopened-subagents.png")
-    close_tracker()
+    # They finish while the list is open: list and bar leave, and the keys return to the draft.
     stage.write_text("finished")
     window.wait(lambda f: not f["state"]["running"] and "activity-result" in f["anchors"], "finished report did not hydrate")
+    window.wait(lambda f: f["state"]["draftFocused"]
+                and not any(k.startswith("subagent-") for k in f["anchors"]),
+                "the list or bar outlived the last subagent")
     time.sleep(0.3)
     capture("activity-result-collapsed.png")
     window.click("activity-result")
@@ -367,7 +383,7 @@ def activity_journey(window, out, log):
     time.sleep(0.4)
     (out / "activity-final.json").write_text(json.dumps(window.read()), encoding="utf-8")
     # Exercise confirmed process stop; the exited row remains inspectable.
-    open_tracker(evidence=True)
+    open_tracker()
     window.click("activity-stop-process-watch")
     window.wait(lambda f: f["state"]["activityStack"]["runningProcesses"] == 0, "process stop was not confirmed")
     capture("activity-process-stopped.png")
@@ -838,17 +854,17 @@ def shell_r3_journey(window, out):
 
 # --- ux lane ------------------------------------------------------------------
 def check_session_cards(frame, ids):
-    """The tracker gives each live child a pill with its current action."""
+    """The subagent list gives each live child a row with its current action."""
     anchors = frame["anchors"]
     rects = [apply_rect(anchors[f"session-card/{ident}"]) for ident in ids]
     shown = sorted(name for name in anchors if name.startswith("session-card/"))
     require(shown == sorted(f"session-card/{ident}" for ident in ids), f"unexpected cards: {shown}")
     for ident, (_, top, _, bottom) in zip(ids, rects):
-        require(52 <= bottom - top <= 58, f"pill {ident} has an unexpected height: {bottom - top}")
+        require(abs(bottom - top - 48) <= 1, f"row {ident} has an unexpected height: {bottom - top}")
         action = anchors[f"session-card/{ident}"].get("text", {}).get("action", "")
-        require(action, f"pill {ident} shows no current action")
+        require(action, f"row {ident} shows no current action")
     for (_, _, _, bottom), (_, top, _, _) in pairwise(rects):
-        require(top > bottom, f"adjacent pills overlap: {bottom} vs {top}")
+        require(top >= bottom - 0.5, f"adjacent rows overlap: {bottom} vs {top}")
     require(not any(name.startswith("praxis-") for name in anchors), "the removed activity dock came back")
     require(not any(key.startswith("child:") for key in frame["state"]["activityStack"]["expanded"]),
             "a session card expanded")

@@ -1,4 +1,4 @@
-//! Session-owned plan rows, Home task cards, and Activity evidence controls.
+//! Session-owned plan rows, subagent list rows, and Activity evidence controls.
 use crate::{
     activity_rows::duration,
     probe,
@@ -602,7 +602,7 @@ impl Workspace {
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> Vec<(SharedString, AnyElement)> {
+    ) -> Vec<AnyElement> {
         let sessions: Vec<SessionCard> = self
             .home_subagents(tile)
             .into_iter()
@@ -631,10 +631,7 @@ impl Workspace {
         sessions
             .into_iter()
             .chain(workers)
-            .map(|card| {
-                let id = SharedString::from(card.id.clone());
-                (id, self.session_card(tile, card, palette, cx))
-            })
+            .map(|card| self.session_card(tile, card, palette, cx))
             .collect()
     }
 
@@ -679,7 +676,11 @@ impl Workspace {
             session: child.child_session_id.clone(),
             label,
             hint,
-            action: card_action(child),
+            action: if child.stopping {
+                "Stopping…".into()
+            } else {
+                card_action(child)
+            },
             color: palette.online,
             elapsed: child
                 .elapsed()
@@ -721,20 +722,15 @@ impl Workspace {
             .min_w_0()
             .w_full()
             .max_w_full()
-            .h(px(56.))
-            .px(px(12.))
-            .gap(px(10.))
+            .h(px(crate::subagents_ui::SUBAGENT_ROW))
+            // With the list's own padding, the dots line up with the bar's.
+            .px(px(7.))
+            .gap(px(8.))
             .overflow_hidden()
-            .rounded_full()
-            .border_1()
-            .border_color(palette.line)
-            // The roster floats over the transcript with no panel behind it,
-            // so each card carries its own opaque surface.
-            .bg(palette.elevated)
-            .shadow_md()
+            .rounded(px(6.))
             .when(openable, |card| {
                 card.cursor_pointer()
-                    .hover(move |card| card.border_color(palette.muted.opacity(0.6)))
+                    .hover(move |card| card.bg(palette.hover))
             })
             .when(observed, |card| {
                 let probe = self.probe.clone();
@@ -826,8 +822,8 @@ impl Workspace {
                         .on_click(cx.listener(move |app, _, window, cx| {
                             cx.stop_propagation();
                             app.stop_stack_work(key, stop_id.clone(), false, cx);
-                            // The card leaves with the worker; keep keys live.
-                            app.focus_draft(window, cx);
+                            // The row leaves with the worker; keep Escape live.
+                            app.subagents_focus.focus(window);
                         })),
                 )
             })

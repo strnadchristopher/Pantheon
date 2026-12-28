@@ -191,6 +191,8 @@ def journey(window, out, log):
     pill = apply_rect(frame["anchors"]["composer-activity-pill"])
     popover = apply_rect(frame["anchors"]["composer-activity-popover"])
     require(popover[1] >= pill[3] - 2, "activity evidence did not open below its pill")
+    require(not any(name.startswith("subagent-") for name in frame["anchors"]),
+            "a chat with no subagents has a subagent bar or list")
     shot("activity-popover")
     window.click("composer-activity-pill")
 

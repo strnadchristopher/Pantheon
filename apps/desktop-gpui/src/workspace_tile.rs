@@ -152,6 +152,7 @@ impl Tile {
             talk_after_dictation: false,
             composer_width: Rc::new(Cell::new(px(1000.))),
             composer_top: Rc::new(Cell::new(px(0.))),
+            subagent_bar: Rc::default(),
             activity_bottom: Rc::new(Cell::new(px(0.))),
             turn_clock: TurnClock::default(),
             refreshing: false,

@@ -8,6 +8,10 @@ beside the call log is another client pressing Claude 1. This client's presses g
 import os
 import time
 
+# The app joins the fixture modules into one script; only standalone tests import them.
+if "start_activity_worker" not in globals():
+    from activity_fixture import start_activity_worker
+
 
 def usage_hold_enabled():
     return os.environ.get("PARITY_USAGE_HOLD_ONLY") == "1"
@@ -119,5 +123,8 @@ class UsageHoldLane:
     def submit(self, sid, text):
         if not usage_hold_enabled() or not text.startswith("run out"):
             return False
+        if "subagent" in text:
+            self.fixture.activity = {"session": sid, "children": {}, "processes": []}
+            start_activity_worker(self.fixture, sid, "helper", "Check the open review", "Open review", 40)
         self.failing = (sid, time.monotonic() + 2.5)
         return True

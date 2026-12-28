@@ -374,6 +374,12 @@ impl Activity {
     }
 }
 
+/// The subagent bar's words, the same as on iPhone.
+pub fn subagent_count_label(count: usize) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} Active Subagent{plural}")
+}
+
 /// Longest fallback label on a session card, in characters.
 pub const CARD_FALLBACK_CHARS: usize = 36;
 
@@ -712,6 +718,22 @@ pub fn visible_indices(messages: &[Message], running: bool) -> Vec<usize> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_subagent_bar_counts_only_running_subagents() {
+        assert_eq!(subagent_count_label(1), "1 Active Subagent");
+        assert_eq!(subagent_count_label(3), "3 Active Subagents");
+        let mut activity = Activity::default();
+        activity.reconcile_subagents(&SubagentSnapshot {
+            subagents: vec![
+                json!({"subagent_id": "a", "status": "running"}),
+                json!({"subagent_id": "b", "status": "some-later-status"}),
+            ],
+            thralls: None,
+        });
+        assert_eq!(activity.active_subagents().count(), 1);
+        assert_eq!(activity.subagent_tree().len(), 1);
+    }
 
     #[test]
     fn structured_tool_results_are_not_lost_during_hydration() {

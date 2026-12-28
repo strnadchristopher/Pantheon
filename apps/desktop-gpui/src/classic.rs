@@ -203,21 +203,17 @@ impl Workspace {
             .and_then(|session| session.info.model.as_deref())
             .or(self.landing_model.as_deref());
         let confirmation = self.model_confirmation(tile, palette, cx);
-        let top = tile.composer_top.clone();
         let update = self.backend_update_bar(key == self.active, 8., palette, cx);
         column()
             .relative()
             .gap(px(4.))
             .children(confirmation)
             .child(
-                column().w_full().children(update).child(
+                self.composer_dock(
+                    tile,
+                    update,
                     row()
                         .relative()
-                        .child(
-                            canvas(move |bounds, _, _| top.set(bounds.top()), |_, (), _, _| {})
-                                .absolute()
-                                .inset_0(),
-                        )
                         .min_h(px(38.))
                         .px(px(8.))
                         .gap(px(6.))
@@ -275,6 +271,8 @@ impl Workspace {
                                     },
                                 ),
                         ),
+                    palette,
+                    cx,
                 ),
             )
     }

@@ -97,15 +97,21 @@ apps/desktop-gpui/scripts/archie.sh accept PARITY_SESSION_AGENT_TRACKER_ONLY=1
 
 The same selector works with the standalone Xvfb `shell_acceptance.py` runner.
 The fixture seeds a stalled parent session, two exited processes, 18 live
-children, one completed child, and one queued spawn. The journey opens Activity
-evidence, checks the tracker sits above the messages at the pane's top right with
-its panel below it, dismisses the tracker with Escape and an outside click, verifies the
-roster stays within a narrow parent pane beside an unrelated session, scrolls
+children, one completed child, and one queued spawn. The journey checks that one
+bar on the text box's top edge counts the live children and that its list opens
+upward without moving the messages, in dark, light and glass, and closes with the
+bar, Escape and an outside click. It opens Activity evidence below the tracker at
+the pane's top right, which lists no subagents. It verifies that the list stays
+within a narrow parent pane beside an unrelated session that has no bar, scrolls
 to the last child, and sends it a synthetic message. It checks paged transcript
 reads and the steering receipt on the parent-scoped routes. It then verifies
-the child's final transcript, preserved parent draft, and tracker with no active
-children. The runner captures `session-agent-tracker-*.png` with matching JSON
+the child's final transcript, preserved parent draft, and that the open list and
+its bar leave with the last child. The runner captures `subagent-*.png` and
+`session-agent-tracker-*.png` with matching JSON
 observations in its private output directory.
+
+Oracle's bar and list run alone, with nothing typed, under
+`PARITY_HOME_ONLY=1 PARITY_HOME_STEP=subagents` (`shared-home-*.png`).
 
 ## Project boards
 

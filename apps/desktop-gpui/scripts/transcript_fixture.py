@@ -148,6 +148,12 @@ def home_request(fixture, method, p):
         if long_history.exists():
             long_history.unlink()
             fixture.sessions[HOME]["messages"] = long_rows(970000, LONG_HOME_ROWS)
+    if fixture.home_dispatch_fixture and fixture.quota_log_path:
+        # The task asked for from another device: nothing is typed in this window.
+        asked = fixture.quota_log_path.with_name("home-dispatch.ask")
+        if asked.exists() and HOME in fixture.sessions:
+            asked.unlink()
+            fixture.submit(HOME, {"input_id": "another-device", "text": HOME_TASK_PROMPT})
     if fixture.home_dispatch_pending and fixture.quota_log_path:
         release = fixture.quota_log_path.with_name("home-dispatch.release")
         if release.exists():

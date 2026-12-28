@@ -2,8 +2,9 @@
 it, Dismiss, and the new chat linked when compaction failed. The unsent draft survives all of it, and the
 client never retries or continues a turn itself."""
 import json
+import time
 
-from parity_driver import require
+from parity_driver import apply_rect, require
 
 DRAFT = "keep this unsent draft"
 CARD = "usage-hold"
@@ -50,6 +51,30 @@ def journey(window, out, log):
     log.with_name("usage-hold-other").touch()
     cleared("another client's choice did not clear the card")
     require(len(choices()) == 2, "this window sent a choice of its own")
+
+    # A subagent still running stays reachable on the card, and on the text box once it is back.
+    run_out("run out with a subagent")
+    frame = window.read()
+    bar = f"subagent-bar/{frame['state']['activeKey']}"
+    require(bar in frame["anchors"], "the held chat has no subagent bar")
+    require(abs(apply_rect(frame["anchors"][bar])[3] - apply_rect(frame["anchors"][CARD])[1]) <= 1.5,
+            "the bar is not on the usage card")
+    window.click(bar)
+    window.wait(lambda f: "session-card/helper" in f["anchors"], "the held chat's subagent is not listed")
+    time.sleep(0.3)
+    window.png(out / "usage-hold-subagents.png")
+    window.ids.key("Escape")
+    window.wait(lambda f: "subagent-list" not in f["anchors"], "Escape did not close the list on the card")
+    window.click(f"{CARD}/dismiss")
+    require(bar in cleared("Dismiss did not give the text box back")["anchors"], "the bar left with the card")
+    window.click(bar)
+    window.wait(lambda f: "activity-stop-subagent-helper" in f["anchors"], "the list did not open on the text box")
+    time.sleep(0.3)  # the list slides up; press Stop where it comes to rest
+    window.click("activity-stop-subagent-helper")
+    window.wait(lambda f: f["state"]["activityStack"]["subagents"] == 0, "Stop did not end the last subagent")
+    window.wait(lambda f: not any(k.startswith("subagent-") for k in f["anchors"]),
+                "the list or bar outlived the last subagent")
+    window.wait(lambda f: f["state"]["draftFocused"], "the draft did not get the keys back")
 
     window.resize("narrow")
     run_out("run out in a narrow window")

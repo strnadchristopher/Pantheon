@@ -49,7 +49,7 @@ def wrapped_up(window):
 
 def turn_activity(window, out, log):
     """A running turn: tool lines in the transcript, the activity edge on the input's
-    top border from send until the turn ends, and only worker cards docked."""
+    top border from send until the turn ends, and one bar for its subagents."""
     draft(window, "fixture activity")
     window.png(out / "activity-send-ready.png")
     window.click("send")
@@ -61,8 +61,10 @@ def turn_activity(window, out, log):
             and abs(track_right - editor_right) <= 2, "the activity edge is not on the input's top border")
     from activity_edge_acceptance import check_flow, check_idle
     check_flow(window, out)
-    require("session-cards" not in live and not any(k.startswith("session-card/") for k in live),
-            "Subagent tabs docked above the composer")
+    docked = window.wait(lambda f: f["anchors"].get(f"subagent-bar/{f['state']['activeKey']}", {})
+                         .get("text", {}).get("label") == "2 Active Subagents",
+                         "the running subagents have no bar on the composer")["anchors"]
+    require(not any(k.startswith("session-card/") for k in docked), "subagents docked one by one, not as one bar")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
                         "the running turn shows no tool line")["anchors"]
     summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]
