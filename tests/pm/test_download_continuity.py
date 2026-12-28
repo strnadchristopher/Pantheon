@@ -1,6 +1,7 @@
 """Durable checkpoints preserve downloads across interruptions and process termination."""
 from __future__ import annotations
 
+from contextlib import suppress
 import errno
 import hashlib
 import json
@@ -191,3 +192,45 @@ def test_long_primary_wait_yields_to_a_mirror_that_can_wait_longer(tmp_path, mon
     download.run()
     assert destination.read_bytes() == payload
     assert waits == ([5, 5, 5] if retry_after == 5 else []) + [60]
+
+
+def test_one_trickling_connection_is_replaced_once_its_peers_are_done(tmp_path, dl_server, monkeypatch):
+    """A single bad connection held a 120 MB install download for ten minutes; each byte reset the stall timeout."""
+    payload = bytes(range(256)) * 4096 * 4
+    RangeHandler.payloads["/tool"] = payload
+    original_get = RangeHandler.do_GET
+    replaced = Event()
+    trickled = []
+
+    def respond(handler):
+        start, end = map(int, handler.headers["Range"].removeprefix("bytes=").split("-"))
+        if end + 1 != len(payload):
+            return original_get(handler)
+        if trickled:
+            replaced.set()
+            return original_get(handler)
+        trickled.append(start)
+        handler.send_response(206)
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+        handler.send_header("Content-Length", str(end + 1 - start))
+        handler.end_headers()
+        with suppress(OSError):
+            for at in range(start, end + 1):
+                handler.wfile.write(payload[at:at + 1])
+                handler.wfile.flush()
+                if replaced.wait(0.05) or at - start > 400:
+                    break
+        handler.close_connection = True
+
+    monkeypatch.setattr(RangeHandler, "do_GET", respond)
+    monkeypatch.setattr(downloader, "_STRAGGLER_SECONDS", 0.5, raising=False)
+    monkeypatch.setattr(downloader, "_CHECKPOINT_SECONDS", 0.1)
+    waits = []
+    dest = tmp_path / "tool"
+    job = Download([Source(url(dl_server, "/tool"), dest, hashlib.sha256(payload).hexdigest())],
+                   partials_dir=tmp_path / "partials", stall_timeout=20)
+    monkeypatch.setattr(job, "_wait_retry", waits.append)
+    job.run()
+
+    assert dest.read_bytes() == payload
+    assert trickled and not waits, "the slow range is refetched at once, not after it fails"

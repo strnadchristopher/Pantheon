@@ -1,8 +1,8 @@
 //! Project boards, drawn: the sidebar's Projects menu, the board that slides
 //! over the sessions, its six columns and cards, and the one panel on the
 //! right that shows a card's text or its real chat.
+use super::Workspace;
 use super::approval_ui::wait_label;
-use super::{Overlay, Workspace};
 use crate::{
     probe::{self, Control},
     scrollbar::{Scrollbar, Scrolls},
