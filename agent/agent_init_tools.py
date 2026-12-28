@@ -18,6 +18,10 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
         discover_plugins()
     except Exception:
         logger.warning("Plugin discovery failed during agent setup", exc_info=True)
+    # A gateway serves before its MCP servers have connected.
+    from hermes_cli.mcp_startup import wait_for_boot_mcp_discovery
+    if not wait_for_boot_mcp_discovery(lambda text: agent._emit_status(text)):
+        raise InterruptedError("the gateway stopped before this agent was ready")
 
     # Capture the registry generation FIRST so a concurrent refresh can detect staleness, and the delegation
     # backend this delegate_task is built from: the session routes on it (agent/delegation_backends.py).
