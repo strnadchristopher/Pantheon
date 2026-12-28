@@ -397,13 +397,13 @@ class SessionAuthority:
         return rows if live is None else masked_pending(live, rows, shown)
 
     def _handle(self, ref):
-        row = authority_persistence(self).sessions.get(ref.session_id)
-        if row is None:  # deleted after ``authorize``: the commit lands before the retirement runs
+        counters = authority_persistence(self).sessions.runtime_counters(ref.session_id)
+        if counters is None:  # deleted after ``authorize``: the commit lands before the retirement runs
             raise AuthorityRefusal('not_found')
         pending = self._pending_rows(ref)
         state = 'unknown' if any(r['status'] == 'unknown' for r in pending) else (
             'running' if any(r['status'] == 'started' for r in pending) else 'idle')
-        return SessionHandle(ref, self.instance_id, self.epoch, row.runtime_revision, row.runtime_generation, state)
+        return SessionHandle(ref, self.instance_id, self.epoch, *counters, state)
 
     async def resolve(self, actor, ref):
         self.authorize(actor, ref, 'session:read')

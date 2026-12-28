@@ -728,6 +728,12 @@ class SQLiteSessionRepository:
             row = get_session(holder, session_id)
         return session_record(row) if row else None
 
+    def runtime_counters(self, session_id: SessionId) -> Optional[tuple[int, int]]:
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            row = holder._read_one("SELECT runtime_revision, runtime_generation FROM sessions WHERE id = ?", (session_id,))
+        return None if row is None else (int(row["runtime_revision"] or 0), int(row["runtime_generation"] or 0))
+
     def owns_session(self, session_id: SessionId) -> bool:
         holder = self._store.holder()
         owner = _own_profile_name(holder)
