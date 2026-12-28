@@ -28,3 +28,17 @@ def seed_session_links(sessions):
         {"role": "user", "content": "What are Gwen and Hope doing?"},
         {"role": "assistant", "content": reply}],
         "running": False, "seq": 0, "generation": 0, "prompts": []}
+
+    # Two agents wrote to Gwen's thread; the last question is the person's.
+    def sent(name, sid, text):
+        return {"role": "user", "content": f"From {name}, another project agent:\n\n{text}",
+                "display_kind": "agent_message",
+                "display_metadata": {"agent_message": {"agent_name": name, "session_id": sid}}}
+    sessions["synthetic-081"]["messages"] = [
+        {"role": "user", "content": "Polish the release notes."},
+        {"role": "assistant", "content": "The draft is ready. I am checking the icon section."},
+        sent("Hope", "synthetic-080", "All 14 toolbar icons use the new set. Only the **shapes** changed, not the names."),
+        {"role": "assistant", "content": "Thanks to Hope's note, the icon section is final."},
+        sent("Iris", "synthetic-082", "The changelog check fails on `docs/release.md`, line 12. Is that yours?"),
+        {"role": "assistant", "content": "It is mine. I fixed the line and told Iris."},
+        {"role": "user", "content": "Good. Open the pull request."}]

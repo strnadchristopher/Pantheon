@@ -22,6 +22,8 @@ src/activity_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/agent_avatar.rs logic
 src/agent_avatar_ui.rs PARITY_R5_ONLY=1
 src/agent_mentions.rs PARITY_SESSION_REF=1
+src/agent_message_ui.rs PARITY_SESSION_REF=1
+src/agent_messages.rs logic
 src/agent_roster.rs PARITY_SESSION_REF=1
 src/approval_ui.rs PARITY_APPROVALS_ONLY=1
 src/approvals.rs logic

@@ -109,6 +109,7 @@ def journey(window, out, _log):
     shot(window, out, "dropped-header")
     transcript_links(window, out)
     agent_names(window, out)
+    agent_messages(window, out)
     print("Session reference drag acceptance passed", flush=True)
 
 
@@ -154,6 +155,29 @@ def transcript_links(window, out):
     window.state(session="synthetic-005")
     shot(window, out, "transcript-link-opened")
     print("Session reference transcript links ok", flush=True)
+
+
+def agent_messages(window, out):
+    """A message another agent sent names that agent, drops the preface and opens its thread."""
+    from shared_home_acceptance import reveal_in_transcript
+
+    def sender(frame, ix):
+        return (frame["anchors"].get(f"agent-message/{ix}") or {}).get("text")
+
+    window.state(session="synthetic-081", refreshing=False)
+    frame = window.wait(lambda f: sender(f, 4) and "transcript-message/6" in f["anchors"],
+                        "the agent's message did not paint")
+    require(sender(frame, 4)["sender"] == "Iris", f"wrong sender: {sender(frame, 4)}")
+    require(sender(frame, 6) is None, "the person's own message was given to an agent")
+    shot(window, out, "agent-messages")
+    reveal_in_transcript(window, "agent-message/2")
+    hope = sender(window.read(), 2)
+    require(hope["sender"] == "Hope" and hope["text"].startswith("All 14 toolbar icons"),
+            f"wrong sender, or the preface is still shown: {hope}")
+    shot(window, out, "agent-messages-first")
+    window.click("agent-message/2")
+    window.state(session="synthetic-080")
+    print("Agent messages ok", flush=True)
 
 
 NAMES = "fixture-agent-names"

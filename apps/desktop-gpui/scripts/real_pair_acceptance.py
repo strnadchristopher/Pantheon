@@ -1651,6 +1651,63 @@ def named_agents(j, check):
 
 
 @step
+def agent_messages(j, check):
+    """Two project threads message each other; each shows the other's words under its name."""
+    b = j.backend
+    folder = Path(os.environ["HOME"]) / "GitHub" / "messages"
+    folder.mkdir(parents=True, exist_ok=True)
+    pid = gw("projects.create", name="Messages", folders=[str(folder)], primary_path=str(folder))["project"]["id"]
+    manager = gw("projects.manager.resolve", project_id=pid)["session_id"]
+    w = j.restart()
+    w.click("projects-menu")
+    w.click("projects-menu-item:Messages")
+    w.wait(lambda f: "pm-stage" in f["anchors"] and f["state"]["session"] == manager, "the project did not open")
+    w.click("draft")
+    w.wait(lambda f: f["state"]["draftFocused"], "the manager's composer did not take focus")
+    briefs = {"Voice": "Work on the voice part.", "Screen": "Work on the screen part."}
+    b.set_control("model.json", {"reply": "Started.", "when": "start both", "calls": [
+        ["project_thread", {"title": title, "brief": brief}] for title, brief in briefs.items()]})
+    type_into_draft(w, "start both")
+    press_send(w, "start both")
+
+    def heard(typed, seconds=60):
+        deadline = time.monotonic() + seconds
+        while (chat := b.chat_to(typed)) is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+        return chat["last_user"] if chat else ""
+
+    check("both threads started", all(heard(brief) for brief in briefs.values()), briefs)
+    cards = {card["title"]: card for card in gw("projects.board.list", project_id=pid)["cards"]}
+    voice, screen = cards["Voice"], cards["Screen"]
+    w.ids.key("Escape")
+    w.wait(lambda f: not f["state"]["board"]["open"], "Escape did not close the project page")
+
+    def tell(sender, to, typed, text):
+        b.set_control("model.json", {"reply": "Sent.", "when": typed, "calls": [
+            ["desktop_project", {"action": "message", "name": to["agent_name"], "text": text}]]})
+        open_chat(w, sender["session_id"])
+        w.click("draft")
+        type_into_draft(w, typed)
+        press_send(w, typed)
+        got = heard(text)
+        check(f"{to['title']} is told an agent wrote it, not the user", "not from the user" in got
+              and sender["agent_name"] in got, got[-600:] or b.model_calls("tools")[-1:])
+        open_chat(w, to["session_id"])
+
+        def shown(frame):
+            return [a["text"] for name, a in frame["anchors"].items()
+                    if name.startswith("agent-message/") and a.get("text")]
+
+        frame = soft_wait(w, lambda f: {"text": text, "sender": sender["agent_name"]} in shown(f))
+        check(f"{to['title']} shows it under the sender's name", frame is not None, shown(w.read()))
+        shot(w, j.out, f"agent-message-to-{to['title'].lower()}", settle=1)
+
+    tell(voice, screen, "ask about the port", "Which port does the screen use?")
+    tell(screen, voice, "answer about the port", "The screen uses port 9.")
+    b.set_control("model.json", {})
+
+
+@step
 def artifacts(j, check):
     """What several threads made is on one page, and a report asked for in a thread opens from both places."""
     w, b = j.window, j.backend
