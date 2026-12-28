@@ -35,6 +35,10 @@ class StoppedByUser(RuntimeError):
     """The person at the desktop pressed the stop shortcut."""
 
 
+class ScreenLocked(RuntimeError):
+    """The desktop is locked, so nothing can be seen or done there."""
+
+
 @dataclass(frozen=True)
 class _View:
     """Where the last image came from: global logical origin and size, and image pixels per logical pixel."""
@@ -110,6 +114,12 @@ class WaylandBackend(ComputerUseBackend):
     def _check_stop(self) -> None:
         if self._flag().exists():
             raise StoppedByUser(f"the user stopped computer use at the desktop; do not retry. They resume it with {self._stop_key}")
+
+    def _check_ready(self) -> None:
+        """Refuse on a locked screen: the lock takes every key, so typing would land in the password prompt."""
+        self._check_stop()
+        if self._query("locked")["locked"]:
+            raise ScreenLocked("the desktop is locked; do not retry until the user has unlocked it")
 
     def _bind_stop_key(self) -> None:
         """Bind the toggle for this session only; the user's config is not touched. Another running backend's binding
@@ -219,7 +229,7 @@ class WaylandBackend(ComputerUseBackend):
     # ── reading ─────────────────────────────────────────────────────────────
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,
                 window_id: Optional[int] = None) -> CaptureResult:
-        self._check_stop()
+        self._check_ready()
         whole_screen = bool(app) and app.strip().lower() in _SCREEN_TARGETS
         client = None if whole_screen else self._find(app, pid, window_id)
         if client is None and not whole_screen and (app or pid is not None or window_id is not None):
@@ -263,12 +273,14 @@ class WaylandBackend(ComputerUseBackend):
         try:
             if self._pointer is None or self._keyboard is None:
                 raise RuntimeError("the Wayland backend is not started")
-            self._check_stop()
+            self._check_ready()
             if self._window:
                 self._focus(self._window)
             perform(self._pointer, self._keyboard)
         except StoppedByUser as exc:
             return ActionResult(ok=False, action=action, message=str(exc), code="stopped_by_user")
+        except ScreenLocked as exc:
+            return ActionResult(ok=False, action=action, message=str(exc), code="screen_locked")
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
             return ActionResult(ok=False, action=action, message=str(exc), code="input_failed")
         return ActionResult(ok=True, action=action, effect="unverifiable", path="wayland_virtual_input",
@@ -330,7 +342,7 @@ class WaylandBackend(ComputerUseBackend):
         if (client := self._find(app, None, None)) is None:
             return ActionResult(ok=False, action="focus_app", code="window_not_found", message=f"no open window matches {app!r}")
         try:
-            self._check_stop()
+            self._check_ready()
             self._focus(client["address"])
         except RuntimeError as exc:
             return ActionResult(ok=False, action="focus_app", message=str(exc), code="focus_failed")
