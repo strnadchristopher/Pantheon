@@ -58,6 +58,8 @@ impl Channel {
 type Result<T> = std::result::Result<T, String>;
 #[path = "native_update_beta.rs"]
 mod beta;
+#[path = "native_update_download.rs"]
+mod download;
 #[path = "native_update_lock.rs"]
 mod lock;
 use lock::UpdateLock;
@@ -238,15 +240,15 @@ impl Release {
     }
 }
 
-fn agent(seconds: u64) -> ureq::Agent {
+fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(seconds)))
+        .timeout_global(Some(timeout))
         .build()
         .into()
 }
 
 fn fetch_manifest(feed: &str) -> Result<Vec<u8>> {
-    agent(20)
+    agent(Duration::from_secs(20))
         .get(feed)
         .header("Cache-Control", "no-cache")
         .call()
@@ -769,7 +771,7 @@ pub fn redirect_stale_launch() -> bool {
 
 pub fn prepare(root: &Path, platform: Platform, release: &Release) -> Result<PreparedUpdate> {
     let mut prepared = prepare_staged_with(root, platform, release, |r, p, s, u, release| {
-        prepare_payload(r, p, s, u, release, &|_| {})
+        prepare_payload(r, p, s, u, release, &|_| {}, &|_| {})
     })?;
     prepared.publish()?;
     Ok(prepared)
@@ -847,9 +849,10 @@ fn prepare_payload(
     unpacked: &Path,
     release: &Release,
     phase: &(dyn Fn(Phase) + Sync),
+    received: &(dyn Fn(u64) + Sync),
 ) -> Result<()> {
     match &release.asset {
-        Some(asset) => prepare_archive(platform, stage, unpacked, asset, phase),
+        Some(asset) => prepare_archive(platform, stage, unpacked, asset, phase, received),
         None => beta::build(root, platform, stage, unpacked, &release.identity, &|| {
             phase(Phase::Installing)
         }),
@@ -862,16 +865,10 @@ fn prepare_archive(
     unpacked: &Path,
     asset: &Asset,
     phase: &(dyn Fn(Phase) + Sync),
+    received: &(dyn Fn(u64) + Sync),
 ) -> Result<()> {
     let archive = stage.join("download.archive");
-    let mut output = fs::File::create(&archive).map_err(|e| e.to_string())?;
-    let mut response = agent(600)
-        .get(&asset.url)
-        .call()
-        .map_err(|_| "Native archive download failed")?;
-    verify_download(response.body_mut().as_reader(), &mut output, asset)?;
-    output.sync_all().map_err(|e| e.to_string())?;
-    drop(output);
+    download::fetch(asset, &archive, received)?;
     phase(Phase::Installing);
     match platform {
         Platform::Windows => extract_zip(&archive, unpacked),
@@ -904,10 +901,11 @@ pub fn apply(release: &Release) -> Result<PreparedUpdate> {
 }
 
 /// Download and verify a release before it is ready to restart, reporting each real stage as it
-/// starts.
+/// starts and the archive bytes received so far.
 pub fn prepare_update_with(
     release: &Release,
     phase: &(dyn Fn(Phase) + Sync),
+    received: &(dyn Fn(u64) + Sync),
 ) -> Result<PreparedUpdate> {
     let platform =
         Platform::current().ok_or("Native updates are not available on this platform")?;
@@ -916,7 +914,7 @@ pub fn prepare_update_with(
         &root(platform)?,
         platform,
         release,
-        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase),
+        |r, p, s, u, release| prepare_payload(r, p, s, u, release, phase, received),
     )?;
     prepared.release_preparation_lock()?;
     Ok(prepared)

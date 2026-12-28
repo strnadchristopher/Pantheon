@@ -445,6 +445,7 @@ pub(crate) struct AppFacts<'a> {
     pub ready: bool,
     pub busy: bool,
     pub phase: Option<Phase>,
+    pub percent: Option<u8>,
     pub waiting: bool,
     /// Update app was pressed and the channel is being checked.
     pub preflight: bool,
@@ -465,7 +466,10 @@ pub(crate) fn app_view(app: AppFacts) -> View {
     if app.busy {
         return match app.phase {
             Some(Phase::Installing) => View::Installing(build()),
-            _ => View::Downloading(build()),
+            _ => View::Downloading(match app.percent {
+                Some(percent) => format!("{} · {percent}%", build()),
+                None => build(),
+            }),
         };
     }
     if let Some(error) = app.error {
@@ -1037,6 +1041,7 @@ impl Workspace {
             ready,
             busy: app.busy,
             phase: app.phase,
+            percent: app.percent,
             waiting: app.waiting,
             preflight: app.preflight,
             checking: app.checking,
@@ -1711,6 +1716,14 @@ mod tests {
                 "Downloading…",
                 false
             )
+        );
+        let moving = app_view(AppFacts {
+            percent: Some(34),
+            ..busy(Some(Phase::Downloading))
+        });
+        assert_eq!(
+            moving.line("App"),
+            "Downloading app update: 20261211.0715 · 34%"
         );
         assert_eq!(
             shown(busy(Some(Phase::Installing))),
