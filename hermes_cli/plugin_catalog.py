@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -338,15 +339,22 @@ _CATALOG_CACHE: dict[Path, tuple[tuple, tuple[PluginCatalogEntry, ...]]] = {}
 _CATALOG_CACHE_LOCK = threading.Lock()
 
 
-def _catalog_files(root: Path) -> list[Path]:
-    return [p for p in sorted(root.glob("*.yaml")) if p.name != "removed.yaml"]
+def _catalog_files(root: Path) -> list[str]:
+    """Entry file paths in name order. Plain strings from one directory listing: every poll of an unchanged
+    catalog comes through here, and ``Path`` objects for ~3,000 files (built, then compared to sort them)
+    cost several times the ``stat`` calls that check them."""
+    with os.scandir(root) as listing:
+        names = [e.name for e in listing]
+    normcase = os.path.normcase  # Path's matching and order: case-insensitive on Windows only
+    return [os.path.join(root, name) for name in sorted(names, key=normcase)
+            if normcase(name).endswith(".yaml") and name != "removed.yaml"]
 
 
-def _catalog_signature(paths: list[Path]) -> Optional[tuple]:
-    """Names + content signatures of *paths*; ``None`` when one vanished mid-listing (do not cache)."""
+def _catalog_signature(paths: list[str]) -> Optional[tuple]:
+    """Paths + content signatures of *paths*; ``None`` when one vanished mid-listing (do not cache)."""
     from utils import file_cache_version
     try:
-        return tuple((p.name, file_cache_version(p)) for p in paths)
+        return tuple((path, file_cache_version(path, os.stat(path))) for path in paths)
     except OSError:
         return None
 
@@ -364,7 +372,7 @@ def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]
         if signature is not None and cached is not None and cached[0] == signature:
             return list(cached[1])
     entries = []
-    for path in paths:
+    for path in map(Path, paths):
         data = _read_yaml(path)
         entry = entry_from_mapping(data, str(path)) if data is not None else None
         if entry is not None:
