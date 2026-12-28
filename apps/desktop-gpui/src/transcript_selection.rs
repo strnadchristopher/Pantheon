@@ -69,6 +69,7 @@ pub struct Selection {
     pub end: Option<(TextKey, usize)>,
     pub dragging: bool,
     pub hovered_link: Option<(TextKey, Range<usize>)>,
+    pub hovered_at: Option<Instant>,
     pub menu: Option<TextKey>,
     pub copied: Option<(TextKey, Instant)>,
     /// Media belongs to the stored session in `media_scope`; another session starts empty.
@@ -89,6 +90,7 @@ impl Selection {
             end: None,
             dragging: false,
             hovered_link: None,
+            hovered_at: None,
             menu: None,
             copied: None,
             media_scope: None,
@@ -208,7 +210,7 @@ pub(crate) fn join_selected<'a>(
         out.push_str(&text[range]);
         previous = Some(key);
     }
-    out
+    hermes_desktop_gpui::agent_mentions::unmarked(&out)
 }
 
 fn selected_range(

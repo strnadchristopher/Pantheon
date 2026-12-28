@@ -1814,6 +1814,12 @@ impl Workspace {
                 .child(
                     row()
                         .gap(px(6.))
+                        .when(call.engine.is_some() || !call.auto_engine, |line| {
+                            line.child(crate::agent_avatar_ui::avatar(
+                                &call.agent,
+                                crate::agent_avatar_ui::INLINE,
+                            ))
+                        })
                         .child(
                             div()
                                 .flex_1()

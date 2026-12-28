@@ -63,6 +63,8 @@ if "GenUiAppLane" not in globals():
     from genui_app_fixture import GenUiAppLane
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
+if "seed_session_links" not in globals():
+    from session_links_fixture import seed_session_links
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -221,7 +223,7 @@ class Fixture:
         self.seed_history(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         self.r5_seed(int(os.environ.get("PARITY_SESSION_ROWS") or 0))
         if os.environ.get("PARITY_SESSION_REF") == "1":
-            self.seed_session_links()
+            seed_session_links(self.sessions)
         if self.native_fixtures and not self.long_mode:
             self.seed_transcript_polish()
             seed_transcript_details(self)
@@ -710,23 +712,6 @@ class Fixture:
                                                 "prompt_id": p["input_id"], "text": sent, "original_text": text})
         return sent
     # --- end round 5 lane ----------------------------------------------------
-
-    SESSION_LINKS = "fixture-session-links"
-
-    def seed_session_links(self):
-        """A reply citing stored chats: one past the first sidebar page (titled by
-        the stored listing), one in it, a missing one, another profile's, and one in code."""
-        if "synthetic-005" not in self.sessions:
-            return
-        self.sessions["synthetic-005"]["title"] = "Root-cause the Dec 15 gateway outage and harden rollback and cutover"
-        reply = ("Earlier work: @session:default/synthetic-005, then @session:default/synthetic-090. "
-                 "Again (@session:synthetic-005).\n\n"
-                 "Gone: @session:default/missing-404; elsewhere: @session:work/synthetic-006.\n\n"
-                 "Literal: `@session:default/synthetic-007`")
-        self.sessions[self.SESSION_LINKS] = {"title": "Session links", "messages": [
-            {"role": "user", "content": "Which chats covered the outage?"},
-            {"role": "assistant", "content": reply}],
-            "running": False, "seq": 0, "generation": 0, "prompts": []}
 
     def seed_history(self, count):
         """Synthetic stored chats for list geometry: short, long and unbroken titles."""
@@ -1346,6 +1331,7 @@ class Fixture:
         now = time.time()
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
                  "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
+                 **{key: row[key] for key in ("agent_name", "latest") if row.get(key)},
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {}),
                  **({"project_manager": row["project_manager"]}

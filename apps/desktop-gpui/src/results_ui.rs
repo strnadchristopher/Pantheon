@@ -236,12 +236,16 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .gap(px(4.))
-                    .child(page_ui::card_title(
-                        &hermes_desktop_gpui::wire::thread_label(
-                            result.agent_name.as_deref(),
-                            &title,
+                    .child(crate::agent_avatar_ui::beside(
+                        result.agent_name.as_deref(),
+                        16.,
+                        page_ui::card_title(
+                            &hermes_desktop_gpui::wire::thread_label(
+                                result.agent_name.as_deref(),
+                                &title,
+                            ),
+                            FontWeight::MEDIUM,
                         ),
-                        FontWeight::MEDIUM,
                     ))
                     .when(!result.outcome.is_empty(), |content| {
                         content.child(

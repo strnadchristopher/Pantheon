@@ -3,6 +3,8 @@ mod transcript_live;
 
 #[path = "workspace_active_chats.rs"]
 pub(crate) mod active_chats;
+#[path = "agent_roster.rs"]
+pub(crate) mod agent_roster;
 #[path = "approval_settings.rs"]
 pub(crate) mod approval_settings;
 #[path = "approval_ui.rs"]

@@ -164,7 +164,9 @@ impl Workspace {
                         task.state.status()
                     }),
             )
-            .child(
+            .child(crate::agent_avatar_ui::beside(
+                task.agent.as_deref(),
+                18.,
                 div()
                     .w_full()
                     .min_w_0()
@@ -178,7 +180,7 @@ impl Workspace {
                         task.agent.as_deref(),
                         &task.title,
                     )),
-            )
+            ))
             // The recap: one short sentence (gateway/session_home_dispatch.py `recap`), full width
             // so it wraps on a narrow card. GPUI text sized as a flex item beside a link collapses,
             // so the PR link sits with the actions instead of trailing the recap.

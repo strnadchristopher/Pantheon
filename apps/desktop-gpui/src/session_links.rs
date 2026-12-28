@@ -346,6 +346,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The main agent's chat lives in its home, not in a tile.
+        if self.home_session(&id) {
+            return self.open_home(window, cx);
+        }
         let title = self
             .known_session_title(&id)
             .map(str::to_owned)

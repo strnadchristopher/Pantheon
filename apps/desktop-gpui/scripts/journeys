@@ -21,6 +21,8 @@ src/activity_summary.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/agent_avatar.rs logic
 src/agent_avatar_ui.rs PARITY_R5_ONLY=1
+src/agent_mentions.rs PARITY_SESSION_REF=1
+src/agent_roster.rs PARITY_SESSION_REF=1
 src/approval_ui.rs PARITY_APPROVALS_ONLY=1
 src/approvals.rs logic
 src/artifact_media.rs logic
@@ -295,6 +297,7 @@ scripts/media_fixture.py PARITY_MEDIA_ONLY=1
 scripts/pane_paste_acceptance.py PARITY_PANE_PASTE=1,PARITY_MEDIA_ONLY=1
 scripts/routines_acceptance.py PARITY_ROUTINES_ONLY=1
 scripts/pages_acceptance.py PARITY_PAGES_ONLY=1
+scripts/session_links_fixture.py PARITY_SESSION_REF=1
 scripts/routines_fixture.py PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 scripts/session_ref_acceptance.py PARITY_SESSION_REF=1
 scripts/voice_fixture.py PARITY_PRAXIS_VOICE=1,PARITY_VOICEUX_ONLY=1
