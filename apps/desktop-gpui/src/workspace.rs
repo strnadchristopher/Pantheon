@@ -41,6 +41,8 @@ mod composer_effort;
 mod connection;
 #[path = "context_ui.rs"]
 pub(crate) mod context_ui;
+#[path = "credentials_ui.rs"]
+pub(crate) mod credentials_ui;
 #[path = "workspace_dictation.rs"]
 mod dictation;
 #[path = "file_viewer.rs"]
@@ -153,6 +155,8 @@ mod updates;
 mod updates_page;
 #[path = "workspace_usage_hold.rs"]
 mod usage_hold_card;
+#[path = "workspace_user_device.rs"]
+mod user_device;
 #[path = "workspace_voice.rs"]
 mod voice;
 #[path = "voice_settings.rs"]
@@ -486,6 +490,7 @@ enum Operation {
     NativeToggle,
     Native(plugin_ui::Pending),
     Capabilities,
+    DeclareDevice,
     Manage(u64, management::Request),
     Workflow(u64, WorkflowRead),
     Routines(routine_hub::Request),
@@ -520,6 +525,7 @@ enum Operation {
     Cleanup(cleanup::Action),
     PromptCap(prompt_cap::Action),
     ApprovalSettings(approval_settings::Action),
+    Credentials(credentials_ui::Action),
     VoiceAccess(voice_settings::Action),
     ReadUiSettings,
     WriteUiSettings,
@@ -638,6 +644,7 @@ pub struct Workspace {
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
     approval_settings: approval_settings::State,
+    pub(crate) credentials: credentials_ui::State,
     voice_access: voice_settings::State,
     pub(crate) gateway_features: BTreeSet<String>,
     /// What the lost connection offered, drawn from until the next one answers. Never called on.
@@ -684,7 +691,7 @@ pub struct Workspace {
     /// The open subagent list.
     pub(crate) subagents_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 9],
+    pub(crate) settings_focus: [FocusHandle; 10],
     footer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
     chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -712,6 +719,7 @@ pub struct Workspace {
     pub(crate) error_scroll: ScrollHandle,
     return_focus: Option<FocusHandle>,
     pub(crate) notices: notices::Notices,
+    user_device: user_device::State,
     state_dir: Option<std::path::PathBuf>,
     state_store: Option<hermes_desktop_gpui::drafts::Store>,
     save_task: Option<Task<()>>,
@@ -803,6 +811,7 @@ impl Workspace {
             matches!(launch.mode, Mode::Attach { .. }),
             cx,
         );
+        let user_device = user_device::State::new(state_dir.as_deref());
         let mut app = Self {
             launch,
             machines,
@@ -810,6 +819,7 @@ impl Workspace {
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
             approval_settings: Default::default(),
+            credentials: Default::default(),
             voice_access: Default::default(),
             gateway_features: BTreeSet::new(),
             held_runtime: None,
@@ -882,6 +892,7 @@ impl Workspace {
             error_scroll: ScrollHandle::new(),
             return_focus: None,
             notices: notices::Notices::new(state_dir.as_deref()),
+            user_device,
             state_dir,
             state_store: None,
             save_task: None,
@@ -1007,6 +1018,8 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn transition_overlay(&mut self, action: OverlayAction<Overlay>) {
+        // Settings opened, closed or covered: nothing typed or shown there outlives it.
+        self.credentials.forget_secrets();
         self.overlay_surface = self
             .overlay_surface
             .transition(action)
@@ -1056,7 +1069,10 @@ The quick brown fox jumps over the lazy dog.
                     self.voice_frame(frame, cx)
                 }
             }
-            Incoming::ServerRequest { id, method } => {
+            Incoming::ServerRequest { id, method, params } if method.starts_with("device.") => {
+                self.answer_device_request(id, method, params)
+            }
+            Incoming::ServerRequest { id, method, .. } => {
                 if let Some(gateway) = &self.gateway {
                     let _ = gateway.unsupported_request(&id);
                 }

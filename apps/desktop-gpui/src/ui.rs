@@ -1769,6 +1769,7 @@ impl Workspace {
         );
         state["settingsTab"] = self.settings_tab.into();
         state["approvalSettings"] = self.approval_settings_observation();
+        state["credentials"] = self.credentials_observation(cx);
         state["catalogCached"] = matches!(self.models.catalog, Some(Ok(_))).into();
         state["effortSaving"] = tile.editing_effort.into();
         state["textSize"] = self.ui_settings.text_size.label().into();
@@ -3084,12 +3085,14 @@ impl Workspace {
         hermes_desktop_gpui::kpi::frame_begin(|| self.kpi_state(cx));
         self.sync_file_viewer(window, cx);
         self.sync_context_use(cx);
+        self.settle_credentials_focus(window);
         self.probe_screen(cx);
         // A status line set directly (`banner = Some(..)`) still reaches the tray.
         self.errors
             .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
         self.sync_text_size(window);
+        self.sync_agent_avatars(window);
     }
 
     /// The footer approval closes once the status bar it hangs from is gone.

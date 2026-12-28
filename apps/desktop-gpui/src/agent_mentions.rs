@@ -73,16 +73,16 @@ fn opens_sentence(before: &str) -> bool {
 }
 
 /// `at` in the text once a mark stands before each of `names`.
-pub fn shifted(at: usize, names: &[Range<usize>]) -> usize {
-    at + MARK.len() * names.iter().filter(|name| name.start < at).count()
+pub fn shifted(at: usize, names: &[Range<usize>], mark: &str) -> usize {
+    at + mark.len() * names.iter().filter(|name| name.start < at).count()
 }
 
-pub fn marked(text: &str, names: &[Range<usize>]) -> String {
-    let mut out = String::with_capacity(text.len() + names.len() * MARK.len());
+pub fn marked(text: &str, names: &[Range<usize>], mark: &str) -> String {
+    let mut out = String::with_capacity(text.len() + names.len() * mark.len());
     let mut at = 0;
     for name in names {
         out.push_str(&text[at..name.start]);
-        out.push_str(MARK);
+        out.push_str(mark);
         at = name.start;
     }
     out.push_str(&text[at..]);
@@ -148,9 +148,18 @@ mod tests {
         let found = find(text, text.len(), &[], |word| {
             (word == "Gwen").then_some("Gwen")
         });
-        let out = marked(text, &found);
-        assert_eq!(&out[shifted(4, &found)..shifted(8, &found)], "\u{2030}Gwen");
-        assert_eq!(&out[shifted(8, &found)..shifted(10, &found)], ", ");
+        let out = marked(text, &found, MARK);
+        assert_eq!(
+            &out[shifted(4, &found, MARK)..shifted(8, &found, MARK)],
+            "\u{2030}Gwen"
+        );
+        assert_eq!(
+            &out[shifted(8, &found, MARK)..shifted(10, &found, MARK)],
+            ", "
+        );
         assert_eq!(unmarked(&out), text);
+        // Without avatars nothing is added and nothing moves.
+        assert_eq!(marked(text, &found, ""), text);
+        assert_eq!(shifted(8, &found, ""), 8);
     }
 }

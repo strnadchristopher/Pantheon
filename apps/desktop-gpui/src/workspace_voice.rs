@@ -2024,7 +2024,7 @@ impl Workspace {
                 .child(
                     line(tone)
                         .when(call.engine.is_some() || !call.auto_engine, |line| {
-                            line.child(crate::agent_avatar_ui::avatar(
+                            line.children(crate::agent_avatar_ui::avatar(
                                 &call.agent,
                                 crate::agent_avatar_ui::INLINE,
                             ))

@@ -1,21 +1,38 @@
 //! Draws an agent's creature and its name's colour (`hermes_desktop_gpui::agent_avatar`).
 use crate::theme::Palette;
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::agent_avatar::{GRID, Look};
+use hermes_desktop_gpui::{
+    agent_avatar::{GRID, Look},
+    ui_settings::agent_avatars,
+};
 
 /// Beside a name in running text and headers: one screen pixel or more to each cell.
 pub(crate) const INLINE: f32 = 16.;
 
 /// The agent's creature, `size` points square. It needs no backing: its own colours read on
-/// light, dark and glass.
-pub(crate) fn avatar(name: &str, size: f32) -> impl IntoElement + use<> {
+/// light, dark and glass. `None` when Settings hides avatars.
+pub(crate) fn avatar(name: &str, size: f32) -> Option<impl IntoElement + use<>> {
+    if !agent_avatars() {
+        return None;
+    }
     let look = Look::of(name);
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| paint(&look, bounds, window),
+    Some(
+        canvas(
+            |_, _, _| (),
+            move |bounds, _, window, _| paint(&look, bounds, window),
+        )
+        .flex_none()
+        .size(px(size)),
     )
-    .flex_none()
-    .size(px(size))
+}
+
+/// The main agent's avatar, or Pantheon's eye in its place when avatars are hidden: these spots
+/// always hold an icon.
+pub(crate) fn home_mark(name: &str, size: f32, ink: Hsla) -> AnyElement {
+    match avatar(name, size) {
+        Some(avatar) => avatar.into_any_element(),
+        None => crate::brand::eye(ink, size).into_any_element(),
+    }
 }
 
 /// `text` with its agent's creature before the first line, or alone when nobody is named.
@@ -23,12 +40,15 @@ pub(crate) fn beside(agent: Option<&str>, size: f32, text: Div) -> Div {
     let Some(agent) = agent.map(str::trim).filter(|agent| !agent.is_empty()) else {
         return text;
     };
+    let Some(avatar) = avatar(agent, size) else {
+        return text;
+    };
     div()
         .flex()
         .items_start()
         .min_w_0()
         .gap(px(6.))
-        .child(div().flex_none().mt(px(1.5)).child(avatar(agent, size)))
+        .child(div().flex_none().mt(px(1.5)).child(avatar))
         .child(text.flex_1().min_w_0())
 }
 

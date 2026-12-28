@@ -160,6 +160,16 @@ NAMES = "fixture-agent-names"
 MARK = "\u2030"
 
 
+def toggle_avatars(window, out=None):
+    window.click("sidebar-settings")
+    window.state(overlay="appearance")
+    window.click("setting-agent-avatars")
+    if out is not None:
+        shot(window, out, "agent-avatars-setting")
+    window.ids.key("Escape")
+    window.ready()
+
+
 def agent_names(window, out):
     """An agent's name in chat links to its thread; resting on it shows what it is doing."""
     window.click(f"stored:{NAMES}", from_edge=(18, 18))
@@ -180,6 +190,14 @@ def agent_names(window, out):
     require(f"{MARK}Humphrey" not in text, "an agent without a thread is plain text")
     require("docs/Gwen.md" in text, "a file name is not a link")
     shot(window, out, "agent-names")
+
+    # Settings › Appearance › Agent avatars: off, a name is still a link but holds no avatar.
+    toggle_avatars(window, out)
+    frame = window.wait(lambda f: "Gwen" in body(f) and MARK not in body(f), "avatars did not turn off in chat")
+    require(link in frame["anchors"], "a name without its avatar is no longer a link")
+    shot(window, out, "agent-names-plain")
+    toggle_avatars(window)
+    window.wait(lambda f: f"{MARK}Gwen" in body(f), "avatars did not come back")
     require(not any(n.startswith("agent-card/") for n in window.read()["anchors"]), "a card shows only on hover")
 
     x, y = centre(window.read()["anchors"][link])

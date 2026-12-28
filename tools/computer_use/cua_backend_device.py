@@ -22,6 +22,7 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shlex
 import tempfile
 import uuid
@@ -55,14 +56,22 @@ _MCP_LIST_TOOLS = "\n".join(json.dumps(m) for m in (
 class _DeviceCuaSession(_CuaDriverSession):
     """``_CuaDriverSession``'s surface over the user's computer's shell (see the module docstring)."""
 
-    def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str) -> None:
+    def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str,
+                 device_os: str = "") -> None:
         super().__init__(bridge=_AsyncBridge())  # never started: this transport is the device's shell
         self._env_for_call = env_for_call
         self._permission_mode = permission_mode
         self._temp_dir = temp_dir.rstrip("/") or "/tmp"  # no-tmp: ok — the user's computer's temp dir
         # A Unix socket path is capped near 104 bytes (SUN_LEN): a deep temp dir falls back to /tmp.
         sock_dir = self._temp_dir if len(self._temp_dir) <= _SOCKET_DIR_MAX else "/tmp"  # no-tmp: ok — on the user's computer
-        self._socket = f"{sock_dir}/hcua-{uuid.uuid4().hex[:10]}.sock"
+        name = f"hcua-{uuid.uuid4().hex[:10]}"
+        self._state = f"{sock_dir}/{name}.sock"  # the heartbeat and log sit beside it
+        self._socket = self._state
+        if device_os == "windows":
+            # The Windows driver listens on a named pipe only, and opens the paths it is given itself: Git Bash's
+            # ``/c/Users`` form means nothing to it, while ``C:/Users`` works for it and for the shell.
+            self._socket = rf"\\.\pipe\{name}"
+            self._temp_dir = _drive_path(self._temp_dir)
 
     def _run(self, script: str, *, timeout: float, stdin: str | None = None) -> dict[str, Any]:
         return self._env_for_call().execute(script, cwd=self._temp_dir, timeout=max(1, int(timeout)),
@@ -70,7 +79,7 @@ class _DeviceCuaSession(_CuaDriverSession):
 
     @property
     def _heartbeat(self) -> str:
-        return shlex.quote(self._socket + ".alive")
+        return shlex.quote(self._state + ".alive")
 
     def _watched_serve(self) -> str:
         """The daemon, under a watchdog that stops it once no call touched its heartbeat for
@@ -90,9 +99,9 @@ class _DeviceCuaSession(_CuaDriverSession):
                 return
             serve = (f"touch {self._heartbeat}; {self._driver('status')} >/dev/null 2>&1 || "
                      f"{{ nohup sh -c {shlex.quote(self._watched_serve())}"
-                     f" >{shlex.quote(self._socket + '.log')} 2>&1 </dev/null & }}\n"
+                     f" >{shlex.quote(self._state + '.log')} 2>&1 </dev/null & }}\n"
                      f"for _ in $(seq 1 60); do {self._driver('status')} >/dev/null 2>&1 && exit 0; sleep 0.5; done\n"
-                     f"echo 'cua-driver did not start on this computer'; tail -5 {shlex.quote(self._socket + '.log')}; exit 1")
+                     f"echo 'cua-driver did not start on this computer'; tail -5 {shlex.quote(self._state + '.log')}; exit 1")
             started = self._run(serve, timeout=_START_TIMEOUT_S)
             if int(started.get("returncode") or 0) != 0:
                 raise RuntimeError(f"cua-driver could not start on the user's computer: {started.get('output', '')[-400:]}")
@@ -113,7 +122,7 @@ class _DeviceCuaSession(_CuaDriverSession):
                 return  # no grant left to stop it with (asking the user at chat close is wrong): its watchdog will
             with contextlib.suppress(Exception):  # the app or its connection may already be gone
                 self._run(f"{self._driver('stop')} >/dev/null 2>&1; rm -f {self._heartbeat} "
-                          f"{shlex.quote(self._socket + '.log')}", timeout=15)
+                          f"{shlex.quote(self._state + '.log')}", timeout=15)
 
     def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         if not self._started:
@@ -158,6 +167,12 @@ class _DeviceCuaSession(_CuaDriverSession):
                 os.remove(local)
 
 
+def _drive_path(path: str) -> str:
+    """Git Bash's ``/c/Users/me`` as ``C:/Users/me``; any other path unchanged."""
+    drive = re.fullmatch(r"/([A-Za-z])(/.*)?", path)
+    return f"{drive[1].upper()}:{drive[2] or '/'}" if drive else path
+
+
 def _listed_tools(output: str) -> list[SimpleNamespace]:
     """The ``tools/list`` entries in the MCP replies one exec printed (one JSON-RPC message per line)."""
     for line in output.splitlines():
@@ -172,7 +187,8 @@ def _listed_tools(output: str) -> list[SimpleNamespace]:
 class DeviceCuaBackend(CuaDriverBackend):
     """``CuaDriverBackend`` whose driver runs on the user's computer (``_DeviceCuaSession``)."""
 
-    def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard") -> None:
+    def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard",
+                 device_os: str = "") -> None:
         if permission_mode == "bounded":
             raise ValueError("computer_use on the user's computer cannot use the bounded permission mode: its "
                              "capability manifest lives on the agent's machine")
@@ -180,7 +196,7 @@ class DeviceCuaBackend(CuaDriverBackend):
         # agent's side (/yolo) must not lift the driver's own ceilings on someone's personal machine.
         self.permission_mode = permission_mode
         self._embedded_daemon = None
-        self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard")
+        self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard", device_os)
         self._clear_active_target()
         self._session_id = f"hermes-{uuid.uuid4().hex[:12]}"
         self._session.set_transport_reset_callback(self._handle_transport_reset)
@@ -208,4 +224,5 @@ def device_backend(device_task: str, permission_mode: str) -> DeviceCuaBackend:
     if route is None:
         raise RuntimeError("the user's computer is not connected to this chat")
     temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's computer's temp dir
-    return DeviceCuaBackend(lambda: _get_file_ops(device_task).env, temp_dir, permission_mode)
+    return DeviceCuaBackend(lambda: _get_file_ops(device_task).env, temp_dir, permission_mode,
+                            str(route.descriptor.get("os") or ""))

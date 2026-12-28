@@ -6,7 +6,9 @@ use crate::{
     scrollbar::Scrolls,
     shell_widgets::{section, segmented, switch},
     theme::{ArchieColors, Palette},
-    workspace::{Overlay, Workspace, approval_settings::APPROVALS_TAB},
+    workspace::{
+        Overlay, Workspace, approval_settings::APPROVALS_TAB, credentials_ui::CREDENTIALS_TAB,
+    },
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -45,6 +47,17 @@ impl Workspace {
                 tile.remeasure();
             }
             // Cached views skip a plain redraw; this one rebuilds them all.
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+
+    /// Applies the saved choice (also when the gateway's settings arrive). A name's avatar takes
+    /// room in its line, so transcripts are remeasured as for a text size.
+    pub(crate) fn sync_agent_avatars(&mut self, window: &mut Window) {
+        if hermes_desktop_gpui::ui_settings::set_agent_avatars(self.ui_settings.agent_avatars) {
+            for tile in self.tabs.iter().chain(self.closing.iter()) {
+                tile.remeasure();
+            }
             window.on_next_frame(|window, _| window.refresh());
         }
     }
@@ -150,6 +163,7 @@ impl Workspace {
             (2, "Status bar"),
             (3, "System"),
             (4, "Voice"),
+            (CREDENTIALS_TAB, "Credentials"),
             (UPDATES_TAB, "Updates"),
             (6, "About"),
         ];
@@ -290,6 +304,22 @@ impl Workspace {
                     );
                 }
                 rows.push(self.text_size_row(palette, cx));
+                rows.push(
+                    switch(
+                        "setting-agent-avatars",
+                        "Agent avatars",
+                        self.ui_settings.agent_avatars,
+                        palette,
+                    )
+                    .description("Show each agent's creature beside its name.")
+                    .probe(probe::region(&self.probe, "setting-agent-avatars", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.agent_avatars = !app.ui_settings.agent_avatars;
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
                 // The heading, then the thumbnail grid.
                 wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));
@@ -471,7 +501,11 @@ impl Workspace {
                 rows.extend(self.board_settings_rows(palette, cx));
                 rows.extend(self.project_settings_rows(palette, cx));
             }
-            APPROVALS_TAB => rows.extend(self.approval_settings_rows(palette, cx)),
+            APPROVALS_TAB => {
+                rows.extend(self.approval_settings_rows(palette, cx));
+                rows.extend(self.user_device_rows(palette, cx));
+            }
+            CREDENTIALS_TAB => rows.extend(self.credential_rows(palette, cx)),
             2 => {
                 rows.extend(StatusItem::ALL.into_iter().map(|item| {
                     switch(
@@ -603,6 +637,10 @@ impl Workspace {
 
     /// A tab that reads gateway settings loads them when it is shown.
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        self.credentials.forget_secrets();
+        if self.settings_tab == CREDENTIALS_TAB {
+            self.load_credentials(cx);
+        }
         if self.settings_tab == APPROVALS_TAB {
             self.load_approval_settings(cx);
         }

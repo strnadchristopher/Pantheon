@@ -10,6 +10,8 @@ pub trait Method: Serialize {
     const HTTP_POST: bool = false;
     /// A scoped write the transports allow by route (`/api/tools/toolsets/stt/provider`).
     const HTTP_PUT: bool = false;
+    /// Settings → Credentials removes an API key (`/api/env`), allowed the same way.
+    const HTTP_DELETE: bool = false;
     type Reply: DeserializeOwned;
 }
 
@@ -85,6 +87,8 @@ method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
 });
 
 method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });
+// The computer this connection may act on; sent only to a gateway that answered `device_bridge`.
+method!(DeclareDevice, "client.capabilities", Value, { pub device: Value });
 method!(Describe, "runtime.describe", Runtime, {});
 method!(SetupStatus, "setup.status", Readiness, {});
 method!(ReadApprovalMode, "config.get", ApprovalSetting, { pub key: ApprovalKey });

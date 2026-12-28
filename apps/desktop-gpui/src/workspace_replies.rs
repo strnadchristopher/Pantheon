@@ -104,9 +104,13 @@ impl Workspace {
             }
             Operation::Screen(op) => self.finish_screen(op, reply, cx),
             Operation::RestartHermes => self.finish_restart_hermes(reply, cx),
-            Operation::Capabilities => {
-                if let Err(reason) = reply.decode::<Capabilities>() {
-                    self.disconnected(reason, cx);
+            Operation::Capabilities => match reply.decode::<Capabilities>() {
+                Ok(gateway) => self.user_device_connected(&gateway, cx),
+                Err(reason) => self.disconnected(reason, cx),
+            },
+            Operation::DeclareDevice => {
+                if let Err(reason) = reply.decode::<DeclareDevice>() {
+                    self.user_device_refused(reason, cx);
                 }
             }
             Operation::WriteUiSettings if self.ui_settings_unsaved => {
@@ -212,6 +216,7 @@ impl Workspace {
             }
             Operation::PromptCap(action) => self.finish_prompt_cap(action, reply, cx),
             Operation::ApprovalSettings(action) => self.finish_approval_settings(action, reply, cx),
+            Operation::Credentials(action) => self.finish_credentials(action, reply, cx),
             Operation::VoiceAccess(action) => self.finish_voice_access(action, reply, cx),
             Operation::ReadWritingStyle => {
                 self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());

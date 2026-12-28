@@ -334,7 +334,7 @@ async def receive_input(ws, reads, output, endpoint, audio=None):
                 await send_gateway_frame(ws, line)
                 continue
             if (b'"native_plugin"' not in line and b'"http_get"' not in line and b'"http_post"' not in line
-                    and b'"http_put"' not in line):
+                    and b'"http_put"' not in line and b'"http_delete"' not in line):
                 # Ordinary requests pass through unparsed.
                 await ws.send(line.rstrip(b"\n").decode("utf-8"))
                 continue
@@ -348,7 +348,7 @@ async def receive_input(ws, reads, output, endpoint, audio=None):
                 if isinstance(native, dict):
                     await ws.send(json.dumps(native, ensure_ascii=False, separators=(",", ":")))
                     continue
-            if {"http_get", "http_post", "http_put", "native_plugin"} & frame.keys():
+            if {"http_get", "http_post", "http_put", "http_delete", "native_plugin"} & frame.keys():
                 try:
                     reads.put_nowait(frame)
                 except asyncio.QueueFull:

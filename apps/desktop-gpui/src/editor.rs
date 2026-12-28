@@ -129,6 +129,8 @@ pub struct Editor {
     pub placeholder: SharedString,
     pub expanded: bool,
     pub single_line: bool,
+    /// A secret: drawn as dots, never copied out, and kept in no undo history.
+    pub masked: bool,
     /// A search field over a list: Up/Down move the list's highlight instead of the caret.
     pub list_navigation: bool,
     pub compact_landing: bool,
@@ -266,6 +268,7 @@ impl Editor {
             placeholder: placeholder.into(),
             expanded: false,
             single_line,
+            masked: false,
             list_navigation: false,
             compact_landing: false,
             min_height: px(0.),
@@ -587,8 +590,7 @@ impl Editor {
             return Err(());
         }
         let start = range.start;
-        let before = self.snapshot();
-        let record = self.marked.is_none();
+        let before = (self.marked.is_none() && !self.masked).then(|| self.snapshot());
         self.text.replace_range(range, &text);
         self.has_content = !self.text.trim().is_empty();
         if self.text.is_empty() {
@@ -599,7 +601,7 @@ impl Editor {
         self.anchor = self.caret;
         self.reveal_caret = true;
         self.preferred_x = None;
-        if record {
+        if let Some(before) = before {
             self.history
                 .record(before, self.typing_edit, self.caret, Instant::now());
         }
@@ -641,7 +643,10 @@ impl Editor {
     }
 
     fn word_boundary(&self, right: bool) -> usize {
-        if right {
+        if self.masked {
+            // Stopping at words would show where they are.
+            if right { self.text.len() } else { 0 }
+        } else if right {
             self.text[self.caret..]
                 .split_word_bound_indices()
                 .find(|(_, w)| w.chars().any(|c| !c.is_whitespace()))
@@ -699,7 +704,13 @@ impl EntityInputHandler for Editor {
     ) -> Option<String> {
         let range = self.from_utf16(range);
         *actual = Some(self.to_utf16(range.clone()));
-        Some(self.text[range].to_owned())
+        let text = &self.text[range];
+        // The platform may keep what an input method reads.
+        Some(if self.masked {
+            "•".repeat(text.encode_utf16().count())
+        } else {
+            text.to_owned()
+        })
     }
 
     fn selected_text_range(

@@ -188,6 +188,7 @@ async def test_failed_stage_retries_in_the_background_after_a_delay(tmp_path, mo
     monkeypatch.setattr(fork, "latest", lambda _: candidate)
     monkeypatch.setattr(version_info, "get_code_identity", lambda: {"sha": "a" * 40})
     spawned = []
+    monkeypatch.setattr(update, "cutover_problem", lambda: None)
     monkeypatch.setattr(update, "_spawn", lambda *args: spawned.append(args))
 
     def fail(*args, **_):
