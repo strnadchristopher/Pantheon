@@ -135,6 +135,9 @@ struct ForkRuntimeStatus {
     selected_commit: Option<String>,
     #[serde(default)]
     message: String,
+    /// Set when this backend is a source checkout that only the terminal updater can update.
+    #[serde(default)]
+    terminal_command: Option<String>,
     #[serde(default)]
     handoff_required: bool,
     #[serde(default)]
@@ -189,6 +192,8 @@ pub(crate) enum View {
     UpToDate(Option<String>),
     /// A release the background check found; nothing is downloaded until Update app.
     Available(String),
+    /// A backend the app can't switch: the command that updates it.
+    Terminal(String),
     Downloading(String),
     Installing(String),
     Ready(String),
@@ -213,6 +218,9 @@ impl View {
             View::Current(Some(commit)) => format!("Checked: {lower} is up to date · {commit}"),
             View::Current(None) => format!("Checked: {lower} is up to date"),
             View::Available(build) => format!("{subject} update available: {build}"),
+            View::Terminal(command) => {
+                format!("{subject} update available. In a terminal, run: {command}")
+            }
             View::Downloading(build) => format!("Downloading {lower} update: {build}"),
             View::Installing(build) => format!("Installing {lower} update: {build}"),
             View::Ready(build) => format!("{subject} update ready: {build}"),
@@ -228,6 +236,7 @@ impl View {
             View::Checking => "checking",
             View::UpToDate(_) | View::Current(_) => "up-to-date",
             View::Available(_) => "available",
+            View::Terminal(_) => "terminal",
             View::Downloading(_) => "downloading",
             View::Installing(_) => "installing",
             View::Ready(_) => "ready",
@@ -380,6 +389,9 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
             retry: false,
         };
     }
+    if let Some(command) = &status.terminal_command {
+        return View::Terminal(command.clone());
+    }
     let running = status.running_commit.as_deref().map(short_build);
     match status.target() {
         Some(target) if status.handoff_required => View::Ready(short_build(target)),
@@ -418,7 +430,11 @@ pub(crate) fn backend_bar(view: &View, failed_at: Option<u8>) -> Option<Bar> {
             let stage = failed_at?;
             bar(stage, None, Some(stage))
         }
-        View::Checking | View::UpToDate(_) | View::Available(_) | View::Current(_) => None,
+        View::Checking
+        | View::UpToDate(_)
+        | View::Available(_)
+        | View::Terminal(_)
+        | View::Current(_) => None,
     }
 }
 
@@ -434,7 +450,7 @@ pub(crate) fn backend_button(view: &View) -> (&'static str, bool) {
         View::Failed { retry: true, .. } => ("Restart backend", true),
         View::Failed { .. } => ("Try again", true),
         View::Available(_) => ("Update backend", true),
-        View::UpToDate(_) | View::Current(_) => ("Check for updates", true),
+        View::UpToDate(_) | View::Current(_) | View::Terminal(_) => ("Check for updates", true),
     }
 }
 
@@ -537,6 +553,7 @@ pub(crate) fn app_bar(view: &View, ready: bool, failed_at: Option<Phase>) -> Opt
         View::Checking
         | View::UpToDate(_)
         | View::Available(_)
+        | View::Terminal(_)
         | View::Updating
         | View::Current(_) => None,
     }
@@ -553,7 +570,9 @@ pub(crate) fn app_button(view: &View, ready: bool) -> (&'static str, bool) {
         View::Failed { .. } if ready => ("Restart to update", true),
         View::Failed { .. } => ("Try again", true),
         View::Available(_) => ("Update app", true),
-        View::UpToDate(_) | View::Current(_) | View::Updating => ("Check for updates", true),
+        View::UpToDate(_) | View::Current(_) | View::Terminal(_) | View::Updating => {
+            ("Check for updates", true)
+        }
     }
 }
 
@@ -612,9 +631,11 @@ impl Workspace {
             | View::Updating
             | View::Waiting => {}
             // Up to date, staged or failed: report again (a check never downloads).
-            View::UpToDate(_) | View::Ready(_) | View::Current(_) | View::Failed { .. } => {
-                self.check_backend_update(true, cx)
-            }
+            View::UpToDate(_)
+            | View::Ready(_)
+            | View::Current(_)
+            | View::Terminal(_)
+            | View::Failed { .. } => self.check_backend_update(true, cx),
         }
         self.load_patch_notes(cx);
         cx.notify();
@@ -699,9 +720,11 @@ impl Workspace {
                 }
                 cx.notify();
             }
-            View::Available(_) | View::Failed { .. } | View::UpToDate(_) | View::Current(_) => {
-                self.check_backend_before_download(cx)
-            }
+            View::Available(_)
+            | View::Failed { .. }
+            | View::UpToDate(_)
+            | View::Current(_)
+            | View::Terminal(_) => self.check_backend_before_download(cx),
             View::Checking | View::Downloading(_) | View::Installing(_) | View::Updating => {}
         }
     }
@@ -1137,6 +1160,7 @@ impl Workspace {
             View::Checking
             | View::UpToDate(_)
             | View::Available(_)
+            | View::Terminal(_)
             | View::Downloading(_)
             | View::Installing(_)
             | View::Ready(_)
@@ -1469,6 +1493,7 @@ mod tests {
             other @ View::Checking
             | other @ View::UpToDate(_)
             | other @ View::Available(_)
+            | other @ View::Terminal(_)
             | other @ View::Downloading(_)
             | other @ View::Installing(_)
             | other @ View::Ready(_)
@@ -1670,6 +1695,18 @@ mod tests {
         );
         assert!(reconnected.cutover_settled(COMMIT));
         assert!(!parse(serde_json::json!({"check_failed": true})).cutover_settled(COMMIT));
+    }
+
+    #[test]
+    fn a_checkout_backend_names_its_command_instead_of_offering_a_download() {
+        let reply = Ok(serde_json::from_value::<ForkRuntimeStatus>(
+            serde_json::json!({"running_commit": COMMIT, "terminal_command": "hermes update"}),
+        )
+        .unwrap());
+        let shown = backend_view(&State::default(), Some(&reply));
+        assert_eq!(shown, View::Terminal("hermes update".into()));
+        assert!(shown.line("Backend").ends_with("run: hermes update"));
+        assert_eq!(backend_button(&shown), ("Check for updates", true));
     }
 
     #[test]

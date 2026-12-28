@@ -468,6 +468,28 @@ def _check_release(root, name, release, running):
     }
 
 
+def _checkout_update_status(root, running):
+    """The update report for a source checkout that ``hermes update`` maintains, or None.
+
+    The one-command install leaves a git checkout with no staged release and no user services, so
+    the release switcher could download a build but never start it, even one older than the checkout.
+    """
+    from hermes_cli.config import detect_install_method
+    from hermes_cli.fork_runtime_update import cutover_problem, read_job
+    from hermes_cli.source_check import check_for_updates
+
+    if _selected_release(root) or detect_install_method() != "git" or not cutover_problem():
+        return None
+    behind = check_for_updates().get("behind")
+    return {
+        "running_commit": running.get("sha"), "running_version": running.get("version"),
+        "available": None, "terminal_command": "hermes update" if behind else None,
+        "check_failed": behind is None, "job": read_job(root),
+        "message": "Couldn't reach the update source. Try again later." if behind is None
+                   else "Update this backend with hermes update.",
+    }
+
+
 def runtime_update_status(name, stage=True):
     from hermes_cli.fork_runtime_update import auto_stage, read_job
     from hermes_cli.version_info import get_code_identity
@@ -482,6 +504,8 @@ def runtime_update_status(name, stage=True):
             # Poll the local job without refetching the release feed every two seconds.
             candidate = Release.parse(job["build"], job["commit"])
             return {**_check_release(root, name, candidate, running), "job": job}
+        if checkout := _checkout_update_status(root, running):
+            return checkout
         status = check(root, name, running_identity=running)
         # Older desktops expect a detected release to download at once. Current ones pass
         # stage=False and download only when Update backend is pressed (start_stage).
