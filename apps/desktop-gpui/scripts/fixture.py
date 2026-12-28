@@ -67,7 +67,7 @@ if "GenUiAppLane" not in globals():
 if "ReviveLane" not in globals():
     from revive_fixture import ReviveLane
 if "seed_session_links" not in globals():
-    from session_links_fixture import seed_session_links
+    from session_links_fixture import pet_request, seed_session_links
 if "VoiceUxLane" not in globals():
     from voiceux_fixture import TRANSCRIPTION_REFUSAL, TranscriptionRefused, VoiceUxLane
 
@@ -504,7 +504,7 @@ class Fixture:
                      "last_active_at": time.time() - 9 * 86400}
                     for key, row in reversed(self.sessions.items()) if row.get("archived")]
             return {"sessions": rows, "scope": "stored", "next_cursor": None}
-        return None
+        return pet_request(method, p)
     # --- end shell lane ------------------------------------------------------
 
     # --- round 5 lane: projects, read state, Auto routing, enhancement -------
@@ -1347,7 +1347,7 @@ class Fixture:
         now = time.time()
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
                  "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
-                 **{key: row[key] for key in ("agent_name", "latest") if row.get(key)},
+                 **{key: row[key] for key in ("agent_name", "latest", "started_at") if row.get(key)},
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {}),
                  **({"project_manager": row["project_manager"]}

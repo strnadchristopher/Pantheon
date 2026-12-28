@@ -1,7 +1,7 @@
 //! An agent's look, worked out from its name alone: a colour and a tiny horror in that colour.
-//! Nothing is stored. The same name gives the same look on every machine and every run, so the
-//! hash, the tables and their order are a contract: changing any of them changes agents people
-//! already know (`names_keep_their_look` pins it).
+//! Nothing is stored until someone picks another (`avatar_choice`). The same name gives the same look
+//! on every machine and every run, so the hash, the tables and their order are a contract: changing
+//! any of them changes agents people already know (`names_keep_their_look` pins it).
 
 /// Cells along each side of a creature.
 pub const GRID: usize = 16;
@@ -9,7 +9,7 @@ pub const GRID: usize = 16;
 /// One creature's cells, `0xRRGGBB` or clear, row by row.
 pub type Pixels = [[Option<u32>; GRID]; GRID];
 
-const HUES: usize = 16;
+pub const HUES: usize = 16;
 /// How far round the hue wheel a creature's second colour sits from its first.
 const ACCENTS: [usize; 4] = [4, 7, 9, 12];
 const EYES: usize = 4;
@@ -203,8 +203,41 @@ impl Look {
         }
     }
 
+    /// The look with these places in each table, or `None` outside them.
+    pub fn from_parts([creature, hue, accent, eyes]: [usize; 4]) -> Option<Self> {
+        (creature < CREATURES.len() && hue < HUES && accent < ACCENTS.len() && eyes < EYES)
+            .then_some(Self {
+                creature,
+                hue,
+                accent,
+                eyes,
+            })
+    }
+
+    /// Its place in each table: creature, colour, second colour, eyes.
+    pub fn parts(self) -> [usize; 4] {
+        [self.creature, self.hue, self.accent, self.eyes]
+    }
+
+    /// How many choices each of `parts` has.
+    pub const fn choices() -> [usize; 4] {
+        [CREATURES.len(), HUES, ACCENTS.len(), EYES]
+    }
+
+    pub fn named(creature: &str) -> Option<usize> {
+        CREATURES.iter().position(|(name, _)| *name == creature)
+    }
+
     pub fn creature(self) -> &'static str {
         CREATURES[self.creature].0
+    }
+
+    /// The flat colour a swatch of this look's `hue` shows, and of its second colour.
+    pub fn swatches(self) -> (u32, u32) {
+        (
+            BODY[self.hue],
+            ACCENT[(self.hue + ACCENTS[self.accent]) % HUES],
+        )
     }
 
     /// The colour the agent's name is written in, readable on that kind of surface.
@@ -245,6 +278,51 @@ impl Look {
         }
         out
     }
+}
+
+/// The step of the colour wheel an agent wearing `rgba` pixels takes its name colour from: the
+/// strongest hue in the picture, or `None` when it is grey. Vivid pixels count far more than dull
+/// ones, so clothes outweigh skin and outlines.
+pub fn hue_of(rgba: &[u8]) -> Option<usize> {
+    let wheel = BODY.map(|color| oklab(color).1);
+    let mut weight = [0_f32; HUES];
+    let mut seen = 0_f32;
+    for pixel in rgba.chunks_exact(4).filter(|pixel| pixel[3] > 127) {
+        let color = u32::from_be_bytes([0, pixel[0], pixel[1], pixel[2]]);
+        let (chroma, angle) = oklab(color);
+        seen += 1.;
+        if chroma < 0.04 {
+            continue;
+        }
+        let away = |at: usize| {
+            let turn = (wheel[at] - angle).abs();
+            turn.min(std::f32::consts::TAU - turn)
+        };
+        let nearest = (0..HUES).min_by(|a, b| away(*a).total_cmp(&away(*b)))?;
+        weight[nearest] += chroma * chroma;
+    }
+    let best = (0..HUES).max_by(|a, b| weight[*a].total_cmp(&weight[*b]))?;
+    // A few stray coloured pixels do not make a grey pet that colour.
+    (weight.iter().sum::<f32>() > seen * 0.0004).then_some(best)
+}
+
+/// A colour's chroma and hue angle in OKLab.
+fn oklab(color: u32) -> (f32, f32) {
+    let channel = |shift: u32| {
+        let value = ((color >> shift) & 0xff) as f32 / 255.;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (channel(16), channel(8), channel(0));
+    let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+    let b = 0.025_904_04 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+    (a.hypot(b), b.atan2(a))
 }
 
 /// `from` with `percent` of `to` in it.
@@ -299,6 +377,28 @@ mod tests {
         }
         assert_eq!(Look::of("Gwen").ink(false), 0x076f84);
         assert_eq!(Look::of("Gwen").ink(true), 0x4fd0f0);
+    }
+
+    #[test]
+    fn a_pictures_strongest_hue_is_found_and_grey_has_none() {
+        let picture = |colors: &[(u32, usize)]| -> Vec<u8> {
+            colors
+                .iter()
+                .flat_map(|(color, count)| {
+                    let [_, r, g, b] = color.to_be_bytes();
+                    std::iter::repeat_n([r, g, b, 255], *count).flatten()
+                })
+                .collect()
+        };
+        for (hue, color) in BODY.into_iter().enumerate() {
+            assert_eq!(hue_of(&picture(&[(color, 10), (0x202020, 90)])), Some(hue));
+        }
+        // A red shirt outweighs more skin.
+        let person = picture(&[(0xe8c4a8, 60), (0xd01030, 40)]);
+        assert_eq!(hue_of(&person), Some(0));
+        assert_eq!(hue_of(&picture(&[(0x808080, 50), (0xffffff, 50)])), None);
+        assert_eq!(hue_of(&[200, 0, 0, 0]), None, "clear pixels do not count");
+        assert_eq!(hue_of(&[]), None);
     }
 
     #[test]

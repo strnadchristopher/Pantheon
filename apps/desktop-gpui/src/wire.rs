@@ -937,6 +937,9 @@ pub struct SessionRow {
     /// action, else the newest message). Absent on older gateways.
     #[serde(default)]
     pub latest: Option<String>,
+    /// When the thread began, Unix seconds. Not every listing says.
+    #[serde(default)]
+    pub started_at: Option<f64>,
 }
 
 impl SessionRow {

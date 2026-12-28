@@ -5,8 +5,7 @@ use crate::{
     workspace::agent_roster::{self, Agent, AgentCard},
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::agent_avatar::Look;
-use hermes_desktop_gpui::agent_mentions::MARK;
+use hermes_desktop_gpui::agent_mentions::{MARK, owner};
 use hermes_desktop_gpui::markdown::Style as MdStyle;
 use hermes_desktop_gpui::session_ref::AGENT;
 use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest};
@@ -306,7 +305,9 @@ impl TranscriptText {
             .as_ref()
             .and_then(|b| b.hovered_link.as_ref());
         for (mark, name, _) in self.agents() {
-            let color = Hsla::from(rgb(Look::of(&self.value[name.clone()]).ink(dark)));
+            let color = Hsla::from(rgb(
+                agent_avatar_ui::look(owner(&self.value[name.clone()])).ink(dark)
+            ));
             let underline = hovered
                 .is_some_and(|range| range.contains(&name.start))
                 .then_some(UnderlineStyle {
@@ -329,7 +330,7 @@ impl TranscriptText {
         &self,
         lines: &[WrappedLine],
         bounds: Bounds<Pixels>,
-    ) -> Vec<(Look, Bounds<Pixels>)> {
+    ) -> Vec<(agent_avatar_ui::Face, Bounds<Pixels>)> {
         let line_height = self.line_height();
         // The mark is 1.17em wide in the chat font.
         let slot = self.font_size() * 1.17;
@@ -339,10 +340,10 @@ impl TranscriptText {
                 if mark.is_empty() {
                     return None;
                 }
-                let look = Look::of(&self.value[name.clone()]);
+                let face = agent_avatar_ui::face(owner(&self.value[name.clone()]));
                 let at = range_box(lines, bounds, line_height, name)?;
                 let origin = point(at.left() - slot, at.top() + (line_height - side) / 2.);
-                Some((look, Bounds::new(origin, size(side, side))))
+                Some((face, Bounds::new(origin, size(side, side))))
             })
             .collect()
     }
@@ -595,9 +596,9 @@ impl Element for TranscriptText {
                 );
                 y += line.size(line_height).height;
             }
-            for (look, at) in self.avatars(lines, bounds) {
+            for (face, at) in self.avatars(lines, bounds) {
                 if at.intersects(&window.content_mask().bounds) {
-                    agent_avatar_ui::paint(&look, at, window);
+                    agent_avatar_ui::paint(&face, at, window);
                 }
             }
         });

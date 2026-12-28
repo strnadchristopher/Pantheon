@@ -148,6 +148,7 @@ impl Workspace {
             Operation::Results => self.results_response(reply, cx),
             Operation::Artifacts(token) => self.artifacts_response(token, reply, cx),
             Operation::ArtifactPicture(id) => self.artifact_picture(id, reply, cx),
+            Operation::Pets(op) => self.pets_response(op, reply, cx),
             Operation::Workflow(revision, read) => self.finish_workflow(revision, read, reply, cx),
             Operation::Describe => self.describe(reply, cx),
             Operation::ReadUpstream => self.finish_upstream_read(reply),

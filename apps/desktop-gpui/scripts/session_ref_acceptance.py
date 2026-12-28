@@ -2,6 +2,7 @@
 import json
 import time
 
+import avatar_acceptance
 from parity_driver import apply_rect, require
 from session_canvas_acceptance import open_chat
 
@@ -222,6 +223,7 @@ def agent_names(window, out):
     shot(window, out, "agent-names-plain")
     toggle_avatars(window)
     window.wait(lambda f: f"{MARK}Gwen" in body(f), "avatars did not come back")
+    avatar_acceptance.journey(window, lambda name: shot(window, out, name), body)
     require(not any(n.startswith("agent-card/") for n in window.read()["anchors"]), "a card shows only on hover")
 
     x, y = centre(window.read()["anchors"][link])

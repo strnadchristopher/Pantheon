@@ -73,6 +73,17 @@ pub(crate) fn palette(cx: &App) -> Option<Palette> {
     cx.try_global::<Roster>()?.palette
 }
 
+/// Every agent with a thread, by name.
+pub(crate) fn names(cx: &App) -> Vec<String> {
+    let mut names: Vec<_> = cx
+        .try_global::<Roster>()
+        .into_iter()
+        .flat_map(|roster| roster.agents.values().map(|agent| agent.name.clone()))
+        .collect();
+    names.sort_unstable();
+    names
+}
+
 /// The agent whose thread is `session`.
 pub(crate) fn agent(session: &str, cx: &App) -> Option<Agent> {
     cx.try_global::<Roster>()?
