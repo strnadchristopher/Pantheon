@@ -110,6 +110,14 @@ def _resume_spec(record: dict[str, Any]) -> Optional[dict[str, Any]]:
         return None
     return {**build, "session_id": session_id, "model": record.get("model")}
 
+def _drop_queued(agent: Any) -> None:
+    """Forget a child that never ran: nothing to attribute, and no transcript a continue could resume."""
+    sid = getattr(agent, "_subagent_id", None)
+    with _active_subagents_lock:
+        record = _active_subagents.get(sid) if isinstance(sid, str) else None
+        if record is not None and record.get("agent") is agent:
+            del _active_subagents[sid]
+
 def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
     """Atomically close steer acceptance and drain its final durable artifact. ``steer_subagent`` holds the same
     registry lock through ``agent.steer``, so either acceptance wins and this drain sees its exact text, or closure

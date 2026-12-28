@@ -1093,22 +1093,22 @@ def test_ungrouped_task_completes_alone_and_group_completes_together(monkeypatch
     assert [r["task_index"] for r in _drain_one()["results"]] == [0]
 
 
-def test_units_of_one_call_share_a_single_capacity_slot():
-    """Splitting a call into per-task completions must not consume more pool capacity than the call did."""
+def test_units_of_one_call_count_their_tasks_against_the_pending_limit():
+    """Running and queued tasks together stop at QUEUE_FACTOR x the cap, however the call was split into units."""
     gate = threading.Event()
 
     def blocker():
         gate.wait(timeout=60)
         return {"results": [], "total_duration_seconds": 0}
 
-    common = dict(goals=["a", "b"], context=None, toolsets=None, role="leaf", model="m", session_key="",
-                  runner=blocker, max_async_children=1)
-    first = ad.dispatch_async_delegation_batch(delegation_id="deleg_call-1", task_indexes=[0], **common)
-    second = ad.dispatch_async_delegation_batch(delegation_id="deleg_call-2", task_indexes=[1],
-                                                slot_key="deleg_call-1", **common)
-    other = ad.dispatch_async_delegation_batch(delegation_id="deleg_other", **common)
+    common = dict(context=None, toolsets=None, role="leaf", model="m", session_key="", runner=blocker,
+                  max_async_children=1)
+    goals = list("abcde")
+    first = ad.dispatch_async_delegation_batch(goals=goals, task_indexes=[0, 1], **common)
+    second = ad.dispatch_async_delegation_batch(goals=goals, task_indexes=[2, 3, 4], **common)
+    other = ad.dispatch_async_delegation_batch(goals=["f"], **common)
     assert (first["status"], second["status"], other["status"]) == ("dispatched", "dispatched", "rejected")
-    assert ad.active_task_count() == 2
+    assert ad.active_task_count() == 5
     gate.set()
 
 
@@ -1131,7 +1131,7 @@ def test_multi_task_call_is_one_completion_unless_independent_completions(monkey
 
 
 def test_units_beyond_slot_count_still_start_and_are_not_stalled_while_queued(monkeypatch):
-    """Units of one call share a slot, so live units can exceed the slot cap; every unit must still get a worker,
+    """Queued tasks are accepted beyond the cap, so live units can exceed it; every unit must still get a worker,
     and a unit must not be judged stalled for time it spent waiting to start."""
     _fast_stale_monitor(monkeypatch, idle=0.3, grace=0.2)
     started, release = [], threading.Event()
@@ -1146,11 +1146,11 @@ def test_units_beyond_slot_count_still_start_and_are_not_stalled_while_queued(mo
 
     common = dict(goals=["x"], context=None, toolsets=None, role="leaf", model="m", session_key="", max_async_children=1)
     ad.dispatch_async_delegation_batch(delegation_id="deleg_c-1", runner=blocker("c-1"), progress_fn=frozen, **common)
-    ad.dispatch_async_delegation_batch(delegation_id="deleg_c-2", runner=blocker("c-2"), slot_key="deleg_c-1", **common)
+    ad.dispatch_async_delegation_batch(delegation_id="deleg_c-2", runner=blocker("c-2"), **common)
     deadline = time.monotonic() + 2.0
     while len(started) < 2 and time.monotonic() < deadline:
         time.sleep(0.02)
-    assert sorted(started) == ["c-1", "c-2"]  # second unit started despite a 1-slot pool
+    assert sorted(started) == ["c-1", "c-2"]  # second unit started despite a cap of 1
 
     # A unit whose runner has NOT started yet must not accrue stall time: pin the pool so it stays queued.
     monkeypatch.setattr(ad, "_get_executor", lambda n: ad._executor)

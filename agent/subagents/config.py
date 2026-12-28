@@ -165,10 +165,19 @@ def _get_worktree_isolation() -> bool:
     working copy. Git-only and local-backend-only; otherwise silently ignored."""
     return bool(_load_config().get("worktree_isolation", False))
 
+# Children one process accepts (running + queued) per running slot.
+QUEUE_FACTOR = 5
+
+
+def _get_max_pending_children() -> int:
+    """Most children accepted at once, running and queued together. Past it a spawn is refused, so a runaway model
+    can't pile up unbounded background work."""
+    return _get_max_concurrent_children() * QUEUE_FACTOR
+
+
 def _get_max_async_children() -> int:
-    """Concurrency cap for background delegations == delegation.max_concurrent_children. At capacity a new async
-    dispatch is REJECTED (not queued) so a runaway model can't pile up unbounded background work; the caller then
-    runs synchronously. A leftover ``delegation.max_async_children`` key is ignored with a one-time warning."""
+    """Running-children cap for background delegations == delegation.max_concurrent_children. More are queued, up to
+    ``_get_max_pending_children``. A leftover ``delegation.max_async_children`` key is ignored with a one-time warning."""
     if _load_config().get("max_async_children") is not None:
         _warn_once(
             "_LEGACY_MAX_ASYNC_WARNED", "delegation.max_async_children is deprecated and ignored; "

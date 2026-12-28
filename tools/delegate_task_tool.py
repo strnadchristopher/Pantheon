@@ -5,7 +5,7 @@ from typing import Any
 
 from agent.subagents import config as delegate_tool_config
 from agent.subagents.spawn import delegate_task
-from agent.subagents.config import _get_max_concurrent_children, _get_max_spawn_depth, _get_orchestrator_enabled
+from agent.subagents.config import _get_max_concurrent_children, _get_max_pending_children, _get_max_spawn_depth, _get_orchestrator_enabled
 from tools.delegate_tool_tasks import _MAX_TASK_IMAGES
 from tools.registry import registry
 
@@ -95,7 +95,7 @@ def _build_dynamic_schema_overrides() -> dict:
     # Copy properties so the static schema dict is never mutated.
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
     tasks = overrides_params["properties"]["tasks"]
-    tasks["maxItems"] = _get_max_concurrent_children()
+    tasks["maxItems"] = _get_max_pending_children()
     if independent_completions:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:
@@ -134,7 +134,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
             # The handler also accepts the legacy single-goal shape (top-level `goal`/`context`/`output_schema`),
             # wrapped into a one-entry batch at dispatch, and a per-task `role` (legacy, ignored: capability is
             # depth-derived). Both unadvertised on purpose (old transcripts only); do not re-add. maxItems is the
-            # user's delegation.max_concurrent_children, set by _build_dynamic_schema_overrides(); a constant
+            # running-plus-queued limit, set by _build_dynamic_schema_overrides(); a constant
             # here would misstate a configured limit. delegate_task() refuses a longer list with a clear error.
             "tasks": {
                 "type": "array",
@@ -177,8 +177,8 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                     "required": ["goal"],
                 },
                 "description": (
-                    "One entry per subagent; several run in parallel. The user sets the entry limit with "
-                    "delegation.max_concurrent_children. Required when spawning."
+                    "One entry per subagent; they run in parallel, and any beyond the user's concurrency limit "
+                    "queue. Required when spawning."
                 ),
             },
             # `background` (bool) is also accepted — DEPRECATED, ignored: top-level

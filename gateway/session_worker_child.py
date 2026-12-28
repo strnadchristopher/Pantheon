@@ -7,6 +7,7 @@ policy's delegation caps. The child then persists through the ordinary ``worker.
 under its own claim. Expected refusals (caps, draining) are receipts, not errors: an error would
 leave the parent's journal pending and refuse every later write of its turn.
 """
+from agent.subagents.config import QUEUE_FACTOR
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 from persistence.workers.delegations import WorkerDelegationPayload
@@ -23,7 +24,7 @@ def _limit(section, key):
 
 
 def delegation_limits(authority, execution_id, session_id):
-    """``(max_concurrent_children, max_spawn_depth)`` from the root conversation's frozen policy
+    """``(children accepted, running plus queued; max_spawn_depth)`` from the root conversation's frozen policy
     (the profile's config for a session with no local policy), never from the asking worker."""
     from gateway.session_policy import policy_for_source, profile_config
     root = execution_id.split(CHILD_SEPARATOR, 1)[0]
@@ -34,7 +35,7 @@ def delegation_limits(authority, execution_id, session_id):
     policy = policy_for_source(authority.runner, live.source) if live is not None else None
     config = policy.config(authority) if policy is not None else profile_config(authority)
     section = config.get('delegation') or {}
-    return _limit(section, 'max_concurrent_children'), _limit(section, 'max_spawn_depth')
+    return _limit(section, 'max_concurrent_children') * QUEUE_FACTOR, _limit(section, 'max_spawn_depth')
 
 
 async def worker_child_request(connection, ref, params):

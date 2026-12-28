@@ -47,12 +47,12 @@ def test_tasks_schema_states_the_limit_the_handler_enforces(monkeypatch):
 
     monkeypatch.setattr(delegate_tool_config, "_load_config", lambda: {"max_concurrent_children": 4})
     tasks_schema = registry.get_definitions({"delegate_task"})[0]["function"]["parameters"]["properties"]["tasks"]
-    assert tasks_schema.get("maxItems") == 4
+    assert tasks_schema.get("maxItems") == 20  # running plus queued
 
-    five = [{"goal": f"Review module {n}"} for n in range(5)]
+    too_many = [{"goal": f"Review module {n}"} for n in range(21)]
     normalized, error = _normalize_task_list(
-        None, None, five, None, "leaf", delegate_tool_config._get_max_concurrent_children())
-    assert normalized is None and "max_concurrent_children is 4" in (error or "")
+        None, None, too_many, None, "leaf", delegate_tool_config._get_max_pending_children())
+    assert normalized is None and "limit of running plus queued is 20" in (error or "")
 
 
 def test_legacy_group_replay_remains_accepted_and_delivery_policy_controls_units(monkeypatch):
