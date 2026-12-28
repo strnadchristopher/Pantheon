@@ -325,14 +325,21 @@ async def correct_running(authority, ref, generation, text, *, verb='steer', voi
 async def interrupt_session(authority, actor, ref, params):
     from gateway.session_managed_worker import interrupt_managed
     from gateway.session_queue_hold import hold
-    if interrupt_managed(authority, actor, ref, params.get('execution_generation')):
-        handle = authority._handle(ref)
-    else:
-        handle = await authority.interrupt(actor, ref, params.get('execution_generation'))
+    generation, hold_queue = params.get('execution_generation'), params.get('hold_queue') is True
+
     # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
-    # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
-    if params.get('hold_queue') is True:
-        hold(authority, ref, params.get('execution_generation'))
+    # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first. A Stop of a
+    # returned claim still has its message to cancel after that step (gateway/session_claim_return.py).
+    def arm_hold(_stopped=None):
+        if hold_queue:
+            hold(authority, ref, generation)
+    if interrupt_managed(authority, actor, ref, generation):
+        handle = authority._handle(ref)
+        arm_hold()
+    else:
+        handle = await authority.interrupt(actor, ref, generation, on_stopped=arm_hold)
+    # A returned claim has no turn to resume, and the next claim takes its generation again: no note for it.
+    if hold_queue and authority.sessions[ref.session_id].returned_generation != generation:
         # Durable before the stop settles: a process that dies first must not resume this turn.
         from gateway.session_persistence import authority_persistence
         from gateway.session_restart_resume import note_stop

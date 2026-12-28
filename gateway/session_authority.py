@@ -100,6 +100,10 @@ class LiveSession:
     # claim is still started, but receipt and pending readers see the turn its viewers saw end
     # (``session_settlement_recovery._settle_when_space_returns``) until the settlement commits.
     shown: dict = field(default_factory=dict)
+    # The last claim, and its generation once a stop sent it back to the queue (gateway/session_claim_return.py).
+    claim: object = None
+    returned_generation: int | None = None
+    return_task: object = None  # that return's write
     # ``(revision key, payload)`` of the last ``session.context_breakdown``: Desktop re-polls it on
     # every idle mount and reconnect, and a rebuild walks the whole stored transcript (#140667).
     context_breakdown: tuple | None = None
@@ -1288,6 +1292,9 @@ class SessionAuthority:
         """Stop this claim. ``on_stopped(landed)`` runs in the same loop step: whether the Stop was delivered
         to the turn's agent or latched for the one it adopts (a turn that already returned is not stopped)."""
         self.authorize(actor, ref, 'session:control')
+        if generation is not None and self.sessions[ref.session_id].returned_generation == generation:
+            from gateway.session_claim_return import stop_returned
+            return await stop_returned(self, actor, ref, self.sessions[ref.session_id], on_stopped)
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
@@ -1358,9 +1365,11 @@ class SessionAuthority:
         already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
         awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
         stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
-        execution = self.sessions[ref.session_id].event_stream.execution
-        return (execution.get('execution_generation') == generation
-                and execution.get('admission_id') in self.pending_results)
+        live = self.sessions[ref.session_id]
+        execution = live.event_stream.execution
+        return live.returned_generation == generation or (
+            execution.get('execution_generation') == generation
+            and execution.get('admission_id') in self.pending_results)
 
     def steer_agent(self, ref, generation, text, voice=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
@@ -1632,13 +1641,16 @@ class SessionAuthority:
                     try:
                         self._require_admission_open()
                     except AuthorityRefusal:
-                        await self._return_claim(store, claimed)
-                        raise
+                        from gateway.session_claim_return import return_unstamped
+                        if await return_unstamped(self, ref, live, claimed):
+                            raise
                     if claimed.request_id in live.held_requests:
                         await self._return_claim(store, claimed)
                         # The Stop's hold may have published this row as started: show it queued (held).
                         self._publish_pending(ref)
                         return 'held'
+                    # A stop that was called off can claim the returned message again, under the same generation.
+                    live.claim, live.returned_generation = claimed, None
                 return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
             row = await tracked_write(self, lambda: store.admissions.claim(
                 epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head),
@@ -1800,6 +1812,7 @@ class SessionAuthority:
         """Run the claimed admission: ``(response, outcome)``. The executing stamp clears the moment
         execution returns; a lost managed worker settles an automation turn (``settled_unknown``) or pauses
         the FIFO and re-raises ManagedExecutionUnknown."""
+        from gateway.session_claim_return import ClaimReturned
         from gateway.session_finite import execute_finite_admission
         from gateway.session_managed_worker import ManagedExecutionUnknown
         review = getattr(live.review, '_background_review_run', None)
@@ -1832,12 +1845,15 @@ class SessionAuthority:
                 return None, 'settled_unknown'
             self._pause(ref, 'unknown_execution')
             raise
+        except ClaimReturned:
+            raise
         except Exception:
             import logging
             logging.getLogger(__name__).exception('Admitted turn %s failed', row['admission_id'])
             return 'The admitted turn failed.', 'failed'
 
     async def _drain(self, ref):
+        from gateway.session_claim_return import ClaimReturned, release_returned
         from gateway.session_managed_worker import ManagedExecutionUnknown
         live = self.sessions[ref.session_id]
         while True:
@@ -1887,6 +1903,9 @@ class SessionAuthority:
                 self.deferred_resets.pop(live.route, None)
                 from gateway.session_ingress import fire_post_delivery
                 await fire_post_delivery(self, admission_id)  # cancelled mid-turn: as an adapter task's finally
+                if isinstance(exc, ClaimReturned):
+                    release_returned(self, ref, live)
+                    return
                 if isinstance(exc, ManagedExecutionUnknown):
                     return
                 raise
