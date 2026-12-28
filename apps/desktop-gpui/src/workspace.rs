@@ -17,6 +17,8 @@ mod attachments;
 pub(crate) mod attention;
 #[path = "oracle_attention_ui.rs"]
 mod attention_ui;
+#[path = "avatar_picker_ui.rs"]
+mod avatar_picker_ui;
 #[path = "backend_update_ui.rs"]
 mod backend_update_ui;
 #[path = "project_board_state.rs"]
@@ -211,6 +213,8 @@ pub enum Overlay {
     FooterApproval,
     Reasoning,
     Workspaces,
+    /// What each agent looks like.
+    Avatars,
     TilingMenu,
     ModelPicker,
     Page(crate::pages::Page),
@@ -498,6 +502,7 @@ enum Operation {
     Artifacts(u64),
     /// The picture on this artifact's card.
     ArtifactPicture(String),
+    Pets(avatar_picker_ui::PetOp),
     Describe,
     Setup,
     LandingProfile,
@@ -731,6 +736,7 @@ pub struct Workspace {
     job_chat: routine_chat::Chat,
     results: results_ui::ResultsPage,
     artifacts: artifacts_ui::ArtifactsPage,
+    pub(crate) avatars: avatar_picker_ui::AvatarPicker,
     home: home::Home,
     pub probe: Option<crate::probe::Probe>,
     /// Fixture-only raster Portal art (`--portal-assets`): the default orb.
@@ -904,6 +910,7 @@ impl Workspace {
             job_chat: routine_chat::Chat::default(),
             results: Default::default(),
             artifacts: artifacts_ui::ArtifactsPage::new(cx),
+            avatars: avatar_picker_ui::AvatarPicker::new(cx),
             home: home::Home::default(),
             probe,
             portal_art,
@@ -3037,6 +3044,7 @@ The quick brown fox jumps over the lazy dog.
                 }
             }
             Overlay::Workspaces => self.load_workspace_names(cx),
+            Overlay::Avatars => self.avatars_opened(cx),
             Overlay::Appearance => {
                 self.settings_tab = if self.errors.has_unread() {
                     crate::ui::ERRORS_TAB

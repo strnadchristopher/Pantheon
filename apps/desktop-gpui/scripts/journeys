@@ -20,7 +20,7 @@ src/activity_state.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_summary.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/agent_avatar.rs logic
-src/agent_avatar_ui.rs PARITY_R5_ONLY=1
+src/agent_avatar_ui.rs PARITY_R5_ONLY=1,PARITY_SESSION_REF=1
 src/agent_mentions.rs PARITY_SESSION_REF=1
 src/agent_message_ui.rs PARITY_SESSION_REF=1
 src/agent_messages.rs logic
@@ -30,6 +30,8 @@ src/approvals.rs logic
 src/artifact_media.rs logic
 src/artifacts.rs logic
 src/artifacts_ui.rs PARITY_PAGES_ONLY=1
+src/avatar_choice.rs logic
+src/avatar_picker_ui.rs PARITY_SESSION_REF=1
 src/backend_update.rs PARITY_BACKEND_UPDATE_ONLY=1
 src/backend_update_ui.rs PARITY_BACKEND_UPDATE_ONLY=1
 src/board_project_picker.rs PARITY_PROJECT_BOARD_ONLY=1
@@ -305,6 +307,7 @@ scripts/media_fixture.py PARITY_MEDIA_ONLY=1
 scripts/pane_paste_acceptance.py PARITY_PANE_PASTE=1,PARITY_MEDIA_ONLY=1
 scripts/routines_acceptance.py PARITY_ROUTINES_ONLY=1
 scripts/pages_acceptance.py PARITY_PAGES_ONLY=1
+scripts/avatar_acceptance.py PARITY_SESSION_REF=1
 scripts/session_links_fixture.py PARITY_SESSION_REF=1
 scripts/routines_fixture.py PARITY_ROUTINES_ONLY=1,PARITY_PAGES_ONLY=1
 scripts/session_ref_acceptance.py PARITY_SESSION_REF=1

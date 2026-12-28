@@ -83,6 +83,7 @@ const GROUPS: &[(&str, &[Row])] = &[
             ("New chat", Some(New)),
             ("New window", None),
             ("Settings", Some(APPEARANCE)),
+            ("Agent avatars", Some(Open(Overlay::Avatars))),
             ("Connections", page(Page::Connections)),
             ("Capabilities", page(Page::Capabilities)),
             ("Messaging", page(Page::Connections)),

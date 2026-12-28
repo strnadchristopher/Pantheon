@@ -244,6 +244,13 @@ pub struct UiSettings {
     pub composer_context_meter: bool,
     /// The creature beside each agent's name. Off, names keep their colour and their link.
     pub agent_avatars: bool,
+    /// Avatars picked for or given to agents, by `avatar_choice::key`, as `avatar_choice::Choice`
+    /// text. An agent that is not here has the one its name makes.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub avatar_choices: std::collections::BTreeMap<String, String>,
+    /// Agents whose thread began after this time (Unix seconds) are given a PetDex pet. Unset: off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pets_since: Option<f64>,
 }
 
 impl Default for UiSettings {
@@ -270,6 +277,8 @@ impl Default for UiSettings {
             suggest_next: true,
             composer_context_meter: true,
             agent_avatars: true,
+            avatar_choices: Default::default(),
+            pets_since: None,
         }
     }
 }
@@ -424,6 +433,23 @@ mod tests {
         let saved = serde_json::to_value(&settings).unwrap();
         assert_eq!(saved["agentAvatars"], false);
         assert!(!UiSettings::from_value(saved).agent_avatars);
+    }
+
+    #[test]
+    fn avatar_choices_round_trip_and_nobody_gets_a_pet_unasked() {
+        let mut settings = UiSettings::from_value(serde_json::json!({"statusOpen": false}));
+        assert!(settings.avatar_choices.is_empty() && settings.pets_since.is_none());
+        settings
+            .avatar_choices
+            .insert("@main".into(), "pet:7:homelander".into());
+        // A kind a newer build saved is kept for it.
+        settings
+            .avatar_choices
+            .insert("gwen".into(), "photo:x".into());
+        settings.pets_since = Some(1_798_000_000.5);
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["avatarChoices"]["@main"], "pet:7:homelander");
+        assert_eq!(UiSettings::from_value(saved), settings);
     }
 
     #[test]

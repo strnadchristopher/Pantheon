@@ -77,6 +77,7 @@ pub mod user_device;
 pub mod user_echo;
 
 pub mod artifacts;
+pub mod avatar_choice;
 pub mod context_usage;
 pub mod credentials;
 pub mod daily_results;

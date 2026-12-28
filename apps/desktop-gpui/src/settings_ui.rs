@@ -320,6 +320,9 @@ impl Workspace {
                     }))
                     .into_any_element(),
                 );
+                if self.ui_settings.agent_avatars {
+                    rows.extend(self.avatar_setting_rows(palette, cx));
+                }
                 // The heading, then the thumbnail grid.
                 wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));

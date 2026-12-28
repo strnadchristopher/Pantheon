@@ -1,6 +1,34 @@
 """Chats that link to other chats, by id or by an agent's name (`PARITY_SESSION_REF=1`)."""
+import base64
+import struct
+import time
+import zlib
+
 SESSION_LINKS = "fixture-session-links"
 AGENT_NAMES = "fixture-agent-names"
+PETS = {f"pet-{at:02}": (at * 47 % 200 + 40, at * 91 % 200 + 40, at * 23 % 200 + 40) for at in range(60)}
+BROKEN = "pet-03"
+
+
+def pet_request(method, p):
+    """``pet.gallery`` and ``pet.thumb`` over drawn pets, one without a picture. None for the rest."""
+    if method == "pet.gallery":
+        return {"enabled": False, "active": "", "pets": [
+            {"slug": slug, "displayName": slug.replace("-", " ").title() + " of the Long Catalogue" * (at % 2), "installed": False, "generated": False,
+             "spritesheetUrl": f"https://assets.petdex.dev/{slug}.webp"} for at, slug in enumerate(PETS)]}
+    if method != "pet.thumb":
+        return None
+    slug = p["slug"]
+    if slug == BROKEN or slug not in PETS:
+        return {"ok": False, "slug": slug}
+    clear, color = bytes(4), bytes((*PETS[slug], 255))
+    lines = [b"\0" + b"".join(color if 12 <= x < 36 and 8 <= y < 48 else clear for x in range(48)) for y in range(52)]
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 48, 52, 8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(b"".join(lines))) + chunk(b"IEND", b""))
+    return {"ok": True, "slug": slug, "dataUri": "data:image/png;base64," + base64.b64encode(png).decode()}
 
 
 def seed_session_links(sessions):
@@ -21,6 +49,8 @@ def seed_session_links(sessions):
     sessions["synthetic-081"].update(agent_name="Gwen", title="Polish the release notes", running=True,
                                           latest="Running the changelog check")
     sessions["synthetic-080"].update(agent_name="Hope", title="Tidy the icon set")
+    # An agent whose thread starts after anything the journey switches on.
+    sessions["synthetic-079"].update(agent_name="Nova", started_at=time.time() + 86400)
     reply = ("Gwen has the release notes and Humphrey is not on a thread. I asked Hope to check the icons, "
              "and Gwen's draft lands first. Hope that helps.\n\n"
              "- **Hope**: starts after Gwen\n- `Gwen` in code and docs/Gwen.md stay plain")

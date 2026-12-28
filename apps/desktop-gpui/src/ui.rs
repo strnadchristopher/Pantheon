@@ -1656,6 +1656,7 @@ impl Workspace {
             Overlay::NativePlugin => "native-plugin",
             Overlay::Page(page) => page.id(), Overlay::Palette => "palette", Overlay::History => "history",
             Overlay::Appearance => "appearance", Overlay::Cleanup => "cleanup", Overlay::Tray => "tray", Overlay::Workspaces => "workspaces",
+            Overlay::Avatars => "avatars",
             Overlay::TilingMenu => "tiling-menu",
             Overlay::ModelPicker => "model-picker",
             Overlay::Approval | Overlay::FooterApproval => "approval",
@@ -1937,6 +1938,7 @@ impl Workspace {
             Overlay::Cleanup => "Disk cleanup",
             Overlay::Tray => "Notifications",
             Overlay::Workspaces => "Session tiling",
+            Overlay::Avatars => "Agent avatars",
             Overlay::Approval
             | Overlay::FooterApproval
             | Overlay::Reasoning
@@ -1968,6 +1970,7 @@ impl Workspace {
                     Overlay::Appearance => settings_extent(size.width, 680., 1360.),
                     Overlay::Palette => 544.,
                     Overlay::Tray => 344.,
+                    Overlay::Avatars => 760.,
                     _ => 520.,
                 }))
                 .max_w_full()
@@ -1975,6 +1978,7 @@ impl Workspace {
                 .when(mode == Overlay::NativePlugin, |card| {
                     card.h(px(f32::from(size.height) * 0.86))
                 })
+                .when(mode == Overlay::Avatars, |card| card.h(px(620.)))
                 .bg(palette.elevated)
                 .when(mode == Overlay::Appearance, |card| {
                     // settings_extent already leaves a margin; the shared 86% cap would clip it.
@@ -2045,6 +2049,9 @@ impl Workspace {
                 .when(mode == Overlay::Appearance, |card| {
                     card.child(self.settings_body(palette, cx))
                 })
+                .when(mode == Overlay::Avatars, |card| {
+                    card.child(self.avatar_picker(palette, cx))
+                })
                 .when(mode == Overlay::Palette, |card| {
                     card.child(search_strip(self.palette.input.clone(), palette))
                 })
@@ -2064,46 +2071,50 @@ impl Workspace {
                             )),
                     )
                 })
-                .when(mode != Overlay::Appearance, |card| {
-                    card.child(
-                        column()
-                            .id(("overlay-content", 0usize))
-                            .min_h_0()
-                            .when(mode == Overlay::NativePlugin, |list| list.flex_1())
-                            .when(mode != Overlay::NativePlugin, |list| {
-                                list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
-                            })
-                            .when(mode == Overlay::Tray, |list| {
-                                list.px(px(12.)).pt(px(12.)).pb(px(12.))
-                            })
-                            .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
-                            .when(mode == Overlay::Palette, |list| {
-                                list.max_h(px(360.)).px(px(6.)).pt(px(2.)).pb(px(6.))
-                            })
-                            .children(match mode {
-                                Overlay::NativePlugin => vec![self.native_page(palette, cx)],
-                                Overlay::Palette => self.palette_rows(palette, cx),
-                                Overlay::History => self.session_rows(true, palette, cx),
-                                Overlay::Cleanup => self.cleanup_rows(palette, cx),
-                                Overlay::Tray => self.tray_rows(palette, cx),
-                                Overlay::Workspaces => self.workspace_rows(palette, cx),
-                                Overlay::Approval
-                                | Overlay::FooterApproval
-                                | Overlay::Reasoning
-                                | Overlay::TilingMenu
-                                | Overlay::ModelPicker
-                                | Overlay::Appearance
-                                | Overlay::Page(_) => Vec::new(),
-                            })
-                            .map(|list| match mode {
-                                Overlay::NativePlugin => list.into_any_element(),
-                                Overlay::Palette => list
-                                    .scrollbar_on(&self.palette.scroll, palette)
-                                    .into_any_element(),
-                                _ => list.scrollbar(palette).into_any_element(),
-                            }),
-                    )
-                })
+                .when(
+                    !matches!(mode, Overlay::Appearance | Overlay::Avatars),
+                    |card| {
+                        card.child(
+                            column()
+                                .id(("overlay-content", 0usize))
+                                .min_h_0()
+                                .when(mode == Overlay::NativePlugin, |list| list.flex_1())
+                                .when(mode != Overlay::NativePlugin, |list| {
+                                    list.overflow_y_scroll().px(px(20.)).pt(px(8.)).pb(px(20.))
+                                })
+                                .when(mode == Overlay::Tray, |list| {
+                                    list.px(px(12.)).pt(px(12.)).pb(px(12.))
+                                })
+                                .gap(px(if mode == Overlay::Palette { 0. } else { 4. }))
+                                .when(mode == Overlay::Palette, |list| {
+                                    list.max_h(px(360.)).px(px(6.)).pt(px(2.)).pb(px(6.))
+                                })
+                                .children(match mode {
+                                    Overlay::NativePlugin => vec![self.native_page(palette, cx)],
+                                    Overlay::Palette => self.palette_rows(palette, cx),
+                                    Overlay::History => self.session_rows(true, palette, cx),
+                                    Overlay::Cleanup => self.cleanup_rows(palette, cx),
+                                    Overlay::Tray => self.tray_rows(palette, cx),
+                                    Overlay::Workspaces => self.workspace_rows(palette, cx),
+                                    Overlay::Approval
+                                    | Overlay::FooterApproval
+                                    | Overlay::Reasoning
+                                    | Overlay::TilingMenu
+                                    | Overlay::ModelPicker
+                                    | Overlay::Appearance
+                                    | Overlay::Avatars
+                                    | Overlay::Page(_) => Vec::new(),
+                                })
+                                .map(|list| match mode {
+                                    Overlay::NativePlugin => list.into_any_element(),
+                                    Overlay::Palette => list
+                                        .scrollbar_on(&self.palette.scroll, palette)
+                                        .into_any_element(),
+                                    _ => list.scrollbar(palette).into_any_element(),
+                                }),
+                        )
+                    },
+                )
                 // A long sheet cut by the card's edge read as clipped. A soft
                 // fade says "more below"; at the end it only covers padding.
                 .when(
@@ -3093,6 +3104,7 @@ impl Workspace {
         self.sync_window_background(window);
         self.sync_text_size(window);
         self.sync_agent_avatars(window);
+        self.sync_avatar_choices(window, cx);
     }
 
     /// The footer approval closes once the status bar it hangs from is gone.

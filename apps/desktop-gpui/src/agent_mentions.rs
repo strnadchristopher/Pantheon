@@ -11,8 +11,8 @@ const WORDS: [&str; 14] = [
     "Olive", "Pearl", "Ruby",
 ];
 
-/// Every whole-word name in `text[..end]` outside `skip`. `named` answers a word with the full
-/// name that starts with it.
+/// Every whole-word name in `text[..end]` outside `skip`, with the possessive it wears (`Gwen's`).
+/// `named` answers a word with the full name that starts with it.
 pub fn find<'a>(
     text: &str,
     end: usize,
@@ -41,10 +41,41 @@ pub fn find<'a>(
                 .iter()
                 .any(|other| other.start < range.end && range.start < other.end)
         {
-            found.push(range);
+            let owns = possessive(&text[range.end..end], name);
+            found.push(range.start..range.end + owns);
         }
     }
     found
+}
+
+/// How much of `after` is `name`'s possessive ending: `'s` or `\u{2019}s`, and a bare apostrophe
+/// after a name in s (`Miles' card`).
+fn possessive(after: &str, name: &str) -> usize {
+    let Some(mark) = after.chars().next().filter(|c| "'\u{2019}".contains(*c)) else {
+        return 0;
+    };
+    let rest = &after[mark.len_utf8()..];
+    let ends = |rest: &str| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_');
+    if rest.strip_prefix('s').is_some_and(ends) {
+        mark.len_utf8() + 1
+    } else if name.ends_with('s')
+        && rest
+            .strip_prefix(' ')
+            .is_some_and(|rest| rest.starts_with(char::is_alphanumeric))
+    {
+        mark.len_utf8()
+    } else {
+        0
+    }
+}
+
+/// The agent a linked name speaks of: the name without its possessive ending.
+pub fn owner(linked: &str) -> &str {
+    let name = linked
+        .strip_suffix("'s")
+        .or_else(|| linked.strip_suffix("\u{2019}s"))
+        .unwrap_or(linked);
+    name.trim_end_matches(['\'', '\u{2019}'])
 }
 
 /// Not part of a path, a file name, an identifier or a hyphenated word.
@@ -107,7 +138,7 @@ mod tests {
     use super::*;
 
     fn names(text: &str) -> Vec<&str> {
-        let known = ["Gwen", "Hope", "Ada Two"];
+        let known = ["Gwen", "Hope", "Ada Two", "Miles"];
         find(text, text.len(), &[], |word| {
             known
                 .into_iter()
@@ -120,7 +151,7 @@ mod tests {
 
     #[test]
     fn whole_names_are_found_and_lookalikes_are_not() {
-        assert_eq!(names("Gwen's card, (Gwen) and **Gwen**."), ["Gwen"; 3]);
+        assert_eq!(names("Gwen, (Gwen) and **Gwen**."), ["Gwen"; 3]);
         assert_eq!(
             names("caf\u{e9} \u{2014} Ada Two is on it; Ada is not"),
             ["Ada Two"]
@@ -132,7 +163,38 @@ mod tests {
     fn a_name_that_is_a_word_needs_the_middle_of_a_sentence() {
         assert!(names("Hope this helps. Hope so!\nHope").is_empty());
         assert_eq!(names("I asked Hope."), ["Hope"]);
-        assert_eq!(names("Hope: icons\nHope's card"), ["Hope"; 2]);
+        assert_eq!(names("Hope: icons\nHope's card"), ["Hope", "Hope's"]);
+    }
+
+    #[test]
+    fn a_straight_possessive_is_part_of_the_link() {
+        assert_eq!(
+            names("See Gwen's card. It is Gwen's; Ada Two's too."),
+            ["Gwen's", "Gwen's", "Ada Two's"]
+        );
+        assert_eq!(names("I read Miles' card"), ["Miles'"]);
+        assert_eq!(owner("Gwen's"), "Gwen");
+        assert_eq!(owner("Miles'"), "Miles");
+    }
+
+    #[test]
+    fn a_curly_possessive_is_part_of_the_link() {
+        assert_eq!(
+            names("See Gwen\u{2019}s card. It is Gwen\u{2019}s; Ada Two\u{2019}s too."),
+            ["Gwen\u{2019}s", "Gwen\u{2019}s", "Ada Two\u{2019}s"]
+        );
+        assert_eq!(names("I read Miles\u{2019} card"), ["Miles\u{2019}"]);
+        assert_eq!(owner("Gwen\u{2019}s"), "Gwen");
+        assert_eq!(owner("Gwen"), "Gwen");
+    }
+
+    #[test]
+    fn a_closing_quote_is_not_a_possessive() {
+        assert_eq!(names("the 'Gwen' card"), ["Gwen"]);
+        assert_eq!(names("the 'Gwen'same"), ["Gwen"]);
+        // The streaming tail is not read ahead of what is shown.
+        let named = |word: &str| (word == "Gwen").then_some("Gwen");
+        assert_eq!(find("see Gwen's", 8, &[], named), [4..8]);
     }
 
     #[test]
