@@ -87,6 +87,9 @@ struct Call {
     held: Option<(String, Instant)>,
     replies: Replies,
     steering: Option<Steering>,
+    /// The user said or pressed stop: held until the running turn takes the interrupt, so a stop
+    /// said while the request is still being admitted is not lost.
+    stopping: bool,
 }
 
 struct AgentTask {
@@ -99,6 +102,8 @@ struct AgentTask {
     generation: Option<u64>,
     terminal: Option<Terminal>,
     progress: &'static str,
+    /// The agent's latest tool drives the desktop (`computer_use`).
+    desktop: bool,
     prompt: Option<PromptOffer>,
     /// When the gateway accepted a spoken correction: from then on only the reply after the
     /// correction's row is voiced (voice::corrected_reply), never the answer it replaced.
@@ -559,6 +564,7 @@ impl Workspace {
             held: None,
             replies: Replies::default(),
             steering: None,
+            stopping: false,
         });
         if let Some(tile) = self.tile_mut(key) {
             tile.notice = None;
@@ -927,9 +933,33 @@ impl Workspace {
             self.finish_voice_task(self.active, false);
         }
         self.dispatch_voice(now, cx);
+        self.press_voice_stop(cx);
         self.drive_voice_output(now, cx);
         self.file_spoken(now, false);
         true
+    }
+
+    /// Interrupts the call's own task once its turn can take it. Work the call did not start is
+    /// never touched.
+    fn press_voice_stop(&mut self, cx: &mut Context<Self>) {
+        let Some(call) = self.voice.call.as_mut().filter(|call| call.stopping) else {
+            return;
+        };
+        let Some(task) = call.task.as_ref().filter(|task| task.terminal.is_none()) else {
+            call.stopping = false;
+            cx.notify();
+            return;
+        };
+        let (key, generation) = (call.tile, task.generation);
+        if self.active != key || generation != Some(self.tile().generation) {
+            return;
+        }
+        self.interrupt(cx);
+        if self.tile().interrupting
+            && let Some(call) = self.voice.call.as_mut()
+        {
+            call.stopping = false;
+        }
     }
 
     fn dispatch_voice(&mut self, now: Instant, cx: &mut Context<Self>) {
@@ -980,9 +1010,10 @@ impl Workspace {
             }
         }
         let delegation = call.conversation.pending.front();
-        let Some(text) =
-            call.conversation
-                .utterance(delegation.map(|item| item.offset), &call.speech, now)
+        let Some(text) = call
+            .conversation
+            .utterance(delegation.map(|item| item.offset), &call.speech, now)
+            .or_else(|| call.conversation.stop_said(&call.speech))
         else {
             if delegation
                 .is_some_and(|item| now.duration_since(item.heard_at) >= TRANSCRIPT_TIMEOUT)
@@ -1023,6 +1054,10 @@ impl Workspace {
                 && task.generation == Some(tile.generation)
                 && onset >= task.started_at
         });
+        // One correction at a time: the next waits for the first one's receipt.
+        if owned && call.steering.is_some() && voice::steers_task(intent, &text) {
+            return;
+        }
         let local_reply = call
             .conversation
             .question_route(call.stream, intent, &call.speech);
@@ -1037,11 +1072,11 @@ impl Workspace {
         {
             // A request the voice answered without a delegation. GPT-Live sometimes says its
             // hand-off line ("Sure, I'll check that.") and never opens one: judged by its reply.
-            let Some(range) = call
-                .speech
-                .range()
-                .filter(|_| intent == Intent::Request && !owned && voice::request_words(&text))
-            else {
+            let Some(range) = call.speech.range().filter(|_| {
+                matches!(intent, Intent::Request | Intent::Steer)
+                    && !owned
+                    && voice::request_words(&text)
+            }) else {
                 return;
             };
             let since = match call.undelegated {
@@ -1088,11 +1123,13 @@ impl Workspace {
         let id = call.id;
 
         if intent == Intent::Cancel {
-            if owned && call.steering.is_none() {
+            if let Some(task) = call.task.as_mut().filter(|task| task.terminal.is_none()) {
                 if let Some(route) = route {
-                    call.task.as_mut().expect("owned voice task").route = route;
+                    task.route = route;
                 }
-                self.interrupt(cx);
+                call.stopping = true;
+                hermes_desktop_gpui::kpi::mark("voice_stop", call.stream);
+                cx.notify();
             }
             return;
         }
@@ -1200,13 +1237,9 @@ impl Workspace {
             }
             return;
         }
+        // "Actually, close that" after the task finished is the next request: the chat still holds
+        // what "that" was.
         let Some(route) = route else { return };
-        if intent == Intent::Steer {
-            if let Some(frame) = call.commentary(&route, "That task no longer accepts a correction. Say the full request to start a new task.") {
-                self.send_voice(frame);
-            }
-            return;
-        }
         if call.task.is_some()
             || tile.running
             || tile.refreshing
@@ -1272,6 +1305,7 @@ impl Workspace {
                     generation: None,
                     terminal: None,
                     progress: "The agent is working on your request.",
+                    desktop: false,
                     prompt: None,
                     corrected: None,
                     recovered: recovering,
@@ -1600,6 +1634,9 @@ impl Workspace {
                 return;
             }
             "tool.start" | "tool.complete" => {
+                if event.kind == "tool.start" {
+                    task.desktop = event.text("name") == Some("computer_use");
+                }
                 let progress = if event.kind == "tool.start" {
                     "The agent is using a tool for your request."
                 } else {
@@ -1806,6 +1843,19 @@ impl Workspace {
         } else {
             ("Listening", "voice-listening")
         };
+        let working = call
+            .task
+            .as_ref()
+            .filter(|task| task.terminal.is_none())
+            .map(|task| {
+                if call.stopping || tile.interrupting {
+                    "Stopping…"
+                } else if task.desktop {
+                    "Controlling the desktop · say “stop” to stop"
+                } else {
+                    "Working on it · say “stop” to stop"
+                }
+            });
         let user_caption = call.conversation.caption(true);
         let voice_caption = call.conversation.caption(false);
         Some(
@@ -1873,6 +1923,29 @@ impl Workspace {
                                 ),
                         ),
                 )
+                .when_some(working, |panel, working| {
+                    panel.child(
+                        row()
+                            .relative()
+                            .gap(px(6.))
+                            .children(probe::region(&self.probe, "voice-task", None))
+                            .child(div().flex_1().min_w_0().truncate().child(working))
+                            .child(
+                                button("voice-stop", "Stop", palette)
+                                    .relative()
+                                    .children(probe::region(&self.probe, "voice-stop", None))
+                                    .on_click(cx.listener(move |app, _, _, cx| {
+                                        if let Some(call) =
+                                            app.voice.call.as_mut().filter(|call| call.tile == key)
+                                        {
+                                            call.stopping = true;
+                                        }
+                                        app.press_voice_stop(cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                })
                 .when(!user_caption.is_empty(), |panel| panel.child(div().relative()
                     .children(probe::region(&self.probe, "voice-user-caption", None))
                     .child(format!("You · {user_caption}"))))

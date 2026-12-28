@@ -344,6 +344,7 @@ def conversation_continuity(window, out, log):
     wait_event(log, "session.thinking.append", session=session, delegation="task-work",
                content="The agent is using a tool for your request.", final=None)
     window.state(running=True)
+    anchors(window, "voice-task", "voice-stop")
     log.with_name("voice-play-output").touch()
     anchors(window, "voice-speaking")
     status_stream = say("status", "How far along are you?")
@@ -394,6 +395,13 @@ def conversation_continuity(window, out, log):
     aired()
     anchors(window, "voice-listening")
 
+    # A correction said after the task finished is the next request, not a refusal.
+    say("follow-up", "Actually, close that.")
+    wait_event(log, "submit", session=session, text="Actually, close that.")
+    wait_event(log, "session.commentary.append", session=session, delegation="task-follow-up", final=True)
+    window.state(running=False)
+    aired()
+
     say("approval", "Fixture approval")
     anchors(window, "composer-prompt/once", "voice-waiting")
     say("approval-voice", "Yes, go ahead.")
@@ -401,7 +409,7 @@ def conversation_continuity(window, out, log):
     window.state(running=True)
     require(not any(row.get("prompt_kind") == "approval" for row in records("prompt_answer")),
             "spoken consent answered an approval card")
-    say("cancel-owned", "Cancel that task.")
+    say("cancel-owned", "Stop.")
     wait_event(log, "agent_interrupt", session=session)
     window.state(running=False)
     anchors(window, "voice-listening")
