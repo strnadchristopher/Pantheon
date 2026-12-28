@@ -72,7 +72,8 @@ struct Line {
 
 #[derive(Debug, Default)]
 pub struct Captions {
-    open: Option<Line>,
+    /// Lines still being said, at most one per speaker, in the order they began.
+    open: VecDeque<Line>,
     queue: VecDeque<Line>,
     seen: VecDeque<(bool, u64, u64, String)>,
     /// The result the voice is reading, when it was handed over, and where the microphone
@@ -81,7 +82,8 @@ pub struct Captions {
 }
 
 impl Captions {
-    /// One transcript delta, in arrival order. Either side speaking ends the other side's line.
+    /// One transcript delta, in arrival order. A sentence said while the other side also speaks
+    /// stays one line; a finished one ends when the other side answers.
     pub fn transcript(&mut self, user: bool, message: &serde_json::Value, now: Instant) {
         let (Some(start), Some(end), Some(delta)) = (
             message["start_ms"].as_u64(),
@@ -102,24 +104,36 @@ impl Captions {
         }
         self.seen.push_back(key);
         let speaker = if user { Speaker::User } else { Speaker::Voice };
-        if self.open.as_ref().is_some_and(|line| {
-            line.speaker != speaker || now.duration_since(line.last) >= LINE_GAP
-        }) {
-            self.close();
-        }
-        if user && self.handed.as_ref().is_none_or(|(_, _, at)| start >= *at) {
+        if user && self.handed.as_ref().is_some_and(|(_, _, at)| start >= *at) {
             // A reply after the user speaks answers them; it is not the handed result. A late
             // transcript of words said before the hand-off does not end the reading.
+            self.close();
             self.handed = None;
         }
-        let line = self.open.get_or_insert_with(|| Line {
-            speaker,
-            text: String::new(),
-            began: now,
-            last: now,
-            range: (start, end),
-            claimed: false,
+        let answered = self.open.back().is_some_and(|line| line.speaker != speaker);
+        let own = self.open.iter().position(|line| line.speaker == speaker);
+        let own = match own {
+            Some(own)
+                if now.duration_since(self.open[own].last) >= LINE_GAP
+                    || answered && super::ends_sentence(&self.open[own].text) =>
+            {
+                self.close();
+                None
+            }
+            own => own,
+        };
+        let own = own.unwrap_or_else(|| {
+            self.open.push_back(Line {
+                speaker,
+                text: String::new(),
+                began: now,
+                last: now,
+                range: (start, end),
+                claimed: false,
+            });
+            self.open.len() - 1
         });
+        let line = &mut self.open[own];
         line.last = now;
         line.range = (line.range.0.min(start), line.range.1.max(end));
         if line.text.len() < MAX_LINE {
@@ -160,7 +174,13 @@ impl Captions {
     }
 
     fn close(&mut self) {
-        let Some(mut line) = self.open.take() else {
+        while !self.open.is_empty() {
+            self.close_first();
+        }
+    }
+
+    fn close_first(&mut self) {
+        let Some(mut line) = self.open.pop_front() else {
             return;
         };
         line.text = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -190,12 +210,12 @@ impl Captions {
         now: Instant,
         pending: Option<Duration>,
     ) -> Vec<(Speaker, String, Instant)> {
-        if self
+        while self
             .open
-            .as_ref()
+            .front()
             .is_some_and(|line| now.duration_since(line.last) >= LINE_GAP)
         {
-            self.close();
+            self.close_first();
         }
         let held = pending.is_some_and(|waited| waited < PENDING_HOLD);
         let mut ready = Vec::new();
@@ -358,6 +378,31 @@ mod tests {
                 (Speaker::Voice, "Sure, booking it.".into()),
                 (Speaker::User, "What's the weather?".into()),
                 (Speaker::Voice, "Sunny and mild.".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn talking_over_the_voice_leaves_each_sentence_whole() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut captions = Captions::default();
+        captions.transcript(
+            false,
+            &delta(0, 900, "I'll get you the decisions that"),
+            now,
+        );
+        captions.transcript(true, &delta(700, 1000, "Open"), at(300));
+        captions.transcript(false, &delta(900, 1200, " need you."), at(500));
+        captions.transcript(true, &delta(1000, 1500, " YouTube"), at(700));
+        assert_eq!(
+            captions.take(at(5000), None),
+            vec![
+                (
+                    Speaker::Voice,
+                    "I'll get you the decisions that need you.".into()
+                ),
+                (Speaker::User, "Open YouTube".into()),
             ]
         );
     }

@@ -27,8 +27,8 @@ fn list_height(subagents: usize) -> f32 {
 }
 
 impl Workspace {
-    /// The text box with what is attached to its top edge: the subagent bar, then the backend
-    /// update bar. `input` is whatever stands in the text box's place.
+    /// The text box with what is attached to its top edge: the subagent bar, the live voice bar,
+    /// then the backend update bar. `input` is whatever stands in the text box's place.
     pub(crate) fn composer_dock(
         &self,
         tile: &Tile,
@@ -47,6 +47,7 @@ impl Workspace {
                     .inset_0(),
             )
             .children(self.subagent_bar(tile, palette, cx))
+            .children(self.voice_panel(tile, palette, cx))
             .children(update)
             .child(input)
     }

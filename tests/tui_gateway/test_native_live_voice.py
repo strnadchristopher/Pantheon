@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from gateway.session_contract import SessionActor, SessionRef
 from hermes_cli import projects_db
 from persistence.core.errors import AuthorityRefusal
+from tests.waiting import async_wait_until
 from tui_gateway import native_voice, server, ws
 
 
@@ -357,5 +359,71 @@ def test_provider_event_fences_replaced_attachment_and_unknown_errors_close(tmp_
                 assert provider.closed.is_set()
             finally:
                 await voice.close()
+
+    asyncio.run(run())
+
+
+def _open_bridge(provider, frames, tmp_path):
+    async def write(frame):
+        frames.append(frame)
+        return True
+
+    async def dial(_key):
+        return provider
+
+    connection = SimpleNamespace(
+        actor=SimpleNamespace(profile_id=str(tmp_path)), subscriptions={"chat": "attached"},
+        authority=SimpleNamespace(authorize=lambda *_: None))
+    return native_voice.NativeVoice(connection, write, dial=dial, startup=lambda *_: ("key", {}, {}))
+
+
+@pytest.mark.parametrize("held", [100, 470])
+def test_speech_held_through_a_stall_reaches_the_provider(held, tmp_path):
+    """Frames that pile up while the loop is busy, or while a barge-in reconnects, arrive at once."""
+    async def run():
+        provider, frames = Provider(), []
+        voice = _open_bridge(provider, frames, tmp_path)
+        await voice.handle({"voice_live": "open", "stream": 1, "session_id": "chat"})
+        assert (await provider.command())["type"] == "session.start"
+        await provider.inbound.put({"type": "session.started"})
+        await async_wait_until(lambda: voice.ready, timeout=5)
+        pcm = base64.b64encode(bytes(960)).decode()
+        for _ in range(held):
+            await voice.handle({"voice_live": "pcm", "stream": 1, "data": pcm})
+        await async_wait_until(lambda: provider.outbound.qsize() == held, timeout=5)
+        assert not [frame for frame in frames if frame["audio_in"] == "closed"]
+        await voice.close()
+
+    asyncio.run(run())
+
+
+def test_a_stalled_loop_is_not_a_silent_peer():
+    """The timer is overdue when the loop wakes; the frame that arrived meanwhile still counts."""
+    async def run():
+        queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        waiting = asyncio.create_task(native_voice._patient(queue.get(), 0.05))
+        await asyncio.sleep(0)
+        loop.call_soon(time.sleep, 0.2)
+        await asyncio.sleep(0)
+        loop.call_later(0.05, queue.put_nowait, "frame")
+        assert await waiting == "frame"
+
+    asyncio.run(run())
+
+
+def test_the_microphone_catches_up_after_a_delay():
+    pytest.importorskip("aiortc")
+    from collections import deque
+
+    from speech.voice import native_rtc
+
+    async def run():
+        queue = deque([bytes(960)] * 60)
+        mic = native_rtc._microphone_track(queue, asyncio.get_running_loop())
+        began = time.monotonic()
+        for _ in range(60):
+            await mic.recv()
+        assert time.monotonic() - began < 60 * native_rtc._FRAME_TIME * 0.8
 
     asyncio.run(run())

@@ -473,14 +473,23 @@ impl Conversation {
     }
 
     /// What the voice said since `start` on the input timeline (its reply to words said then),
-    /// and whether it has been quiet long enough for that reply to be over.
+    /// and whether it has been quiet long enough for that reply to be over. The rest of a
+    /// sentence it was already saying when they were said is not a reply to them.
     pub fn voice_reply(&self, start: u64, now: Instant) -> (String, bool) {
-        let mut parts: Vec<_> = self
-            .fragments
-            .iter()
-            .filter(|item| !item.user && item.start >= start)
-            .collect();
+        let mut parts: Vec<_> = self.fragments.iter().filter(|item| !item.user).collect();
         parts.sort_by_key(|item| (item.start, item.end));
+        let mut replying = parts.partition_point(|item| item.start < start);
+        while replying > 0
+            && replying < parts.len()
+            && !ends_sentence(&parts[replying - 1].text)
+            && parts[replying]
+                .start
+                .saturating_sub(parts[replying - 1].end)
+                <= END_MS.into()
+        {
+            replying += 1;
+        }
+        parts.drain(..replying);
         let reply: String = parts
             .into_iter()
             .flat_map(|item| item.text.chars())
@@ -491,13 +500,23 @@ impl Conversation {
         (reply.trim().to_owned(), quiet)
     }
 
+    /// The user talked over the voice: it was speaking when words began at `start`.
+    pub fn talked_over(&self, start: u64) -> bool {
+        self.fragments.iter().any(|item| {
+            !item.user
+                && item.start < start
+                && item.end.saturating_add(END_MS.into()) > start
+                && !ends_sentence(&item.text)
+        })
+    }
+
     pub fn consume(&mut self, speech: &Speech) {
         self.consumed = speech.range().map(|(_, end)| end);
     }
 
     pub fn settling(&self, now: Instant) -> bool {
         self.last_input
-            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(1500))
+            .is_some_and(|last| now.duration_since(last) < Duration::from_millis(SETTLE_MS))
     }
 
     pub fn superseded(&self, offset: u64, speech: &Speech) -> bool {
@@ -509,6 +528,20 @@ impl Conversation {
     }
 
     pub fn utterance(&self, offset: Option<u64>, speech: &Speech, now: Instant) -> Option<String> {
+        if self.last_input.is_none() || self.settling(now) {
+            return None;
+        }
+        self.said(offset, speech)
+    }
+
+    /// A finished utterance that only says to stop. It acts without waiting for the deltas to
+    /// settle: they already cover everything that was said.
+    pub fn stop_said(&self, speech: &Speech) -> Option<String> {
+        self.said(None, speech)
+            .filter(|text| intent(text) == Intent::Cancel)
+    }
+
+    fn said(&self, offset: Option<u64>, speech: &Speech) -> Option<String> {
         let (start, end) = speech.range()?;
         if offset.is_some_and(|offset| {
             offset < start
@@ -518,8 +551,6 @@ impl Conversation {
             .consumed
             .max(self.discarded_through)
             .is_some_and(|floor| floor > start)
-            || self.last_input.is_none()
-            || self.settling(now)
         {
             return None;
         }
@@ -570,6 +601,10 @@ impl Conversation {
         }
         lines.join("\n")
     }
+}
+
+pub(super) fn ends_sentence(text: &str) -> bool {
+    text.trim_end().ends_with(['.', '?', '!', '…'])
 }
 
 fn bounded_name(name: &str) -> String {
@@ -658,6 +693,9 @@ const BARGE_MS: u32 = 200;
 pub const BARGE_PREROLL_FRAMES: usize = (BARGE_MS as usize / FRAME_MS as usize) + 2;
 /// This much quiet ends it.
 const END_MS: u32 = 700;
+/// Transcript deltas have stopped arriving after this. `Speech::covered_by` is what proves the
+/// words are complete; this only lets the punctuation and a late hand-off catch up.
+const SETTLE_MS: u64 = 600;
 
 /// Track voiced ranges on the same 24 kHz PCM timeline sent to this socket.
 #[derive(Default)]
@@ -1114,7 +1152,8 @@ pub fn failure_label(reason: &str) -> &'static str {
         "provider_error" => {
             "The selected voice provider could not continue. Check the gateway profile and try again."
         }
-        _ => "Voice ended. Start again to reconnect.",
+        "backlog" => "The gateway got too busy and the call dropped. Want to reconnect?",
+        _ => "The voice call dropped. Want to reconnect?",
     }
 }
 
@@ -1242,7 +1281,7 @@ mod tests {
             correction,
         );
         assert_eq!(
-            conversation.take_utterance(160, &speech, correction + Duration::from_secs(1)),
+            conversation.take_utterance(160, &speech, correction + Duration::from_millis(500)),
             None
         );
         let settled = correction + Duration::from_secs(2);
@@ -1270,6 +1309,32 @@ mod tests {
             conversation.take_utterance(1320, &speech, later).as_deref(),
             Some("Later")
         );
+    }
+
+    #[test]
+    fn stop_acts_before_the_transcript_settles_and_only_when_it_is_all_that_was_said() {
+        let now = Instant::now();
+        for (text, end, stops) in [
+            ("Stop.", 200, true),
+            ("Stop the music.", 200, false),
+            // The rest of the sentence is spoken but not transcribed yet.
+            ("Stop", 100, false),
+        ] {
+            let mut conversation = Conversation::default();
+            let mut speech = Speech::default();
+            for _ in 0..10 {
+                speech.upload(&[10000; FRAME_SAMPLES], false);
+            }
+            conversation.transcript(&json!({"start_ms":0,"end_ms":end,"delta":text}), true, now);
+            assert_eq!(conversation.stop_said(&speech), None, "still speaking");
+            for _ in 0..35 {
+                speech.upload(&[0; FRAME_SAMPLES], false);
+            }
+            assert_eq!(conversation.utterance(None, &speech, now), None);
+            assert_eq!(conversation.stop_said(&speech).is_some(), stops, "{text}");
+            conversation.consume(&speech);
+            assert_eq!(conversation.stop_said(&speech), None, "acts once");
+        }
     }
 
     #[test]
@@ -1459,6 +1524,19 @@ mod tests {
             judge_undelegated("", true, UNDELEGATED_WAIT),
             Undelegated::Voice
         );
+        // Talked over: the end of the sentence the voice was already saying answers nothing.
+        let mut conversation = Conversation::default();
+        for (start, end, text, user) in [
+            (0, 900, "The decisions that", false),
+            (700, 1000, "Open", true),
+            (900, 1200, " need you.", false),
+            (1000, 1500, " YouTube", true),
+        ] {
+            let message = json!({"start_ms":start,"end_ms":end,"delta":text});
+            conversation.transcript(&message, user, now);
+        }
+        assert!(conversation.talked_over(700));
+        assert_eq!(conversation.voice_reply(700, later).0, "");
         // The recorded GTA take: "Mm." after half a request is listening, not an answer.
         assert_eq!(
             judge_undelegated("Mm.", true, Duration::from_secs(1)),

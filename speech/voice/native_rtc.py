@@ -117,7 +117,9 @@ def _microphone_track(queue, loop):
             if self.deadline is None or now - self.deadline > _FRAME_TIME:
                 self.deadline = now
             await asyncio.sleep(max(0, self.deadline - now))
-            self.deadline += _FRAME_TIME
+            # Held speech (a reconnect after a barge-in, a busy event loop) goes out at twice real
+            # time until it is caught up. At real time every delay would stay for the whole call.
+            self.deadline += _FRAME_TIME / 2 if len(queue) >= _AUDIO_FRAMES // 2 else _FRAME_TIME
 
             # Capture is ordered speech, not replaceable speaker output. Backpressure
             # the producer instead of losing the first words after a reconnect.

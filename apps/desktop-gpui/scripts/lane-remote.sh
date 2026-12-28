@@ -113,6 +113,10 @@ accept() { # $1 = accept|perf, rest = PARITY_*=value
     printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' \
       > "$out/data/dbus-1/services/org.freedesktop.portal.Desktop.service"
     unset DISPLAY WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE DBUS_SESSION_BUS_ADDRESS
+    # Xwayland 26.1 never reports Shift or Control as held for the driver's keys, so capitals and
+    # shortcuts fail. A machine with it keeps an unpacked 24.1 package here.
+    xwayland="$HOME/.cache/pantheon-gamescope-pre1226/xw/usr/bin/Xwayland"
+    [ ! -x "$xwayland" ] || export WLR_XWAYLAND="$xwayland"
     # Save as… writes under the run's own home: no system dialog can answer here.
     export PARITY_SAVE_DIR="${PARITY_SAVE_DIR:-saved}"
     export XDG_RUNTIME_DIR="$out/runtime" HOME="$out/home" XDG_CONFIG_HOME="$out/config" \

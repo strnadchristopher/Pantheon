@@ -190,7 +190,6 @@ impl Workspace {
             .when(!self.is_home(tile), |view| {
                 view.children(self.status_stack(tile, palette, cx))
             })
-            .children(self.voice_panel(tile, palette, cx))
             .children(self.turn_retry_panel(tile, palette, cx))
             .children(self.usage_hold_link(tile, palette, cx))
             .when_some(self.media_guidance(tile), |composer, guidance| {
