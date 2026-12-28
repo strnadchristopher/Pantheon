@@ -228,6 +228,8 @@ def voice(window, out, log):
     # Open a seeded stored chat so reconnect has real fixture history to resume.
     stored = "synthetic-096"
     require(stored != opened["session"], "stored chat must differ from Bot Chat")
+    from shell_acceptance import reveal_row
+    reveal_row(window, "stored:" + stored)
     window.click("stored:" + stored, from_edge=(18, 18))
     window.state(session=stored, refreshing=False)
     window.click("voice-toggle")
@@ -413,6 +415,7 @@ def conversation_continuity(window, out, log):
     say("cancel-owned", "Stop.")
     wait_event(log, "agent_interrupt", session=session)
     window.state(running=False)
+    aired()  # Speaking over this reply would make the next status question repeat it.
     anchors(window, "voice-listening")
 
     draft(window, "fixture hold")

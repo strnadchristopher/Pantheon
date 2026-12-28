@@ -20,8 +20,8 @@ def ghost(frame):
 
 
 def attached(frame):
-    """The voice bar stands on the text box: same sides, no gap."""
-    bar, box = (frame["anchors"][name]["rect"] for name in ("voice-bar", "composer-input-surface"))
+    """The voice bar stands on the text box: same sides, only the 1 px border between them."""
+    bar, box = (apply_rect(frame["anchors"][name]) for name in ("voice-bar", "composer-input-surface"))
     require(abs(bar[0] - box[0]) <= 1 and abs(bar[2] - box[2]) <= 1 and abs(bar[3] - box[1]) <= 1,
             f"the voice bar is not attached to the text box: {bar} over {box}")
 
@@ -137,8 +137,8 @@ def journey(window, out, log):
     window.ids.move(0, 0)
     time.sleep(11)
     window.wait(gone, "the reconnect offer stayed")
-    bar = refused()["anchors"]["voice-failure"]["rect"]
-    window.ids.move(int(bar[0] + 60), int((bar[1] + bar[3]) / 2))
+    left, top, _, bottom = apply_rect(refused()["anchors"]["voice-failure"])
+    window.ids.move_in_client(window.window, round(left + 60), round((top + bottom) / 2))
     time.sleep(12)
     require("voice-retry" in window.read()["anchors"], "the offer left under the pointer")
     window.click("voice-dismiss")
@@ -148,8 +148,9 @@ def journey(window, out, log):
              ("dark", lambda: walglass_theme(window, out, False)))
     for look, wear in looks:
         wear()
-        attached(refused())
+        frame = refused()
         shot(f"voice-connection-failure-{look}.png")
+        attached(frame)
         if look != "dark":
             window.click("voice-dismiss")
             window.wait(gone, "Dismiss left the offer")
