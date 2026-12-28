@@ -69,13 +69,13 @@ pub(crate) fn expanded(id: &str, cx: &App) -> bool {
         .is_some_and(|state| state.0.contains(id))
 }
 
-fn transition(id: &str, cx: &App) -> Option<bool> {
-    let open = expanded(id, cx);
-    let closing = cx
-        .try_global::<ExpandedRows>()
-        .and_then(|s| s.1.get(id))
-        .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(180));
-    (open || (closing && !crate::shell_widgets::reduced_motion())).then_some(open)
+const ARRIVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// Whether the reader opened this row just now, not on an earlier visit to it.
+fn arriving(id: &str, cx: &App) -> bool {
+    cx.try_global::<ExpandedRows>()
+        .and_then(|state| state.1.get(id))
+        .is_some_and(|at| at.elapsed() < ARRIVAL)
 }
 
 fn message_key(message: &Message, cx: &Context<Workspace>) -> String {
@@ -266,9 +266,9 @@ pub(crate) fn tool_details_id(scope: u64, messages: &[Message], index: usize) ->
     format!("tool-{scope}-{call}")
 }
 
-/// A tool line's details, inline under it while open (and while it folds
-/// away): the call's arguments and its output, in the transcript's
-/// inspectable tool view.
+/// A tool line's details, inline under it while open: what it was asked and
+/// what came back. They take their full height at once and fade in, so the
+/// list lays them out a single time and nothing above them moves.
 pub(crate) fn tool_details(
     scope: u64,
     messages: &[Message],
@@ -278,7 +278,9 @@ pub(crate) fn tool_details(
     cx: &mut Context<Workspace>,
 ) -> Option<AnyElement> {
     let id = tool_details_id(scope, messages, index);
-    let opening = transition(&id, cx)?;
+    if !expanded(&id, cx) {
+        return None;
+    }
     let call: ToolCall = tool_call(messages, index);
     let details = tool_ui::details(
         &id,
@@ -289,24 +291,22 @@ pub(crate) fn tool_details(
         presentation,
         cx,
     );
-    let frame = div().w_full().min_w_0().pt(px(4.)).pb(px(8.)).pl(px(22.));
-    if crate::shell_widgets::reduced_motion() {
-        return Some(frame.child(details).into_any_element());
+    let frame = div()
+        .w_full()
+        .min_w_0()
+        .pt(px(8.))
+        .pb(px(12.))
+        .pl(px(22.))
+        .child(details);
+    if crate::shell_widgets::reduced_motion() || !arriving(&id, cx) {
+        return Some(frame.into_any_element());
     }
     Some(
         frame
-            .child(
-                div()
-                    .w_full()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(details)
-                    .with_animation(
-                        SharedString::from(format!("{id}-expand-{opening}")),
-                        Animation::new(std::time::Duration::from_millis(180))
-                            .with_easing(ease_out_quint()),
-                        move |v, t| v.max_h(px(600. * if opening { t } else { 1. - t })),
-                    ),
+            .with_animation(
+                SharedString::from(format!("{id}-arrive")),
+                Animation::new(ARRIVAL).with_easing(ease_out_quint()),
+                |v, t| v.opacity(t),
             )
             .into_any_element(),
     )

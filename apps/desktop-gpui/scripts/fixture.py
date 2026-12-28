@@ -753,6 +753,9 @@ class Fixture:
             ])
 
     def workspace_get(self, route, params):
+        if route == "/api/git/status" and "/synthetic/clean" in map(str, params.values()):
+            return {"branch": "main", "defaultBranch": "main", "changed": 0, "added": 0, "removed": 0,
+                    "detached": False}
         if route == "/api/git/status":
             return {"branch": "polish/release", "defaultBranch": "main", "changed": 3, "added": 123,
                     "removed": 16, "detached": False}
@@ -1113,7 +1116,7 @@ class Fixture:
     def snapshot_info(self, sid):
         row = self.sessions[sid]
         info = {"profile_id": PROFILE, "profile_name": "default",
-                "title": row["title"], "model": row.get("model", "mock-model"), "cwd": "/synthetic/home",
+                "title": row["title"], "model": row.get("model", "mock-model"), "cwd": row.get("cwd", "/synthetic/home"),
                 "reasoning_effort": row.get("effort", "medium")}
         if self.session_canvas:
             info["canonical_bot_chat"] = row.get("canonical_bot_chat", False)

@@ -376,12 +376,21 @@ def activity_journey(window, out, log):
 
 def reset_journey_chat(window):
     """Each lane starts with its original single empty tile; stored fixture chats survive."""
+    def close():
+        # The tile's own button where there is one: the build host's test display can drop
+        # modifier keys, and the shortcut then types a w.
+        button = next((name for name in window.read()["anchors"] if name.startswith("tile-close-")), None)
+        if button:
+            window.click(button)
+        else:
+            window.ids.key("w", "Control_L", "Alt_L")
+
     window.ready()
     while window.read()["state"]["tabs"] > 1:
         count = window.read()["state"]["tabs"]
-        window.ids.key("w", "Control_L", "Alt_L")
+        close()
         window.wait(lambda frame: frame["state"]["tabs"] == count - 1, "journey tile did not close")
-    window.ids.key("w", "Control_L", "Alt_L")
+    close()
     window.state(session=None, draft="", fullscreen=None)
 
 
@@ -1096,9 +1105,14 @@ def focused_update_journey(window, out):
 
 def turn_activity_focus(window, out, log, mode):
     """Turn-activity iteration (thinking, tool lines, subagent cards). `activity` runs the
-    activity journey alone, `all` runs it after the transcript journey, anything else runs the
-    transcript journey alone. The env name predates the rename."""
-    if mode != "activity":
+    activity journey alone, `calls` only a tool call's details, `all` runs activity after the
+    transcript journey, anything else runs the transcript journey alone. The env name predates
+    the rename."""
+    if mode == "calls":
+        from transcript_details_acceptance import tool_calls_journey
+        set_appearance(window, "Dark", False)
+        tool_calls_journey(window, out)
+    elif mode != "activity":
         from transcript_details_acceptance import transcript_details_journey
         reset_journey_chat(window)
         transcript_details_journey(window, out)

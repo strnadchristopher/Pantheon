@@ -198,6 +198,7 @@ src/transcript_selection.rs full
 src/transcript_text.rs full
 src/transcript_thinking.rs logic
 src/transcript_tool.rs logic
+src/transcript_tool_card.rs logic
 src/transcript_tool_ui.rs PARITY_PRAXIS_ONLY=1
 src/ui.rs full
 src/ui_settings.rs logic
@@ -266,6 +267,7 @@ scripts/model_switch_acceptance.py PARITY_MODEL_SWITCH_ONLY=1
 scripts/home_actions_acceptance.py PARITY_HOME_ONLY=1
 scripts/shared_home_acceptance.py PARITY_HOME_ONLY=1
 scripts/transcript_fixture.py PARITY_HOME_ONLY=1
+scripts/transcript_details_acceptance.py PARITY_PRAXIS_ONLY=1
 scripts/goal_* PARITY_GOAL_ONLY=1
 scripts/studio_* PARITY_STUDIO_ONLY=1
 scripts/voiceux_* PARITY_VOICEUX_ONLY=1

@@ -189,7 +189,7 @@ impl Workspace {
             .px(px(0.))
             .gap(px(8.))
             .when(!self.is_home(tile), |view| {
-                view.child(self.status_stack(tile, palette, cx))
+                view.children(self.status_stack(tile, palette, cx))
             })
             .children(self.voice_panel(tile, palette, cx))
             .children(self.turn_retry_panel(tile, palette, cx))

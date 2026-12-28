@@ -1,5 +1,6 @@
 //! Minimal session integration for the transcript-owned reasoning projection.
 use super::Tile;
+use gpui::{ListOffset, ListState, Pixels, point, px};
 use hermes_desktop_gpui::{transcript::thinking, wire::Message};
 use std::time::Instant;
 
@@ -91,4 +92,44 @@ impl super::Workspace {
             tile.list.scroll_to(position);
         }
     }
+
+    /// Unfolds or folds a value inside a chat's row while everything above it stays put, also for
+    /// a reader at the tail. A value folded from its middle, `above` pixels past its top, comes
+    /// back with its top where the reader was.
+    pub(crate) fn toggle_row_in_place(
+        &mut self,
+        tile: Option<u64>,
+        id: String,
+        above: Pixels,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        // Oracle's calls are drawn in its panel, not in the chat's own list.
+        let held = tile
+            .and_then(|key| self.tile_ref(key))
+            .filter(|tile| !self.is_home(tile))
+            .map(|tile| (tile.key, place(&tile.list)));
+        self.toggle_transcript_row(id, cx);
+        if let Some((key, mut top)) = held
+            && let Some(tile) = self.tile_ref(key)
+        {
+            top.offset_in_item = (top.offset_in_item - above).max(px(0.));
+            tile.list.scroll_to(top);
+        }
+    }
+}
+
+/// The first row in view and how far into it, spelled out for a list that follows its tail too.
+fn place(list: &ListState) -> ListOffset {
+    let top = list.logical_scroll_top();
+    if top.item_ix < list.item_count() {
+        return top;
+    }
+    let content = -list.scroll_px_offset_for_scrollbar().y;
+    let past = content - list.viewport_bounds().size.height;
+    if past <= px(1.) {
+        return ListOffset::default();
+    }
+    // The very end would mean following the tail again.
+    list.set_offset_from_scrollbar(point(px(0.), px(0.5) - past));
+    list.logical_scroll_top()
 }

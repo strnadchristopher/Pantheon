@@ -100,12 +100,13 @@ pub(crate) fn goal_actions(tile: &Tile, now: f64) -> (Option<u64>, bool) {
 }
 
 impl Workspace {
+    /// The rows above the text box; None without any, so their gap goes too.
     pub(crate) fn status_stack(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let state = &tile.live_activity;
         let key = tile.key;
         // A clean worktree is not news: "0 files changed" stays hidden.
@@ -114,14 +115,14 @@ impl Workspace {
         // A recovery offer: last, so it never displaces the work rows above it.
         let checkpoint = self.checkpoint_shelf(tile, palette, cx);
         if state.todos.is_empty() && git.is_none() && goal.is_none() && checkpoint.is_none() {
-            return div().into_any_element();
+            return None;
         }
         let observed = tile.key == self.active;
         // Hairlines go between rows, never above the first one.
         let above_todos = goal.is_some();
         let above_git = above_todos || !state.todos.is_empty();
         let above_checkpoint = above_git || git.is_some();
-        column()
+        let stack = column()
             .id(("status-stack", key))
             .w_full()
             .max_h(px(360.))
@@ -412,8 +413,8 @@ impl Workspace {
                     row.border_t_1().border_color(palette.hairline)
                 }))
             })
-            .scrollbar(palette)
-            .into_any_element()
+            .scrollbar(palette);
+        Some(stack.into_any_element())
     }
 
     /// The session's standing `/goal`: the todo row's geometry, its state as
