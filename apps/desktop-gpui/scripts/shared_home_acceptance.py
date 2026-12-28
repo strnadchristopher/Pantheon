@@ -1,5 +1,6 @@
 """Real GPUI shared Home: assistant attention, ordinary reply, no auxiliary Home UI."""
 import json
+import os
 import time
 
 from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK,
@@ -187,6 +188,9 @@ def long_history(window, out, log):
 def journey(window, out, log):
     label = window.wait(lambda f: 'home-row-label' in f['anchors'], 'Oracle sidebar row did not paint')
     require(label['anchors']['home-row-label']['text'] == {'label': 'Oracle'}, 'sidebar row is not named Oracle')
+    if os.environ.get('PARITY_HOME_STEP') == 'subagents':
+        subagents_alone(window, out, log)
+        return
     window.click('noah-home')
     window.state(home=True, session=FORMER_HOME)
     window.click('draft')
@@ -238,13 +242,6 @@ def journey(window, out, log):
     window.png(out / 'shared-home-replied.png')
     message_time(window, out)
 
-    def quiet(frame):
-        require(all(role != 'tool' and 'Synthetic private thinking' not in text
-                    and 'Synthetic recall result' not in text for role, text in frame['state']['messages']),
-                'Home displayed tool or recall activity')
-        require(not any(key.startswith(('transcript-thinking', 'activity-tool')) for key in frame['anchors']),
-                'Home painted low-level activity')
-
     window.click('draft')
     window.ids.type_ascii(HOME_TASK_PROMPT)
     window.click('send')
@@ -253,44 +250,11 @@ def journey(window, out, log):
                        'Home did not display the live user turn')
     quiet(live)
     working_row(window, out)
-    log.with_name('home-dispatch.release').touch()
-    window.click('noah-home')
-    active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['allSubagents'] == 1
-                         and f'activity-subagent-count/{canonical_key}' in f['anchors'],
-                         'Oracle did not count the independently running subagent')
-    quiet(active)
-    require(not any(k.startswith('session-card') for k in active['anchors']),
-            'Subagent tabs still dock above the composer')
-    count = active['anchors'][f'activity-subagent-count/{canonical_key}']['text']['label']
-    require(count == '1 active subagent', f'wrong subagent count: {count!r}')
-    composer_top = apply_rect(active['anchors']['composer-input-surface'])
-    window.png(out / 'shared-home-active-task.png')
+    docked = subagent_bar(window, out, log, canonical_key)
     window.click('draft')
     window.ids.type_ascii('I can keep writing in Home.')
     window.state(draft='I can keep writing in Home.', running=False)
-    window.click(f'session-activity/{canonical_key}')
-    roster = window.wait(lambda f: f'session-card/{HOME_TASK}' in f['anchors'], 'Subagents roster did not list the task')
-    card = roster['anchors'][f'session-card/{HOME_TASK}']['text']['action']
-    require(card == 'Subagent · Working', f'dispatched row is not a working subagent: {card!r}')
-    require(f'activity-stop-subagent-{HOME_TASK}' not in roster['anchors'],
-            'an independent session offered a worker Stop')
-    window.png(out / 'shared-home-subagents-roster.png')
-    window.click(f'session-card/{HOME_TASK}')
-    child = check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
-    require(child['state']['running'], 'the independent subagent stopped when opened')
-    require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
-    log.with_name('home-task.release').touch()
-    window.click('noah-home')
-    finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
-                           and f['state']['activityStack']['allSubagents'] == 0
-                           and f'activity-subagent-count/{canonical_key}' not in f['anchors'],
-                           'Oracle did not settle the subagent count after the outcome')
-    quiet(finished)
-    require(apply_rect(finished['anchors']['composer-input-surface']) == composer_top,
-            'the composer moved when the subagent finished')
-    require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
-            'Home duplicated the dispatch outcome')
-    window.png(out / 'shared-home-task-outcome.png')
+    subagent_list(window, out, log, canonical_key, docked)
     open_the_task(window, log)
     long_history(window, out, log)
 
@@ -305,4 +269,79 @@ def journey(window, out, log):
     saved = log.with_name('prompt-cap-saved.txt')
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
-    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, subagent count and roster)', flush=True)
+    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, subagent bar and list)', flush=True)
+
+
+def quiet(frame):
+    require(all(role != 'tool' and 'Synthetic private thinking' not in text
+                and 'Synthetic recall result' not in text for role, text in frame['state']['messages']),
+            'Home displayed tool or recall activity')
+    require(not any(key.startswith(('transcript-thinking', 'activity-tool')) for key in frame['anchors']),
+            'Home painted low-level activity')
+
+
+def subagents_alone(window, out, log):
+    """PARITY_HOME_STEP=subagents: Oracle's bar and list alone, with the task asked for from another device."""
+    window.click('noah-home')
+    window.state(home=True, session=FORMER_HOME)
+    window.click(f'stored:{HOME}')
+    canonical_key = window.state(home=False, session=HOME)['state']['activeKey']
+    log.with_name('home-dispatch.ask').touch()
+    window.click('noah-home')
+    window.wait(lambda f: f['state']['home'] and f['state']['running'], 'Oracle did not start on the task')
+    subagent_list(window, out, log, canonical_key, subagent_bar(window, out, log, canonical_key))
+    print("Oracle's subagent bar and list passed", flush=True)
+
+
+def subagent_bar(window, out, log, canonical_key):
+    """Oracle hands a task off: its text box gets the bar. Returns where the text box sits."""
+    log.with_name('home-dispatch.release').touch()
+    window.click('noah-home')
+    active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['allSubagents'] == 1
+                         and f'subagent-bar/{canonical_key}' in f['anchors'],
+                         'Oracle has no bar for the independently running subagent')
+    quiet(active)
+    bar = active['anchors'][f'subagent-bar/{canonical_key}']
+    require(bar['text']['label'] == '1 Active Subagent', f"wrong subagent count: {bar['text']}")
+    composer = apply_rect(active['anchors']['composer-input-surface'])
+    require(abs(apply_rect(bar)[3] - composer[1]) <= 1.5, f'the bar is not on the text box: {bar} vs {composer}')
+    pill = active['anchors'][f'session-activity/{canonical_key}']['text']['label']
+    require(pill.startswith('Waiting on background') and 'subagent' not in pill, f'the activity pill reads {pill!r}')
+    window.png(out / 'shared-home-active-task.png')
+    return text_box(active)
+
+
+def text_box(frame):
+    """How far the text box's top and bottom sit above the bottom of its tile."""
+    bottom = apply_rect(frame['anchors']['chat'])[3]
+    box = apply_rect(frame['anchors']['composer-input-surface'])
+    return bottom - box[1], bottom - box[3]
+
+
+def subagent_list(window, out, log, canonical_key, docked):
+    """The list opens the task's own chat, offers no Stop, and goes with the bar when the task ends."""
+    window.click(f'subagent-bar/{canonical_key}')
+    roster = window.wait(lambda f: f'session-card/{HOME_TASK}' in f['anchors'], 'the subagent list did not list the task')
+    time.sleep(0.3)
+    card = roster['anchors'][f'session-card/{HOME_TASK}']['text']['action']
+    require(card == 'Subagent · Working', f'dispatched row is not a working subagent: {card!r}')
+    require(f'activity-stop-subagent-{HOME_TASK}' not in roster['anchors'],
+            'an independent session offered a worker Stop')
+    window.png(out / 'shared-home-subagents-roster.png')
+    window.click(f'session-card/{HOME_TASK}')
+    child = check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
+    require(child['state']['running'], 'the independent subagent stopped when opened')
+    require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
+    log.with_name('home-task.release').touch()
+    window.click('noah-home')
+    finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
+                           and f['state']['activityStack']['allSubagents'] == 0
+                           and f'subagent-bar/{canonical_key}' not in f['anchors'],
+                           'the subagent bar did not leave after the outcome')
+    quiet(finished)
+    # Opening the task can add a tile, so the text box is measured within Oracle's own.
+    settled = text_box(finished)
+    require(settled == docked, f'the composer moved when the subagent finished: {docked} then {settled}')
+    require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
+            'Home duplicated the dispatch outcome')
+    window.png(out / 'shared-home-task-outcome.png')

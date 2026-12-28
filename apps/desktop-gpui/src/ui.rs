@@ -1203,7 +1203,13 @@ impl Workspace {
             })
             .when_some(
                 self.activity_open.filter(|panel| panel.tile == key),
-                |body, panel| body.child(self.activity_popover(tile, panel, palette, cx)),
+                |body, panel| {
+                    body.child(if panel.is_subagents() {
+                        self.subagent_popover(tile, palette, cx)
+                    } else {
+                        self.activity_popover(tile, panel, palette, cx)
+                    })
+                },
             );
         column()
             .id(("chat-surface", key))
@@ -3693,6 +3699,7 @@ impl Render for Workspace {
         self.begin_frame(window, cx);
         self.sync_routine_window(window, cx);
         self.sync_notices(window, cx);
+        self.settle_subagent_list(window, cx);
         let palette = self.palette_for(window.appearance());
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();

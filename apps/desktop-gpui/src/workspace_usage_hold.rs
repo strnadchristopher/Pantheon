@@ -158,7 +158,13 @@ impl Workspace {
                         .map(|preview| muted(preview, palette).px(px(8.)).truncate()),
                 )
                 .children(self.prompt_cards(tile, palette, cx))
-                .child(self.usage_hold_card(tile, hold, palette, cx)),
+                .child(self.composer_dock(
+                    tile,
+                    None,
+                    self.usage_hold_card(tile, hold, palette, cx),
+                    palette,
+                    cx,
+                )),
         )
     }
 

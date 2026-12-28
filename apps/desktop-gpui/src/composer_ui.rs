@@ -157,7 +157,6 @@ impl Workspace {
             || (tile.draft.read(cx).text.trim().is_empty() && tile.own_images().next().is_none());
         let key = tile.key;
         let width = tile.composer_width.clone();
-        let top = tile.composer_top.clone();
         let compact = width.get() < px(COMPACT_TOOLBAR_WIDTH);
         let workspace = cx.entity().downgrade();
         let inset = if !landing && self.tight_composer {
@@ -275,15 +274,16 @@ impl Workspace {
             )
             .children(self.prompt_cards(tile, palette, cx))
             .child(
-                // The textbox is just a textbox: subagents live in the activity roster.
-                column().w_full().children(update).child(
+                // Running subagents are one bar on the textbox's top edge, never a row each.
+                self.composer_dock(
+                    tile,
+                    update,
                     column()
                         .w_full()
                         .relative()
                         .child(
                             canvas(
                                 move |bounds, window, _| {
-                                    top.set(bounds.top());
                                     let before = width.get() < px(COMPACT_TOOLBAR_WIDTH);
                                     width.set(bounds.size.width);
                                     if before != (bounds.size.width < px(COMPACT_TOOLBAR_WIDTH)) {
@@ -535,6 +535,8 @@ impl Workspace {
                                         }),
                                 ),
                         ),
+                    palette,
+                    cx,
                 ),
             )
             .children(self.subscription_menu(tile, palette, compact, cx))

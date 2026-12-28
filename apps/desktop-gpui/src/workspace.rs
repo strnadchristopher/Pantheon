@@ -382,7 +382,10 @@ pub struct Tile {
     /// Talk was pressed while dictating: the call starts once the words land.
     pub(crate) talk_after_dictation: bool,
     pub(crate) composer_width: Rc<Cell<Pixels>>,
+    /// Top of the text box and whatever is attached to it.
     pub(crate) composer_top: Rc<Cell<Pixels>>,
+    /// Where the subagent bar sits; its list grows up from there.
+    pub(crate) subagent_bar: Rc<Cell<Bounds<Pixels>>>,
     /// Bottom edge of the activity pill at the top of the message area; its
     /// panel opens just below it.
     pub(crate) activity_bottom: Rc<Cell<Pixels>>,
@@ -674,6 +677,8 @@ pub struct Workspace {
     pub classic: bool,
     pub focus: FocusHandle,
     pub overlay_focus: FocusHandle,
+    /// The open subagent list.
+    pub(crate) subagents_focus: FocusHandle,
     pub(crate) settings_tab: usize,
     pub(crate) settings_focus: [FocusHandle; 9],
     footer_approval_focus: FocusHandle,
@@ -843,6 +848,7 @@ impl Workspace {
             classic: false,
             focus: cx.focus_handle(),
             overlay_focus: cx.focus_handle(),
+            subagents_focus: cx.focus_handle(),
             settings_tab: 0,
             settings_focus: std::array::from_fn(|_| cx.focus_handle()),
             footer_approval_focus: cx.focus_handle(),
