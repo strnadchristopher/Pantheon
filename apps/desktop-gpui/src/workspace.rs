@@ -743,6 +743,8 @@ pub struct Workspace {
     pub(crate) boards: board::Boards,
     ui_settings_revision: Option<u64>,
     ui_settings_save: Option<Task<()>>,
+    /// Changed since the last write went out; that write's answer is older than what is on screen.
+    ui_settings_unsaved: bool,
     pub(crate) sidebar_width_dirty: bool,
     pub release_available: Option<String>,
     /// Generation of the native release watch loop.
@@ -912,6 +914,7 @@ impl Workspace {
             boards: board::Boards::new(),
             ui_settings_revision: None,
             ui_settings_save: None,
+            ui_settings_unsaved: false,
             sidebar_width_dirty: false,
             release_available: None,
             release_watch: 0,
@@ -3039,10 +3042,18 @@ The quick brown fox jumps over the lazy dog.
     pub(crate) fn save_ui_settings(&mut self, cx: &mut Context<Self>) {
         self.ui_settings.status_open = self.status_open;
         self.ui_settings.sidebar_width = Some(self.sidebar_width);
+        self.ui_settings_unsaved = true;
         let timer = cx.background_executor().timer(Duration::from_millis(400));
         self.ui_settings_save = Some(cx.spawn(async move |this, cx| {
             timer.await;
             let _ = this.update(cx, |app, cx| {
+                // One write at a time: a second would carry a revision the first is replacing.
+                let writing =
+                    |operation: &Operation| matches!(operation, Operation::WriteUiSettings);
+                if app.requests.values().any(writing) {
+                    return;
+                }
+                app.ui_settings_unsaved = false;
                 let settings = serde_json::to_value(&app.ui_settings).unwrap_or_default();
                 let base_revision = app.ui_settings_revision;
                 app.call(
