@@ -471,7 +471,10 @@ impl Workspace {
                 rows.extend(self.board_settings_rows(palette, cx));
                 rows.extend(self.project_settings_rows(palette, cx));
             }
-            APPROVALS_TAB => rows.extend(self.approval_settings_rows(palette, cx)),
+            APPROVALS_TAB => {
+                rows.extend(self.approval_settings_rows(palette, cx));
+                rows.extend(self.user_device_rows(palette, cx));
+            }
             2 => {
                 rows.extend(StatusItem::ALL.into_iter().map(|item| {
                     switch(

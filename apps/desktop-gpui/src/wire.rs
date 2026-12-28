@@ -85,6 +85,8 @@ method!(RetryPrompt, "prompt.retry_with", RetryReceipt, {
 });
 
 method!(Capabilities, "client.capabilities", Value, { pub desktop_local: bool });
+// The computer this connection may act on; sent only to a gateway that answered `device_bridge`.
+method!(DeclareDevice, "client.capabilities", Value, { pub device: Value });
 method!(Describe, "runtime.describe", Runtime, {});
 method!(SetupStatus, "setup.status", Readiness, {});
 method!(ReadApprovalMode, "config.get", ApprovalSetting, { pub key: ApprovalKey });
