@@ -8,7 +8,7 @@ use gpui::{prelude::*, *};
 use hermes_desktop_gpui::agent_avatar::Look;
 use hermes_desktop_gpui::agent_mentions::MARK;
 use hermes_desktop_gpui::markdown::Style as MdStyle;
-use hermes_desktop_gpui::session_ref::OPEN;
+use hermes_desktop_gpui::session_ref::AGENT;
 use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -287,15 +287,15 @@ impl TranscriptText {
         }
     }
 
-    /// The names in this text that link to their agent's thread: the avatar's mark and the name,
+    /// The names in this text that link to their agent's thread: the avatar's mark (empty
+    /// when avatars are hidden), the name,
     /// and the thread's id.
     fn agents(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>, &str)> {
         self.links.iter().filter_map(|(range, url)| {
-            let id = url.strip_prefix(OPEN)?;
-            self.value.get(range.clone())?.starts_with(MARK).then(|| {
-                let name = range.start + MARK.len();
-                (range.start..name, name..range.end, id)
-            })
+            let id = url.strip_prefix(AGENT)?;
+            let marked = self.value.get(range.clone())?.starts_with(MARK);
+            let name = range.start + if marked { MARK.len() } else { 0 };
+            Some((range.start..name, name..range.end, id))
         })
     }
 
@@ -335,7 +335,10 @@ impl TranscriptText {
         let slot = self.font_size() * 1.17;
         let side = (slot - px(2.)).round();
         self.agents()
-            .filter_map(|(_, name, _)| {
+            .filter_map(|(mark, name, _)| {
+                if mark.is_empty() {
+                    return None;
+                }
                 let look = Look::of(&self.value[name.clone()]);
                 let at = range_box(lines, bounds, line_height, name)?;
                 let origin = point(at.left() - slot, at.top() + (line_height - side) / 2.);
@@ -723,7 +726,7 @@ impl Element for TranscriptText {
                         && s.end == s.anchor
                         && let Some((_, url)) = links.iter().find(|(r, _)| r.contains(&i))
                     {
-                        if let Some(id) = url.strip_prefix(hermes_desktop_gpui::session_ref::OPEN) {
+                        if let Some(id) = hermes_desktop_gpui::session_ref::opened(url) {
                             return Some(id.to_owned());
                         } else if hermes_desktop_gpui::chat_files::is_artifact_link(url) {
                             cx.emit(crate::transcript_selection::OpenArtifact(url.clone()));
@@ -774,7 +777,7 @@ impl Element for TranscriptText {
             probe.record(key.clone(), bounds, None, text);
             // Where each openable session reference starts, for acceptance clicks.
             for (range, url) in &self.links {
-                let Some(id) = url.strip_prefix(hermes_desktop_gpui::session_ref::OPEN) else {
+                let Some(id) = hermes_desktop_gpui::session_ref::opened(url) else {
                     continue;
                 };
                 let agent = self

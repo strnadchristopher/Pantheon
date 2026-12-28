@@ -334,7 +334,7 @@ impl Workspace {
                 name.clone(),
             ),
             Origin::Oracle => (
-                crate::agent_avatar_ui::avatar(self.home_name(), 14.).into_any_element(),
+                crate::agent_avatar_ui::home_mark(self.home_name(), 14., palette.muted),
                 self.home_name().to_owned(),
             ),
         };
@@ -1063,7 +1063,7 @@ impl Workspace {
                     .pt(px(4.))
                     .mb(px(-lift))
                     .children(record)
-                    .child(crate::agent_avatar_ui::avatar(self.home_name(), 14.))
+                    .children(crate::agent_avatar_ui::avatar(self.home_name(), 14.))
                     .child(
                         div()
                             .text_size(crate::theme::scaled(12.))

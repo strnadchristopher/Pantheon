@@ -101,6 +101,13 @@ pub enum Shown {
 /// Link target of a resolved reference. Kept off [`PREFIX`] so a resolved
 /// line is never resolved again.
 pub const OPEN: &str = "hermes-session:";
+/// The same, for an agent's name that links to its thread.
+pub const AGENT: &str = "hermes-agent:";
+
+/// The session a link opens, if it opens one.
+pub fn opened(url: &str) -> Option<&str> {
+    url.strip_prefix(OPEN).or_else(|| url.strip_prefix(AGENT))
+}
 pub const PENDING_LABEL: &str = "Session…";
 
 /// Replaces each `@session:` link in a styled line by its title or a quiet
