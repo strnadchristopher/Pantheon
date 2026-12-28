@@ -104,10 +104,13 @@ impl Workspace {
                                 format!("board-project:{}", project.name),
                                 None,
                             ))
-                            .child(
-                                crate::ui::pantheon_ui::project_dot(&project.color, palette)
-                                    .size(px(8.)),
-                            )
+                            .child(self.project_badge(
+                                &project.id,
+                                &project.color,
+                                8.,
+                                16.,
+                                palette,
+                            ))
                             .child(row_title(project.name.clone()).text_color(palette.ink))
                             .child(div().w(px(14.)).flex_none().when(chosen, |mark| {
                                 mark.child(crate::icons::icon("check", palette.ink, 14.))

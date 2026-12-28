@@ -561,7 +561,9 @@ impl Workspace {
         row()
             .gap(px(10.))
             .children(
-                project.map(|project| crate::ui::pantheon_ui::project_dot(&project.color, palette)),
+                project.map(|project| {
+                    self.project_badge(&project.id, &project.color, 7., 16., palette)
+                }),
             )
             .child(
                 crate::ui::row_title(label.to_owned())

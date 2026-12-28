@@ -1,4 +1,5 @@
 """Staged chats for the sidebar lane (`PARITY_SIDEBAR_GROUPS_ONLY=1`): invented names, safe to publish."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,13 @@ class SidebarGroupsLane:
         fixture.r5_project("Trail Guide", "#4f9dff", pid="p_trail")
         fixture.r5_project("Garden", "#34c38f", pid="p_garden")
         fixture.r5_project("The Long Winter Expedition Journal", "#a78bfa", pid="p_long")
+        if "quadrant_png" not in globals():  # the bundled fixture is one file and defines it
+            from media_fixture import quadrant_png
+        else:
+            quadrant_png = globals()["quadrant_png"]
+        # A logo stored before this window opened, which the client has to read.
+        logo = base64.b64encode(quadrant_png(64, 64)).decode()
+        fixture.projects["p_long"].update(icon="logo:staged", logo=logo)
         self.staged = {}
         listed = [sid for sid, row in reversed(fixture.sessions.items())
                   if sid.startswith("synthetic-") and row["messages"]]

@@ -180,6 +180,8 @@ pub(crate) enum MenuAction {
     Delete,
     Back,
     Project(Option<ProjectRef>),
+    ProjectSettings,
+    OpenBoard,
 }
 
 pub(crate) struct MenuItem {
@@ -207,6 +209,14 @@ impl Workspace {
             color: None,
         };
         match menu.page {
+            MenuPage::Project => vec![
+                item(
+                    "menu-project-settings",
+                    "Project settings",
+                    MenuAction::ProjectSettings,
+                ),
+                item("menu-open-board", "Open board", MenuAction::OpenBoard),
+            ],
             MenuPage::Main => {
                 let pinned = view.as_ref().is_some_and(|view| view.pinned);
                 let mut items = vec![item("menu-rename", "Rename", MenuAction::Rename)];
@@ -291,6 +301,14 @@ impl Workspace {
             }
             MenuAction::Delete => self.delete_row(sid, window, cx),
             MenuAction::Project(project) => self.set_row_project(sid, project, window, cx),
+            MenuAction::ProjectSettings => {
+                self.pantheon.menu = None;
+                self.open_project_settings(sid, window, cx);
+            }
+            MenuAction::OpenBoard => {
+                self.pantheon.menu = None;
+                self.open_board(sid, window, cx);
+            }
         }
     }
 
@@ -339,7 +357,11 @@ impl Workspace {
         Some(
             anchored()
                 .position(menu.position)
-                .anchor(Corner::TopRight)
+                .anchor(if menu.page == MenuPage::Project {
+                    Corner::TopLeft
+                } else {
+                    Corner::TopRight
+                })
                 .snap_to_window_with_margin(px(8.))
                 .child(
                     column()
@@ -381,6 +403,8 @@ impl Workspace {
                                 MenuAction::Delete => Some("cross"),
                                 MenuAction::Back => Some("chevron-left"),
                                 MenuAction::Project(_) => None,
+                                MenuAction::ProjectSettings => Some("settings"),
+                                MenuAction::OpenBoard => Some("layout-columns"),
                             };
                             let lead = match (&item.color, icon) {
                                 (Some(color), _) => div()
@@ -446,11 +470,24 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let bounds = self.pantheon.row_bounds.borrow().get(&sid).copied();
+        let project = self.pantheon.project(&sid).is_some();
         let position = bounds.map_or_else(
             || point(px(240.), px(120.)),
-            |bounds| point(bounds.right() - px(6.), bounds.bottom() - px(4.)),
+            |bounds| {
+                let side = if project {
+                    bounds.left() + px(36.)
+                } else {
+                    bounds.right() - px(6.)
+                };
+                point(side, bounds.bottom() - px(4.))
+            },
         );
-        self.open_row_menu(sid, position, window, cx);
+        let page = if project {
+            MenuPage::Project
+        } else {
+            MenuPage::Main
+        };
+        self.open_menu(sid, page, position, window, cx);
     }
 
     /// The row a deleted chat leaves behind while Undo is still possible.

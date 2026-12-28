@@ -93,6 +93,8 @@ pub(crate) mod plugin_render;
 mod plugin_ui;
 #[path = "praxis_ui.rs"]
 pub(crate) mod praxis_ui;
+#[path = "project_logo.rs"]
+mod project_logo;
 #[path = "board_project_picker.rs"]
 mod project_picker;
 #[path = "prompt_cap_settings.rs"]

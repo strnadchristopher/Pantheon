@@ -116,23 +116,23 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn pick_board_files(&mut self, cx: &mut Context<Self>) {
-        // An isolated rendered fixture supplies the chooser's answer, as the session composer's does.
-        if matches!(
+    /// An isolated rendered fixture supplies the file chooser's answer, as the session composer's does.
+    pub(crate) fn fixture_files(&self) -> Option<Vec<PathBuf>> {
+        if !matches!(
             self.launch.mode,
             hermes_desktop_gpui::gateway::Mode::Fixture { .. }
         ) {
-            let paths = self
-                .state_dir
-                .as_ref()
-                .and_then(|state| state.parent())
-                .map(|private| private.join("composer-files.json"))
-                .and_then(|manifest| std::fs::read(manifest).ok())
-                .and_then(|bytes| serde_json::from_slice::<Vec<PathBuf>>(&bytes).ok());
-            if let Some(paths) = paths {
-                self.attach_board_paths(paths, cx);
-                return;
-            }
+            return None;
+        }
+        let private = self.state_dir.as_ref()?.parent()?;
+        let manifest = std::fs::read(private.join("composer-files.json")).ok()?;
+        serde_json::from_slice(&manifest).ok()
+    }
+
+    pub(crate) fn pick_board_files(&mut self, cx: &mut Context<Self>) {
+        if let Some(paths) = self.fixture_files() {
+            self.attach_board_paths(paths, cx);
+            return;
         }
         if std::mem::replace(&mut self.boards.files.picking, true) {
             return;
