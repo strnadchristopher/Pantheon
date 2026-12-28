@@ -28,6 +28,7 @@ from gateway.session_contract import (
 )
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
 from gateway.session_events import READ_THEN_LOCK_READS, SessionEvents
+from gateway.session_keyed_turn import keyed_turn
 from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
@@ -171,25 +172,6 @@ def _log_drain_failure(task):
         return
     import logging
     logging.getLogger(__name__).error('Session drain task died: %r', task.exception())
-
-
-
-@contextlib.asynccontextmanager
-async def keyed_turn(table, key, *, queued=None):
-    """One FIFO turn per *key*: ``table[key]`` is ``[asyncio.Lock(), holder + waiters]``, created on
-    first use and deleted when the last one leaves. asyncio's Lock is FIFO and a cancelled waiter gives
-    up only its own place. *queued* runs (before waiting) when an earlier turn holds or awaits the key."""
-    entry = table.setdefault(key, [asyncio.Lock(), 0])
-    entry[1] += 1
-    if queued is not None and entry[1] > 1:
-        queued()
-    try:
-        async with entry[0]:
-            yield
-    finally:
-        entry[1] -= 1
-        if not entry[1]:
-            del table[key]
 
 
 class SessionAuthority:
@@ -1926,17 +1908,6 @@ class SessionAuthority:
                 raise
             if not advance:
                 return
-
-    @staticmethod
-    async def _run_deferred_reset(route, reset):
-        """The auto-reset the settled turn deferred (``_hmwa_defer_exhaustion_reset``), before its
-        waiter wakes: a delivery retry or the next DM then reads the fresh target."""
-        if reset is not None:
-            try:
-                await reset()
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception('Deferred auto-reset of %s failed', route)
 
     async def _resolve_settled_waiter(self, admission_id, response):
         """Hand the settled reply to its waiter. The adapter sending it adopted the turn's crash marker
