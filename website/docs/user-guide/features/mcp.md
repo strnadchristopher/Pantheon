@@ -655,6 +655,10 @@ That keeps the tool list clean.
 
 Hermes discovers MCP servers at startup and registers their tools into the normal tool registry.
 
+The gateway starts serving before its MCP servers have connected, so a slow or dead server never holds up
+startup. A profile's first turns after a gateway start wait until that profile's own servers have connected
+or failed (`connect_timeout` bounds each one), and the chat names the servers it is waiting for.
+
 Servers are connected at most **4 at a time** per discovery pass (startup, `/reload mcp`, config
 watcher). Every stdio server spawns its own child-process tree, so an unbounded pass with many servers
 used to launch them all in the same instant — a CPU/RAM spike and, on multi-agent fleets, a burst of
