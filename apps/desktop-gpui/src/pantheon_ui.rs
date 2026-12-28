@@ -2,6 +2,7 @@
 //! inline rename and the Undo row for a deleted chat.
 use super::{button, column, probe, row, row_title};
 use crate::{
+    agent_avatar_ui::{self, agent_ink, avatar},
     shell_widgets::tooltip,
     theme::Palette,
     workspace::{
@@ -70,7 +71,7 @@ fn place(project: Option<Div>, agent: Option<&str>, palette: Palette) -> Vec<Div
         parts.push(
             div()
                 .flex_none()
-                .text_color(palette.muted)
+                .text_color(agent_ink(agent, palette))
                 .child(SharedString::from(agent.to_owned())),
         );
         parts.push(slash());
@@ -96,6 +97,7 @@ pub(crate) fn chat_name(
         .min_w_0()
         .gap(px(6.))
         .children(project.map(|project| project_dot(&project.color, palette)))
+        .children(agent.map(|agent| avatar(agent, agent_avatar_ui::INLINE)))
         .child(
             row()
                 .flex_1()
