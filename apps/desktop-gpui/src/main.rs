@@ -5,6 +5,7 @@
 
 mod activity_rows;
 mod activity_ui;
+mod agent_avatar_ui;
 mod boot_recovery;
 mod brand;
 mod classic;

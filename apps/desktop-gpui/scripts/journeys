@@ -19,6 +19,8 @@ src/activity_rows.rs PARITY_PRAXIS_ONLY=1
 src/activity_state.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_summary.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
 src/activity_ui.rs PARITY_SESSION_AGENT_TRACKER_ONLY=1
+src/agent_avatar.rs logic
+src/agent_avatar_ui.rs PARITY_R5_ONLY=1
 src/approval_ui.rs PARITY_APPROVALS_ONLY=1
 src/approvals.rs logic
 src/artifact_media.rs logic
