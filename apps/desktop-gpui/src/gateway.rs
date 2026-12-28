@@ -708,7 +708,15 @@ fn decode_frame(
                     })
                     .map_or_else(
                         || "Gateway connection failed".into(),
-                        |reason| reason.replace('_', " "),
+                        |reason| match reason.as_str() {
+                            "hermes_runtime_missing" => {
+                                "Hermes isn't installed on this computer yet. Open the install guide to add it.".into()
+                            }
+                            "absent" => {
+                                "The Hermes gateway service is stopped. Run `hermes gateway start` in a terminal.".into()
+                            }
+                            _ => reason.replace('_', " "),
+                        },
                     ),
             )));
         }

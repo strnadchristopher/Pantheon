@@ -10,7 +10,8 @@ find none, and keep running the build they have.
 
 ## First Linux install
 
-One command (verifies the archive's SHA-256 and size, no root, needs `curl`, `tar`, `python3`):
+One command (verifies the archive's SHA-256 and size, no root, needs `curl`, `tar`, `python3`, and `git` when Hermes is not installed yet; it then
+installs Hermes too, unless `PANTHEON_APP_ONLY=1`):
 
 ```sh
 curl -fsSL https://github.com/strnadchristopher/Pantheon/releases/latest/download/install-gpui.sh | bash

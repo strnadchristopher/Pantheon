@@ -1,9 +1,9 @@
 //! Resolve an installed Hermes interpreter without invoking Windows' Store alias.
-#[cfg(any(windows, test))]
 use sha2::{Digest, Sha256};
-#[cfg(any(windows, test))]
-use std::path::Path;
-use std::{path::PathBuf, process::Command};
+use std::{
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
@@ -16,7 +16,6 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
-#[cfg(any(windows, test))]
 fn source_python(root: &Path, data: &Path, windows: bool) -> Option<PathBuf> {
     let relative = if windows {
         "Scripts/python.exe"
@@ -89,8 +88,19 @@ pub fn resolve_python() -> PathBuf {
         // The shell and remote-machine controls remain available on failure.
         return PathBuf::from(r"C:\Pantheon-local-runtime-not-installed\python.exe");
     }
+    // The source installer keeps its Python private to ~/.hermes; the system python3 cannot
+    // import Hermes, so it is only the fallback for a developer's own environment.
     #[cfg(not(windows))]
-    PathBuf::from("python3")
+    {
+        let native = std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".hermes"));
+        std::env::var_os("HERMES_HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+            .map(|home| installation_home(home, native.as_deref()))
+            .or(native)
+            .and_then(|data| source_python(&data.join("hermes-agent"), &data, false))
+            .unwrap_or_else(|| "python3".into())
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -99,7 +109,6 @@ fn cli_python(hermes: &Path) -> Option<PathBuf> {
     (hermes.is_file() && python.is_file()).then_some(python)
 }
 
-#[cfg(any(windows, test))]
 fn installation_home(home: PathBuf, native: Option<&Path>) -> PathBuf {
     if let Some(profiles) = home
         .parent()

@@ -20,6 +20,8 @@ impl Workspace {
         }
         let mut rows = vec![
             row()
+                .id("projects-settings")
+                .anchor_scroll(Some(self.pantheon.projects_place.anchor.clone()))
                 .justify_between()
                 .pr(px(4.))
                 .child(section("Projects", palette))

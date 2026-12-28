@@ -982,12 +982,12 @@ def _has_any_provider_configured(*, strict_profile_scope: bool = False) -> bool:
             get_hermes_home() / "auth.json", PROVIDER_REGISTRY, strict_profile_scope):
         return True
 
-    # model as a dict with provider/base_url/api_key means setup ran (fresh
-    # installs have a plain string); also covers custom endpoints kept in config.
-    if isinstance(model_cfg, dict) and any(
-        (model_cfg.get(k) or "").strip() for k in ("provider", "base_url", "api_key")
-    ):
-        return True
+    # Setup ran if config names a provider, endpoint or key beyond the template's "auto" + OpenRouter URL.
+    if isinstance(model_cfg, dict):
+        from hermes_constants import OPENROUTER_BASE_URL
+        provider, base_url, api_key = ((model_cfg.get(k) or "").strip() for k in ("provider", "base_url", "api_key"))
+        if api_key or provider not in {"", "auto"} or base_url.rstrip("/") not in {"", OPENROUTER_BASE_URL}:
+            return True
 
     # Provider-specific auth fallbacks (e.g. a token borrowed from a vendor CLI).
     if not strict_profile_scope:

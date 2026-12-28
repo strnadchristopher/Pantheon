@@ -42,7 +42,7 @@ json.dump({"buildId": build, "commit": commit, "publishedAt": "2026-01-01T00:00:
 PY
 }
 export PANTHEON_GPUI_FEED=$base/latest.json HERMES_FORK_UPDATE_FEED=$base/latest.json
-export PANTHEON_GPUI_ROOT=$work/root PANTHEON_APPLICATIONS_DIR=$work/apps PANTHEON_BIN_DIR=$work/bin
+export PANTHEON_APP_ONLY=1 PANTHEON_GPUI_ROOT=$work/root PANTHEON_APPLICATIONS_DIR=$work/apps PANTHEON_BIN_DIR=$work/bin
 
 echo "== first install (previous build $old_build)"
 feed "$old_build" "$old_archive"

@@ -1,8 +1,8 @@
 //! Project boards, drawn: the sidebar's Projects menu, the board that slides
 //! over the sessions, its six columns and cards, and the one panel on the
 //! right that shows a card's text or its real chat.
+use super::Workspace;
 use super::approval_ui::wait_label;
-use super::{Overlay, Workspace};
 use crate::{
     probe::{self, Control},
     scrollbar::{Scrollbar, Scrolls},
@@ -381,8 +381,7 @@ impl Workspace {
                                 .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-menu-new", None))
                                 .on_click(cx.listener(|app, _, window, cx| {
-                                    app.show(Overlay::Appearance, window, cx);
-                                    app.settings_tab = 1;
+                                    app.show_project_settings(window, cx);
                                     app.create_project(window, cx);
                                 })),
                         )
@@ -636,8 +635,7 @@ impl Workspace {
                 let Some(id) = app.boards.project.clone() else {
                     return;
                 };
-                app.show(Overlay::Appearance, window, cx);
-                app.settings_tab = 1;
+                app.show_project_settings(window, cx);
                 if app
                     .pantheon
                     .editing
