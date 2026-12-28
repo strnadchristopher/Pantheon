@@ -22,6 +22,14 @@ from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlsplit
 
+import psutil
+import requests
+
+from bots.desktop import runtime
+from browser import session_cdp
+from hermes_constants import hermes_home_key
+from terminal_backends.local import served_profile_child_env
+
 BROWSER = "browser"
 DESKTOP = "desktop"
 
@@ -30,6 +38,7 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 _CACHE_S = 3.0
 _MAX_TABS = 256
 _PID = re.compile(r'\("([^"]+)",pid=(\d+)')
+# no-tmp: ok — the X server's own fixed socket path, matched and never created
 _X_SOCKET = re.compile(r"@?/tmp/\.X11-unix/X(\d+)$")
 
 _lock = threading.Lock()
@@ -81,7 +90,6 @@ def _display_of(pid: int, lines: list[str]) -> Optional[tuple[str, int]]:
 
 
 def _server_auth(pid: int) -> Optional[str]:
-    import psutil
     try:
         argv = psutil.Process(pid).cmdline()
     except psutil.Error:
@@ -114,8 +122,7 @@ def _attached() -> Optional[BrowserScreen]:
     physical display."""
     if not sys.platform.startswith("linux"):
         return None
-    from browser.session_cdp import get_cdp_override_raw
-    port = _loopback_port(get_cdp_override_raw())
+    port = _loopback_port(session_cdp.get_cdp_override_raw())
     if port is None:
         return None
     now = time.monotonic()
@@ -130,9 +137,8 @@ def _attached() -> Optional[BrowserScreen]:
 
 def resolve() -> Optional[BrowserScreen]:
     """The attached browser's screen when it is a different one from this profile's Bot Desktop."""
-    from bots.desktop.runtime import published_env
     screen = _attached()
-    return None if screen is None or published_env().get("DISPLAY") == screen.display else screen
+    return None if screen is None or runtime.published_env().get("DISPLAY") == screen.display else screen
 
 
 def viewable() -> bool:
@@ -163,8 +169,7 @@ def open_stream(screen: BrowserScreen) -> tuple[socket.socket, subprocess.Popen]
             "-wait", "15", "-defer", "10", "-o", "/dev/null"]
     if screen.xauthority:
         argv += ["-auth", screen.xauthority]
-    from browser.session import build_browser_env
-    env = {**build_browser_env(), "DISPLAY": screen.display}
+    env = {**served_profile_child_env(inherit_credentials=False), "DISPLAY": screen.display}
     try:
         proc = subprocess.Popen(argv, stdin=theirs, stdout=theirs, stderr=subprocess.DEVNULL, env=env, close_fds=True)
     except OSError:
@@ -180,7 +185,6 @@ def open_stream(screen: BrowserScreen) -> tuple[socket.socket, subprocess.Popen]
 def remember_tab(task_id: Optional[str], target_id: Optional[str]) -> None:
     if not target_id:
         return
-    from hermes_constants import hermes_home_key
     home = hermes_home_key()
     with _lock:
         for key in ((home, ""), (home, task_id or "default")):
@@ -193,9 +197,6 @@ def remember_tab(task_id: Optional[str], target_id: Optional[str]) -> None:
 def show_tab(screen: BrowserScreen, task_id: Optional[str]) -> bool:
     """Bring the tab ``task_id`` last drove (else the profile's last driven tab) to the front, so the
     viewer opens on the page the agent is talking about. False when there is none or it is closed."""
-    import requests
-    from browser.session_cdp import loopback_request_kwargs
-    from hermes_constants import hermes_home_key
     home = hermes_home_key()
     with _lock:
         target = _tabs.get((home, task_id or "")) or _tabs.get((home, ""))
@@ -203,6 +204,6 @@ def show_tab(screen: BrowserScreen, task_id: Optional[str]) -> bool:
         return False
     url = f"http://127.0.0.1:{screen.port}/json/activate/{target}"
     try:
-        return requests.get(url, timeout=3, **loopback_request_kwargs(url)).ok
+        return requests.get(url, timeout=3, **session_cdp.loopback_request_kwargs(url)).ok
     except requests.RequestException:
         return False

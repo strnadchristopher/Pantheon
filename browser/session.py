@@ -25,6 +25,8 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from bots.desktop import browser_screen as _bd_screen, lease as _bd_lease, runtime as _bd_runtime
+from browser import session_cdp as _session_cdp
 from hermes_cli.config import DEFAULT_CONFIG
 from hermes_constants import hermes_home_key
 from utils import env_int
@@ -88,11 +90,9 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     browser counts when its own screen is one the viewer can take over (``bots.desktop.browser_screen``)."""
     features = session_info.get("features") or {}
     if features.get("cdp_override"):
-        from bots.desktop.browser_screen import viewable
-        return viewable()
+        return _bd_screen.viewable()
     if not features.get("local"):
         return False
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
@@ -101,22 +101,19 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
     if not shares_bot_desktop_browser(session_info):
         return False
-    from bots.desktop import lease as _bd_lease
     return _bd_lease.human_holds()
 
 
 def admit_agent(session_info: dict[str, Any]):
     """The lease under which the agent may act on ``session_info``'s browser, or ``HumanHasControl``. An
     attached browser on its own screen keeps working while a human is on the Bot Desktop."""
-    from bots.desktop import browser_screen as _bd_screen, lease as _bd_lease
     elsewhere = bool((session_info.get("features") or {}).get("cdp_override")) and _bd_screen.resolve() is not None
     return _bd_lease.assert_agent_may_act(other_screen=_bd_screen.DESKTOP if elsewhere else None)
 
 
 def fenced_session(task_id: Optional[str]) -> dict[str, Any]:
     """``session_for_task``, or the attached CDP browser a task drives without a session of its own."""
-    from browser.session_cdp import get_cdp_override_raw
-    return session_for_task(task_id) or ({"features": {"cdp_override": True}} if get_cdp_override_raw() else {})
+    return session_for_task(task_id) or ({"features": {"cdp_override": True}} if _session_cdp.get_cdp_override_raw() else {})
 
 
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -127,7 +124,6 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from bots.desktop import lease as _bd_lease
     try:
         admitted = admit_agent(session_info)
     except _bd_lease.HumanHasControl as e:

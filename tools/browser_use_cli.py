@@ -30,6 +30,8 @@ from hermes_cli.process_identity import (
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
+from bots.desktop import browser_screen
+from browser import session as browser_session, session_cdp
 from browser.lightpanda import merge_sane_path
 from utils import is_truthy_value
 from approval.gate import check_execute_code_guard
@@ -525,10 +527,9 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
     ``browser_vault`` fill lands in that tab rather than the first one on the origin."""
     if not (env.get("BU_CDP_WS") or env.get("BU_CDP_URL")):
         return
-    from bots.desktop.browser_screen import remember_tab
     from browser.supervisor import SUPERVISOR_REGISTRY
     target = harness_current_target(env)
-    remember_tab(task_id, target)
+    browser_screen.remember_tab(task_id, target)
     supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
     if supervisor is not None:
         supervisor.set_driven_target(target)
@@ -918,10 +919,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
-    from browser.session_cdp import get_cdp_override_raw
-    if bot_desktop_browser or (not local_sidecar and get_cdp_override_raw()):
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local" if bot_desktop_browser else "cdp_override": True}}, dispatch)
+    if bot_desktop_browser or (not local_sidecar and session_cdp.get_cdp_override_raw()):
+        dispatched = browser_session.run_fenced({"features": {"local" if bot_desktop_browser else "cdp_override": True}}, dispatch)
     else:
         dispatched = dispatch()
     _reload_if_republished(env, generation)
