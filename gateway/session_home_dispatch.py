@@ -199,7 +199,7 @@ STALL_SECONDS = 30 * 60
 
 
 def roster(store):
-    """Home's Thralls as the dispatch ledger holds them: the one definition Home's guidance and every
+    """Home's subagents as the dispatch ledger holds them: the one definition Home's guidance and every
     client's roster read. Finished tasks leave the roster when their outcome posts. Active tasks are
     ``blocked`` (waiting on the user), ``stalled`` or ``started``."""
     return [{'session': sid, 'title': task['title'], 'phase': _task_phase(task)}

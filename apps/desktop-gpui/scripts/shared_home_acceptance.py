@@ -57,10 +57,10 @@ def follow_up_on_task(window, calls_path, text, model, provider):
     window.state(draft=text, running=False)
     window.click('send')
     window.wait(lambda f: not f['state']['running'] and ['assistant', f'Fixture reply: {text}'] in f['state']['messages'],
-                'the Thrall follow-up did not settle')
+                'the subagent follow-up did not settle')
     calls = [json.loads(line) for line in calls_path.read_text(encoding='utf-8-sig').splitlines()]
     task_calls = [c for c in calls if c.get('session_id') == HOME_TASK]
-    require(not any(c['method'] == 'session.mutate' for c in task_calls), 'sending changed the Thrall route')
+    require(not any(c['method'] == 'session.mutate' for c in task_calls), 'sending changed the subagent route')
     submit = next(c for c in reversed(task_calls) if c['method'] == 'prompt.submit')
     require((submit['model'], submit['provider']) == (model, provider), 'the follow-up used a different route')
 
@@ -115,7 +115,7 @@ def open_the_task(window, log):
     check_task_model(window, 'second-model', 'mock', 'Second Model')
     calls = calls_path.read_text(encoding='utf-8-sig').splitlines()[before_update:]
     require(not any(json.loads(line)['method'] == 'session.resume' for line in calls),
-            'the Thrall picker needed a resume to show its changed model')
+            'the subagent picker needed a resume to show its changed model')
     window.ids.key('Escape')
     window.state(overlay=None)
     follow_up_on_task(window, calls_path, 'Summarize the packaging logs.', 'second-model', 'mock')
@@ -255,39 +255,39 @@ def journey(window, out, log):
     working_row(window, out)
     log.with_name('home-dispatch.release').touch()
     window.click('noah-home')
-    active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['thralls'] == 1
+    active = window.wait(lambda f: not f['state']['running'] and f['state']['activityStack']['allSubagents'] == 1
                          and f'activity-subagent-count/{canonical_key}' in f['anchors'],
-                         'Oracle did not count the independently running Thrall')
+                         'Oracle did not count the independently running subagent')
     quiet(active)
     require(not any(k.startswith('session-card') for k in active['anchors']),
-            'Thrall tabs still dock above the composer')
+            'Subagent tabs still dock above the composer')
     count = active['anchors'][f'activity-subagent-count/{canonical_key}']['text']['label']
-    require(count == '1 active Thrall', f'wrong Thrall count: {count!r}')
+    require(count == '1 active subagent', f'wrong subagent count: {count!r}')
     composer_top = apply_rect(active['anchors']['composer-input-surface'])
     window.png(out / 'shared-home-active-task.png')
     window.click('draft')
     window.ids.type_ascii('I can keep writing in Home.')
     window.state(draft='I can keep writing in Home.', running=False)
     window.click(f'session-activity/{canonical_key}')
-    roster = window.wait(lambda f: f'session-card/{HOME_TASK}' in f['anchors'], 'Thralls roster did not list the task')
+    roster = window.wait(lambda f: f'session-card/{HOME_TASK}' in f['anchors'], 'Subagents roster did not list the task')
     card = roster['anchors'][f'session-card/{HOME_TASK}']['text']['action']
-    require(card == 'Thrall · Working', f'dispatched row is not a working Thrall: {card!r}')
+    require(card == 'Subagent · Working', f'dispatched row is not a working subagent: {card!r}')
     require(f'activity-stop-subagent-{HOME_TASK}' not in roster['anchors'],
             'an independent session offered a worker Stop')
-    window.png(out / 'shared-home-thralls-roster.png')
+    window.png(out / 'shared-home-subagents-roster.png')
     window.click(f'session-card/{HOME_TASK}')
     child = check_task_model(window, HOME_TASK_MODEL, HOME_TASK_PROVIDER, 'Claude Opus 5.5 1M')
-    require(child['state']['running'], 'the independent Thrall stopped when opened')
+    require(child['state']['running'], 'the independent subagent stopped when opened')
     require(['user', HOME_TASK_PROMPT] in child['state']['messages'], 'The task did not open its own conversation')
     log.with_name('home-task.release').touch()
     window.click('noah-home')
     finished = window.wait(lambda f: ['assistant', HOME_TASK_RESULT] in f['state']['messages']
-                           and f['state']['activityStack']['thralls'] == 0
+                           and f['state']['activityStack']['allSubagents'] == 0
                            and f'activity-subagent-count/{canonical_key}' not in f['anchors'],
-                           'Oracle did not settle the Thrall count after the outcome')
+                           'Oracle did not settle the subagent count after the outcome')
     quiet(finished)
     require(apply_rect(finished['anchors']['composer-input-surface']) == composer_top,
-            'the composer moved when the Thrall finished')
+            'the composer moved when the subagent finished')
     require(finished['state']['messages'].count(['assistant', HOME_TASK_RESULT]) == 1,
             'Home duplicated the dispatch outcome')
     window.png(out / 'shared-home-task-outcome.png')
@@ -305,4 +305,4 @@ def journey(window, out, log):
     saved = log.with_name('prompt-cap-saved.txt')
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
-    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, Thrall count and roster)', flush=True)
+    print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, subagent count and roster)', flush=True)

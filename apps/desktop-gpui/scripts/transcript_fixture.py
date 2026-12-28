@@ -127,7 +127,7 @@ LONG_HOME_ROWS = 1200
 
 
 def home_page_request(request):
-    """``session.transcript`` of a chat itself; a Thrall's own transcript names its subagent."""
+    """``session.transcript`` of a chat itself; a subagent's own transcript names its subagent."""
     return request.get("method") == "session.transcript" and "subagent_id" not in request["params"]
 
 

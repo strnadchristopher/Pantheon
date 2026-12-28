@@ -1,4 +1,4 @@
-"""Home's Thrall roster: one ledger-backed definition for Home's guidance and every client's count."""
+"""Home's subagent roster: one ledger-backed definition for Home's guidance and every client's count."""
 import asyncio
 import json
 from types import SimpleNamespace
@@ -24,7 +24,7 @@ def _frames_with(frames, key):
 
 
 @pytest.mark.asyncio
-async def test_finished_and_stuck_thralls_leave_the_working_count(tmp_path, monkeypatch):
+async def test_finished_and_stuck_subagents_leave_the_working_count(tmp_path, monkeypatch):
     """A finished task drops out once its outcome posts; a task whose session stops advancing reads
     stalled, not working. Neither session is ended or archived."""
     schedule = SessionAuthority._schedule

@@ -275,7 +275,7 @@ impl Workspace {
             )
             .children(self.prompt_cards(tile, palette, cx))
             .child(
-                // The textbox is just a textbox: Thralls live in the activity roster.
+                // The textbox is just a textbox: subagents live in the activity roster.
                 column().w_full().children(update).child(
                     column()
                         .w_full()

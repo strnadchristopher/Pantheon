@@ -1778,8 +1778,8 @@ impl Workspace {
                 });
         state["activityStack"] = json!({
             "subagents": tile.live_activity.active_subagents().count(),
-            "thralls": self.thrall_count(tile),
-            "thrallTree": tile.live_activity.thrall_tree().into_iter()
+            "allSubagents": self.subagent_count(tile),
+            "subagentTree": tile.live_activity.subagent_tree().into_iter()
                 .map(|(child, level)| json!([child.subagent_id, level])).collect::<Vec<_>>(),
             "goals": tile.live_activity.subagents.values().map(|child| &child.goal).collect::<Vec<_>>(),
             "cards": tile.live_activity.active_subagents().map(|child| json!({

@@ -394,26 +394,26 @@ fn recap(summary: &str) -> Option<String> {
     (!cut && sentence.chars().count() <= RECAP_MAX).then(|| sentence.to_owned())
 }
 
-/// The second line of an active Oracle dispatch's card: what the Thrall is
+/// The second line of an active Oracle dispatch's card: what the subagent is
 /// doing, in words. Only `started` and `blocked` cards are shown.
-pub fn thrall_status(phase: &str) -> &'static str {
+pub fn subagent_status(phase: &str) -> &'static str {
     match phase {
-        "blocked" => "Thrall · Needs you",
-        "stalled" => "Thrall · Stalled",
-        _ => "Thrall · Working",
+        "blocked" => "Subagent · Needs you",
+        "stalled" => "Subagent · Stalled",
+        _ => "Subagent · Working",
     }
 }
 
-/// Home's active Thralls. The gateway's dispatch ledger is the source of truth
+/// Home's active subagents. The gateway's dispatch ledger is the source of truth
 /// when the client has it (`subagent.list` `thralls`): it drops a task once its
 /// outcome posts and marks one stalled when its session stops advancing. Older
 /// gateways fall back to the transcript's task cards.
 pub fn home_roster<'a>(
-    ledger: Option<&'a [crate::activity_state::HomeThrall]>,
+    ledger: Option<&'a [crate::activity_state::HomeSubagent]>,
     messages: &'a [Message],
 ) -> Vec<HomeTask<'a>> {
     match ledger {
-        Some(thralls) => thralls
+        Some(subagents) => subagents
             .iter()
             .map(|task| HomeTask {
                 session: &task.session,
@@ -1095,8 +1095,8 @@ mod tests {
         outcome.display_metadata["home_task"]["phase"] = "finished".into();
         rows.push(outcome);
         assert!(active_home_tasks(&rows).is_empty());
-        assert_eq!(thrall_status("started"), "Thrall · Working");
-        assert_eq!(thrall_status("blocked"), "Thrall · Needs you");
+        assert_eq!(subagent_status("started"), "Subagent · Working");
+        assert_eq!(subagent_status("blocked"), "Subagent · Needs you");
         assert!(home_activity_noise("reasoning.delta"));
         assert!(!home_activity_noise("approval.request"));
         assert!(!home_activity_noise("message.complete"));
@@ -1126,12 +1126,12 @@ mod tests {
             "older gateways keep the card fallback"
         );
         let ledger = vec![
-            crate::activity_state::HomeThrall {
+            crate::activity_state::HomeSubagent {
                 session: "live".into(),
                 title: "Finish agent iteration superhighway".into(),
                 phase: "started".into(),
             },
-            crate::activity_state::HomeThrall {
+            crate::activity_state::HomeSubagent {
                 session: "stuck".into(),
                 title: "Accelerate agent iteration".into(),
                 phase: "stalled".into(),
@@ -1141,9 +1141,12 @@ mod tests {
         assert_eq!(
             roster
                 .iter()
-                .map(|task| (task.session, thrall_status(task.phase)))
+                .map(|task| (task.session, subagent_status(task.phase)))
                 .collect::<Vec<_>>(),
-            [("live", "Thrall · Working"), ("stuck", "Thrall · Stalled")]
+            [
+                ("live", "Subagent · Working"),
+                ("stuck", "Subagent · Stalled")
+            ]
         );
         assert!(
             home_roster(Some(&[]), &rows).is_empty(),

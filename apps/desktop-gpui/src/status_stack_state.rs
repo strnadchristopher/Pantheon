@@ -44,13 +44,13 @@ pub(super) enum Request {
 }
 
 impl Workspace {
-    /// Re-read Home's roster while it lists a Thrall, so a task that finished
+    /// Re-read Home's roster while it lists a subagent, so a task that finished
     /// or stalled drops out even when its transcript event never reached us.
     pub(crate) fn refresh_home_roster(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<u64> = self
             .tabs
             .iter()
-            .filter(|tile| !tile.refreshing && !self.home_thralls(tile).is_empty())
+            .filter(|tile| !tile.refreshing && !self.home_subagents(tile).is_empty())
             .map(|tile| tile.key)
             .collect();
         for key in keys {

@@ -329,11 +329,11 @@ async def read(connection, ref, params, *, kind):
             target = physical_target(authority, ref)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            thralls = _home_thralls(authority, ref) if kind == 'subagents' else None
+            home = _home_subagents(authority, ref) if kind == 'subagents' else None
             result = locked_projection(authority, live, ref,
                                        partial(_project, authority, ref, params, kind, lineage, stored, target))
-            if thralls is not None:
-                result['thralls'] = thralls
+            if home is not None:
+                result['thralls'] = home  # wire name: shipped apps read it
             if kind == 'subagents':
                 # Read titles in the owning store after releasing the event lock.
                 for row in result['subagents']:
@@ -345,8 +345,8 @@ async def read(connection, ref, params, *, kind):
     return await to_thread(project)
 
 
-def _home_thralls(authority, ref):
-    """Home's dispatched Thralls from the dispatch ledger (``session_home_dispatch.roster``), else None.
+def _home_subagents(authority, ref):
+    """Home's dispatched subagents from the dispatch ledger (``session_home_dispatch.roster``), else None.
     Read before the event lock: it is storage I/O."""
     from gateway.session_home import is_home
     from gateway.session_home_dispatch import roster

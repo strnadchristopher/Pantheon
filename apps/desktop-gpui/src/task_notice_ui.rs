@@ -24,7 +24,7 @@ fn tone(state: TaskState, palette: Palette) -> (&'static str, Hsla) {
     }
 }
 
-/// A Project Manager note names a thread, not a Thrall: its status in the board's words.
+/// A Project Manager note names a thread, not a subagent: its status in the board's words.
 fn thread_status(state: TaskState) -> &'static str {
     match state {
         TaskState::Started => "Working",
@@ -60,7 +60,7 @@ impl Workspace {
             if manager {
                 app.open_thread_note(session.clone(), card.clone(), title.clone(), window, cx);
             } else {
-                // In Oracle's view the Thrall opens in its pane; elsewhere, as a chat.
+                // In Oracle's view the subagent opens in its pane; elsewhere, as a chat.
                 app.open_oracle_thread(session.clone(), title.clone(), "Oracle".into(), window, cx);
             }
         };
@@ -70,7 +70,7 @@ impl Workspace {
             if manager {
                 "Open thread"
             } else {
-                "Open Thrall"
+                "Open subagent"
             },
             palette,
         )

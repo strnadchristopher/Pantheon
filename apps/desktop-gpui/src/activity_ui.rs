@@ -1,8 +1,8 @@
 use crate::{
     probe,
     scrollbar::Scrolls,
+    subagents_ui::subagent_list_height,
     theme::Palette,
-    thralls_ui::thrall_list_height,
     ui::{button, column, muted, row},
     workspace::{Tile, Workspace},
 };
@@ -96,7 +96,7 @@ impl Workspace {
         let sample = tile
             .shown_session()
             .and_then(|session| self.activity.get(&session.session_id));
-        let children = self.thrall_count(tile);
+        let children = self.subagent_count(tile);
         if sample.is_none() && !running && children == 0 && tile.live_activity.processes.is_empty()
         {
             return div();
@@ -136,7 +136,7 @@ impl Workspace {
         };
         let count_label = (children > 0).then(|| {
             format!(
-                "{children} active Thrall{}",
+                "{children} active subagent{}",
                 if children == 1 { "" } else { "s" }
             )
         });
@@ -303,7 +303,7 @@ impl Workspace {
             }
         }
 
-        let children = self.thrall_count(tile);
+        let children = self.subagent_count(tile);
         let has_children = children > 0;
         let height = if panel.evidence && unfolded {
             384.
@@ -314,13 +314,13 @@ impl Workspace {
                 .clamp(140., 384.)
         } else {
             // Controls row, then 56 px cards with 7 px gaps; no panel padding.
-            thrall_list_height(children)
+            subagent_list_height(children)
         };
         let switch = (!panel.evidence || has_children).then(|| {
             button(
                 ("switch-activity", key),
                 if panel.evidence {
-                    "Thralls"
+                    "Subagents"
                 } else {
                     "Evidence"
                 },
@@ -417,7 +417,7 @@ impl Workspace {
                 )
                 .into_any_element()
         } else {
-            self.thrall_list(
+            self.subagent_list(
                 tile,
                 palette,
                 height,
@@ -431,7 +431,7 @@ impl Workspace {
         let input_top = tile.composer_top.clone();
         let pill_bottom = tile.activity_bottom.clone();
         let from_row = panel.from_row;
-        let thralls = !panel.evidence;
+        let subagents = !panel.evidence;
         div()
             .absolute()
             .inset_0()
@@ -463,9 +463,9 @@ impl Workspace {
                         if height <= px(0.) || width <= px(0.) {
                             return None;
                         }
-                        // Evidence is a card that slides in whole; Thralls slide in
+                        // Evidence is a card that slides in whole; subagents slide in
                         // card by card.
-                        let content = if reduced_motion || thralls {
+                        let content = if reduced_motion || subagents {
                             content
                         } else {
                             div()

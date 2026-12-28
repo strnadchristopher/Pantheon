@@ -7,23 +7,23 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 
-/// Height of the Thralls roster's floating controls, including their gap.
-const THRALL_CONTROLS: f32 = 39.;
-/// How far a Thrall card travels as it slides in from the session's edge.
-const THRALL_SLIDE_PX: f32 = 400.;
-const THRALL_SLIDE_MS: f32 = 240.;
-const THRALL_STAGGER_MS: f32 = 25.;
+/// Height of the subagents roster's floating controls, including their gap.
+const SUBAGENT_CONTROLS: f32 = 39.;
+/// How far a subagent card travels as it slides in from the session's edge.
+const SUBAGENT_SLIDE_PX: f32 = 400.;
+const SUBAGENT_SLIDE_MS: f32 = 240.;
+const SUBAGENT_STAGGER_MS: f32 = 25.;
 
-/// Height of the Thralls list: the controls row, then 56 px cards with 7 px
+/// Height of the subagents list: the controls row, then 56 px cards with 7 px
 /// gaps; no panel padding.
-pub(crate) fn thrall_list_height(children: usize) -> f32 {
-    (THRALL_CONTROLS - 7. + 63. * children.max(1) as f32).min(384.)
+pub(crate) fn subagent_list_height(children: usize) -> f32 {
+    (SUBAGENT_CONTROLS - 7. + 63. * children.max(1) as f32).min(384.)
 }
 
 impl Workspace {
-    /// The Thralls list that hangs below the activity pill: the controls row,
-    /// one slide-in card per Thrall, and the empty state.
-    pub(crate) fn thrall_list(
+    /// The subagents list that hangs below the activity pill: the controls row,
+    /// one slide-in card per subagent, and the empty state.
+    pub(crate) fn subagent_list(
         &self,
         tile: &Tile,
         palette: Palette,
@@ -35,13 +35,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = tile.key;
-        // Thralls float over the transcript with no panel behind them,
+        // Subagents float over the transcript with no panel behind them,
         // stacked down from just below the activity pill. Each card slides
         // in from the session's right edge, a beat after the one above.
-        let rows = self.thrall_rows(tile, palette, cx);
+        let rows = self.subagent_rows(tile, palette, cx);
         // Only the cards in view stagger: the one nearest the pill leads.
         let visible =
-            (((height - THRALL_CONTROLS + 7.) / 63.).ceil() as usize).clamp(1, rows.len().max(1));
+            (((height - SUBAGENT_CONTROLS + 7.) / 63.).ceil() as usize).clamp(1, rows.len().max(1));
         let rows = rows
             .into_iter()
             .enumerate()
@@ -56,15 +56,16 @@ impl Workspace {
                 if reduced_motion {
                     return card.into_any_element();
                 }
-                let delay = THRALL_STAGGER_MS * index.min(visible - 1) as f32;
-                let total = delay + THRALL_SLIDE_MS;
+                let delay = SUBAGENT_STAGGER_MS * index.min(visible - 1) as f32;
+                let total = delay + SUBAGENT_SLIDE_MS;
                 card.with_animation(
-                    SharedString::from(format!("thrall-enter-{key}-{id}")),
+                    SharedString::from(format!("subagent-enter-{key}-{id}")),
                     Animation::new(std::time::Duration::from_millis(total as u64)),
                     move |card, t| {
-                        let local = ((t * total - delay) / THRALL_SLIDE_MS).clamp(0., 1.);
+                        let local = ((t * total - delay) / SUBAGENT_SLIDE_MS).clamp(0., 1.);
                         let eased = ease_out_quint()(local);
-                        card.left(px(THRALL_SLIDE_PX * (1. - eased))).opacity(eased)
+                        card.left(px(SUBAGENT_SLIDE_PX * (1. - eased)))
+                            .opacity(eased)
                     },
                 )
                 .into_any_element()
@@ -84,7 +85,7 @@ impl Workspace {
             .child(
                 row()
                     .flex_none()
-                    .h(px(THRALL_CONTROLS - 7.))
+                    .h(px(SUBAGENT_CONTROLS - 7.))
                     .justify_end()
                     .gap(px(4.))
                     .child(
@@ -114,7 +115,7 @@ impl Workspace {
                     .when(!has_children, |body| {
                         body.child(
                             muted(
-                                "No active Thralls. Finished work is in the transcript.",
+                                "No active subagents. Finished work is in the transcript.",
                                 palette,
                             )
                             .relative()
@@ -125,7 +126,7 @@ impl Workspace {
                             .bg(palette.elevated)
                             .children(probe::region(
                                 &self.probe,
-                                "activity-thralls-empty",
+                                "activity-subagents-empty",
                                 None,
                             )),
                         )
