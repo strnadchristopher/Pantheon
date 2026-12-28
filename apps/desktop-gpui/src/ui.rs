@@ -223,6 +223,8 @@ pub(crate) fn button(
 pub(crate) const SESSION_ROW_HEIGHT: f32 = 40.;
 /// A chat row with its latest line under the title (`session_latest`).
 pub(crate) const SESSION_ROW_TWO_LINE_HEIGHT: f32 = 52.;
+/// What a chat row grows by when it carries its project's and agent's pills over the title.
+pub(crate) const SESSION_ROW_PILLS: f32 = 18.;
 /// Settings takes most of the window on each axis.
 fn settings_extent(window: Pixels, min: f32, max: f32) -> f32 {
     (f32::from(window) * 0.84).clamp(min, max)
@@ -821,19 +823,17 @@ impl Workspace {
                 .collect();
             if !drafts.is_empty() {
                 headed = true;
-                rows.push(
-                    muted("Drafts", palette)
-                        .relative()
-                        .children(probe::region(&self.probe, "group-Drafts", None))
-                        .flex_none()
-                        .h(px(26.))
-                        .px(px(10.))
-                        .pt(px(4.))
-                        .text_size(crate::theme::scaled(12.))
-                        .into_any_element(),
-                );
+                rows.push(self.section_heading(
+                    sidebar_groups::DRAFTS,
+                    "Drafts",
+                    muted("Drafts", palette).text_size(crate::theme::scaled(12.)),
+                    true,
+                    palette,
+                    cx,
+                ));
             }
-            rows.extend(drafts.into_iter().map(|draft| {
+            let folded = self.ui_settings.section_collapsed(sidebar_groups::DRAFTS);
+            rows.extend(drafts.into_iter().filter(|_| !folded).map(|draft| {
                 let id = draft.key;
                 let title = draft
                     .text
@@ -905,6 +905,10 @@ impl Workspace {
             .map(|session| (session, self.row_view(session), status_of(session)))
             .collect();
         let by_project = !history && self.ui_settings.session_grouping == SessionGrouping::Project;
+        let section = |view: &crate::workspace::pantheon_state::RowView, status: GroupKey| {
+            let project = view.project.as_ref().map(|project| project.id.as_str());
+            sidebar_groups::section(status, project, by_project)
+        };
         if !history {
             let order = {
                 let chats: Vec<_> = ordered
@@ -923,7 +927,10 @@ impl Workspace {
                 .into_iter()
                 .filter_map(|index| unplaced[index].take())
                 .collect();
-            self.observe_row_motion(ordered.iter().map(|(session, view, status)| {
+            let shown = ordered.iter().filter(|(_, view, status)| {
+                !self.ui_settings.section_collapsed(&section(view, *status))
+            });
+            self.observe_row_motion(shown.map(|(session, view, status)| {
                 (
                     crate::workspace::shell_state::session_id(session),
                     status.id(),
@@ -936,7 +943,12 @@ impl Workspace {
             ordered.sort_by_key(|(_, view, _)| !view.pinned);
         }
         let mut counts = std::collections::HashMap::new();
+        // By project, a heading says how many of its chats are unread.
+        let mut unread = std::collections::HashMap::<String, usize>::new();
         for (_, view, status) in &ordered {
+            if by_project && view.unread && self.pantheon_supported() {
+                *unread.entry(section(view, *status)).or_default() += 1;
+            }
             // Done counts what is unread, not its chats: the list pages in, so a total would only
             // say how far it has scrolled. An older gateway can't say what is unread.
             if *status != GroupKey::Done || (view.unread && self.pantheon_supported()) {
@@ -944,33 +956,38 @@ impl Workspace {
             }
         }
         let mut group = String::new();
-        for (session, view, of) in ordered {
+        let mut folded = false;
+        for (session, mut view, of) in ordered {
             if !history {
-                let (key, label) = if !by_project {
-                    (format!("status:{}", of.id()), of.label().to_owned())
-                } else if let Some(project) = &view.project {
-                    (format!("project:{}", project.id), project.name.clone())
-                } else {
-                    ("none".to_owned(), "No project".to_owned())
+                let key = section(&view, of);
+                let label = match &view.project {
+                    _ if !by_project => of.label().to_owned(),
+                    Some(project) => project.name.clone(),
+                    None => "No project".to_owned(),
                 };
                 if key != group {
                     let first = group.is_empty() && !headed;
-                    group = key;
-                    // Groups breathe: more air above a heading than below it.
+                    folded = self.ui_settings.section_collapsed(&key);
                     let heading = if by_project {
-                        muted(label.clone(), palette).text_size(crate::theme::scaled(12.))
+                        self.project_group_name(
+                            view.project.as_ref(),
+                            &label,
+                            unread.get(&key).copied().unwrap_or(0),
+                            palette,
+                        )
                     } else {
                         self.chat_group_name(of, counts.get(&of).copied().unwrap_or(0), palette)
                     };
-                    let heading = heading
-                        .relative()
-                        .children(probe::region(&self.probe, format!("group-{label}"), None))
-                        .flex_none()
-                        .h(px(if first { 26. } else { 38. }))
-                        .px(px(10.))
-                        .pt(px(if first { 4. } else { 16. }))
-                        .into_any_element();
+                    let heading = self.section_heading(&key, &label, heading, first, palette, cx);
+                    group = key;
                     rows.push(self.moving_row(&group, heading));
+                }
+                if folded {
+                    continue;
+                }
+                if by_project {
+                    // The heading already names it.
+                    view.project = None;
                 }
             }
             let sid = session
@@ -1084,7 +1101,8 @@ impl Workspace {
             );
         }
         // Stays through a refresh, which ignores a second press, so the rows below it stay put.
-        if cursor.is_some() {
+        // Under a folded last section it would add chats nobody sees.
+        if cursor.is_some() && !folded {
             rows.push(
                 button("load-more", "Load more", palette)
                     .relative()

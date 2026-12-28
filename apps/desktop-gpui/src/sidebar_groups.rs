@@ -18,6 +18,18 @@ pub struct Chat<'a> {
     pub last_active: Option<f64>,
 }
 
+/// The Drafts section's key.
+pub const DRAFTS: &str = "drafts";
+
+/// The section a chat sits under, as its fold is saved: ids, so renaming a project keeps it.
+pub fn section(status: GroupKey, project: Option<&str>, by_project: bool) -> String {
+    match project {
+        _ if !by_project => format!("status:{}", status.id()),
+        Some(project) => format!("project:{project}"),
+        None => "none".to_owned(),
+    }
+}
+
 /// The order to show `chats` in, as indexes into it.
 pub fn order(chats: &[Chat], by_project: bool) -> Vec<usize> {
     let mut newest: Vec<usize> = (0..chats.len()).collect();
@@ -74,6 +86,13 @@ mod tests {
             chat(GroupKey::NeedsYou, false, 2.),
         ];
         assert_eq!(order(&chats, false), vec![4, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn a_section_is_named_by_ids() {
+        assert_eq!(section(GroupKey::Done, Some("p"), false), "status:done");
+        assert_eq!(section(GroupKey::Done, Some("p"), true), "project:p");
+        assert_eq!(section(GroupKey::Done, None, true), "none");
     }
 
     #[test]
