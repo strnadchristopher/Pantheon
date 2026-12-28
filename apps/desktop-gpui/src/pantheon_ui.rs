@@ -1,4 +1,4 @@
-//! Round 5 surfaces: `{Project} / {Title}` labels, the chat row menu,
+//! Round 5 surfaces: project and agent labels, the chat row menu,
 //! inline rename and the Undo row for a deleted chat.
 use super::{button, column, probe, row, row_title};
 use crate::{
@@ -40,43 +40,63 @@ pub(crate) fn project_dot(color: &str, palette: Palette) -> Div {
     div().flex_none().size(px(7.)).rounded_full().bg(fill)
 }
 
-/// The longest project name a sidebar row shows whole.
-const ROW_PROJECT_CHARS: usize = 14;
+/// Names longer than this are cut before layout, so one never pushes the other pill out.
+const PILL_CHARS: usize = 24;
 
-/// A project's name as a sidebar row shows it, short enough to leave its thread's title room.
-fn row_project(name: &str) -> String {
-    if name.chars().count() <= ROW_PROJECT_CHARS {
-        return name.to_owned();
+/// A capsule over a sidebar row's title.
+fn pill(text: &str, ink: Hsla, fill: Hsla) -> Div {
+    let mut label: String = text.chars().take(PILL_CHARS).collect();
+    if label.len() < text.len() {
+        label = format!("{}…", label.trim_end());
     }
-    let head: String = name.chars().take(ROW_PROJECT_CHARS - 1).collect();
-    format!("{}…", head.trim_end())
+    row()
+        .relative()
+        .h(px(17.))
+        .px(px(7.))
+        .gap(px(4.))
+        .rounded_full()
+        .bg(fill)
+        .text_size(crate::theme::scaled(11.))
+        .line_height(px(17.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(ink)
+        .child(
+            div()
+                .min_w_0()
+                .line_clamp(1)
+                .text_ellipsis()
+                .child(SharedString::from(label)),
+        )
 }
 
-/// `Project / Agent /`, each part with its slash, before a chat's title. An agent's name is
-/// short and never cut.
-fn place(project: Option<Div>, agent: Option<&str>, palette: Palette) -> Vec<Div> {
-    let slash = || {
-        div()
-            .flex_none()
-            .px(px(4.))
-            .text_color(palette.muted.opacity(0.8))
-            .child("/")
-    };
-    let mut parts = Vec::new();
-    if let Some(project) = project {
-        parts.push(project);
-        parts.push(slash());
-    }
-    if let Some(agent) = agent {
-        parts.push(
-            div()
+/// Who a chat belongs to: its project's pill in the project's colour, then its agent's. A long
+/// project name gives way before the agent's.
+pub(crate) fn owner_pills(
+    project: Option<&ProjectRef>,
+    agent: Option<&str>,
+    palette: Palette,
+) -> Div {
+    row()
+        .w_full()
+        .min_w_0()
+        .gap(px(5.))
+        .children(project.map(|project| {
+            let fill = project_fill(Some(project), palette.muted).opacity(0.18);
+            pill(&project.name, project_ink(&project.color, palette), fill)
+                .flex_shrink()
+                .min_w(px(36.))
+        }))
+        .children(agent.map(|agent| {
+            row()
                 .flex_none()
-                .text_color(agent_ink(agent, palette))
-                .child(SharedString::from(agent.to_owned())),
-        );
-        parts.push(slash());
-    }
-    parts
+                .gap(px(4.))
+                .child(avatar(agent, agent_avatar_ui::INLINE))
+                .child(pill(
+                    agent,
+                    agent_ink(agent, palette),
+                    palette.ink.opacity(0.08),
+                ))
+        }))
 }
 
 /// `● Project / Agent / Title` on one line, without the parts a chat does not have. The project
@@ -92,6 +112,13 @@ pub(crate) fn chat_name(
     if project.is_none() && agent.is_none() {
         return row_title(title).text_color(ink);
     }
+    let slash = || {
+        div()
+            .flex_none()
+            .px(px(4.))
+            .text_color(palette.muted.opacity(0.8))
+            .child("/")
+    };
     row()
         .flex_1()
         .min_w_0()
@@ -102,20 +129,25 @@ pub(crate) fn chat_name(
             row()
                 .flex_1()
                 .min_w_0()
-                .children(place(
-                    project.map(|project| {
-                        div()
-                            .flex_shrink()
-                            .min_w_0()
-                            .max_w(relative(0.45))
-                            .line_clamp(1)
-                            .text_ellipsis()
-                            .text_color(project_ink(&project.color, palette))
-                            .child(SharedString::from(project.name.clone()))
-                    }),
-                    agent,
-                    palette,
-                ))
+                .children(project.map(|project| {
+                    div()
+                        .flex_shrink()
+                        .min_w_0()
+                        .max_w(relative(0.45))
+                        .line_clamp(1)
+                        .text_ellipsis()
+                        .text_color(project_ink(&project.color, palette))
+                        .child(SharedString::from(project.name.clone()))
+                }))
+                .children(project.map(|_| slash()))
+                .children(agent.map(|agent| {
+                    // An agent's name is short and never cut.
+                    div()
+                        .flex_none()
+                        .text_color(agent_ink(agent, palette))
+                        .child(SharedString::from(agent.to_owned()))
+                }))
+                .children(agent.map(|_| slash()))
                 .child(row_title(title).text_color(ink)),
         )
 }
@@ -127,49 +159,16 @@ pub(crate) fn project_fill(project: Option<&ProjectRef>, fallback: Hsla) -> Hsla
         .map_or(fallback, |rgb| Hsla::from(gpui::rgb(rgb)))
 }
 
-/// A session-list label. Unread titles are full ink and semibold; read ones step back. An
-/// agent's thread reads `Project / Agent / Title`.
+/// A session-list title. Unread ones are full ink and semibold; read ones step back.
 pub(crate) fn session_name(view: &RowView, selected: bool, palette: Palette) -> Div {
-    let unread = view.unread;
-    let ink = if unread || selected {
-        palette.ink
-    } else {
-        palette.ink.opacity(0.58)
+    let (ink, weight) = match (view.unread, selected) {
+        (true, _) => (palette.ink, FontWeight::SEMIBOLD),
+        (false, true) => (palette.ink, FontWeight::NORMAL),
+        (false, false) => (palette.ink.opacity(0.66), FontWeight::NORMAL),
     };
-    let weight = if unread {
-        FontWeight::SEMIBOLD
-    } else {
-        FontWeight::NORMAL
-    };
-    // Titles line up with their group's label. The unread dot is at the row's other end.
-    let slot = div().flex_none().size(px(7.));
-    let title = row_title(view.title.clone())
+    row_title(view.title.clone())
         .text_color(ink)
-        .font_weight(weight);
-    row()
-        .flex_1()
-        .min_w_0()
-        .gap(px(8.))
-        .child(slot)
-        // Without an agent the row's leading bar carries the project colour, and the title gets
-        // the whole width rather than sharing it with the project's name.
-        .child(
-            row()
-                .flex_1()
-                .min_w_0()
-                .children(view.agent.as_deref().map_or_else(Vec::new, |agent| {
-                    // A width cap in percent resolves to nothing in a two-line row, so a long
-                    // name is cut by its characters.
-                    let project = view.project.as_ref().map(|project| {
-                        div()
-                            .flex_none()
-                            .text_color(project_ink(&project.color, palette))
-                            .child(SharedString::from(row_project(&project.name)))
-                    });
-                    place(project, Some(agent), palette)
-                }))
-                .child(title),
-        )
+        .font_weight(weight)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -495,7 +494,7 @@ impl Workspace {
         )
     }
 
-    /// The chat row's label: inline rename editor, or `Project / Agent / Title`
+    /// The chat row's label: inline rename editor, or its title
     /// with read chats a little greyer.
     pub(crate) fn row_label(
         &self,

@@ -42,6 +42,7 @@ fn group_name(key: GroupKey, count: usize, palette: Palette) -> Div {
         .child(
             div()
                 .flex_none()
+                .mr(px(4.))
                 .size(px(6.))
                 .rounded_full()
                 .bg(group_tone(key, palette)),

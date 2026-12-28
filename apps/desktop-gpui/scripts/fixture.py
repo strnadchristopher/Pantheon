@@ -31,6 +31,8 @@ if "ProjectManagerLane" not in globals():
     from project_manager_fixture import ProjectManagerLane
 if "ActiveChatsLane" not in globals():
     from active_chats_fixture import ActiveChatsLane, active_chats_enabled
+if "SidebarGroupsLane" not in globals():
+    from sidebar_groups_fixture import SidebarGroupsLane, sidebar_groups_enabled
 if "OracleOverviewLane" not in globals():
     from oracle_overview_fixture import OracleOverviewLane
 if "OracleAttentionLane" not in globals():
@@ -286,6 +288,7 @@ class Fixture:
         self.board = ProjectBoardLane(self)
         self.pm = ProjectManagerLane(self)
         self.active_chats = ActiveChatsLane(self, write) if active_chats_enabled() else None
+        self.sidebar_groups = SidebarGroupsLane(self) if sidebar_groups_enabled() else None
         self.oracle = OracleOverviewLane(self)
         self.attention = OracleAttentionLane(self, write)
         self.notices = NotificationsLane(self, write)
@@ -452,6 +455,8 @@ class Fixture:
             if p.get("base_revision") not in (None, current["revision"]):
                 return current
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
+            if self.sidebar_groups:
+                self.sidebar_groups.save()
             return self.shell_ui_settings
         key = p.get("key")
         if (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
@@ -1368,6 +1373,8 @@ class Fixture:
         end = start + limit
         if self.active_chats:
             self.active_chats.decorate(rows)
+        if self.sidebar_groups:
+            self.sidebar_groups.decorate(rows)
         return {"sessions": rows[start:end], "scope": "stored",
                 "next_cursor": str(end) if end < len(rows) else None}
 
@@ -1953,6 +1960,8 @@ def main():
     features = []
     if fixture.active_chats:
         features.extend(("active_chats", "session_latest"))
+    elif fixture.sidebar_groups:
+        features.append("session_latest")
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
     if routines_enabled():
