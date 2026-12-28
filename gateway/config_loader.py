@@ -505,12 +505,14 @@ def read_yaml_layers(home: Path, *, strict_managed: bool = False) -> dict:
     ``load_gateway_config()`` on which files count. *strict_managed* raises instead of silently
     dropping an unreadable or malformed managed layer.
     """
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import config_exists, read_config_doc_readonly
 
     config_path = Path(home) / "config.yaml"
     yaml_cfg: dict = {}
     if config_exists(config_path):
-        yaml_cfg = read_config_doc(config_path) or {}
+        # Parsed once per file version: platform_blocks callers come through here repeatedly, and a parse
+        # holds the GIL against the loop. The shared document is safe because expansion below rebuilds it.
+        yaml_cfg = read_config_doc_readonly(config_path) or {}
 
     from hermes_cli.config import _expand_env_vars
 
