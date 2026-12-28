@@ -87,8 +87,15 @@ def resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=No
 
     ``forward_only`` (an unchosen default subscription) pins a checkout that already
     contains the release to its own HEAD, so the update is a no-op instead of a downgrade.
+    It also keeps a checkout the beta installer put on ``beta`` there: ``main`` is the older line.
     """
     target = _resolve_source_target(channel, git_cmd, cwd, repository=repository)
+    if forward_only and target.branch == "main" and git_cmd is not None and cwd is not None:
+        current = _probe(git_cmd, cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
+        if current is not None and current.stdout.strip() == "beta":
+            from dataclasses import replace
+
+            return replace(target, branch="beta")
     if forward_only and target.commit and git_cmd is not None and cwd is not None:
         found = _head_containing(git_cmd, cwd, target.commit, target.repository)
         if found is not None and found[0] != target.commit:
