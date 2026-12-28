@@ -50,10 +50,18 @@ def sections_journey(window, out):
     looks(window, out, "folded")
     window.click("group-In Progress")
     window.wait(lambda f: rows_under(f, "In Progress"), "In Progress did not unfold")
+    # Folded, saved, and opened again before the save is answered: the answer must not fold it back.
+    window.click("group-In Progress")
+    window.wait(lambda f: not rows_under(f, "In Progress"), "In Progress did not fold again")
+    time.sleep(0.6)
+    window.click("group-In Progress")
+    window.wait(lambda f: rows_under(f, "In Progress"), "In Progress did not reopen")
+    time.sleep(2)
+    require(rows_under(window.read(), "In Progress"), "a late save answer undid the newer change")
     window.click("group-Done")
     window.wait(lambda f: "group-Done" in f["anchors"] and rows_under(f, "In Progress")
                 and not rows_under(f, "Done"), "Done did not fold on its own")
-    time.sleep(1)  # the settings save waits for a quiet moment
+    time.sleep(3)  # the settings save waits for a quiet moment
     with Window(window.runner) as again:
         again.wait(lambda f: f["state"]["pantheon"]["rows"] and "group-Done" in f["anchors"]
                    and not rows_under(f, "Done"), "a new window opened Done again")

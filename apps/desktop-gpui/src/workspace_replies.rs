@@ -109,6 +109,12 @@ impl Workspace {
                     self.disconnected(reason, cx);
                 }
             }
+            Operation::WriteUiSettings if self.ui_settings_unsaved => {
+                if let Ok(doc) = reply.decode::<ReadUiSettings>() {
+                    self.ui_settings_revision = Some(doc.revision);
+                }
+                self.save_ui_settings(cx);
+            }
             Operation::ReadUiSettings | Operation::WriteUiSettings => {
                 if let Ok(doc) = reply.decode::<ReadUiSettings>() {
                     let channel = self.update_channel();

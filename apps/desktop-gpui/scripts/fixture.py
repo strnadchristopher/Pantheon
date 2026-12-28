@@ -457,6 +457,7 @@ class Fixture:
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
             if self.sidebar_groups:
                 self.sidebar_groups.save()
+                time.sleep(0.6)  # slow enough to change a setting before the answer
             return self.shell_ui_settings
         key = p.get("key")
         if (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
