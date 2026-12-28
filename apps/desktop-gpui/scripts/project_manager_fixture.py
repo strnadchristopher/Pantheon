@@ -97,7 +97,7 @@ class ProjectManagerLane:
             if self.oracle:
                 # Oracle asked on the person's behalf: the gateway records it as Oracle's handoff.
                 messages += [
-                    self.row("user", "From Oracle, on the user's behalf:\n\nKeep the release to Friday. "
+                    self.row("user", "From Hermes, on the user's behalf:\n\nKeep the release to Friday. "
                                      "Anything that slips moves to the next one.", kind="oracle_handoff"),
                     self.row("assistant", "Understood. Friday holds; I will move anything that slips."),
                 ]

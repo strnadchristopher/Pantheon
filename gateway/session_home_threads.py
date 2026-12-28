@@ -287,7 +287,7 @@ def _home_replay(history):
         elif metadata.get('home_task') or metadata.get('home_routine') or metadata.get('completion_note'):
             yield _single_line(row, flatten_message_text(row.get('content')))
         elif role == 'user' and machinery_turn:
-            yield _single_line(row, 'Oracle received an internal update.')
+            yield _single_line(row, 'Internal update received.')
         elif machinery_turn and role in {'assistant', 'tool'} and row.get('display_kind') != HOME_HISTORY_DIGEST:
             if role == 'assistant' and not row.get('tool_calls'):
                 if text := flatten_message_text(row.get('content') or row.get('api_content')):

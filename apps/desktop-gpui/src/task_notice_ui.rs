@@ -61,7 +61,8 @@ impl Workspace {
                 app.open_thread_note(session.clone(), card.clone(), title.clone(), window, cx);
             } else {
                 // In Oracle's view the subagent opens in its pane; elsewhere, as a chat.
-                app.open_oracle_thread(session.clone(), title.clone(), "Oracle".into(), window, cx);
+                let from = app.home_name().to_owned();
+                app.open_oracle_thread(session.clone(), title.clone(), from, window, cx);
             }
         };
         let open_click = opens.clone();

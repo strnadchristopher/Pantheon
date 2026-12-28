@@ -7,8 +7,21 @@ from pathlib import Path
 
 from gateway.session_persistence import authority_persistence
 from hermes_cli import agent_names, projects_db
+from hermes_cli.profiles import read_profile_meta
+from hermes_constants import profile_name_for_home
 
 logger = logging.getLogger(__name__)
+MAIN_AGENT = 'Main Agent'
+
+
+def main_agent_name(store):
+    """What the person calls their main agent (``oracle`` in stored and wire identifiers): the profile's display
+    name, else a named profile's own name, else ``MAIN_AGENT``. The desktop's ``home_name`` follows the same rule."""
+    home = Path(store.scope.profile_dir)
+    if name := ' '.join(read_profile_meta(home)['display_name'].split()):
+        return name
+    name = profile_name_for_home(home)
+    return name if name and name.lower() != 'default' else MAIN_AGENT
 
 
 def _path(authority):

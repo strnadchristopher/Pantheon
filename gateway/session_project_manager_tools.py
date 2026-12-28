@@ -10,7 +10,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field
 
 from gateway import project_board_rpc as rpc, project_board_sessions as sessions
-from gateway.agent_identity import agent_name, manager_name
+from gateway.agent_identity import agent_name, main_agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
@@ -46,8 +46,10 @@ thread and ask the user to answer there.
 When a message only needs acknowledgement, call react_to_message and write nothing else.
 Never narrate a reaction. Save standing preferences the user states with project_notes, preserving
 other current preferences unless the user changes them.
-For a handoff from Oracle, send back a short textual answer with the result, thread link or decision needed.
 For board workflow, use the project-board skill."""
+# Beside _GUIDANCE, not in it: replayed turns are found by that text, whatever the main agent is called.
+_HANDOFF = ('{agent} is the user\'s main agent. For a handoff from {agent}, send back a short textual answer with the '
+            'result, thread link or decision needed.')
 
 
 class ToolInput(BaseModel):
@@ -133,7 +135,9 @@ def guidance(authority, sid, api_mode=None):
         notes = board.project_notes(db, pid)
     actor = SessionActor(host_owner_subject(), authority.profile_id, _CAPABILITIES, _TOOLSET)
     cards = [sessions.named_card(authority, board.card(row)) for row in rows if rpc._own(actor, row)]
-    context = '\n'.join((_GUIDANCE, _identity(manager_name(authority, pid)), f'Project name: {short_line(project.name, 200)}',
+    main_agent = main_agent_name(authority_persistence(authority))
+    context = '\n'.join((_GUIDANCE, _HANDOFF.format(agent=main_agent), _identity(manager_name(authority, pid)),
+                         f'Project name: {short_line(project.name, 200)}',
                          f'Primary folder: {short_line(project.primary_path, 1000)}',
                          f'Project instructions:\n{(project.instructions or "")[:2000]}',
                          f'Project notes:\n{notes}'))

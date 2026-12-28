@@ -172,6 +172,11 @@ impl Workspace {
                     self.landing_model = matched.as_ref().and_then(|row| row.model.clone());
                     self.agent_name = matched.as_ref().and_then(profile_agent_name);
                     self.profile_name = matched.map(|row| row.name);
+                    let name = self.agent_name.as_ref().map(ToString::to_string);
+                    if self.home.saved.agent_name != name {
+                        self.home.saved.agent_name = name;
+                        self.schedule_save(cx);
+                    }
                 }
             }
             Operation::ReadApproval => {

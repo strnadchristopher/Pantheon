@@ -198,6 +198,9 @@ pub struct Home {
     /// The person hid Oracle's overview pane.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pane_hidden: bool,
+    /// The main agent's name as the gateway last gave it, shown until it answers again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
 }
 
 impl Home {
@@ -219,6 +222,7 @@ impl Default for Home {
             seen: Vec::new(),
             pane_permille: None,
             pane_hidden: false,
+            agent_name: None,
         }
     }
 }
