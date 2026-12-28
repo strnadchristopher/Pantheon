@@ -1,6 +1,7 @@
 """Release-channel checks and updates against actual repositories and HTTP feeds."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from threading import Thread
 from types import SimpleNamespace
 import subprocess
@@ -9,7 +10,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from hermes_cli import main, update_cmd
+from hermes_cli import main, update_cmd, update_cmd_check
 from hermes_cli.source_releases import resolve_source_release
 from hermes_cli.update_channel import set_install_channel
 
@@ -217,6 +218,22 @@ def test_selected_draft_never_falls_back_to_other_tags(releases, git_cmd):
     releases.responses[f"/repos/NousResearch/hermes-agent/releases/tags/{releases.tags['stable']}"]["draft"] = True
     assert resolve_source_release("stable", git_cmd, releases.root) == (None, None)
     assert not any("/tags?" in path for path in releases.requests)
+
+
+@pytest.mark.parametrize("branch, chosen, expected", [
+    ("beta", None, "beta"), ("beta", "main", "main"), ("feature", None, "main"),
+])
+def test_an_unchosen_beta_checkout_updates_from_beta(releases, capsys, branch, chosen, expected):
+    git(releases.origin, "branch", "beta", releases.commits[3])
+    git(releases.origin, "branch", "feature", releases.commits[3])
+    git(releases.root, "fetch", "origin")
+    git(releases.root, "checkout", "-B", branch, f"origin/{branch}")
+    if chosen:
+        set_install_channel(chosen, releases.root)
+    request = {"home": os.environ["HERMES_HOME"], "branch": "main"}
+    target = update_cmd_check.select_apply_target(
+        SimpleNamespace(branch=None, channel=None), "main", request, git_cmd=["git"], stop=lambda: None)
+    assert (target[0], request["branch"]) == (f"origin/{expected}", expected)
 
 
 def test_main_check_still_uses_branch_without_release_requests(releases, capsys):
