@@ -216,6 +216,7 @@ impl Workspace {
             }
             Operation::PromptCap(action) => self.finish_prompt_cap(action, reply, cx),
             Operation::ApprovalSettings(action) => self.finish_approval_settings(action, reply, cx),
+            Operation::Credentials(action) => self.finish_credentials(action, reply, cx),
             Operation::VoiceAccess(action) => self.finish_voice_access(action, reply, cx),
             Operation::ReadWritingStyle => {
                 self.chrome.writing_style = Some(reply.decode::<ReadWritingStyle>());

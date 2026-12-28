@@ -85,7 +85,7 @@ impl Render for Editor {
                         this.hit(event.position)
                     };
                     if event.click_count >= 2 {
-                        let range = if event.click_count >= 3 {
+                        let range = if event.click_count >= 3 || this.masked {
                             smart::line_range(&this.text, this.hit(event.position))
                         } else {
                             smart::word(&this.text, this.hit(event.position))
@@ -345,11 +345,8 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|this, _: &Copy, _, cx| {
-                let selected = this.selection();
-                if !selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        this.text[selected].to_owned(),
-                    ));
+                if let Some(text) = copied(&this.text, this.selection(), this.masked) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                 }
                 // Copy is non-mutating; an observed redraw also lets the fixture
                 // verify subsequent idle frames without moving the caret.
@@ -359,10 +356,8 @@ impl Render for Editor {
             }))
             .on_action(cx.listener(|this, _: &Cut, _, cx| {
                 let selected = this.selection();
-                if !selected.is_empty() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(
-                        this.text[selected.clone()].to_owned(),
-                    ));
+                if let Some(text) = copied(&this.text, selected.clone(), this.masked) {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
                     let _ = this.replace(selected, "", cx);
                 }
             }))
@@ -429,5 +424,22 @@ impl crate::scrollbar::Scroller for Entity<Editor> {
             editor.scroll = px(offset);
             cx.notify();
         });
+    }
+}
+
+/// What Copy and Cut put on the clipboard: the selection, and nothing out of a masked field.
+fn copied(text: &str, selection: Range<usize>, masked: bool) -> Option<String> {
+    (!masked && !selection.is_empty()).then(|| text[selection].to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copied;
+
+    #[test]
+    fn a_masked_field_copies_nothing() {
+        assert_eq!(copied("fake-pass", 0..4, false), Some("fake".into()));
+        assert_eq!(copied("fake-pass", 0..9, true), None);
+        assert_eq!(copied("fake-pass", 2..2, false), None);
     }
 }

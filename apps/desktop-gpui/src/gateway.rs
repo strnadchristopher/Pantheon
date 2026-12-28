@@ -49,6 +49,8 @@ const FIXTURE: &str = concat!(
     "\n",
     include_str!("../scripts/approvals_fixture.py"),
     "\n",
+    include_str!("../scripts/credentials_fixture.py"),
+    "\n",
     include_str!("../scripts/goal_fixture.py"),
     "\n",
     include_str!("../scripts/five_fixture.py"),
@@ -412,6 +414,8 @@ impl Gateway {
             json!({ "http_post": M::NAME, "id": id, "params": params })
         } else if M::HTTP_PUT {
             json!({ "http_put": M::NAME, "id": id, "params": params })
+        } else if M::HTTP_DELETE {
+            json!({ "http_delete": M::NAME, "id": id, "params": params })
         } else {
             json!({ "jsonrpc": "2.0", "id": id, "method": M::NAME, "params": params })
         };

@@ -6,7 +6,9 @@ use crate::{
     scrollbar::Scrolls,
     shell_widgets::{section, segmented, switch},
     theme::{ArchieColors, Palette},
-    workspace::{Overlay, Workspace, approval_settings::APPROVALS_TAB},
+    workspace::{
+        Overlay, Workspace, approval_settings::APPROVALS_TAB, credentials_ui::CREDENTIALS_TAB,
+    },
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
@@ -161,6 +163,7 @@ impl Workspace {
             (2, "Status bar"),
             (3, "System"),
             (4, "Voice"),
+            (CREDENTIALS_TAB, "Credentials"),
             (UPDATES_TAB, "Updates"),
             (6, "About"),
         ];
@@ -502,6 +505,7 @@ impl Workspace {
                 rows.extend(self.approval_settings_rows(palette, cx));
                 rows.extend(self.user_device_rows(palette, cx));
             }
+            CREDENTIALS_TAB => rows.extend(self.credential_rows(palette, cx)),
             2 => {
                 rows.extend(StatusItem::ALL.into_iter().map(|item| {
                     switch(
@@ -633,6 +637,10 @@ impl Workspace {
 
     /// A tab that reads gateway settings loads them when it is shown.
     pub(crate) fn settings_tab_shown(&mut self, cx: &mut Context<Self>) {
+        self.credentials.forget_secrets();
+        if self.settings_tab == CREDENTIALS_TAB {
+            self.load_credentials(cx);
+        }
         if self.settings_tab == APPROVALS_TAB {
             self.load_approval_settings(cx);
         }

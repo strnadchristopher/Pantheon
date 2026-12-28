@@ -552,7 +552,7 @@ async fn run(
                             Err(_) => enqueue(Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("plugin_request_refused".into()) }, 64)?,
                         }
-                    } else if ["http_get", "http_post", "http_put"].iter().any(|verb| value.get(*verb).is_some()) {
+                    } else if ["http_get", "http_post", "http_put", "http_delete"].iter().any(|verb| value.get(*verb).is_some()) {
                         if reads.len() >= 4 {
                             enqueue(crate::gateway::Incoming::Reply { id: value["id"].as_u64().ok_or(Failure::InvalidResponse)?,
                                 reply: crate::gateway::Reply::Refused("gateway busy".into()) }, 64)?;
@@ -741,9 +741,16 @@ pub(crate) fn workflow_route(
         .as_object()
         .cloned()
         .ok_or(Failure::InvalidResponse)?;
-    let verbs = ["http_get", "http_post", "http_put"].map(|verb| frame.get(verb).is_some());
+    let verbs =
+        ["http_get", "http_post", "http_put", "http_delete"].map(|verb| frame.get(verb).is_some());
     if verbs.iter().filter(|present| **present).count() != 1 {
         return Err(Failure::InvalidResponse);
+    }
+    if let Some((method, route)) = crate::credentials::env_request(frame, &params) {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("profile", profile);
+        let body = (method != reqwest::Method::GET).then_some(Value::Object(params));
+        return Ok((method, format!("{route}?{}", query.finish()), body));
     }
     if verbs[2] {
         // Settings → Voice: the one scoped PUT, carrying only the picked row.
@@ -896,6 +903,7 @@ async fn workflow(
                 // An older backend without the readiness picker, or a row it no longer lists.
                 Failure::Http(404 | 405) if frame["http_get"] == crate::stt_settings::STT_CONFIG_ROUTE => "stt_providers_unsupported",
                 Failure::Http(400 | 404 | 422) if frame["http_put"] == crate::stt_settings::STT_PICK_ROUTE => "stt_provider_rejected",
+                Failure::Http(429) if frame["http_post"] == crate::credentials::REVEAL_ROUTE => "http_429",
                 Failure::ImageAccessDenied => "http_403",
                 Failure::Http(code) if file_refusal(&frame, code).is_some() => file_refusal(&frame, code).unwrap_or_default(),
                 Failure::Http(_) => "gateway_http_failed", Failure::SignInRequired | Failure::Network | Failure::InvalidResponse | Failure::CredentialStore | Failure::LoginTimeout | Failure::InvalidCallback => "gateway_read_failed",
