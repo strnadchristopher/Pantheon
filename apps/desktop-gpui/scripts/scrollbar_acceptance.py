@@ -1,7 +1,7 @@
 """Scrollbar journey (`PARITY_SCROLLBAR_ONLY=1`), synthetic only.
 
 One shared scrollbar on every scroller, driven with a real pointer: a 240-row chat opened at its
-tail, Oracle's conversation and its thread activity, the sidebar, Settings, tool output, and a
+tail, Oracle's conversation and its thread activity, the sidebar, Settings, and a
 file whose lines run wide. The thumb is dragged end to end and stays under the pointer, a press on
 the track moves a page, the wheel still scrolls, and nothing in the view moves when the bar wakes.
 Then each surface is shot in dark and light.
@@ -53,11 +53,17 @@ def rest(window):
 
 def drag(window, name, to, axis=1):
     """Hold the thumb and pull it to the client coordinate `to`; the state while it is held."""
+    # A view that is still filling in moves its thumb from under the pointer.
     x, y = middle(bar(window, name))
+    for _ in range(20):
+        time.sleep(0.15)
+        was, (x, y) = (x, y), middle(bar(window, name))
+        if was == (x, y):
+            break
     move(window, x, y)
-    bar(window, name, lambda b: b["near"], "did not notice the pointer")
+    before = bar(window, name, lambda b: b["near"], "did not notice the pointer")
     window.ids.button(True)
-    bar(window, name, lambda b: b["held"], "did not take the press")
+    bar(window, name, lambda b: b["held"], f"did not take the press at {x}, {y} on {before}")
     start = (x, y)[axis]
     for step in range(1, 9):
         at = start + (to - start) * step / 8
@@ -195,11 +201,6 @@ def tool_open(window):
     time.sleep(0.4)
 
 
-def tool_bar(frame):
-    return next((key.removeprefix("scrollbar/") for key in frame["anchors"]
-                 if key.startswith("scrollbar/") and key.endswith("-body")), None)
-
-
 def oracle_open(window):
     if not window.read()["state"]["home"]:
         window.click("noah-home")
@@ -212,7 +213,7 @@ def surfaces(window, out, look):
     shot(window, out, f"chat-{look}")
     shot(window, out, f"chat-near-{look}", CHAT)
     tool_open(window)
-    shot(window, out, f"code-{look}", tool_bar(window.read()))
+    shot(window, out, f"code-{look}")
     oracle_open(window)
     shot(window, out, f"oracle-{look}", CHAT)
     shot(window, out, f"activity-{look}", "attention-list")
@@ -244,9 +245,9 @@ def journey(window, out, log):
     drag(window, "session-rows", bar(window, "session-rows")["view"][1] - 40)
 
     tool_open(window)
-    name = window.wait(tool_bar, "long tool output has no scrollbar") and tool_bar(window.read())
-    check_drag(window, name)
-    check_track(window, name)
+    # Tool output has no scroller of its own, so the wheel always moves the chat.
+    inner = [key for key in window.read()["anchors"] if key.startswith("scrollbar/") and key.endswith("-body")]
+    require(not inner, f"tool output scrolls inside the chat: {inner}")
 
     check_file(window, out)
 

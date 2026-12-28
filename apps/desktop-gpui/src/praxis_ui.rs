@@ -298,7 +298,7 @@ impl Workspace {
             .tooltip(tooltip(hint, palette))
             .on_click(cx.listener(move |app, _, _, cx| {
                 cx.stop_propagation();
-                app.toggle_transcript_row(details_id.clone(), cx);
+                app.toggle_row_in_place(Some(key), details_id.clone(), px(0.), cx);
             }));
         column()
             .w_full()

@@ -15,9 +15,11 @@ pub fn raw(args: &str, result: &str) -> String {
 pub fn language(key: &str, path: Option<&str>) -> Option<&'static str> {
     match key {
         "command" | "cmd" => Some("sh"),
+        "code" => Some("python"),
         "diff" | "patch" => Some("diff"),
-        "content" | "file_content" | "new_string" | "old_string" => Some(
-            match path.and_then(|path| path.rsplit('.').next()).unwrap_or("") {
+        // Without a file it is prose.
+        "content" | "file_content" | "new_string" | "old_string" | "text" => {
+            Some(match path?.rsplit('.').next().unwrap_or("") {
                 "rs" => "rust",
                 "py" => "python",
                 "js" | "jsx" => "javascript",
@@ -26,19 +28,10 @@ pub fn language(key: &str, path: Option<&str>) -> Option<&'static str> {
                 "sh" => "sh",
                 "md" => "markdown",
                 _ => "text",
-            },
-        ),
+            })
+        }
         _ => None,
     }
-}
-
-pub fn bounded(text: &str, all: bool) -> (String, bool) {
-    let limit = if all { 524_288 } else { 16_384 };
-    let end = text
-        .char_indices()
-        .nth(limit)
-        .map_or(text.len(), |(i, _)| i);
-    (text[..end].into(), end < text.len())
 }
 
 /// Live output is addressed by call identity and cannot revive a terminal row.
@@ -113,13 +106,7 @@ mod tests {
     fn languages_are_tool_specific() {
         assert_eq!(language("content", Some("src/main.rs")), Some("rust"));
         assert_eq!(language("patch", None), Some("diff"));
-    }
-    #[test]
-    fn bounded_output_retains_unicode_and_show_all_recovers_more() {
-        let text = "é".repeat(20_000);
-        let (preview, clipped) = bounded(&text, false);
-        assert!(clipped);
-        assert_eq!(preview.chars().count(), 16_384);
-        assert_eq!(bounded(&text, true), (text, false));
+        assert_eq!(language("content", Some("/etc/hosts")), Some("text"));
+        assert_eq!(language("content", None), None);
     }
 }

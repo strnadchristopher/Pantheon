@@ -1313,5 +1313,8 @@ mod edge_tests {
 #[path = "transcript_tool.rs"]
 pub mod tool;
 
+#[path = "transcript_tool_card.rs"]
+pub mod card;
+
 #[path = "transcript_thinking.rs"]
 pub mod thinking;
