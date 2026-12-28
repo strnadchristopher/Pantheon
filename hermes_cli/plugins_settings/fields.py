@@ -12,6 +12,7 @@ client writes the value through the existing ``PUT /api/env`` credential route.
 
 from __future__ import annotations
 
+import copy
 import logging
 import re
 from pathlib import Path
@@ -46,9 +47,9 @@ def _manifest_config_schema(plugin_dir: Optional[Path]) -> Mapping[str, Mapping[
     manifest = Path(plugin_dir) / "plugin.yaml"
     try:
         if manifest.is_file():
-            from utils import fast_safe_load
-            data = fast_safe_load(manifest.read_text(encoding="utf-8-sig")) or {}
-            raw = data.get("config_schema") if isinstance(data, Mapping) else None
+            from utils import load_yaml_file_readonly
+            data = load_yaml_file_readonly(manifest) or {}  # shared parse; copied below
+            raw = copy.deepcopy(data.get("config_schema")) if isinstance(data, Mapping) else None
         else:
             raw = _portable_config_schema(Path(plugin_dir))
     except Exception as exc:  # unreadable manifest: no settings surface, never a failed list
