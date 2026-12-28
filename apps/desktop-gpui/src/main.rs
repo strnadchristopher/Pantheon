@@ -27,11 +27,11 @@ mod release_status;
 mod scrollbar;
 mod shell_widgets;
 mod status_stack_ui;
+mod subagents_ui;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod system_tray;
 mod task_notice_ui;
 mod theme;
-mod thralls_ui;
 mod tiling_ui;
 mod transcript_media;
 mod transcript_selection;

@@ -1204,7 +1204,7 @@ The quick brown fox jumps over the lazy dog.
             self.resume(key, cx);
             return;
         }
-        // A Thrall stalled or recovered: no transcript row changed, so only
+        // A subagent stalled or recovered: no transcript row changed, so only
         // the roster (`subagent.list` `thralls`) needs a fresh read.
         if event.kind == "session.updated"
             && event

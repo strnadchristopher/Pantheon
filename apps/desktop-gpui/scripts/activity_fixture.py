@@ -147,7 +147,7 @@ def finish_tracker(fixture, sid):
 
 
 def start_review_worker(fixture, sid):
-    # A nested Thrall: the reader delegated this review.
+    # A nested subagent: the reader delegated this review.
     start_activity_worker(fixture, sid, "reviewer", "Inspect the final UI", "UI review", 2, parent_id="reader")
 
 

@@ -22,7 +22,7 @@ def journey(window, out, log):
         return window.wait(lambda f: "activity-scroll" in f["anchors"], "tracker panel did not open")
 
     def roster_gap(frame):
-        # The Thralls roster has no panel: it stacks down from 8 px below the
+        # The subagents roster has no panel: it stacks down from 8 px below the
         # activity pill, which stays visible at the message area's top right.
         panel = rect(frame, "composer-activity-popover")
         pill = rect(frame, "composer-activity-pill")
@@ -56,7 +56,7 @@ def journey(window, out, log):
     count = f"activity-subagent-count/{parent_key}"
     frame = window.wait(lambda f: f["anchors"].get(f"session-activity/{parent_key}", {}).get("text", {})
                         .get("label") == "Stalled · last activity just now", "stalled tracker did not paint")
-    require(frame["anchors"][count]["text"]["label"] == "18 active Thralls", "wrong tracker count")
+    require(frame["anchors"][count]["text"]["label"] == "18 active subagents", "wrong tracker count")
     require(not any(k.startswith(("activity-process-", "session-card/")) for k in frame["anchors"]),
             "process commands or child pills appeared above the closed tracker")
     window.click("draft")

@@ -576,9 +576,9 @@ impl Workspace {
             })
     }
 
-    /// Oracle's dispatched Thralls: independent sessions, each opened in its
+    /// Oracle's dispatched subagents: independent sessions, each opened in its
     /// own conversation. Empty on every other session.
-    pub(crate) fn home_thralls<'a>(
+    pub(crate) fn home_subagents<'a>(
         &self,
         tile: &'a Tile,
     ) -> Vec<hermes_desktop_gpui::transcript::HomeTask<'a>> {
@@ -586,32 +586,32 @@ impl Workspace {
             return Vec::new();
         }
         hermes_desktop_gpui::transcript::home_roster(
-            tile.live_activity.home_thralls.as_deref(),
+            tile.live_activity.home_subagents.as_deref(),
             &tile.messages,
         )
     }
 
-    /// Every active Thrall on this session: Oracle's dispatched sessions
+    /// Every active subagent on this session: Oracle's dispatched sessions
     /// first, then subagent workers nested under the worker that spawned them.
-    pub(crate) fn thrall_count(&self, tile: &Tile) -> usize {
-        self.home_thralls(tile).len() + tile.live_activity.active_subagents().count()
+    pub(crate) fn subagent_count(&self, tile: &Tile) -> usize {
+        self.home_subagents(tile).len() + tile.live_activity.active_subagents().count()
     }
 
-    pub(crate) fn thrall_rows(
+    pub(crate) fn subagent_rows(
         &self,
         tile: &Tile,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<(SharedString, AnyElement)> {
         let sessions: Vec<SessionCard> = self
-            .home_thralls(tile)
+            .home_subagents(tile)
             .into_iter()
             .map(|task| SessionCard {
                 id: task.session.into(),
                 session: task.session.into(),
                 label: task.title.into(),
                 hint: format!("Open {}", task.title),
-                action: hermes_desktop_gpui::transcript::thrall_status(task.phase).into(),
+                action: hermes_desktop_gpui::transcript::subagent_status(task.phase).into(),
                 color: if matches!(task.phase, "blocked" | "stalled") {
                     palette.brand_ink
                 } else {
@@ -624,7 +624,7 @@ impl Workspace {
             .collect();
         let workers: Vec<SessionCard> = tile
             .live_activity
-            .thrall_tree()
+            .subagent_tree()
             .into_iter()
             .map(|(child, level)| self.worker_card(child, level, palette))
             .collect();
@@ -819,7 +819,7 @@ impl Workspace {
                             if stopping {
                                 "Stopping…"
                             } else {
-                                "Stop Thrall"
+                                "Stop subagent"
                             },
                             palette,
                         ))
@@ -840,7 +840,7 @@ impl Workspace {
                     app.focus_draft(window, cx);
                 }
             }));
-        // Nested Thralls step in under the worker that spawned them.
+        // Nested subagents step in under the worker that spawned them.
         div()
             .w_full()
             .flex_none()

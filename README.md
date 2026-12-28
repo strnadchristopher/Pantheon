@@ -19,7 +19,7 @@ Simplicity is Pantheon's north star. We trim the fat, silence the noise, and let
 
 Give a project its folders and instructions. Its **Project Manager** keeps a continuing conversation about what you're building. Open the project to see that conversation beside its board. The board shows queued tasks, what is in progress, what needs you, and pull requests ready to review. Open a card to read the underlying conversation and steer the work.
 
-**Oracle** is the place to start when a request spans projects or you want to know what needs your attention. It can hand work to a Project Manager and hear back as the work changes. For work outside a project, Oracle can delegate to a **Thrall**. Each Thrall is a separate agent session you can open and talk to. Oracle keeps the outcome and links back to the work.
+**Oracle** is the place to start when a request spans projects or you want to know what needs your attention. It can hand work to a Project Manager and hear back as the work changes. For work outside a project, Oracle can delegate to a **subagent**. Each subagent is a separate agent session you can open and talk to. Oracle keeps the outcome and links back to the work.
 
 If you're building a game, ask Oracle to have the game's manager investigate a hitch in the level loader, check a new audio cue, and report back with the test results. You can open each thread and give feedback while the other work continues. If you're working on Pantheon itself, use the same board for the gateway fix, the desktop regression, and the pull request. Put the chat and the changes beside each other to review the patch while the agent runs its checks.
 

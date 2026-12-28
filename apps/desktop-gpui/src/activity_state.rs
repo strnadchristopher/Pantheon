@@ -153,13 +153,13 @@ pub struct Activity {
     /// Home's unfinished dispatched tasks from the gateway's dispatch ledger,
     /// once a `subagent.list` reply carried them. `None` until then, and from
     /// gateways that predate the field.
-    pub home_thralls: Option<Vec<HomeThrall>>,
+    pub home_subagents: Option<Vec<HomeSubagent>>,
 }
 
 /// One task Home dispatched that has not finished
 /// (`gateway.session_home_dispatch.roster`): `started`, `stalled` or `blocked`.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-pub struct HomeThrall {
+pub struct HomeSubagent {
     pub session: String,
     pub title: String,
     pub phase: String,
@@ -288,7 +288,7 @@ impl Activity {
     /// Active workers in roster order with their nesting level: oldest
     /// first, each followed by the workers it spawned. A worker whose
     /// parent is no longer active is shown at the top level.
-    pub fn thrall_tree(&self) -> Vec<(&Subagent, usize)> {
+    pub fn subagent_tree(&self) -> Vec<(&Subagent, usize)> {
         let mut active: Vec<_> = self.active_subagents().collect();
         active.sort_by(|a, b| {
             a.started_at
@@ -352,7 +352,7 @@ impl Activity {
             self.subagent_event("snapshot", item);
         }
         if snapshot.thralls.is_some() {
-            self.home_thralls = snapshot.thralls.clone();
+            self.home_subagents = snapshot.thralls.clone();
         }
     }
 
@@ -387,7 +387,7 @@ pub fn card_title(title: Option<&str>, goal: &str) -> String {
         return title.into();
     }
     let Some(line) = first_line(goal) else {
-        return "Thrall".into();
+        return "Subagent".into();
     };
     let Some((end, next)) = line.char_indices().nth(CARD_FALLBACK_CHARS) else {
         return line.into();
@@ -430,12 +430,12 @@ pub fn card_action(child: &Subagent) -> String {
 }
 
 /// The quiet label on a subagent session's header, as its lead-in and the
-/// parent's name (the click target): "Thrall of" + "Release notes", or
+/// parent's name (the click target): "Subagent of" + "Release notes", or
 /// "another session" when the parent's title is unknown.
 pub fn parent_label(parent_title: Option<&str>) -> (&'static str, String) {
     let title =
         parent_title.and_then(|title| title.lines().map(str::trim).find(|line| !line.is_empty()));
-    ("Thrall of", title.unwrap_or("another session").to_owned())
+    ("Subagent of", title.unwrap_or("another session").to_owned())
 }
 
 /// A session's parent, when the session is a subagent's: `source` is
@@ -516,7 +516,7 @@ pub struct ControlSnapshot {
 pub struct SubagentSnapshot {
     pub subagents: Vec<Value>,
     #[serde(default)]
-    pub thralls: Option<Vec<HomeThrall>>,
+    pub thralls: Option<Vec<HomeSubagent>>,
 }
 #[derive(Deserialize)]
 pub struct ProcessSnapshot {
@@ -760,20 +760,20 @@ mod tests {
             thralls: None,
         });
         assert_eq!(activity.active_subagents().count(), 0);
-        assert_eq!(activity.home_thralls, None);
+        assert_eq!(activity.home_subagents, None);
         let home: SubagentSnapshot = serde_json::from_value(json!({
             "subagents": [],
             "thralls": [{"session": "stuck", "title": "Wait", "phase": "stalled"}],
         }))
         .unwrap();
         activity.reconcile_subagents(&home);
-        assert_eq!(activity.home_thralls.as_ref().map(Vec::len), Some(1));
+        assert_eq!(activity.home_subagents.as_ref().map(Vec::len), Some(1));
         // A reply without the field (another session, an older gateway) keeps the ledger.
         activity.reconcile_subagents(&SubagentSnapshot {
             subagents: Vec::new(),
             thralls: None,
         });
-        assert_eq!(activity.home_thralls.as_ref().map(Vec::len), Some(1));
+        assert_eq!(activity.home_subagents.as_ref().map(Vec::len), Some(1));
         activity.subagent_event("subagent.start", &json!({"subagent_id": "waiting"}));
         activity.subagent_event(
             "subagent.progress",
@@ -991,7 +991,7 @@ mod tests {
             card_title(None, "Check the session boundary, then summarize it all"),
             "Check the session boundary, then…"
         );
-        assert_eq!(card_title(None, "\n  \n"), "Thrall");
+        assert_eq!(card_title(None, "\n  \n"), "Subagent");
         let unbroken = "é".repeat(80);
         assert_eq!(
             card_title(None, &unbroken).chars().count(),
@@ -1058,15 +1058,15 @@ mod tests {
     fn subagent_sessions_name_their_parent() {
         assert_eq!(
             parent_label(Some("Release notes\nmore")),
-            ("Thrall of", "Release notes".to_owned())
+            ("Subagent of", "Release notes".to_owned())
         );
         assert_eq!(
             parent_label(Some("  ")),
-            ("Thrall of", "another session".to_owned())
+            ("Subagent of", "another session".to_owned())
         );
         assert_eq!(
             parent_label(None),
-            ("Thrall of", "another session".to_owned())
+            ("Subagent of", "another session".to_owned())
         );
         assert_eq!(subagent_parent(Some("subagent"), Some("p1")), Some("p1"));
         assert_eq!(subagent_parent(Some("subagent"), None), Some(""));
@@ -1076,7 +1076,7 @@ mod tests {
     }
 
     #[test]
-    fn thralls_nest_under_their_parent_oldest_first() {
+    fn subagents_nest_under_their_parent_oldest_first() {
         let mut state = Activity::default();
         for (id, parent, at) in [
             ("late", "", 30.),
@@ -1099,7 +1099,7 @@ mod tests {
             &json!({"subagent_id": "done", "status": "completed"}),
         );
         let tree: Vec<_> = state
-            .thrall_tree()
+            .subagent_tree()
             .into_iter()
             .map(|(child, level)| (child.subagent_id.as_str(), level))
             .collect();
@@ -1129,7 +1129,7 @@ mod tests {
             "subagent.start",
             &json!({"subagent_id": "b", "parent_id": "a"}),
         );
-        assert_eq!(cyclic.thrall_tree().len(), 2);
+        assert_eq!(cyclic.subagent_tree().len(), 2);
     }
 
     #[test]

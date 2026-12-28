@@ -62,7 +62,7 @@ def turn_activity(window, out, log):
     from activity_edge_acceptance import check_flow, check_idle
     check_flow(window, out)
     require("session-cards" not in live and not any(k.startswith("session-card/") for k in live),
-            "Thrall tabs docked above the composer")
+            "Subagent tabs docked above the composer")
     lines = window.wait(lambda f: any(key.startswith("tool-line/") for key in f["anchors"]),
                         "the running turn shows no tool line")["anchors"]
     summaries = [item["text"]["summary"] for key, item in lines.items() if key.startswith("tool-line/")]
