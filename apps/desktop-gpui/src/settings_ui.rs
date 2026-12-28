@@ -49,6 +49,17 @@ impl Workspace {
         }
     }
 
+    /// Applies the saved choice (also when the gateway's settings arrive). A name's avatar takes
+    /// room in its line, so transcripts are remeasured as for a text size.
+    pub(crate) fn sync_agent_avatars(&mut self, window: &mut Window) {
+        if hermes_desktop_gpui::ui_settings::set_agent_avatars(self.ui_settings.agent_avatars) {
+            for tile in self.tabs.iter().chain(self.closing.iter()) {
+                tile.remeasure();
+            }
+            window.on_next_frame(|window, _| window.refresh());
+        }
+    }
+
     fn text_size_row(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let this = cx.entity().downgrade();
         row()
@@ -290,6 +301,22 @@ impl Workspace {
                     );
                 }
                 rows.push(self.text_size_row(palette, cx));
+                rows.push(
+                    switch(
+                        "setting-agent-avatars",
+                        "Agent avatars",
+                        self.ui_settings.agent_avatars,
+                        palette,
+                    )
+                    .description("Show each agent's creature beside its name.")
+                    .probe(probe::region(&self.probe, "setting-agent-avatars", None))
+                    .on_toggle(self.act(cx, |app, _, cx| {
+                        app.ui_settings.agent_avatars = !app.ui_settings.agent_avatars;
+                        app.save_ui_settings(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
                 // The heading, then the thumbnail grid.
                 wide.push(rows.len() + 1);
                 rows.extend(self.backdrop_rows(palette, cx));

@@ -177,6 +177,18 @@ pub fn set_text_scale(scale: f32) -> bool {
     TEXT_SCALE.swap(scale.to_bits(), std::sync::atomic::Ordering::Relaxed) != scale.to_bits()
 }
 
+/// Whether agents' names wear their avatars.
+static AGENT_AVATARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn agent_avatars() -> bool {
+    AGENT_AVATARS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Shows or hides every avatar; true when it changed (so layouts must be redone).
+pub fn set_agent_avatars(on: bool) -> bool {
+    AGENT_AVATARS.swap(on, std::sync::atomic::Ordering::Relaxed) != on
+}
+
 /// How strongly the veil darkens (or, in Light, pales) an artwork, in
 /// percent. Higher reads more calmly; lower shows more of the painting.
 pub const VEIL_DEFAULT: u8 = 62;
@@ -230,6 +242,8 @@ pub struct UiSettings {
     pub suggest_next: bool,
     /// The radial context meter beside Live voice in the composer.
     pub composer_context_meter: bool,
+    /// The creature beside each agent's name. Off, names keep their colour and their link.
+    pub agent_avatars: bool,
 }
 
 impl Default for UiSettings {
@@ -255,6 +269,7 @@ impl Default for UiSettings {
             context_meter: false,
             suggest_next: true,
             composer_context_meter: true,
+            agent_avatars: true,
         }
     }
 }
@@ -399,6 +414,16 @@ mod tests {
         assert_eq!(saved["suggestNext"], false);
         let back = UiSettings::from_value(saved);
         assert!(!back.suggest_next && !back.composer_context_meter);
+    }
+
+    #[test]
+    fn agent_avatars_default_on_and_opt_out_round_trips() {
+        assert!(UiSettings::from_value(serde_json::json!({"statusOpen": false})).agent_avatars);
+        let mut settings = UiSettings::default();
+        settings.agent_avatars = false;
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert_eq!(saved["agentAvatars"], false);
+        assert!(!UiSettings::from_value(saved).agent_avatars);
     }
 
     #[test]

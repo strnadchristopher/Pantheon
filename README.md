@@ -5,39 +5,127 @@
   </picture>
 </h1>
 
-**Build with your AI agent. See what it's doing, steer it while it works, and pick up where you left off.**
+<p align="center"><b>Run a team of AI agents from one fast, native desktop app.</b></p>
 
-Pantheon is an independent fork of Hermes Agent. It brings the agent, its projects, and the evidence of its work into one workspace. Run the gateway where your files and tools live. Open the same conversations from the native desktop, the terminal, or the companion iPhone app.
+<p align="center">
+  <a href="#install-pantheon">Install</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#the-numbers">The numbers</a> ·
+  <a href="#hermes-plugins">Plugins</a> ·
+  <a href="https://ko-fi.com/strnadchristopher">Support on Ko-fi</a>
+</p>
 
-**[Install Pantheon](#install-pantheon)** · [Develop Pantheon](#develop-pantheon) · [Benchmarks](#a-faster-lighter-desktop)
+![The main agent, Juno, reporting on two projects, with a pane of questions and pull requests that need an answer](assets/pantheon/desktop-home.webp)
 
-## Our mission: simplicity
+Tell one agent what you want. It hands the work to a manager for each project, and the manager starts a separate agent for each task. You see what is running, what is finished and what needs an answer from you.
 
-Simplicity is Pantheon's north star. We trim the fat, silence the noise, and let the models handle the annoying state problems for you. The frontend runs lean. Most of all, the agent gets the job done and never leaves you hanging.
+- **Light.** The desktop is written in Rust on [GPUI](https://www.gpui.rs/), the UI framework behind the Zed editor. There is no browser inside. It is ready in half a second and uses about a fifth of the memory of the Electron app it replaces. [See the numbers](#the-numbers).
+- **Simple.** One sidebar, one conversation, one board. If a control doesn't help you direct the work, it isn't on screen.
+- **Compatible.** Pantheon is a fork of [Hermes Agent](https://github.com/NousResearch/hermes-agent) and runs its backend plugins. In a random sample of 300 from the plugin catalog, 242 registered the same tools, hooks and commands in both. [See the limits](#hermes-plugins).
 
-## Work from a project
+Bring your own model: Pantheon connects to Anthropic, OpenAI, OpenRouter, Ollama, LM Studio and about 30 other providers. It is free and MIT licensed.
 
-Give a project its folders and instructions. Its **Project Manager** keeps a continuing conversation about what you're building. Open the project to see that conversation beside its board. The board shows queued tasks, what is in progress, what needs you, and pull requests ready to review. Open a card to read the underlying conversation and steer the work.
+## How it works
 
-**Oracle** is the place to start when a request spans projects or you want to know what needs your attention. It can hand work to a Project Manager and hear back as the work changes. For work outside a project, Oracle can delegate to a **subagent**. Each subagent is a separate agent session you can open and talk to. Oracle keeps the outcome and links back to the work.
+```mermaid
+flowchart TD
+    You([You]) --> Main["<b>Main agent</b><br/>carries the name you give it"]
+    Main --> PM1["<b>Project Manager</b><br/>your game"]
+    Main --> PM2["<b>Project Manager</b><br/>your website"]
+    Main --> Sub["<b>Subagent</b><br/>work outside any project"]
+    PM1 --> T1["<b>Agent thread</b><br/>fix the level loader"]
+    PM1 --> T2["<b>Agent thread</b><br/>add the audio cue"]
+    PM2 --> T3["<b>Agent thread</b><br/>rewrite the pricing page"]
+```
 
-If you're building a game, ask Oracle to have the game's manager investigate a hitch in the level loader, check a new audio cue, and report back with the test results. You can open each thread and give feedback while the other work continues. If you're working on Pantheon itself, use the same board for the gateway fix, the desktop regression, and the pull request. Put the chat and the changes beside each other to review the patch while the agent runs its checks.
+| | What it does | When you talk to it |
+| --- | --- | --- |
+| **Main agent** | Knows every project. Passes work to the right Project Manager and tells you when something changes or needs you. | Most of the time. Start here. |
+| **Project Manager** | One lasting conversation per project, next to the project's board. Keeps your standing instructions, starts threads and reports back. | To plan, or to go deep on one project. |
+| **Agent thread** | One agent on one task, with its own conversation and tools. | To steer that task, answer its question or read what it did. |
 
-![A launch review in the native Pantheon desktop with a checklist, notes, and changed files](assets/pantheon/launch-review.webp)
+Each level is an ordinary chat, so you can open any of them and type. Skip the hierarchy whenever you like: **New chat** gives you a plain conversation with an agent.
 
-## Stay in the work
+### Your main agent
 
-- **See progress as it happens.** Chat rows show the latest action or message. The transcript records tool steps and their results. Open a step for the command and output, and use the changes and artifacts panes to inspect what it produced.
-- **Keep a shared set of active chats.** Open a chat on one device and it appears in Active on the others. Closing it removes it from Active. A running turn can finish in the background.
-- **Run recurring work.** Open Routines to see each schedule, the next run, and the last outcome. Check what failed or needs a decision, run a routine now, pause it, or edit its schedule.
-- **Talk while the agent works.** Start Live voice from the composer. The gateway chooses a usable configured provider. Voice can hand work to the agent in the open conversation, and you can keep talking while that work runs. Provider preference lives in Settings → Voice.
-- **Use your phone as a control surface.** Connect the iPhone companion to the gateway to open conversations, send follow-ups, and manage routines while you're away from the desktop.
+This is the view we recommend living in. It carries your agent's own name, or **Main Agent** until you choose one. Ask for something in plain words, such as "have the game's manager find the hitch in the level loader and send me the test results". It goes to that project, and the answer comes back to the same conversation.
 
-## A faster, lighter desktop
+The pane beside the chat lists what needs you across every project: questions, approvals, pull requests ready to merge and finished work.
 
-Pantheon ships a native Rust client built with GPUI. Its native binary replaces the fork's previous Chromium-based Electron bundle. The app keeps drafts and rendering local. The gateway sends incremental events and compact transcript updates so reopening a long chat takes less data and time.
+### The board
 
-The repository benchmarks cover startup, opening and reopening chats, and traffic across a session with tools and a reconnect. See the [native timing benchmark](apps/desktop-gpui/scripts/run-kpi-bench) and the [wire benchmark](apps/desktop-gpui/tests/wire_bytes_bench.rs).
+![A Project Manager's conversation beside its board, with tasks under Needs You, In Progress and PR Open](assets/pantheon/desktop-board.webp)
+
+Every project has a board with six columns: **To Do**, **Triage**, **In Progress**, **Needs You**, **PR Open** and **Done**. Cards move as agents work. A card is a thread, so opening it opens the conversation. When a thread opens a pull request on GitHub, its card moves to PR Open, and you can review and merge it from there.
+
+### The sidebar
+
+<img src="assets/pantheon/desktop-sidebar.webp" width="340" align="right" alt="The sidebar: New chat, search, the main agent, Jobs, Artifacts, Projects, then chats grouped by what they need">
+
+The sidebar follows the same order as the work, from top to bottom:
+
+1. **New chat** and **search**, for a plain conversation or to find an old one.
+2. **Your main agent**, by name. This is the way back to the one conversation that covers everything.
+3. **Jobs** for work that runs on a schedule and **Artifacts** for the files your agents made.
+4. **Projects**. Open one to get its Project Manager and board side by side. A dot marks a board with news.
+5. **Your chats**, grouped into **Needs You**, **In Progress** and **Done**, or by project if you prefer. Each row shows its project, its agent and the latest step. Any section folds away.
+
+The layout buttons and settings sit along the edge, and the sidebar hides when you want the whole window.
+
+<br clear="right">
+
+## More than a chat window
+
+![An agent thread tracing a slow level load, with the measurements in a table](assets/pantheon/desktop-thread.webp)
+
+- **Watch the work.** Each tool step is in the transcript. Open one for the command and its output.
+- **Follow a name.** Every agent has a name and its own avatar. Click a name in any chat to open that agent's thread, or rest on it to see what the agent is doing.
+- **Steer mid-task.** Send a message while an agent is working and it adjusts. You don't have to stop it.
+- **Tile your chats.** Put several conversations side by side in a grid, columns or two tiling layouts.
+- **Schedule jobs.** Run one every morning or every hour. See the last result and the next run, and pause or run it now.
+- **Talk to it.** Start Live voice from the composer and keep talking while the agent works.
+- **Keep the agent where your files are.** The gateway does the work and the app is a window onto it. Run both on one machine, or connect to a gateway on another.
+- **Reach it from chat apps.** The gateway also speaks Telegram, Discord, Slack, Signal, WhatsApp, Matrix, email and more.
+
+## The numbers
+
+The same release of Pantheon shipped as both an Electron app and the GPUI app, so we could compare them directly.
+
+| | GPUI (Rust) | Electron |
+| --- | ---: | ---: |
+| Launch until the window has settled | **0.50 s** | 2.58 s |
+| Memory at rest, all app processes | **89 MB** | 451 MB |
+| Idle CPU, share of one core | 0.63% | 0.83% |
+| Video memory | 102 MB | **52 MB** |
+| Download, Linux x64 | **18.5 MB** | 158 MB |
+| Unpacked, Linux x64 | **56 MB** | 366 MB |
+
+Idle CPU is close to a tie, and the GPUI app uses more video memory.
+
+**How we measured.** Release `20261211.0715-08997eec179b` of both apps, on a Ryzen 9 5900X with 32 GB of RAM and a Radeon RX 6950 XT, running CachyOS. Both connected to the same local gateway with 60 short chats, in a 1280x860 window on a headless display. The table shows the median of five launches each, taken in alternating order after one unmeasured launch, so these are warm starts. Another job loaded the machine during the second round. Memory is proportional set size after 15 idle seconds, and CPU is averaged over the next 30. The gateway runs separately and is not counted for either app.
+
+To repeat it, use [`run-desktop-compare`](apps/desktop-gpui/scripts/run-desktop-compare).
+
+## Hermes plugins
+
+Pantheon runs Hermes backend plugins: tools, hooks, slash commands, skills, chat platforms, model providers and memory providers. We tested that by loading 300 plugins, picked at random from the 2,970 in the catalog, into Pantheon and into Hermes Agent 1.1.2.
+
+| Result | Plugins |
+| --- | ---: |
+| Registered the same things in both | 242 |
+| Loaded in both, but registered nothing the test can see | 29 |
+| Loaded in neither, mostly because a Python package or the plugin's entry file was missing | 23 |
+| Could not be downloaded | 5 |
+| Killed during the Pantheon run, then registered the same things in both when rerun alone | 1 |
+
+We also called every tool those plugins added, 714 in all. 707 gave matching answers, and the other 7 gave a different answer each time even on the same side. Most answers were errors, because the test has no accounts, keys or network. 169 were real results. We fired the plugins' hooks too. 162 of 164 answered the same, one gives a new answer every time, and one describes the source folder it runs in, which differs between the two. So this shows that plugins behave the same in both, not that every plugin does its job.
+
+**What doesn't carry over**
+
+- **Desktop interfaces written in JavaScript, React or HTML.** The app has no browser to run them. 88 of the 300 plugins include one. Their backend parts can still load.
+- **The newest Hermes plugin calls.** Pantheon has 51 of the 54 hook names and 32 of the 41 registration methods in Hermes 1.1.2. A plugin that needs a missing one may not work.
+
+A plugin can draw its own native pages, panes and settings from Python, with no desktop rebuild. See the [plugin guide](apps/desktop-gpui/PLUGINS.md). To repeat the test, run [`scripts/bench/plugin_compat.py`](scripts/bench/plugin_compat.py) with `--sample 300 --seed 20261228`.
 
 ## Install Pantheon
 
@@ -98,6 +186,10 @@ Open a new terminal and run `hermes`.
 | Fix a problem | `hermes doctor` |
 
 The command is `hermes` and your data lives in `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows). Some file names still say Hermes. Desktop notifications use `notify-send`, and media previews use FFmpeg when it is installed. The [packaging guide](apps/desktop-gpui/packaging/README.md) covers rollback, and the [Hermes documentation](https://hermes-agent.nousresearch.com/docs/) covers the shared agent and CLI.
+
+## Support Pantheon
+
+Pantheon is built by one person. If it saves you time, you can [buy me a coffee on Ko-fi](https://ko-fi.com/strnadchristopher). A star helps other people find it.
 
 ## Develop Pantheon
 

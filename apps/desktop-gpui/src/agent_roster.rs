@@ -5,7 +5,7 @@ use crate::{agent_avatar_ui, theme::Palette};
 use gpui::{App, Context, FontWeight, Global, Render, SharedString, Window, div, prelude::*, px};
 use hermes_desktop_gpui::{
     agent_mentions as mentions, markdown::Style, oracle_attention::GroupKey, project_board::Status,
-    session_ref::OPEN,
+    session_ref::AGENT, ui_settings::agent_avatars,
 };
 use std::{collections::HashMap, ops::Range, time::Duration};
 
@@ -119,8 +119,10 @@ pub(crate) fn present(
     if names.is_empty() {
         return None;
     }
+    // The mark holds the avatar's place, so without avatars there is none.
+    let mark = if agent_avatars() { mentions::MARK } else { "" };
     let moved = |range: &Range<usize>| {
-        mentions::shifted(range.start, &names)..mentions::shifted(range.end, &names)
+        mentions::shifted(range.start, &names, mark)..mentions::shifted(range.end, &names, mark)
     };
     let spans = spans
         .iter()
@@ -131,10 +133,10 @@ pub(crate) fn present(
         .map(|(range, url)| (moved(range), url.clone()))
         .chain(names.iter().filter_map(|range| {
             let agent = named(first_word(&text[range.clone()]))?;
-            Some((moved(range), format!("{OPEN}{}", agent.session)))
+            Some((moved(range), format!("{AGENT}{}", agent.session)))
         }))
         .collect();
-    Some((mentions::marked(text, &names), spans, links))
+    Some((mentions::marked(text, &names, mark), spans, links))
 }
 
 /// The card under a hovered name: who, on which thread, and what they are doing now.
@@ -171,7 +173,7 @@ impl Render for AgentCard {
             .border_color(palette.line)
             .shadow_md()
             .font_family("Geist")
-            .child(agent_avatar_ui::avatar(&agent.name, 32.))
+            .children(agent_avatar_ui::avatar(&agent.name, 32.))
             .child(
                 div()
                     .flex_1()
