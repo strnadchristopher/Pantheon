@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from agent.image_eviction_policy import images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
+from agent.image_eviction_policy import _tool_result_parts, images_all_within_many_image_limit, latched_retire_count, outbound_image_retire_count, outbound_retired_image_ids
+from agent.image_replay import has_replayable_images, retire_replayable_images
 from agent.audio_eviction_policy import AUDIO_PART_TYPES, audio_part_context_tokens, strip_stale_audio_and_video
 from agent.compression_marker import (
     ELISION_MARKER_MAX_LEN,
@@ -1203,9 +1204,9 @@ def _estimate_msg_budget_tokens(msg: dict, charge_stale_thinking: bool = True) -
     and always-replayed provider fields. Always-replayed fields are charged because the preflight estimator sees
     the full shape; a mismatched size class protects blob-heavy rows as "small" and compaction re-fires.
     ``charge_stale_thinking=False`` skips newest-turn-only thinking keys. Accounting only; never mutates."""
-    # Charge the wire substitute, not both it and the clean display content.
-    sidecar = msg.get("api_content")
-    content = sidecar if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") else msg.get("content") or ""
+    # Charge the wire substitute, not both it and the clean display content (an image turn's only adds a note).
+    sidecar, content = msg.get("api_content"), msg.get("content") or ""
+    content = sidecar if isinstance(sidecar, str) and sidecar and msg.get("role") in ("user", "assistant") and isinstance(content, str) else content
     text_tokens = estimate_tokens_rough(content) if isinstance(content, str) else _content_length_for_budget(content) // _CHARS_PER_TOKEN
     tokens = text_tokens + 10  # +10 for role/key overhead
     tokens += sum(estimate_tokens_rough(str(tc)) for tc in msg.get("tool_calls") or [] if isinstance(tc, dict))
@@ -1336,14 +1337,9 @@ def _replace_image_parts(parts: Any, placeholder: str) -> Optional[list[Any]]:
     return [{"type": "text", "text": placeholder} if _is_image_part(p) else p for p in parts]
 
 
-def _tool_result_parts(content: Any) -> Any:
-    """Part list of a tool-result body, unwrapping the ``_multimodal`` envelope."""
-    return content.get("content") if isinstance(content, dict) and content.get("_multimodal") else content
-
-
 def _tool_content_has_images(content: Any) -> bool:
-    """True when a tool-result body (part list or ``_multimodal`` envelope) carries images."""
-    return _content_has_images(_tool_result_parts(content))
+    """True when a tool-result body (part list, ``_multimodal`` envelope or rebuilt text row) carries images."""
+    return _content_has_images(_tool_result_parts(content)) or has_replayable_images(content)
 
 
 def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -1352,6 +1348,8 @@ def _strip_images_from_tool_msg(msg: dict[str, Any]) -> Optional[dict[str, Any]]
     if isinstance(content, dict) and content.get("_multimodal"):
         summary = content.get("text_summary") or "[screenshot removed to save context]"
         return _rewritten(msg, f"[screenshot removed] {str(summary)[:200]}")
+    if has_replayable_images(content):
+        return _rewritten(msg, retire_replayable_images(content))
     stripped = _replace_image_parts(content, "[screenshot removed to save context]")
     return None if stripped is None else _rewritten(msg, stripped)
 
@@ -1515,7 +1513,7 @@ def _strip_historical_media(messages: list[dict[str, Any]], spared: range = rang
         content = msg.get("content")
         # Native multimodal envelope: route through the tool-message stripper
         # (collapses to text summary, drops stale api_content sidecar).
-        if msg.get("role") == "tool" and isinstance(content, dict) and content.get("_multimodal"):
+        if msg.get("role") == "tool" and not isinstance(content, list):
             return _strip_images_from_tool_msg(msg) if _tool_content_has_images(content) else None
         return _rewritten(msg, _strip_images_from_content(content)) if _content_has_images(content) else None
 

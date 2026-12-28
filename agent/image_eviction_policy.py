@@ -286,3 +286,8 @@ def _retire_count_for_request(
         if _fits(total - retire):
             break
     return retire
+
+
+def _tool_result_parts(content: Any) -> Any:
+    """Part list of a tool-result body, unwrapping the ``_multimodal`` envelope."""
+    return content.get("content") if isinstance(content, dict) and content.get("_multimodal") else content
