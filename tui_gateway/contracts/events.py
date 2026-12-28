@@ -147,6 +147,14 @@ class UserEchoAttachment(Payload):
     ref: str
 
 
+class AgentSender(Payload):
+    """The project agent that wrote a message, and its thread (``gateway/session_agent_message.py``).
+    The stored user row carries the same object as ``display_metadata.agent_message``."""
+
+    agent_name: str
+    session_id: str
+
+
 class UserEcho(Payload):
     """``tui_gateway/user_echo.py``: the person's prompt that started this turn (``user-echo-v1``).
     ``text`` is the prompt as the transcript stores it; a client renders the transcript's bubble as
@@ -161,6 +169,8 @@ class UserEcho(Payload):
     attachments: list[UserEchoAttachment] = Field(default_factory=list)
     #: ``@session:`` references in ``text``, in order of first appearance.
     session_refs: list[str] = Field(default_factory=list)
+    #: Set when another project agent, not the person, wrote ``text``.
+    agent_sender: AgentSender | None = None
 
 
 class MessageStartPayload(Payload):

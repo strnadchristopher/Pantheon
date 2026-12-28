@@ -13,6 +13,7 @@ from persistence.core.errors import AuthorityRefusal
 
 HIDDEN = 'hidden'
 ORACLE_HANDOFF = 'oracle_handoff'
+AGENT_MESSAGE = 'agent_message'
 _TITLE_PREVIEW_LIMIT = 1000
 _SUBMIT_FIELDS = ('display_kind', 'title_preview')
 _display_turn: ContextVar[tuple | None] = ContextVar('display_turn', default=None)
@@ -46,6 +47,12 @@ def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
     admission validator: only an object admission itself could have committed is accepted."""
     if committed == {'kind': ORACLE_HANDOFF}:
+        return committed
+    if isinstance(committed, dict) and committed.get('kind') == AGENT_MESSAGE:
+        sender = committed.get('sender')
+        if (set(committed) != {'kind', 'sender'} or not isinstance(sender, dict)
+                or set(sender) != {'agent_name', 'session_id'} or not all(isinstance(v, str) and v for v in sender.values())):
+            raise AuthorityRefusal('invalid_params')
         return committed
     if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview'}:
         raise AuthorityRefusal('invalid_params')
@@ -94,10 +101,16 @@ def admission_display(event):
     return bound[1]
 
 
+def sender_metadata(committed):
+    """The stored user row's ``agent_message`` key: which agent wrote it, and its thread."""
+    return {AGENT_MESSAGE: committed['sender']} if committed.get('kind') == AGENT_MESSAGE else {}
+
+
 def worker_display_kwargs():
     """``run_conversation`` persistence kwargs of the managed child's single admitted turn."""
     bound = _display_turn.get()
     committed = bound[1] if bound is not None else {}
+    metadata = {**sender_metadata(committed),
+                **({'title_preview': committed['title_preview']} if committed.get('title_preview') else {})}
     return {**({'persist_user_display_kind': committed['kind']} if committed.get('kind') else {}),
-            **({'persist_user_display_metadata': {'title_preview': committed['title_preview']}}
-               if committed.get('title_preview') else {})}
+            **({'persist_user_display_metadata': metadata} if metadata else {})}

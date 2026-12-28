@@ -5542,6 +5542,26 @@
         "title": "AgentProcessRow",
         "type": "object"
       },
+      "AgentSender": {
+        "additionalProperties": false,
+        "description": "The project agent that wrote a message, and its thread (``gateway/session_agent_message.py``).\nThe stored user row carries the same object as ``display_metadata.agent_message``.",
+        "properties": {
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_name",
+          "session_id"
+        ],
+        "title": "AgentSender",
+        "type": "object"
+      },
       "AgentsListParams": {
         "additionalProperties": false,
         "properties": {
@@ -10482,7 +10502,8 @@
               {
                 "enum": [
                   "hidden",
-                  "oracle_handoff"
+                  "oracle_handoff",
+                  "agent_message"
                 ],
                 "type": "string"
               },
@@ -55379,6 +55400,17 @@
             },
             "title": "Session Refs",
             "type": "array"
+          },
+          "agent_sender": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentSender"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

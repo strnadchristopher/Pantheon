@@ -5954,7 +5954,7 @@ export interface CanonicalPendingAdmission {
   steering?: boolean | null
   client?: CanonicalClientLabel | null
   automation?: boolean | null
-  display_kind?: 'hidden' | 'oracle_handoff' | null
+  display_kind?: 'hidden' | 'oracle_handoff' | 'agent_message' | null
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
@@ -7030,6 +7030,7 @@ export interface UserEcho {
   message_uid?: string | null
   attachments?: UserEchoAttachment[]
   session_refs?: string[]
+  agent_sender?: AgentSender | null
 }
 /** One file the echoed prompt carried. ``ref`` is the token the transcript projects a stored user image row with (``@image:<path>``, quoted like ``format_reference_value``). */
 export interface UserEchoAttachment {
@@ -7038,6 +7039,11 @@ export interface UserEchoAttachment {
   kind: 'image' | 'file'
   path: string
   ref: string
+}
+/** The project agent that wrote a message, and its thread (``gateway/session_agent_message.py``). The stored user row carries the same object as ``display_metadata.agent_message``. */
+export interface AgentSender {
+  agent_name: string
+  session_id: string
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {
