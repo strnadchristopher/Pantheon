@@ -31,7 +31,7 @@ from agent.subagents.child_run import (
     _lease_child_credential, _merge_late_steer, _register_child, _reserve_child_transcript, _Heartbeat, _validate_child_output_schema,
 )
 from agent.subagents.config import (
-    _get_max_concurrent_children,
+    _get_max_concurrent_children, _get_max_pending_children,
     _get_max_spawn_depth, _get_oneshot_max_children, _get_orchestrator_enabled,
     _inherit_parent_capabilities, _merge_request_overrides, _resolve_child_credential_pool,
     _resolve_child_runtime,
@@ -721,7 +721,8 @@ def delegate_task(
     _route_resolution_ms = 0.0
 
     max_children = _get_max_concurrent_children()
-    task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
+    task_list, err = _normalize_task_list(
+        goal, context, tasks, output_schema, top_role, _get_max_pending_children())
     if not err:
         task_schemas, err = _coerce_task_schemas(task_list, output_schema)
     if not err:

@@ -480,7 +480,7 @@ def _derive_owner_profile_home(child: Any, parent_agent: Any, owner_session_reco
 
 def _register_child(
     child: Any, parent_agent: Any, goal: str, *, owner_session_id: Optional[str], owner_transport: Any,
-    owner_session_record: Any,
+    owner_session_record: Any, queued: bool = False,
 ) -> Optional[str]:
     """Register the live child in the module registry; return its subagent_id. Test doubles without a stable string
     ``_subagent_id`` are not registered (None) and the caller skips every registry interaction for them."""
@@ -498,8 +498,8 @@ def _register_child(
     # polls never rescan prompts or run Path.resolve() while holding the registry lock.
     goal_preview = _preview_goal(goal)
     owner_profile_home = _derive_owner_profile_home(child, parent_agent, owner_session_record)
-    started_at = time.time()
-    if isinstance(identity := getattr(child, "_progress_identity_ref", None), dict):
+    started_at = time.time()  # a queued child's is re-stamped when it starts
+    if not queued and isinstance(identity := getattr(child, "_progress_identity_ref", None), dict):
         identity["started_at"] = started_at
     _register_subagent({
         "subagent_id": _subagent_id,
@@ -509,7 +509,7 @@ def _register_child(
         "goal_preview": goal_preview,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
         "model": _str_or_none(getattr(child, "model", None)),
-        "started_at": started_at, "status": "running", "tool_count": 0, "agent": child,
+        "started_at": started_at, "status": "queued" if queued else "running", "tool_count": 0, "agent": child,
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
         # ownership when the weakref chain breaks.

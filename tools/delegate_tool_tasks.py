@@ -80,7 +80,7 @@ def _normalize_task_list(
     if tasks and isinstance(tasks, list):
         if len(tasks) > max_children:
             return None, (
-                f"Too many tasks: {len(tasks)} provided, but max_concurrent_children is {max_children}. "
+                f"Too many tasks: {len(tasks)} provided, but the limit of running plus queued is {max_children}. "
                 f"Either reduce the task count, split into multiple delegate_task calls, or increase "
                 f"delegation.max_concurrent_children in config.yaml."
             )

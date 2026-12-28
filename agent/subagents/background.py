@@ -33,6 +33,7 @@ from persistence.authority.coordination import (
 from agent.daemon_pool import DaemonThreadPoolExecutor
 from storage_user_copy import error_type_name
 from tools.context import propagate_context_to_thread
+from agent.subagents.config import QUEUE_FACTOR
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.receipts import mark_shared_workspace
@@ -63,6 +64,7 @@ ADMISSION_CONFLICT_ERROR = ("Failed to schedule async delegation: its delegation
                             "Background work was not started.")
 # The backend is retiring: no background work is admitted, so the caller may still run it inline.
 RETIRING = "retiring"
+QUEUE_FULL = "queue_full"
 _DEFAULT_MAX_ASYNC_CHILDREN = 3
 # Completed records retained (in memory and in the ledger) for status queries.
 _MAX_RETAINED_COMPLETED = 50
@@ -861,7 +863,7 @@ def _drop_unsubmitted(record: dict[str, Any], *, confirmed: bool) -> bool:
 
 
 @contextmanager
-def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None):
+def registered_dispatches(units, *, max_async_children, capacity_error, unwithdrawn=None, max_pending=None):
     """Register every unit passed in, in ONE durable write before any of them starts, then yield
     ``submit(delegation_id, runner)``. A refused registration yields a ``submit`` that answers that refusal;
     on exit every registered unit that was not submitted is withdrawn, and the ID of each withdrawal that
@@ -873,7 +875,7 @@ def registered_dispatches(units, *, max_async_children, capacity_error, unwithdr
             return
         now = time.time()
         records = [_dispatch_record(dispatched_at=now, **fields) for fields in units]
-        live_units, refusal = _register_dispatch(records, max_async_children, capacity_error)
+        live_units, refusal = _register_dispatch(records, max_pending or max_async_children, capacity_error)
         if refusal is not None:
             yield lambda _delegation_id, _runner: refusal
             return
@@ -915,15 +917,19 @@ def _dispatch(*, runner, max_async_children, capacity_error, **kwargs) -> dict[s
         return submit(kwargs["delegation_id"], runner)
 
 
+def _outstanding_tasks(record: dict[str, Any]) -> int:
+    """Children of a unit that are running or queued (recorded finished ones no longer count)."""
+    tasks = record.get("task_indexes") or record.get("goals") or [None]
+    return max(0, len(tasks) - len(record.get("_finished_children") or ()))
+
+
 def _register_dispatch(
-    records: list[dict[str, Any]], max_async_children: int, capacity_error: str,
+    records: list[dict[str, Any]], max_pending: int, capacity_error: str,
 ) -> tuple[int, Optional[dict[str, str]]]:
     """Capacity check + insert of every record happen under ONE lock hold so concurrent dispatches can't both
-    pass the check and exceed the cap. At capacity the call is REJECTED (never queued) so a runaway model can't
-    pile up unbounded background work. The first record's ``slot_key`` names the pool slot the call occupies;
-    the units of one delegate_task call share it, so splitting a call takes no extra slot while that slot is
-    held. A later registration round of the call (after an inline fallback) needs a slot of its own once the
-    slot's first unit finished. One durable write then records them all."""
+    pass the check and exceed the limit. At most ``max_pending`` children are accepted, running and queued; past that
+    the call is REJECTED, so a runaway model can't pile up unbounded background work. One durable write then records
+    them all."""
     record = records[0]
     additions = {r["delegation_id"]: r for r in records}
     delegation_id = record["delegation_id"]
@@ -936,10 +942,9 @@ def _register_dispatch(
             if len(additions) != len(records) or any(did in _records for did in additions):
                 logger.warning("Async delegation %s refused: an ID of the call is repeated or already in use in this process", delegation_id)
                 return 0, {**failed, "error": ADMISSION_CONFLICT_ERROR}
-            active_slots = {r.get("slot_key") or r["delegation_id"] for r in _records.values()
-                            if r.get("status") in _ACTIVE_STATES}
-            if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
-                return 0, {"status": "rejected", "error": capacity_error}
+            pending = sum(_outstanding_tasks(r) for r in _records.values() if r.get("status") in _ACTIVE_STATES)
+            if pending + sum(map(_outstanding_tasks, records)) > max_pending:
+                return 0, {"status": "rejected", "reason": QUEUE_FULL, "error": capacity_error.format(pending=pending)}
             _records.update(additions)
             live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
         _persist_dispatch(*records)
@@ -964,7 +969,7 @@ def _dispatch_record(
     toolsets: Optional[list[str]], role: str, model: Optional[str], session_key: str,
     parent_session_id: Optional[str], dispatched_at: float, origin_ui_session_id: str,
     origin_session_id: str, interrupt_fn: Optional[Callable[[], None]],
-    progress_fn: Optional[Callable[[], tuple]], slot_key: Optional[str] = None,
+    progress_fn: Optional[Callable[[], tuple]], release_fn: Optional[Callable[[], Any]] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
@@ -977,7 +982,7 @@ def _dispatch_record(
         **_capture_routing_origin(),
         "status": "running", "dispatched_at": dispatched_at, "completed_at": None,
         "interrupt_fn": interrupt_fn, **({"is_batch": True} if is_batch else {}), "progress_fn": progress_fn,
-        "slot_key": slot_key or delegation_id,
+        "_release_fn": release_fn,
         **({"task_transcripts": dict(task_transcripts)} if task_transcripts else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
@@ -1050,6 +1055,15 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     return {"status": "dispatched", "delegation_id": delegation_id}
 
 
+def _capacity_error(max_async_children: int, limit: int) -> str:
+    """``{pending}`` is filled in at refusal time."""
+    return (
+        "Async delegation capacity reached: {pending} subagent(s) are already running or queued and this call would "
+        f"pass the limit of {limit} (delegation.max_concurrent_children={max_async_children}). Nothing was started. "
+        "Wait for results to re-enter the chat, send fewer tasks, or raise delegation.max_concurrent_children in "
+        "config.yaml.")
+
+
 def dispatch_async_delegation(
     *, goal: str, context: Optional[str], toolsets: Optional[list[str]], role: str, model: Optional[str],
     session_key: str, parent_session_id: Optional[str] = None, runner: Callable[[], dict[str, Any]],
@@ -1068,10 +1082,7 @@ def dispatch_async_delegation(
         parent_session_id=parent_session_id, runner=runner,
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn,
-        capacity_error=(
-            f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
-            "(its result will re-enter the chat), or run this task synchronously (background=false). "
-            "Raise delegation.max_concurrent_children in config.yaml to allow more concurrent background subagents."))
+        capacity_error=_capacity_error(max_async_children, max_async_children))
 
 
 def _batch_goal(goals, task_indexes):
@@ -1079,17 +1090,13 @@ def _batch_goal(goals, task_indexes):
     return selected[0] if len(selected) == 1 else f"{len(selected)} parallel subagents: " + "; ".join(g[:40] for g in selected)
 
 
-def registered_batch(units, *, goals, context, role, max_async_children, toolsets=None, slot_key=None,
-                     unwithdrawn=None, **routing):
-    slot_key = slot_key or units[0]["delegation_id"]
+def registered_batch(units, *, goals, context, role, max_async_children, toolsets=None, unwithdrawn=None, **routing):
     fields = [dict(**unit, goal=_batch_goal(goals, unit["task_indexes"]), goals=goals, context=context,
-                   role=role, toolsets=toolsets, slot_key=slot_key, **routing) for unit in units]
+                   role=role, toolsets=toolsets, **routing) for unit in units]
+    limit = max_async_children * QUEUE_FACTOR  # a batch's tasks queue for a run slot (run_queue)
     return registered_dispatches(
-        fields, max_async_children=max_async_children, unwithdrawn=unwithdrawn,
-        capacity_error=(
-            f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
-            "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
-            "config.yaml to allow more concurrent background units."))
+        fields, max_async_children=max_async_children, unwithdrawn=unwithdrawn, max_pending=limit,
+        capacity_error=_capacity_error(max_async_children, limit))
 
 
 def dispatch_async_delegation_batch(
@@ -1097,14 +1104,14 @@ def dispatch_async_delegation_batch(
     session_key: str, parent_session_id: Optional[str] = None, runner: Callable[[], dict[str, Any]],
     origin_ui_session_id: str = "", origin_session_id: str = "", interrupt_fn: Optional[Callable[[], None]] = None,
     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, delegation_id: Optional[str] = None,
-    progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
+    progress_fn: Optional[Callable[[], tuple]] = None, release_fn: Optional[Callable[[], Any]] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, registration: Optional[Callable] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
-    "total_duration_seconds": N}`` dict. The unit occupies ONE async slot — or joins the slot named
-    by ``slot_key`` (in-unit parallelism is bounded separately) — and produces a SINGLE completion
+    "total_duration_seconds": N}`` dict. Its tasks count against the pending limit (which of them run now is
+    ``run_queue``'s business), and it produces a SINGLE completion
     event carrying per-task ``results``. ``registration`` is the per-unit hand-off seam: the ``submit`` of an
     open ``registered_batch`` that already recorded this unit. With it only ``delegation_id`` and ``runner`` are
     used and every other argument is ignored; without it the unit registers on its own."""
@@ -1112,11 +1119,11 @@ def dispatch_async_delegation_batch(
     if registration is not None:
         return registration(delegation_id, runner)
     unit = dict(delegation_id=delegation_id, model=model, interrupt_fn=interrupt_fn, progress_fn=progress_fn,
-                task_indexes=task_indexes, task_transcripts=task_transcripts)
+                task_indexes=task_indexes, task_transcripts=task_transcripts, release_fn=release_fn)
     with registered_batch(
         [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
         parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
-        max_async_children=max_async_children, slot_key=slot_key,
+        max_async_children=max_async_children,
     ) as submit:
         return submit(delegation_id, runner)
 
@@ -1152,6 +1159,9 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
         record["interrupt_fn"] = None  # drop the closure; child is done
         record["progress_fn"] = None  # stop stale-monitor sampling
         snapshot = dict(record)
+        release_fn = record.pop("_release_fn", None)
+    if release_fn is not None:
+        release_fn()
     lease = snapshot.get("_approval_lease")
     if lease is not None:
         lease.release()

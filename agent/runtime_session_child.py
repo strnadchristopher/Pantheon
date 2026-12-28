@@ -11,8 +11,8 @@ from functools import partial
 from agent.runtime_session_store import RuntimeSessionStore, call_off_event_loop
 
 _REFUSALS = {
-    'delegation_capacity': 'the gateway owner refused another subagent: this execution already runs '
-                           'delegation.max_concurrent_children of them',
+    'delegation_capacity': 'the gateway owner refused another subagent: this execution already has as many '
+                           'running or queued as delegation.max_concurrent_children allows',
     'delegation_depth_exceeded': 'the gateway owner refused a subagent this deep (delegation.max_spawn_depth)',
 }
 

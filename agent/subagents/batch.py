@@ -15,13 +15,19 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
-from agent.subagents.background import ADMISSION_FAILED, RETIRING, _new_delegation_id, record_unit_child
-from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
+from hermes_constants import get_hermes_home
+from agent.subagents.background import ADMISSION_FAILED, QUEUE_FULL, RETIRING, _new_delegation_id, record_unit_child
+from agent.subagents.child_run import (
+    _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
+)
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
-    SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, describe_subagent_failure, format_batch_tag,
+    SUBAGENT_FAILURE_STATUSES, _print_completion_line, _quiet, _safe_progress, describe_subagent_failure,
+    format_batch_tag,
 )
-from agent.subagents.registry import _capture_gateway_steer_authority
+from agent.subagents.registry import _capture_gateway_steer_authority, _drop_queued, _mark_held, _start_queued
+from agent.subagents.resumable import AUTO_AT, classify
+from agent.subagents.run_queue import BACKGROUND, RunQueue, Ticket, stop_requested
 from agent.subagents.results import _finalize_child_results
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -68,8 +74,72 @@ class _Batch:
         }
 
     def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
+        """Run one child, first waiting for its run slot when it holds a queue ticket."""
         from agent.subagents.spawn import _run_single_child
-        return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
+        ticket = getattr(child, "_delegate_ticket", None)
+        if not isinstance(ticket, Ticket):
+            ticket = None
+        try:
+            parent = self.parent_agent if ticket is not None and ticket.follows_parent else None
+            if ticket is not None and not ticket.wait(lambda: stop_requested(child, parent)):
+                return _skip_queued(self, i, child)
+            entry = _run_single_child(
+                task_index=i, goal=task["goal"] + _start_queued(child), child=child, parent_agent=self.parent_agent,
+                **self.owner_kwargs())
+            if ticket is not None and not ticket.follows_parent:  # before this slot is given to the next in line
+                _hold_route(ticket, entry)
+            return entry
+        finally:
+            if ticket is not None:
+                ticket.release()
+
+
+def _route_key(child: Any) -> Optional[str]:
+    """What shares a provider limit: the endpoint, the profile whose credentials it uses, and the fallback chain
+    (a child with another chain still has somewhere to go). None when the child has no known endpoint."""
+    build = getattr(child, "_delegate_resume", None)
+    if not isinstance(build, dict) or not build.get("endpoint"):
+        return None
+    home = getattr(child, "_delegate_profile_home", None) or get_hermes_home()
+    return json.dumps([build["endpoint"], str(home), getattr(child, "_fallback_chain", None)],
+                      sort_keys=True, default=str)
+
+
+def _hold_route(ticket: Ticket, entry: dict[str, Any]) -> None:
+    """A child ended on a limit that names its reset (its own fallback chain already tried): queued tasks on the
+    same route wait for it instead of starting and failing in turn."""
+    _, mode, resets_at = classify(entry, None)
+    if mode == AUTO_AT and ticket.route is not None and resets_at > time.time():
+        for child in ticket.queue.hold(ticket.route, resets_at):
+            _mark_held(child, resets_at)
+
+
+def _enqueue(batch: _Batch, queue: RunQueue, *, follows_parent: bool = False) -> None:
+    """Give every child a place in line; those with no free slot are listed as queued until they start."""
+    for _, task, child in batch.children:
+        child._delegate_ticket, must_wait = queue.join(
+            batch.max_children, follows_parent=follows_parent, child=child, route=_route_key(child))
+        if must_wait:
+            _register_child(child, batch.parent_agent, task["goal"], queued=True, **batch.owner_kwargs())
+
+
+def _dequeue(child: Any) -> None:
+    ticket = getattr(child, "_delegate_ticket", None)
+    if isinstance(ticket, Ticket):
+        ticket.release()
+        child._delegate_ticket = None
+        _drop_queued(child)
+
+
+def _skip_queued(batch: _Batch, i: int, child: Any) -> dict[str, Any]:
+    """A child stopped while it was queued: it never ran."""
+    error = "Stopped while queued: it never started."
+    _safe_progress(getattr(child, "tool_progress_callback", None), "subagent.complete",
+                   preview=error, summary=error, status="interrupted", duration_seconds=0)
+    entry = _fabricated_entry(i, "interrupted", error, child)
+    _drop_queued(child)
+    _release_unstarted_child(batch, child)
+    return entry
 
 
 def _announce_batch(parent_agent, n_tasks: int, live_deleg_id: Optional[str]) -> None:
@@ -134,6 +204,7 @@ def _waiting_on_resume(entry: dict[str, Any]) -> bool:
 def _release_unstarted_child(batch: _Batch, child: Any, *, admission_failed: bool = False) -> None:
     """Teardown for a child whose run never started (``_run_single_child``'s finally never runs for it)."""
     from agent.subagents.resumable import release_unstarted
+    _dequeue(child)
     release_unstarted(child, admission_failed=admission_failed)
     _detach_child(batch.parent_agent, child)
     _close_child(child, "Failed to close a subagent that never started")
@@ -183,7 +254,9 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
         except Exception as exc:
             return _fabricated_entry(idx, "error", str(exc), _child_by_index.get(idx))
 
-    executor = DaemonThreadPoolExecutor(max_workers=batch.max_children)
+    # Queued children each need a thread to wait in: the queue, not the pool, bounds how many run.
+    queued = any(isinstance(getattr(c, "_delegate_ticket", None), Ticket) for c in _child_by_index.values())
+    executor = DaemonThreadPoolExecutor(max_workers=n_here if queued else batch.max_children)
     # ``with`` would join every worker on exit, so a child wedged in an
     # uninterruptible call defeats the interrupt fast-path: the poll loop marks
     # it interrupted and returns, then the join hangs forever. Shutdown without
@@ -235,6 +308,9 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     record (retention pruning happens on future dispatches)."""
     from agent.subagents.live_log import update_manifest_statuses
     results: list = []
+    # A joined call wider than the cap queues among its own children (a detached one already holds tickets).
+    if honor_parent_interrupt and len(batch.children) > batch.max_children:
+        _enqueue(batch, RunQueue(), follows_parent=True)
     if len(batch.children) == 1:
         results.append(batch.run_child(*batch.children[0]))
         # A one-child unit has no join to wait on, but everything after the child returns — host-owned finalize,
@@ -289,15 +365,16 @@ _SYNC_FALLBACK_NOTES = {
         "job, a Kanban worker, or a stateless HTTP endpoint). The subagent(s) ran SYNCHRONOUSLY and the result is included above."
     ),
     RETIRING: "The backend is retiring, so the subagent(s) ran SYNCHRONOUSLY instead of in the background.",
-    "at_capacity": (
-        "The background delegation pool was at capacity (delegation.max_concurrent_children), so the subagent(s) ran "
-        "SYNCHRONOUSLY and the result is included above. Raise "
-        "delegation.max_concurrent_children in config.yaml to allow more concurrent background delegations."
+    "not_accepted": (
+        "The background delegation was not accepted, so the subagent(s) ran SYNCHRONOUSLY and the result is "
+        "included above."
     ),
 }
 
 def _run_sync_with_note(batch: _Batch, reason: str) -> str:
     """Inline fallback: run the batch now and explain why it was not detached."""
+    for _, _, child in batch.children:
+        _dequeue(child)  # a joined run never waits behind background work
     result = _execute_and_aggregate(batch)
     if isinstance(result, dict):
         result["note"] = _SYNC_FALLBACK_NOTES[reason]
@@ -377,6 +454,10 @@ def _batch_progress_token(child_agents: list[Any]) -> tuple:
     # chunk ("receiving stream response"), every tool transition, and every API-call start/completion — so a
     # child streaming a long response is alive even though api_call_count only advances when the call
     # completes (same liveness signal as the compaction inactivity budget, PR #71508).
+    tickets = [t for c in child_agents if isinstance(t := getattr(c, "_delegate_ticket", None), Ticket)]
+    waiting = [t for t in tickets if not (t.started or t.done)]
+    if waiting and not any(t.started and not t.done for t in tickets):
+        return (time.time(),), False  # all of it is waiting for a slot: queued is not stalled
     parts = []
     in_tool = False
     for c in child_agents:
@@ -427,6 +508,11 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
             {"delegation_id": uid, "group": unit.group, "task_indexes": [i for (i, _, _) in unit.children]}
             for unit, uid in units
         ]
+    queued = max(0, n - batch.max_children)
+    if queued:
+        payload["queued"] = queued
+        payload["note"] += (f" At most {batch.max_children} run at once; the rest are queued and start as slots "
+                            "free up.")
     sids = [getattr(c, "_subagent_id", None) for (_, _, c) in running]
     if any(isinstance(s, str) and s for s in sids):
         payload["subagent_ids"] = sids
@@ -467,6 +553,9 @@ def _unit_fields(unit: _Batch, unit_id: Optional[str]) -> dict:
         model=unit.creds["model"] or next(
             (getattr(c, "model", None) for c in child_agents if getattr(c, "model", None)), None),
         interrupt_fn=_interrupt, delegation_id=unit_id,
+        # A force-finalized (stalled) unit must not keep the slots of a child that never returns.
+        release_fn=lambda: [t.release() for c in child_agents
+                            if isinstance(t := getattr(c, "_delegate_ticket", None), Ticket)],
         task_indexes=[i for (i, _, _) in unit.children] if len(unit.children) < len(unit.task_list) else None,
         # Persist locators before starting workers; live_paths omits failed writers and can be compressed.
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
@@ -520,8 +609,9 @@ def _dispatch_background(batch: _Batch) -> str:
     # Call-wide goals: completion formatting indexes them by task_index.
     call = dict(goals=[task["goal"] for task in batch.task_list], context=batch.context,
                 toolsets=None,  # metadata for the completion block only; subagents inherit the parent's toolsets
-                role=batch.top_role, slot_key=units[0].unit_id, **routing)
+                role=batch.top_role, **routing)
     fields = {unit.unit_id: _unit_fields(unit, unit.unit_id) for unit in units}
+    _enqueue(batch, BACKGROUND)
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []
     unwithdrawn: list[str] = []
@@ -542,9 +632,14 @@ def _dispatch_background(batch: _Batch) -> str:
         if fallback is None:
             break
         # Later units are still attached to the parent, so a stop during this inline run reaches them as well;
-        # they register again only once it ends.
+        # they register (and queue) again only once it ends.
+        for _, _, child in (c for unit in units[fallback:] for c in unit.children):
+            _dequeue(child)
         inline_results.extend(_execute_and_aggregate(units[fallback])["results"])
         start = fallback + 1
+        if not unwithdrawn:
+            for unit in units[start:]:
+                _enqueue(unit, BACKGROUND)
         if unwithdrawn:
             # A later unit may still hold its row, so a new registration round would refuse it: run the rest inline.
             logger.warning("delegate_task: could not withdraw unit(s) %s; running the remaining %d unit(s) inline.",
@@ -603,6 +698,14 @@ def _refused_call(batch: _Batch, units: list[_Batch], refusal: dict) -> str:
         _refuse_unlaunched(batch, units, error, completed=True)
         return tool_error(error, status="rejected", reason=ADMISSION_FAILED,
                           **({} if batch.detached_only else {"refused": batch.refused}))
+    if refusal.get("reason") == QUEUE_FULL and not batch.detached_only:
+        from tools.registry import tool_error
+        for _, _, child in batch.children:
+            _release_refused_child(batch, child)
+        entries = [{"task_index": i, "status": "error", "error": refusal["error"]} for i, _, _ in batch.children]
+        _settle_refused_transcripts(entries, batch.live_deleg_id, batch.live_writers, batch.live_home, completed=True)
+        finish_delegation_unit(batch.task_list, entries, background=True)
+        return tool_error(refusal["error"], status="rejected", reason=QUEUE_FULL)
     retiring = refusal.get("reason") == RETIRING
     error = refusal.get("error", "rejected")
     if batch.detached_only:
@@ -610,8 +713,8 @@ def _refused_call(batch: _Batch, units: list[_Batch], refusal: dict) -> str:
     if retiring:
         logger.info("delegate_task: backend is retiring; running the whole batch synchronously instead.")
         return _run_sync_with_note(batch, RETIRING)
-    logger.info("delegate_task: async pool at capacity (%s); running the whole batch synchronously instead.", error)
-    return _run_sync_with_note(batch, "at_capacity")
+    logger.info("delegate_task: dispatch not accepted (%s); running the whole batch synchronously instead.", error)
+    return _run_sync_with_note(batch, "not_accepted")
 
 def _settle_refused_transcripts(refused: list[dict[str, Any]], live_deleg_id: Optional[str], live_writers: list,
                                 live_home: Any, *, completed: bool = False) -> None:
