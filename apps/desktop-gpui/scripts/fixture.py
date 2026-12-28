@@ -706,6 +706,7 @@ class Fixture:
     # --- end round 5 lane ----------------------------------------------------
 
     SESSION_LINKS = "fixture-session-links"
+    AGENT_NAMES = "fixture-agent-names"
 
     def seed_session_links(self):
         """A reply citing stored chats: one past the first sidebar page (titled by
@@ -719,6 +720,16 @@ class Fixture:
                  "Literal: `@session:default/synthetic-007`")
         self.sessions[self.SESSION_LINKS] = {"title": "Session links", "messages": [
             {"role": "user", "content": "Which chats covered the outage?"},
+            {"role": "assistant", "content": reply}],
+            "running": False, "seq": 0, "generation": 0, "prompts": []}
+        self.sessions["synthetic-081"].update(agent_name="Gwen", title="Polish the release notes", running=True,
+                                              latest="Running the changelog check")
+        self.sessions["synthetic-080"].update(agent_name="Hope", title="Tidy the icon set")
+        reply = ("Gwen has the release notes and Humphrey is not on a thread. I asked Hope to check the icons, "
+                 "and Gwen's draft lands first. Hope that helps.\n\n"
+                 "- **Hope**: starts after Gwen\n- `Gwen` in code and docs/Gwen.md stay plain")
+        self.sessions[self.AGENT_NAMES] = {"title": "Agent names", "messages": [
+            {"role": "user", "content": "What are Gwen and Hope doing?"},
             {"role": "assistant", "content": reply}],
             "running": False, "seq": 0, "generation": 0, "prompts": []}
 
@@ -1340,6 +1351,7 @@ class Fixture:
         now = time.time()
         rows = [{"session_id": key, "title": row["title"], "running": row["running"],
                  "last_active_at": now - index * 21600, "pinned": row.get("pinned", index < 2),
+                 **{key: row[key] for key in ("agent_name", "latest") if row.get(key)},
                  **({"project": self.r5_ref(row.get("project_id")), "unread": bool(row.get("unread"))}
                     if self.r5_on else {}),
                  **({"project_manager": row["project_manager"]}

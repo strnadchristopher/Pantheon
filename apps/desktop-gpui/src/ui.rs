@@ -3701,6 +3701,7 @@ impl Render for Workspace {
         self.sync_notices(window, cx);
         self.settle_subagent_list(window, cx);
         let palette = self.palette_for(window.appearance());
+        self.sync_roster(palette, cx);
         self.sync_read_marks(window, cx);
         let mut size = window.viewport_size();
         #[cfg(any(feature = "click-to-source", debug_assertions))]

@@ -1,9 +1,14 @@
 use crate::{
+    agent_avatar_ui,
     highlighting::Highlighting,
     probe::{self, Probe},
+    workspace::agent_roster::{self, Agent, AgentCard},
 };
 use gpui::{prelude::*, *};
+use hermes_desktop_gpui::agent_avatar::Look;
+use hermes_desktop_gpui::agent_mentions::MARK;
 use hermes_desktop_gpui::markdown::Style as MdStyle;
+use hermes_desktop_gpui::session_ref::OPEN;
 use hermes_desktop_gpui::transcript::{CodePaint, HighlightRequest};
 use std::collections::BTreeSet;
 use std::ops::Range;
@@ -140,8 +145,13 @@ fn apply_fade_tail(
     out
 }
 
-fn selection_runs(runs: Vec<TextRun>, selected: Range<usize>, color: Hsla) -> Vec<TextRun> {
-    if selected.is_empty() {
+/// Applies `style` to the part of `runs` inside `range`.
+fn restyle(
+    runs: Vec<TextRun>,
+    range: Range<usize>,
+    mut style: impl FnMut(&mut TextRun),
+) -> Vec<TextRun> {
+    if range.is_empty() {
         return runs;
     }
     let mut out = Vec::with_capacity(runs.len() + 2);
@@ -150,15 +160,15 @@ fn selection_runs(runs: Vec<TextRun>, selected: Range<usize>, color: Hsla) -> Ve
         let end = offset + run.len;
         let mut at = offset;
         for boundary in [
-            selected.start.clamp(offset, end),
-            selected.end.clamp(offset, end),
+            range.start.clamp(offset, end),
+            range.end.clamp(offset, end),
             end,
         ] {
             if boundary > at {
                 let mut part = run.clone();
                 part.len = boundary - at;
-                if selected.contains(&at) {
-                    part.background_color = Some(color);
+                if range.contains(&at) {
+                    style(&mut part);
                 }
                 out.push(part);
                 at = boundary;
@@ -169,8 +179,34 @@ fn selection_runs(runs: Vec<TextRun>, selected: Range<usize>, color: Hsla) -> Ve
     out
 }
 
+/// Where the first line of `range` sits, given the laid out `lines`.
+fn range_box(
+    lines: &[WrappedLine],
+    bounds: Bounds<Pixels>,
+    line_height: Pixels,
+    range: Range<usize>,
+) -> Option<Bounds<Pixels>> {
+    let (mut top, mut offset) = (bounds.top(), 0);
+    for line in lines {
+        if range.start <= offset + line.len() {
+            let at = |i: usize| line.position_for_index(i, line_height);
+            let start = at(range.start - offset)?;
+            let end = at(range.end.min(offset + line.len()) - offset)
+                .filter(|end| end.y == start.y)
+                .map_or(start.x + px(8.), |end| end.x);
+            return Some(Bounds::from_corners(
+                point(bounds.left() + start.x, top + start.y),
+                point(bounds.left() + end, top + start.y + line_height),
+            ));
+        }
+        top += line.size(line_height).height;
+        offset += line.len() + 1;
+    }
+    None
+}
+
 impl TranscriptText {
-    fn shape(&self, width: Pixels, window: &Window, selected: Range<usize>) -> Lines {
+    fn shape(&self, width: Pixels, window: &Window, selected: Range<usize>, dark: bool) -> Lines {
         let style = window.text_style();
         // Taffy measures after the parent style scope has unwound. Use the
         // same mono face here and during paint so wrapped rows get their full height.
@@ -219,16 +255,15 @@ impl TranscriptText {
             }
         }
         let runs = apply_fade_tail(&self.value, runs, self.fade_tail, &self.fade_alphas);
-        let runs = selection_runs(
-            runs,
-            selected,
-            self.selection
-                .as_ref()
-                .map(|b| b.accent)
-                .or(self.accent)
-                .unwrap_or_else(|| rgb(0x8585ff).into())
-                .opacity(0.24),
-        );
+        let runs = self.agent_runs(runs, style.color, dark);
+        let wash = self
+            .selection
+            .as_ref()
+            .map(|b| b.accent)
+            .or(self.accent)
+            .unwrap_or_else(|| rgb(0x8585ff).into())
+            .opacity(0.24);
+        let runs = restyle(runs, selected, |run| run.background_color = Some(wash));
         let fragments: Vec<_> = window
             .text_system()
             .shape_text(
@@ -250,6 +285,87 @@ impl TranscriptText {
             width: max_width,
             height,
         }
+    }
+
+    /// The names in this text that link to their agent's thread: the avatar's mark and the name,
+    /// and the thread's id.
+    fn agents(&self) -> impl Iterator<Item = (Range<usize>, Range<usize>, &str)> {
+        self.links.iter().filter_map(|(range, url)| {
+            let id = url.strip_prefix(OPEN)?;
+            self.value.get(range.clone())?.starts_with(MARK).then(|| {
+                let name = range.start + MARK.len();
+                (range.start..name, name..range.end, id)
+            })
+        })
+    }
+
+    /// Each agent's name in its own colour, underlined under the pointer; its mark stays clear.
+    fn agent_runs(&self, mut runs: Vec<TextRun>, ink: Hsla, dark: bool) -> Vec<TextRun> {
+        let hovered = self
+            .selection
+            .as_ref()
+            .and_then(|b| b.hovered_link.as_ref());
+        for (mark, name, _) in self.agents() {
+            let color = Hsla::from(rgb(Look::of(&self.value[name.clone()]).ink(dark)));
+            let underline = hovered
+                .is_some_and(|range| range.contains(&name.start))
+                .then_some(UnderlineStyle {
+                    thickness: px(1.),
+                    color: None,
+                    wavy: false,
+                });
+            runs = restyle(runs, mark, |run| run.color = transparent_black());
+            runs = restyle(runs, name, |run| {
+                run.color = color.opacity(ink.a);
+                run.underline = underline;
+            });
+        }
+        runs
+    }
+
+    /// Each name's avatar box. Measured back from the name: the wrapper may start a line at the
+    /// mark, and a line's first index also reads as the end of the line above.
+    fn avatars(
+        &self,
+        lines: &[WrappedLine],
+        bounds: Bounds<Pixels>,
+    ) -> Vec<(Look, Bounds<Pixels>)> {
+        let line_height = self.line_height();
+        // The mark is 1.17em wide in the chat font.
+        let slot = self.font_size() * 1.17;
+        let side = (slot - px(2.)).round();
+        self.agents()
+            .filter_map(|(_, name, _)| {
+                let look = Look::of(&self.value[name.clone()]);
+                let at = range_box(lines, bounds, line_height, name)?;
+                let origin = point(at.left() - slot, at.top() + (line_height - side) / 2.);
+                Some((look, Bounds::new(origin, size(side, side))))
+            })
+            .collect()
+    }
+
+    /// The agent whose name the pointer has rested on, and where that name is.
+    fn rested_agent(
+        &self,
+        lines: &[WrappedLine],
+        bounds: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(Agent, Bounds<Pixels>)> {
+        let binding = self.selection.as_ref()?;
+        let range = binding.hovered_link.as_ref()?;
+        let state = binding.state.read(cx);
+        if state.dragging || state.hovered_at?.elapsed() < agent_roster::REST {
+            return None;
+        }
+        let (_, name, id) = self.agents().find(|(mark, ..)| mark.start == range.start)?;
+        let at = range_box(lines, bounds, self.line_height(), name)?;
+        // The text can scroll away under a still pointer.
+        let mouse = window.mouse_position();
+        (mouse.y >= at.top() && mouse.y < at.bottom())
+            .then(|| agent_roster::agent(id, cx))
+            .flatten()
+            .map(|agent| (agent, at))
     }
 
     fn font_size(&self) -> Pixels {
@@ -316,6 +432,24 @@ impl Element for TranscriptText {
             }
             (self.value, self.spans, self.links) = (value, spans, links);
         }
+        if !self.code {
+            // A name still fading in becomes a link once it has settled.
+            let settled = self.value.len().saturating_sub(self.fade_tail);
+            let own = self
+                .selection
+                .as_ref()
+                .and_then(|b| b.state.read(cx).media_scope.clone());
+            if let Some((value, spans, links)) = agent_roster::present(
+                &self.value,
+                &self.spans,
+                &self.links,
+                settled,
+                own.as_deref(),
+                cx,
+            ) {
+                (self.value, self.spans, self.links) = (value, spans, links);
+            }
+        }
         let text = Self {
             value: self.value.clone(),
             selection: None,
@@ -344,7 +478,7 @@ impl Element for TranscriptText {
                     AvailableSpace::MaxContent => px(f32::MAX),
                     AvailableSpace::MinContent => px(320.),
                 });
-                let shaped = text.shape(wrap_width, window, 0..0);
+                let shaped = text.shape(wrap_width, window, 0..0, false);
                 let width = known
                     .width
                     .unwrap_or_else(|| (shaped.width.ceil() + px(1.)).min(wrap_width));
@@ -385,10 +519,25 @@ impl Element for TranscriptText {
         } else {
             0..0
         };
-        (
-            self.shape(bounds.size.width, window, selected).fragments,
-            window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        )
+        let palette = agent_roster::palette(cx);
+        let dark = palette.is_some_and(|palette| palette.dark);
+        let lines = self
+            .shape(bounds.size.width, window, selected, dark)
+            .fragments;
+        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        if let Some(palette) = palette
+            && let Some((agent, at)) = self.rested_agent(&lines, bounds, window, cx)
+        {
+            // Under the name, or over it when the window ends first.
+            let below = at.bottom() + px(150.) < window.viewport_size().height;
+            let y = if below { at.bottom() } else { at.top() };
+            window.set_tooltip(AnyTooltip {
+                view: cx.new(|_| AgentCard { agent, palette }).into(),
+                mouse_position: point(at.left(), y),
+                check_visible_and_update: std::rc::Rc::new(|_, _, _| true),
+            });
+        }
+        (lines, hitbox)
     }
 
     fn paint(
@@ -442,6 +591,11 @@ impl Element for TranscriptText {
                     cx,
                 );
                 y += line.size(line_height).height;
+            }
+            for (look, at) in self.avatars(lines, bounds) {
+                if at.intersects(&window.content_mask().bounds) {
+                    agent_avatar_ui::paint(&look, at, window);
+                }
             }
         });
         if let Some(binding) = &self.selection {
@@ -522,6 +676,15 @@ impl Element for TranscriptText {
                             .is_some_and(|(key, _)| *key == moved.key))
                         && s.hovered_link != hovered
                     {
+                        s.hovered_at = hovered.is_some().then(std::time::Instant::now);
+                        if hovered.is_some() {
+                            // An agent's card shows once the pointer has rested on its name.
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor().timer(agent_roster::REST).await;
+                                let _ = this.update(cx, |_, cx| cx.notify());
+                            })
+                            .detach();
+                        }
                         s.hovered_link = hovered;
                         cx.notify();
                     }
@@ -614,29 +777,30 @@ impl Element for TranscriptText {
                 let Some(id) = url.strip_prefix(hermes_desktop_gpui::session_ref::OPEN) else {
                     continue;
                 };
-                let (mut top, mut offset) = (bounds.top(), 0);
-                for line in lines.iter() {
-                    if range.start <= offset + line.len() {
-                        let at = |i: usize| line.position_for_index(i, line_height);
-                        if let Some(start) = at(range.start - offset) {
-                            let end = at(range.end.min(offset + line.len()) - offset)
-                                .filter(|end| end.y == start.y)
-                                .map_or(start.x + px(8.), |end| end.x);
-                            probe.record(
-                                format!("session-link/{id}"),
-                                Bounds::from_corners(
-                                    point(bounds.left() + start.x, top + start.y),
-                                    point(bounds.left() + end, top + start.y + line_height),
-                                ),
-                                None,
-                                None,
-                            );
-                        }
-                        break;
-                    }
-                    top += line.size(line_height).height;
-                    offset += line.len() + 1;
+                let agent = self
+                    .agents()
+                    .find(|(mark, ..)| mark.start == range.start)
+                    .map(|(_, name, _)| name);
+                if let Some(at) = range_box(
+                    lines,
+                    bounds,
+                    line_height,
+                    agent.unwrap_or_else(|| range.clone()),
+                ) {
+                    probe.record(format!("session-link/{id}"), at, None, None);
                 }
+            }
+            if let Some((agent, at)) = self.rested_agent(lines, bounds, window, cx) {
+                let text = serde_json::json!({
+                    "name": agent.name, "title": agent.title,
+                    "status": agent.status_label(), "activity": agent.activity,
+                });
+                probe.record(
+                    format!("agent-card/{}", agent.session),
+                    at,
+                    None,
+                    Some(text),
+                );
             }
         }
     }

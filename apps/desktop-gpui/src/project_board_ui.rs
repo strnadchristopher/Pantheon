@@ -1432,7 +1432,9 @@ impl Workspace {
                 row()
                     .items_start()
                     .gap(px(8.))
-                    .child(
+                    .child(crate::agent_avatar_ui::beside(
+                        view.card.agent_name.as_deref(),
+                        16.,
                         div()
                             .flex_1()
                             .min_w_0()
@@ -1446,7 +1448,7 @@ impl Workspace {
                             } else {
                                 view.label()
                             }),
-                    )
+                    ))
                     // Unread until the person opens it.
                     .when(unread, |title| {
                         title.child(
@@ -1745,14 +1747,16 @@ impl Workspace {
                             spread_radius: px(0.),
                         }])
                         .children(probe::region(&self.probe, "board-ghost", None))
-                        .child(
+                        .child(crate::agent_avatar_ui::beside(
+                            view.card.agent_name.as_deref(),
+                            16.,
                             div()
                                 .text_size(crate::theme::scaled(14.))
                                 .line_height(crate::theme::scaled(20.))
                                 .line_clamp(2)
                                 .text_color(palette.ink)
                                 .child(view.label()),
-                        ),
+                        )),
                 )
                 .into_any_element(),
         )
@@ -1892,7 +1896,9 @@ impl Workspace {
                     ),
             )
             .when(!todo, |header| {
-                header.child(
+                header.child(crate::agent_avatar_ui::beside(
+                    view.card.agent_name.as_deref(),
+                    18.,
                     div()
                         .text_size(crate::theme::scaled(15.))
                         .line_height(crate::theme::scaled(22.))
@@ -1900,7 +1906,7 @@ impl Workspace {
                         .line_clamp(2)
                         .text_color(palette.ink)
                         .child(view.label()),
-                )
+                ))
             })
             .children(dates.map(|dates| {
                 div()
