@@ -41,6 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Generator, Optional
 
 from agent.vault_store import normalize_origin
+from browser import session as browser_session
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 logger = logging.getLogger(__name__)
@@ -331,7 +332,7 @@ def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
         return None
     from bots.desktop import lease as _bd_lease
     try:
-        _bd_lease.assert_agent_may_act()
+        browser_session.admit_agent(browser_session.fenced_session(task_id))
     except _bd_lease.HumanHasControl as exc:
         return {"success": False, "error_type": "human_has_control", "error": str(exc)}
     return None
@@ -1325,8 +1326,7 @@ BROWSER_VAULT_SCHEMA: dict[str, Any] = {
 
 
 def _bot_desktop_browser_session(task_id: Optional[str]) -> bool:
-    from browser.session import session_for_task, shares_bot_desktop_browser
-    return shares_bot_desktop_browser(session_for_task(task_id))
+    return browser_session.shares_bot_desktop_browser(browser_session.fenced_session(task_id))
 
 
 def _fenced_page_op(task_id: Optional[str], fn) -> str:
@@ -1337,9 +1337,7 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     One exception: removing an operation's own stamps (``_stamps_removed``) still runs after a
     takeover. It reads and writes no value, moves no focus and fires no event, and the stamps carry
     a per-operation name that nothing else would ever remove."""
-    from browser.session import run_fenced, session_for_task
-
-    res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()})
+    res = browser_session.run_fenced(browser_session.fenced_session(task_id), lambda: {"raw": fn()})
     return res["raw"] if "raw" in res else json.dumps(res)
 
 

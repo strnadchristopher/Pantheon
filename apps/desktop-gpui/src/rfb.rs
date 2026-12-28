@@ -94,7 +94,8 @@ impl Framebuffer {
 }
 
 /// A message for the server, as the viewer sends it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub enum Input {
     /// Button mask bit 0 left, 1 middle, 2 right, 3/4 wheel up/down, 5/6 wheel left/right.
     Pointer {
@@ -106,9 +107,19 @@ pub enum Input {
         keysym: u32,
         down: bool,
     },
+    /// The viewer's clipboard, as Latin-1: all this message can carry.
+    CutText(Vec<u8>),
 }
 
 impl Input {
+    /// `text` as clipboard bytes, or None when the message cannot carry it.
+    pub fn cut_text(text: &str) -> Option<Self> {
+        let bytes: Option<Vec<u8>> = text.chars().map(|c| u8::try_from(c as u32).ok()).collect();
+        bytes
+            .filter(|bytes| bytes.len() <= MAX_SERVER_TEXT)
+            .map(Self::CutText)
+    }
+
     pub fn encode(self) -> Vec<u8> {
         match self {
             Input::Pointer { x, y, buttons } => {
@@ -122,11 +133,18 @@ impl Input {
                 m.extend_from_slice(&keysym.to_be_bytes());
                 m
             }
+            Input::CutText(text) => {
+                let mut m = vec![6, 0, 0, 0];
+                m.extend_from_slice(&(text.len() as u32).to_be_bytes());
+                m.extend_from_slice(&text);
+                m
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub enum Event {
     /// The handshake finished: the screen is `width`×`height`.
     Ready {
@@ -141,6 +159,8 @@ pub enum Event {
         height: u16,
     },
     Bell,
+    /// Something was copied on the screen.
+    CutText(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -394,6 +414,12 @@ impl Decoder {
                 }
                 if b.len() < 8 + len {
                     return Ok(None);
+                }
+                // A negative length is the extended clipboard, which this viewer never asks for.
+                if u32_at(b, 4) as i32 > 0 {
+                    events.push(Event::CutText(
+                        b[8..8 + len].iter().copied().map(char::from).collect(),
+                    ));
                 }
                 Ok(Some(8 + len))
             }
@@ -727,9 +753,12 @@ pub struct Latest {
     pub stats: Stats,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(test, derive(Debug))]
 pub enum Notice {
     Frame,
+    /// Something was copied on the screen.
+    CutText(String),
     /// The stream ended: the WebSocket close code when the bridge sent one, and why.
     Closed {
         code: Option<u16>,
@@ -802,7 +831,7 @@ pub fn display_url(origin: &str, path: &str, ticket: &str) -> Option<String> {
 pub fn open(url: String) -> std::io::Result<Stream> {
     let (commands, rx) = async_channel::bounded(128);
     // At most one frame signal plus the terminal notification.
-    let (notice, notices) = async_channel::bounded(2);
+    let (notice, notices) = async_channel::bounded(8);
     let (cancel, cancelled) = async_channel::bounded::<()>(1);
     let latest = Arc::new(Mutex::new(Latest::default()));
     let shared = latest.clone();
@@ -930,6 +959,9 @@ async fn run_socket<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
                             painted = true;
                         }
                         Event::Ready { .. } => meter.asked(),
+                        Event::CutText(text) => {
+                            let _ = notice.try_send(Notice::CutText(text));
+                        }
                         _ => {}
                     }
                 }
@@ -1218,7 +1250,17 @@ mod tests {
         wire.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 2, b'h', b'i']); // cut text
         wire.extend_from_slice(&[248, 0, 0, 0, 0, 0, 0, 0, 1, 9]); // fence
         wire.extend_from_slice(&[0, 0, 0, 0]); // empty update
-        assert_eq!(d.feed(&wire).unwrap(), vec![Event::Bell, Event::Frame]);
+        assert_eq!(
+            d.feed(&wire).unwrap(),
+            vec![Event::Bell, Event::CutText("hi".into()), Event::Frame]
+        );
+    }
+
+    #[test]
+    fn clipboard_text_is_latin1_or_refused() {
+        let wire = Input::cut_text("pä").unwrap().encode();
+        assert_eq!(wire, [6, 0, 0, 0, 0, 0, 0, 2, b'p', 0xe4]);
+        assert!(Input::cut_text("€").is_none());
     }
 
     #[test]

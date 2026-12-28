@@ -30,9 +30,10 @@ _lease_listener_installed = threading.Event()
 
 def _display_snapshot() -> dict:
     from hermes_constants import hermes_home_key
-    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import browser_screen as _bd_screen, lease as _bd_lease, runtime as _bd_runtime
     st = _bd_runtime.status()
-    return {**st.as_dict(), "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
+    return {**st.as_dict(), "screens": _bd_screen.screens(st.running, st.display),
+            "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
 
 
 def _install_lease_listener() -> None:
@@ -109,30 +110,32 @@ def _(rid, params: dict) -> dict:
         return _err(rid, _DISPLAY_ERR, str(e))
 
 
-# viewer ids minted per connection (keyed by the transport that asked), so a reconnecting pane can
-# keep its identity — and its lease — while nobody can claim an id minted for another connection.
-_minted_viewer_ids: weakref.WeakKeyDictionary[object, set[str]] = weakref.WeakKeyDictionary()
+# viewer id -> the screen it last observed, minted per connection (keyed by the transport that asked), so a
+# reconnecting pane can keep its identity — and its lease — while nobody can claim an id minted for another
+# connection.
+_minted_viewer_ids: weakref.WeakKeyDictionary[object, dict[str, str]] = weakref.WeakKeyDictionary()
 # Transports that cannot be weakly referenced (stdio, slotted, or none bound at all) are one
-# connection per process — the TUI's own pipe — so their minted ids share one process-wide set.
-_unweakable_minted_ids: set[str] = set()
+# connection per process — the TUI's own pipe — so their minted ids share one process-wide map.
+_unweakable_minted_ids: dict[str, str] = {}
 
 
-def _minted_for_this_connection() -> set[str]:
+def _minted_for_this_connection() -> dict[str, str]:
     try:
-        return _minted_viewer_ids.setdefault(current_transport(), set())
+        return _minted_viewer_ids.setdefault(current_transport(), {})
     except TypeError:
         return _unweakable_minted_ids
 
 
-def _mint_viewer_id(requested: str) -> str:
+def _mint_viewer_id(requested: str, screen: str) -> str:
     """Server-minted viewer identity. ``requested`` is honoured only when THIS connection minted it
     earlier; anything else (including a holder id read off display.status) gets a fresh id."""
     import secrets
     mine = _minted_for_this_connection()
     if requested in mine:
+        mine[requested] = screen
         return requested
     viewer_id = secrets.token_urlsafe(16)
-    mine.add(viewer_id)
+    mine[viewer_id] = screen
     return viewer_id
 
 
@@ -149,26 +152,41 @@ def _foreign_viewer_id(rid, viewer_id: str):
 @method("display.observe")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
-    """Mint a single-use, 30 s ticket for ``/api/display/ws``. The ticket carries the profile home so
+    """Mint a single-use, 30 s ticket for ``/api/display/ws``. ``screen`` picks one of ``display.status``'s
+    ``screens`` (default: the first, the agent's own browser when it is elsewhere than the Bot Desktop);
+    ``session_id`` brings the tab that chat drives to the front first. The ticket carries the profile home so
     the bridge dials THIS profile's RFB socket, and a server-minted viewer id (returned to the caller,
     who passes it to ``display.lease.acquire`` / ``release``) so the lease can name the holder."""
     from hermes_constants import get_hermes_home
     from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
     from hermes_cli.web_session_sockets import admission_of
-    from bots.desktop import runtime as _bd_runtime
+    from bots.desktop import browser_screen as _bd_screen, lease as _bd_lease, runtime as _bd_runtime
     try:
+        wanted = str(params.get("screen") or "")
+        browser = _bd_screen.resolve() if wanted != _bd_screen.DESKTOP else None
+        if wanted == _bd_screen.BROWSER and browser is None:
+            return _err(rid, _DISPLAY_ERR, "the agent's browser is not on a screen this host can show")
+        if browser is not None:
+            if (missing := _bd_screen.missing_binary()) is not None:
+                return _err(rid, _DISPLAY_ERR, f"showing the agent's browser needs {missing} on the gateway host")
+            # Never switch tabs under a human who is typing into this browser.
+            held = _bd_lease.get()
+            if params.get("session_id") and (held.holder == _bd_lease.AGENT or held.screen == _bd_screen.DESKTOP):
+                session = _sessions.get(str(params["session_id"])) or {}
+                _bd_screen.show_tab(browser, str(session.get("session_key") or params["session_id"]))
         # The bridge dials either the host RFB socket or the sandbox relay; neither exists before start.
-        if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
+        elif _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
             return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
-        viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip())
-        extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id}
+        screen = _bd_screen.BROWSER if browser is not None else _bd_screen.DESKTOP
+        viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip(), screen)
+        extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id, "screen": screen}
         # A viewer a browser tab opens watches and can drive this screen: it signs out with that tab,
         # so the ticket carries the credential digest the tab's socket was admitted with.
         if (admitted := admission_of(getattr(current_transport(), "ws", None))) is not None:
             extra["admitted_with"] = admitted
         ticket = mint_ticket(user_id=f"display:{viewer_id}", provider="bot-desktop", extra=extra)
         return _ok(rid, {"ticket": ticket, "path": "/api/display/ws", "viewer_id": viewer_id,
-                         **_display_snapshot()})
+                         "screen": screen, **_display_snapshot()})
     except Exception as e:
         return _err(rid, _DISPLAY_ERR, str(e))
 
@@ -249,7 +267,8 @@ def _(rid, params: dict) -> dict:
     # that reads the new lease against the old stamp takes it for an abandoned one and stops the screen under
     # the human who just took it.
     _bd_runtime.touch_activity()
-    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+    lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""),
+                              screen=_minted_for_this_connection()[viewer_id])
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 
