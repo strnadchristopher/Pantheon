@@ -312,6 +312,22 @@ impl Projection {
         result.raw.push(text.len());
         result
     }
+    /// Every character as a dot, each still standing for its own place in the source.
+    pub fn mask(&mut self) {
+        const DOT: char = '•';
+        let old = self.clone();
+        self.text.clear();
+        self.raw.clear();
+        self.styles.clear();
+        for (i, _) in old.text.char_indices() {
+            self.text.push(DOT);
+            for _ in 0..DOT.len_utf8() {
+                self.raw.push(old.raw[i]);
+                self.styles.push(old.styles[i]);
+            }
+        }
+        self.raw.push(*old.raw.last().unwrap_or(&0));
+    }
     pub fn align_table(&mut self, widths: &[usize]) {
         let old = self.clone();
         let mut text = String::new();
@@ -371,7 +387,19 @@ impl Projection {
 
 #[cfg(test)]
 mod tests {
-    use super::{Block, Projection, parse_line};
+    use super::{Block, Line, Projection, parse_line};
+    #[test]
+    fn a_masked_line_draws_only_dots_and_keeps_every_caret_place() {
+        let text = "fäke pass";
+        let mut masked = Projection::new(text, &Line::default(), None, 0..0);
+        masked.mask();
+        assert_eq!(masked.text, "•".repeat(9));
+        for (place, (raw, _)) in text.char_indices().enumerate() {
+            assert_eq!(masked.raw_index(place * 3), raw);
+        }
+        assert_eq!(masked.raw_index(masked.text.len()), text.len());
+        assert_eq!(masked.display_index(text.len()), masked.text.len());
+    }
     #[test]
     fn inline_styles_and_marker_projection_preserve_source() {
         let text = "**bold** *italic* ~~gone~~ `code` [link](https://example.com) ==light==";

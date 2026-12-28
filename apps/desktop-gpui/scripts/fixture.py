@@ -42,6 +42,8 @@ if "NotificationsLane" not in globals():
     from notifications_fixture import NotificationsLane, notifications_enabled
 if "ApprovalsLane" not in globals():
     from approvals_fixture import ApprovalsLane
+if "CredentialsLane" not in globals():
+    from credentials_fixture import CredentialsLane
 if "RoutinesLane" not in globals():
     from routines_fixture import RoutinesLane, routines_enabled
 if "TurnRetryLane" not in globals():
@@ -296,6 +298,7 @@ class Fixture:
         self.attention = OracleAttentionLane(self, write)
         self.notices = NotificationsLane(self, write)
         self.approvals = ApprovalsLane(self)
+        self.credentials = CredentialsLane(self.quota_log_path)
         self.routine_lane, self.turn_retry, self.media = RoutinesLane(self), TurnRetryLane(self), MediaLane(self)
         self.usage_hold = UsageHoldLane(self)
         self.agent_settings = AgentSettingsLane(self)
@@ -1252,7 +1255,7 @@ class Fixture:
             handled = self.active_chats.request(method, p)
             if handled is not None:
                 return handled
-        for handler in (self.approvals.request, self.revive.request, self.five.request, self.turn_retry.request, self.usage_hold.request, self.composer_request, self.shell_request,
+        for handler in (self.credentials.request, self.approvals.request, self.revive.request, self.five.request, self.turn_retry.request, self.usage_hold.request, self.composer_request, self.shell_request,
                         self.r5_request, self.attention.request, self.notices.request, self.home_request, self.board.request, self.pm.request, self.oracle.request,
                         self.goal.request, self.media.request, self.routine_lane.request,
                         self.agent_settings.request, self.prompt_history_request,
@@ -1876,7 +1879,7 @@ def dispatch(fixture, request):
         for frame in fixture.voiceux.audio(request):
             write(frame)
         return
-    if not {"http_get", "http_post", "http_put", "method", "native_plugin"} & request.keys():
+    if not {"http_get", "http_post", "http_put", "http_delete", "method", "native_plugin"} & request.keys():
         return
     if fixture.held_plugin_list(request):
         return
@@ -1892,6 +1895,9 @@ def dispatch(fixture, request):
     try:
         if "native_plugin" in request:
             reply["result"] = fixture.native_plugin(request["native_plugin"])
+        elif (verb := next((verb for verb in ("http_get", "http_post", "http_put", "http_delete") if verb in request), None)) \
+                and (env := fixture.credentials.http(verb, request[verb], request["params"])) is not None:
+            reply["result"] = env
         elif "http_get" in request:
             reply["result"] = fixture.http_get(request["http_get"], request["params"])
         elif "http_post" in request:

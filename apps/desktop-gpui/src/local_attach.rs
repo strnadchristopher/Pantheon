@@ -791,6 +791,7 @@ mod unix_impl {
                         let is_special = frame.contains("\"http_get\"")
                             || frame.contains("\"http_post\"")
                             || frame.contains("\"http_put\"")
+                            || frame.contains("\"http_delete\"")
                             || frame.contains("\"native_plugin\"")
                             || (frame.contains("\"audio\"") && !frame.contains("\"jsonrpc\""));
                         if !is_special {
@@ -834,7 +835,7 @@ mod unix_impl {
                                     enqueue(Incoming::Reply { id, reply: Reply::Refused("plugin_request_refused".into()) }, 64)?;
                                 }
                             }
-                        } else if ["http_get", "http_post", "http_put"].iter().any(|k| value.get(*k).is_some()) {
+                        } else if ["http_get", "http_post", "http_put", "http_delete"].iter().any(|k| value.get(*k).is_some()) {
                             let Some(id) = value["id"].as_u64() else { continue; };
                             if reads.len() >= 4 {
                                 enqueue(Incoming::Reply { id, reply: Reply::Refused("gateway_busy".into()) }, 64)?;

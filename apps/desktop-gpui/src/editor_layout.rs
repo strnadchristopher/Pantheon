@@ -152,6 +152,9 @@ impl Layout {
                 };
                 let mut projection =
                     markdown::Projection::new(part, &parsed, key.caret, key.selection.clone());
+                if editor.masked && !empty {
+                    projection.mask();
+                }
                 if matches!(parsed.block, markdown::Block::Table) {
                     projection.align_table(&key.table_widths);
                 }

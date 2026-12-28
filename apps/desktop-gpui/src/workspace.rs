@@ -41,6 +41,8 @@ mod composer_effort;
 mod connection;
 #[path = "context_ui.rs"]
 pub(crate) mod context_ui;
+#[path = "credentials_ui.rs"]
+pub(crate) mod credentials_ui;
 #[path = "workspace_dictation.rs"]
 mod dictation;
 #[path = "file_viewer.rs"]
@@ -523,6 +525,7 @@ enum Operation {
     Cleanup(cleanup::Action),
     PromptCap(prompt_cap::Action),
     ApprovalSettings(approval_settings::Action),
+    Credentials(credentials_ui::Action),
     VoiceAccess(voice_settings::Action),
     ReadUiSettings,
     WriteUiSettings,
@@ -641,6 +644,7 @@ pub struct Workspace {
     cleanup: cleanup::Settings,
     prompt_cap: prompt_cap::Settings,
     approval_settings: approval_settings::State,
+    pub(crate) credentials: credentials_ui::State,
     voice_access: voice_settings::State,
     pub(crate) gateway_features: BTreeSet<String>,
     /// What the lost connection offered, drawn from until the next one answers. Never called on.
@@ -687,7 +691,7 @@ pub struct Workspace {
     /// The open subagent list.
     pub(crate) subagents_focus: FocusHandle,
     pub(crate) settings_tab: usize,
-    pub(crate) settings_focus: [FocusHandle; 9],
+    pub(crate) settings_focus: [FocusHandle; 10],
     footer_approval_focus: FocusHandle,
     chrome_choice_focus: [FocusHandle; 8],
     chrome_menu_anchor: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -815,6 +819,7 @@ impl Workspace {
             cleanup: cleanup::Settings::new(cx),
             prompt_cap: prompt_cap::Settings::new(cx),
             approval_settings: Default::default(),
+            credentials: Default::default(),
             voice_access: Default::default(),
             gateway_features: BTreeSet::new(),
             held_runtime: None,
@@ -1013,6 +1018,8 @@ The quick brown fox jumps over the lazy dog.
     }
 
     pub fn transition_overlay(&mut self, action: OverlayAction<Overlay>) {
+        // Settings opened, closed or covered: nothing typed or shown there outlives it.
+        self.credentials.forget_secrets();
         self.overlay_surface = self
             .overlay_surface
             .transition(action)
