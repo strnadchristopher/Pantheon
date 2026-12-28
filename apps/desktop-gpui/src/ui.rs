@@ -979,6 +979,10 @@ impl Workspace {
                         self.chat_group_name(of, counts.get(&of).copied().unwrap_or(0), palette)
                     };
                     let heading = self.section_heading(&key, &label, heading, first, palette, cx);
+                    let heading = match view.project.as_ref().filter(|_| by_project) {
+                        Some(project) => self.with_project_menu(project.id.clone(), heading, cx),
+                        None => heading,
+                    };
                     group = key;
                     rows.push(self.moving_row(&group, heading));
                 }

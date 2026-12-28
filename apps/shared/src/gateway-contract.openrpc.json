@@ -2869,6 +2869,24 @@
       }
     },
     {
+      "name": "projects.get_logo",
+      "summary": "A project's logo as a base64 PNG.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectIdParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsGetLogoResult"
+        }
+      }
+    },
+    {
       "name": "projects.list",
       "summary": "Every project of the profile (archived included) plus which one is active.",
       "params": [
@@ -2973,6 +2991,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/ActiveIdResult"
+        }
+      }
+    },
+    {
+      "name": "projects.set_logo",
+      "summary": "Store or remove a project's logo; its ``icon`` becomes ``logo:<hash>``.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsSetLogoParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectResult"
         }
       }
     },
@@ -38482,6 +38518,26 @@
         "title": "ProjectsForCwdResult",
         "type": "object"
       },
+      "ProjectsGetLogoResult": {
+        "additionalProperties": false,
+        "description": "``data`` is null when the project has no stored logo.",
+        "properties": {
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          }
+        },
+        "title": "ProjectsGetLogoResult",
+        "type": "object"
+      },
       "ProjectsListParams": {
         "additionalProperties": false,
         "properties": {
@@ -38795,6 +38851,45 @@
           }
         },
         "title": "ProjectsSetActiveParams",
+        "type": "object"
+      },
+      "ProjectsSetLogoParams": {
+        "additionalProperties": false,
+        "description": "``data`` is a base64 PNG, already cropped small (256 KB at most); ``null`` removes the logo.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "data": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Data"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ProjectsSetLogoParams",
         "type": "object"
       },
       "ProjectsTreeParams": {

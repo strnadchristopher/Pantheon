@@ -2493,6 +2493,16 @@ export interface ProjectsUpdateParams {
   board_slug?: string | null
   instructions?: string | null
 }
+/** ``data`` is a base64 PNG, already cropped small (256 KB at most); ``null`` removes the logo. */
+export interface ProjectsSetLogoParams {
+  profile?: string | null
+  id: string
+  data?: string | null
+}
+/** ``data`` is null when the project has no stored logo. */
+export interface ProjectsGetLogoResult {
+  data?: string | null
+}
 export interface ProjectsPaletteResult {
   colors: string[]
 }
@@ -7801,6 +7811,8 @@ export interface RpcMethods {
   'projects.for_cwd': { params: ProjectsForCwdParams; result: ProjectsForCwdResult }
   /** One stored project with its folders. */
   'projects.get': { params: ProjectIdParams; result: ProjectResult }
+  /** A project's logo as a base64 PNG. */
+  'projects.get_logo': { params: ProjectIdParams; result: ProjectsGetLogoResult }
   /** Every project of the profile (archived included) plus which one is active. */
   'projects.list': { params: ProjectsListParams; result: ProjectsPayload }
   /** The curated project colors (readable on dark, light and glass backgrounds). */
@@ -7813,6 +7825,8 @@ export interface RpcMethods {
   'projects.remove_folder': { params: ProjectFolderParams; result: ProjectResult }
   /** Switch (or clear) the active project for the profile. */
   'projects.set_active': { params: ProjectsSetActiveParams; result: ActiveIdResult }
+  /** Store or remove a project's logo; its ``icon`` becomes ``logo:<hash>``. */
+  'projects.set_logo': { params: ProjectsSetLogoParams; result: ProjectResult }
   /** Make one attached folder the project's primary path. */
   'projects.set_primary': { params: ProjectFolderParams; result: ProjectResult }
   /** Project → repo → lane overview with counts and a few preview sessions per project. */
@@ -8169,12 +8183,14 @@ export const RPC_METHODS = [
   'projects.discover_repos',
   'projects.for_cwd',
   'projects.get',
+  'projects.get_logo',
   'projects.list',
   'projects.palette',
   'projects.project_sessions',
   'projects.record_repos',
   'projects.remove_folder',
   'projects.set_active',
+  'projects.set_logo',
   'projects.set_primary',
   'projects.tree',
   'projects.update',

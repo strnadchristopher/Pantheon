@@ -141,9 +141,32 @@ def _(rid, params, pdb, conn) -> dict:
     return _ok(rid, _projects_payload(conn))
 
 
+@_projects_method("projects.set_logo")
+def _(rid, params, pdb, conn) -> dict:
+    from hermes_cli import project_logos
+    pid = _require_project(pdb, conn, params).id
+    data = params.get("data")
+    if data:
+        icon = project_logos.save_logo(pid, str(data))
+    else:
+        project_logos.remove_logo(pid)
+        icon = ""
+    pdb.update_project(conn, pid, icon=icon)
+    return _ok(rid, {"project": pdb.get_project(conn, pid).to_dict()})
+
+
+@_projects_method("projects.get_logo")
+def _(rid, params, pdb, conn) -> dict:
+    from hermes_cli import project_logos
+    return _ok(rid, {"data": project_logos.read_logo(_require_project(pdb, conn, params).id)})
+
+
 @_projects_method("projects.delete")
 def _(rid, params, pdb, conn) -> dict:
-    pdb.delete_project(conn, _require_project(pdb, conn, params).id)
+    from hermes_cli import project_logos
+    pid = _require_project(pdb, conn, params).id
+    pdb.delete_project(conn, pid)
+    project_logos.remove_logo(pid)
     return _ok(rid, _projects_payload(conn))
 
 

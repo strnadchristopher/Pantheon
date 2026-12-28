@@ -5,6 +5,7 @@ from Hermes. The observation mode reads only the supplied synthetic fixture
 content and stream gate.
 """
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -459,7 +460,8 @@ class Fixture:
             self.shell_ui_settings = {"settings": p["settings"], "revision": current["revision"] + 1}
             if self.sidebar_groups:
                 self.sidebar_groups.save()
-                time.sleep(0.6)  # slow enough to change a setting before the answer
+                if p["settings"].get("collapsed_sections") != current["settings"].get("collapsed_sections"):
+                    time.sleep(0.6)  # slow enough to fold another section before the answer
             return self.shell_ui_settings
         key = p.get("key")
         if (accounts := self.voice_accounts(method, key, p.get("value"))) is not None:
@@ -585,6 +587,16 @@ class Fixture:
                 project[key] = p[key]
         return {"project": project}
 
+    def r5_projects_set_logo(self, p, sid, row):
+        self.r5_refuse()
+        project, data = self.projects[p["id"]], p.get("data")
+        project["logo"] = data
+        project["icon"] = f"logo:{hashlib.sha256(data.encode()).hexdigest()[:12]}" if data else ""
+        return {"project": project}
+
+    def r5_projects_get_logo(self, p, sid, row):
+        return {"data": self.projects[p["id"]].get("logo")}
+
     def r5_projects_delete(self, p, sid, row):
         self.r5_refuse()
         if self.projects.pop(p.get("id"), None) is None:
@@ -672,6 +684,7 @@ class Fixture:
     R5_VERBS = {
         "projects.list": (r5_projects_list, False), "projects.palette": (r5_projects_palette, False),
         "projects.create": (r5_projects_create, False), "projects.update": (r5_projects_update, False),
+        "projects.set_logo": (r5_projects_set_logo, False), "projects.get_logo": (r5_projects_get_logo, False),
         "projects.delete": (r5_projects_delete, False), "session.set_project": (r5_set_project, True),
         "session.read": (r5_read, True), "helper.options": (r5_helper_options, False),
         "helper.set": (r5_helper_set, False), "session.info": (r5_info, False),
@@ -1936,7 +1949,7 @@ def main():
     if fixture.active_chats:
         features.extend(("active_chats", "session_latest"))
     elif fixture.sidebar_groups:
-        features.append("session_latest")
+        features.extend(("session_latest", "project_logos"))
     if os.environ.get("PARITY_VOICEUX_ONLY") == "1":
         features.append("voice_auto_engine")
     if routines_enabled():
