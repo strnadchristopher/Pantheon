@@ -32,7 +32,7 @@ from persistence.authority.subagents import (
 from .._backend import translated
 from ..conversation._store.compression import _CHAIN_STEP_SQL, _walk_compression_chain
 
-__all__ = ["KEEP_PROTECTED_ROUTES_SQL", "SubagentLedgerVerbs", "recover_subagents"]
+__all__ = ["KEEP_PROTECTED_ROUTES_SQL", "SubagentLedgerVerbs", "ensure_subagent_indexes", "recover_subagents"]
 
 T = TypeVar("T")
 
@@ -49,14 +49,38 @@ _CANCEL_STATES = (SubagentState.SUPERSEDED, SubagentState.STOPPED)
 OWED_SQL = "json_extract(record_json, '$.auto_promised') AND json_extract(record_json, '$.auto_gave_up') IS NULL"
 # The one marker of a debt the parent cleared: ``auto_promised`` false, set in the same write as the cancel.
 CANCEL_DEBT = "'$.auto_promised', json('false')"
+# The unit a record reports through, as indexed: TEXT so it compares with ``delegation_id`` through the index.
+UNIT_SQL = "CAST(CASE WHEN json_valid(record_json) THEN json_extract(record_json, '$.unit_id') END AS TEXT)"
 # The prune keeps the unit row a child may still report through: a silent unit is 'delivered', the first kind the
 # count cap deletes, and the child's give-up failure is routed through that row. A claim takes the row out of
 # 'resumable' and a manual claim clears auto_promised, yet a refused continue hands the promise back and an unstarted
 # automatic run returns the row still owed, so a claimed child keeps its route too.
 KEEP_PROTECTED_ROUTES_SQL = (
-    " AND delegation_id NOT IN (SELECT json_extract(record_json, '$.unit_id') FROM resumable_subagents WHERE "
-    f"(state='claimed' OR (state IN ('resumable','expired') AND {OWED_SQL})) "
-    "AND json_extract(record_json, '$.unit_id') IS NOT NULL)")
+    f" AND NOT EXISTS (SELECT 1 FROM resumable_subagents WHERE {UNIT_SQL}=async_delegations.delegation_id "
+    f"AND (state='claimed' OR (state IN ('resumable','expired') AND {OWED_SQL})))")
+
+# Finished records stay about nine days and ``record_json`` sits before the time columns, so an unindexed look at
+# either reads every record's whole document, inside the write. SQLite uses a partial index only for a query that
+# repeats its WHERE term and an expression index only for the same expression.
+_RETIRABLE_SQL = "state IN ('resumable','completed','stopped','superseded')"
+_INDEXES = (
+    ("idx_resumable_subagents_due", f"(expires_at) WHERE {_RETIRABLE_SQL}"),
+    ("idx_resumable_subagents_expired", "(updated_at) WHERE state='expired'"),
+    ("idx_resumable_subagents_pinned", "(updated_at) WHERE pinned=1"),
+    ("idx_resumable_subagents_unit", f"({UNIT_SQL})"),
+)
+
+
+def ensure_subagent_indexes(conn) -> None:
+    """The ledger's table step (``_ledger_setup``): the indexes its writes look records up by. They only save time, so
+    a disk with no room for them must not refuse writes that still fit; the next writer connection tries again."""
+    try:
+        for name, columns in _INDEXES:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON resumable_subagents{columns}")
+    except sqlite3.OperationalError as exc:
+        if exc.sqlite_errorcode != sqlite3.SQLITE_FULL:
+            raise
+        logger.warning("No disk space for the subagent lookup indexes; subagent writes stay slower until there is")
 
 
 def _record(row) -> SubagentRecord:
@@ -91,7 +115,7 @@ def _upsert(conn, sid: str, write: SubagentWrite, now: float) -> None:
 def _apply_limits(conn, limits: SubagentLimits, now: float) -> None:
     """TTL un-pins and retires a record; beyond the cap the oldest pins drop (the row stays continuable)."""
     conn.execute("UPDATE resumable_subagents SET pinned=0, state='expired' WHERE expires_at IS NOT NULL "
-                 "AND expires_at <= ? AND state IN ('resumable','completed','stopped','superseded')", (now,))
+                 f"AND expires_at <= ? AND {_RETIRABLE_SQL}", (now,))
     conn.execute(f"DELETE FROM resumable_subagents WHERE state='expired' AND updated_at < ? AND NOT COALESCE(({OWED_SQL}), 0)",
                  (now - SUBAGENT_EXPIRED_RETENTION_SECONDS - limits.ttl_hours * 3600,))
     conn.execute("""UPDATE resumable_subagents SET pinned=0 WHERE pinned=1 AND subagent_id NOT IN (
@@ -203,9 +227,11 @@ def _at(now: Optional[float]) -> float:
 
 
 class SubagentLedgerVerbs:
-    """The subagent-record verbs; the host class provides ``_store``, ``_ledger_write`` and ``_ledger_read``."""
+    """The subagent-record verbs; the host class provides ``_store``, ``_ledger_write``, ``_ledger_read`` and
+    ``_ledger_setup``."""
 
     _store: Any
+    _ledger_setup: Callable[..., Any]
 
     def _ledger_write(self, fn: Callable[[Any], T]) -> T:
         raise NotImplementedError
@@ -217,6 +243,7 @@ class SubagentLedgerVerbs:
         """``fn(conn)`` in one ledger write; ``gone`` when the profile's store was removed (nothing is created)."""
         try:
             with translated():
+                self._ledger_setup(ensure_subagent_indexes)
                 return self._ledger_write(fn)
         except FileNotFoundError:
             logger.debug("resumable subagent record skipped: %s is gone", self._store.store_path.parent)
@@ -510,15 +537,15 @@ class SubagentLedgerVerbs:
         def _do(conn):
             now = time.time()
             where = " OR ".join(f"{col}=?" for col, _ in selectors)
-            units = {row[0] for row in conn.execute(f"SELECT delegation_id FROM async_delegations WHERE {where}",
-                                                    [val for _, val in selectors])}
-            rows = conn.execute("SELECT subagent_id, json_extract(record_json, '$.unit_id') FROM resumable_subagents "
-                                f"WHERE state='claimed' OR (state='resumable'{owed_only}) "
-                                f"OR (state='expired' AND {OWED_SQL})").fetchall()
+            matching = f"SELECT delegation_id FROM async_delegations WHERE {where}"
+            rows = conn.execute("SELECT subagent_id FROM resumable_subagents WHERE "
+                                f"(state='claimed' OR (state='resumable'{owed_only}) "
+                                f"OR (state='expired' AND {OWED_SQL})) AND "
+                                f"{UNIT_SQL} IN ({matching})", [val for _, val in selectors]).fetchall()
             return sum(_note(conn, sid, state=SubagentState.SUPERSEDED, note=note, now=now, unstarted_claim=True)
                        or _cancel_expired(conn, sid, note, now)
                        or _cancel_manual_claim(conn, sid, state=SubagentState.SUPERSEDED, note=note, now=now)
-                       for sid, unit in rows if unit in units)
+                       for (sid,) in rows)
         return int(self._subagent_write(_do, 0) or 0)
 
     def dismiss_subagent(self, *, expected: SubagentRecord, note: str,
