@@ -253,7 +253,7 @@ def _card_rows(reader):
         if raw['project_id'] not in reader.projects or not same_owner(raw['owner'], reader.principal):
             continue
         try:
-            card = sessions.named_card(reader.authority, board.card(raw))
+            card = sessions.named_card(reader.authority, board.card(raw), agent=False)  # snapshot() reads them all
         except Exception:  # health: allow BLE001 -- one bad card never costs the feed
             logger.debug('attention card read failed', exc_info=True)
             continue
@@ -491,12 +491,31 @@ def _authorize(connection, capability='session:read'):
     return authority, actor
 
 
+async def _next_snapshot(authority, principal):
+    """The first snapshot to start after this call, shared by everyone who asks before it starts.
+
+    A push reaches every client at once and each reads back. One read runs at a time, so the feed holds at
+    most one of the shared worker threads; a caller never gets a read that began before it asked."""
+    waiting = authority.__dict__.setdefault('_attention_reads', {})
+    lock = authority.__dict__.setdefault('_attention_read_lock', asyncio.Lock())
+
+    async def read():
+        async with lock:
+            waiting.pop(principal, None)
+            return await asyncio.to_thread(snapshot, authority, principal)
+
+    task = waiting.get(principal)
+    if task is None:
+        task = waiting[principal] = asyncio.create_task(read())
+    return dict(await asyncio.shield(task))  # one client leaving must not cancel the others' read
+
+
 async def attention_rpc(connection, ref, params):
     if set(params) - {'if_none_match', 'profile'} or not isinstance(params.get('if_none_match', ''), str):
         raise AuthorityRefusal('invalid_params')
     authority, actor = _authorize(connection)
     watch(authority)
-    result = await asyncio.to_thread(snapshot, authority, actor.subject)
+    result = await _next_snapshot(authority, actor.subject)
     if params.get('if_none_match') and params['if_none_match'] == result['revision']:
         return {'revision': result['revision'], 'groups': [], 'not_modified': True}
     return result
