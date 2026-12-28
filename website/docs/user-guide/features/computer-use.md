@@ -529,6 +529,7 @@ and exits with the connection.
 - **It works from pixels.** There are no element indices, so the model clicks by coordinate.
 - **The stop shortcut stays in force** for every session until you press it again. If you already
   use that key for something else, computer use refuses to start instead of replacing it.
+- **It does nothing while the screen is locked**, and never unlocks it.
 - **It is your real desktop**, even when the terminal backend is a sandbox.
 
 ### Windows auto-start (opt-in)

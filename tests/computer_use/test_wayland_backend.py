@@ -121,6 +121,14 @@ def test_stop_flag_refuses_captures_and_actions(backend, tmp_path):
         backend.capture()
 
 
+def test_a_locked_screen_refuses_captures_and_actions(backend, monkeypatch):
+    monkeypatch.setattr(backend, "_query", lambda what: {"locked": {"locked": True}}[what])
+    backend._pointer = backend._keyboard = object()  # touching either would raise AttributeError
+    assert backend.type_text("hello").code == "screen_locked"
+    with pytest.raises(RuntimeError, match="locked"):
+        backend.capture()
+
+
 def test_a_stop_key_the_user_already_bound_is_never_overridden(backend, monkeypatch):
     bind = {"modmask": 65, "key": "Escape", "submap": "", "arg": "their own command"}
     monkeypatch.setattr(backend, "_query", lambda what: [bind])
