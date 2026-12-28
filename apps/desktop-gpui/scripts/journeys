@@ -97,6 +97,7 @@ src/native_plugins_tests.rs PARITY_PLUGIN_FOCUS=1
 src/native_update.rs logic
 src/native_update_activation.rs logic
 src/native_update_beta.rs logic
+src/native_update_download.rs logic
 src/native_update_lock.rs logic
 src/native_update_tests.rs logic
 src/next_prompt.rs logic

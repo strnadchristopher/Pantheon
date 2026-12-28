@@ -58,7 +58,18 @@ if [[ $(readlink "$root/current" 2>/dev/null || true) == "$root/releases/$build"
   echo "Pantheon $build is already installed."
 else
   echo "Downloading $name"
-  curl -fL --progress-bar --proto '=https,http' --max-filesize "$size" -o "$work/$name" "$url" 8>&-
+  # Some connections to GitHub's CDN crawl. Drop a slow one and resume on a new one; give up
+  # after three in a row that added nothing.
+  have=0 idle=0
+  : >"$work/$name"
+  while (( have < size )); do
+    curl -fL --progress-bar --proto '=https,http' --max-filesize "$size" --connect-timeout 15 \
+      --speed-limit 131072 --speed-time 8 -C - -o "$work/$name" "$url" 8>&- || true
+    now=$(stat -c %s "$work/$name")
+    (( now > have )) && idle=0 || idle=$((idle + 1))
+    have=$now
+    (( idle < 3 )) || { echo "Download failed or stalled; check the connection and try again" >&2; exit 1; }
+  done
   [[ $(stat -c %s "$work/$name") == "$size" ]] || { echo "Archive size mismatch" >&2; exit 1; }
   [[ $(sha256sum "$work/$name" | cut -d' ' -f1) == "$sha" ]] || { echo "Archive SHA-256 mismatch; nothing installed" >&2; exit 1; }
   # Reject absolute/parent paths and link members before anything is unpacked.
