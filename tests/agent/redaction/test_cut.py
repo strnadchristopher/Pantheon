@@ -119,26 +119,30 @@ def test_background_output(reader, monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     size = {"notice": registry.COMPLETION_OUTPUT_CHARS, "list": 200, "receipt": 3000, "log": 3000,
             "heartbeat": HEARTBEAT_OUTPUT_CHARS}[reader]
+
+    def heartbeat(session) -> str:
+        registry.process_registry._emit_heartbeat(session, now=100.0)
+        beat = registry.process_registry.completion_queue.get_nowait()
+        assert beat["omitted"] >= 3000 - HEARTBEAT_OUTPUT_CHARS
+        return beat["output"]
+
+    def receipt(session) -> str:
+        session.exited, session.exit_code = True, 0
+        registry.save_completed_result(session)
+        return json.loads((tmp_path / "logs" / "process-results" / f"{session.id}.json").read_text())["output"]
+
+    redacted, processes = registry._redact_process_result, registry.process_registry
+    read = {
+        "notice": lambda session: redacted({"command": "make", **registry._completion_output(session)})["output"],
+        "list": lambda session: redacted(processes.list_sessions()[0])["output_preview"],
+        "log": lambda session: redacted(processes.read_log(session.id))["output"],
+        "heartbeat": heartbeat, "receipt": receipt}
     for offset in OFFSETS:
         session = registry.ProcessSession(id=f"proc_{offset + 9}", command="make", max_output_chars=3000)
         with session._lock:
             session._append_locked(with_token(5000, size - len(TOKEN) - 1 + offset))
         monkeypatch.setattr(registry.process_registry, "_running", {session.id: session})
-        if reader == "notice":
-            shown = registry._redact_process_result({"command": "make", **registry._completion_output(session)})["output"]
-        elif reader == "list":
-            shown = registry._redact_process_result(registry.process_registry.list_sessions()[0])["output_preview"]
-        elif reader == "heartbeat":
-            registry.process_registry._emit_heartbeat(session, now=100.0)
-            beat = registry.process_registry.completion_queue.get_nowait()
-            shown = beat["output"]
-            assert beat["omitted"] >= 3000 - HEARTBEAT_OUTPUT_CHARS
-        elif reader == "log":
-            shown = registry._redact_process_result(registry.process_registry.read_log(session.id))["output"]
-        else:
-            session.exited, session.exit_code = True, 0
-            registry.save_completed_result(session)
-            shown = json.loads((tmp_path / "logs" / "process-results" / f"{session.id}.json").read_text())["output"]
+        shown = read[reader](session)
         assert_no_part(shown)
 
 
@@ -210,26 +214,32 @@ def test_a_shortened_message(message, tmp_path):
     from gateway.relay.http_diagnostics import BODY_EXCERPT_CHARS, describe_http_error
     from tools.mcp import errors as mcp_errors
 
+    def worker_stderr(offset: int) -> str:
+        path = tmp_path / "stderr"
+        path.write_text(with_token(3000, _WORKER_STDERR_TAIL_CHARS - len(TOKEN) - 1 + offset))
+        return external_worker_stderr_tail(path)
+
+    def relay_body(offset: int) -> str:
+        error = urllib.error.HTTPError("https://x.y", 403, "no", {}, io.BytesIO())  # ty: ignore[invalid-argument-type]
+        return describe_http_error(error, with_token(BODY_EXCERPT_CHARS - offset, 500).encode())
+
+    def mcp_rejection(offset: int) -> str:
+        sink: dict = {}
+        response = httpx.Response(403, text=with_token(mcp_errors._HTTP_REJECTION_BODY_CHARS - offset, 500),
+                                  request=httpx.Request("POST", "https://x.y"))
+        asyncio.run(mcp_errors._make_http_rejection_recorder(sink)(response))
+        assert "word" in sink["body"]
+        return sink["body"]
+
+    def api_error(offset: int) -> str:
+        return ApiErrorSummaryMixin._summarize_api_error(
+            type("GeminiAPIError", (Exception,), {})(with_token(1000 - offset, 500)))
+
+    show = {"worker stderr": worker_stderr, "relay body": relay_body, "mcp rejection": mcp_rejection,
+            "subagent log": lambda offset: _redact(_one_line(with_token(400 - offset, 500), 400)),
+            "api error": api_error}[message]
     for offset in OFFSETS:
-        if message == "worker stderr":
-            path = tmp_path / "stderr"
-            path.write_text(with_token(3000, _WORKER_STDERR_TAIL_CHARS - len(TOKEN) - 1 + offset))
-            shown = external_worker_stderr_tail(path)
-        elif message == "relay body":
-            error = urllib.error.HTTPError("https://x.y", 403, "no", {}, io.BytesIO())  # ty: ignore[invalid-argument-type]
-            shown = describe_http_error(error, with_token(BODY_EXCERPT_CHARS - offset, 500).encode())
-        elif message == "mcp rejection":
-            sink: dict = {}
-            response = httpx.Response(403, text=with_token(mcp_errors._HTTP_REJECTION_BODY_CHARS - offset, 500),
-                                      request=httpx.Request("POST", "https://x.y"))
-            asyncio.run(mcp_errors._make_http_rejection_recorder(sink)(response))
-            shown = sink["body"]
-            assert "word" in shown
-        elif message == "subagent log":
-            shown = _redact(_one_line(with_token(400 - offset, 500), 400))
-        else:
-            shown = ApiErrorSummaryMixin._summarize_api_error(
-                type("GeminiAPIError", (Exception,), {})(with_token(1000 - offset, 500)))
+        shown = show(offset)
         assert_no_part(shown)
 
 
