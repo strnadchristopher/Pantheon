@@ -20367,6 +20367,11 @@
             "default": "",
             "title": "Reason",
             "type": "string"
+          },
+          "screen": {
+            "default": "desktop",
+            "title": "Screen",
+            "type": "string"
           }
         },
         "required": [
@@ -20527,6 +20532,30 @@
             ],
             "default": null,
             "title": "Viewer Id"
+          },
+          "screen": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Screen"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
           }
         },
         "title": "DisplayObserveParams",
@@ -20674,6 +20703,14 @@
             ],
             "default": null
           },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -20692,6 +20729,10 @@
           "viewer_id": {
             "title": "Viewer Id",
             "type": "string"
+          },
+          "screen": {
+            "title": "Screen",
+            "type": "string"
           }
         },
         "required": [
@@ -20705,9 +20746,49 @@
           "profile_key",
           "ticket",
           "path",
-          "viewer_id"
+          "viewer_id",
+          "screen"
         ],
         "title": "DisplayObserveResult",
+        "type": "object"
+      },
+      "DisplayScreen": {
+        "additionalProperties": false,
+        "description": "One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that\nis not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs.",
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "display": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Display"
+          },
+          "missing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Missing"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "DisplayScreen",
         "type": "object"
       },
       "DisplayStatus": {
@@ -20852,6 +20933,14 @@
               }
             ],
             "default": null
+          },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
           },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
@@ -21015,6 +21104,14 @@
               }
             ],
             "default": null
+          },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
           },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
@@ -21210,6 +21307,14 @@
             ],
             "default": null
           },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
+          },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"
           },
@@ -21401,6 +21506,14 @@
               }
             ],
             "default": null
+          },
+          "screens": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DisplayScreen"
+            },
+            "title": "Screens",
+            "type": "array"
           },
           "lease": {
             "$ref": "#/components/schemas/DisplayLease"

@@ -122,6 +122,7 @@ fn ws(url: &str, seconds: f32) -> (rfb::Framebuffer, rfb::Stats) {
                         Ok(Notice::Frame) => {
                             last = stream.take_frame().or(last.take());
                         }
+                        Ok(Notice::CutText(_)) => {}
                         Ok(Notice::Closed { code, reason }) => panic!("closed {code:?}: {reason}"),
                         Err(_) => break,
                     }

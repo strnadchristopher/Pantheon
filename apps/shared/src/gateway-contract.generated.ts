@@ -1188,6 +1188,7 @@ export interface DisplayStatus {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
 }
@@ -1197,6 +1198,12 @@ export interface DisplayImageSwitch {
   target_image: string
   containers: number
 }
+/** One screen a viewer can open: ``browser`` is the X display an attached CDP browser runs on when that is not the Bot Desktop; ``desktop`` is the Bot Desktop. ``missing`` names a host package it needs. */
+export interface DisplayScreen {
+  id: string
+  display?: string | null
+  missing?: string | null
+}
 /** ``bots/desktop/lease.py::Lease`` as clients may see it: the holder's viewer id is a capability and never leaves the gateway; ``viewer_hash`` lets the holder recognise itself. */
 export interface DisplayLease {
   holder: LeaseHolder
@@ -1205,6 +1212,7 @@ export interface DisplayLease {
   since: number
   epoch: number
   reason?: string
+  screen?: string
 }
 export type LeaseHolder = 'agent' | 'human'
 /** ``data_url`` is null while the screen is stopped or while a human holds the lease (``suppressed``): the frame may show what they are typing. */
@@ -1233,6 +1241,7 @@ export interface DisplayStopResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
   stopped: boolean
@@ -1240,6 +1249,8 @@ export interface DisplayStopResult {
 export interface DisplayObserveParams {
   profile?: string | null
   viewer_id?: string | null
+  screen?: string | null
+  session_id?: string | null
 }
 export interface DisplayObserveResult {
   profile: string
@@ -1258,11 +1269,13 @@ export interface DisplayObserveResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
   ticket: string
   path: string
   viewer_id: string
+  screen: string
 }
 export interface DisplaySwitchSandboxImageParams {
   profile?: string | null
@@ -1285,6 +1298,7 @@ export interface DisplaySwitchSandboxImageResult {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
   docker_image: string
@@ -6917,6 +6931,7 @@ export interface DisplayStatusPayload {
   memory_limit_mb?: number | null
   placement?: string
   image_switch?: DisplayImageSwitch | null
+  screens?: DisplayScreen[]
   lease: DisplayLease
   profile_key: string
 }

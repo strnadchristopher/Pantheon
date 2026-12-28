@@ -525,10 +525,13 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
     ``browser_vault`` fill lands in that tab rather than the first one on the origin."""
     if not (env.get("BU_CDP_WS") or env.get("BU_CDP_URL")):
         return
+    from bots.desktop.browser_screen import remember_tab
     from browser.supervisor import SUPERVISOR_REGISTRY
+    target = harness_current_target(env)
+    remember_tab(task_id, target)
     supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
     if supervisor is not None:
-        supervisor.set_driven_target(harness_current_target(env))
+        supervisor.set_driven_target(target)
 
 
 def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
@@ -915,9 +918,10 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
-    if bot_desktop_browser:
+    from browser.session_cdp import get_cdp_override_raw
+    if bot_desktop_browser or (not local_sidecar and get_cdp_override_raw()):
         from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
+        dispatched = run_fenced({"features": {"local" if bot_desktop_browser else "cdp_override": True}}, dispatch)
     else:
         dispatched = dispatch()
     _reload_if_republished(env, generation)

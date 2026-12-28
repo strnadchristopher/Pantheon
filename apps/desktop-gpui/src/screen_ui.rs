@@ -7,7 +7,7 @@ mod input;
 use super::{Boot, Operation, Workspace};
 use crate::{
     probe,
-    shell_widgets::{tooltip, tooltip_with},
+    shell_widgets::{segmented, tooltip, tooltip_with},
     theme::Palette,
     ui::{button, column, muted, row},
 };
@@ -33,7 +33,21 @@ pub(crate) struct Lease {
     holder: String,
     viewer_hash: Option<String>,
     epoch: i64,
+    /// The `ScreenInfo` id its holder controls; empty from a gateway with only the desktop.
+    screen: String,
 }
+
+/// One screen the gateway can show: the agent's own browser, or its desktop.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+struct ScreenInfo {
+    id: String,
+    /// A host package this screen needs before it can be shown.
+    missing: Option<String>,
+}
+
+const BROWSER: &str = "browser";
+const DESKTOP: &str = "desktop";
 
 impl Lease {
     fn belongs_to(&self, id: &str) -> bool {
@@ -54,7 +68,14 @@ pub(crate) struct Status {
     install_command: Option<String>,
     blocker: Option<String>,
     profile_key: String,
+    screens: Vec<ScreenInfo>,
     lease: Lease,
+}
+
+impl Status {
+    fn has(&self, id: &str) -> bool {
+        self.screens.iter().any(|screen| screen.id == id)
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,6 +129,11 @@ params_method!(StartScreen, "display.start", Status);
 #[derive(Serialize)]
 struct Observe {
     viewer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen: Option<&'static str>,
+    /// Brings the browser tab this chat drives to the front.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
 }
 params_method!(Observe, "display.observe", Observed);
 params_method!(Acquire, "display.lease.acquire", LeaseReply);
@@ -142,6 +168,12 @@ pub(crate) struct Screen {
     observing: bool,
     stream: Option<rfb::Stream>,
     closing: bool,
+    /// The screen picked in the dock; None follows the agent.
+    choice: Option<&'static str>,
+    /// This opening has not asked for the chat's tab yet. A reconnect must not switch tabs.
+    bring_tab: bool,
+    /// This opening already started a stopped screen once.
+    started: bool,
     retry_at: Option<Instant>,
     hand_back: Option<Release>,
     focus: Option<FocusHandle>,
@@ -229,9 +261,50 @@ impl Screen {
             .is_some_and(|status| status.lease.holder == "human")
     }
 
+    /// The screen in view: the picked one while it exists, else the agent's own.
+    fn current(&self) -> &'static str {
+        let Some(status) = &self.status else {
+            return DESKTOP;
+        };
+        match self.choice.filter(|id| status.has(id)) {
+            Some(id) => id,
+            None if status.has(BROWSER) => BROWSER,
+            None => DESKTOP,
+        }
+    }
+
+    /// Something is there to stream.
+    fn showable(&self) -> bool {
+        self.status.as_ref().is_some_and(|status| {
+            let current = self.current();
+            match status.screens.iter().find(|screen| screen.id == current) {
+                Some(screen) => screen.missing.is_none(),
+                None => status.running,
+            }
+        })
+    }
+
+    /// This viewer holds control of the screen in view.
+    fn mine_here(&self) -> bool {
+        self.mine()
+            && self.status.as_ref().is_some_and(|status| {
+                status.lease.screen.is_empty() || status.lease.screen == self.current()
+            })
+    }
+
+    fn can_take(&self) -> bool {
+        self.open
+            && (!self.human() || (self.mine() && !self.mine_here()))
+            && !self.viewer_reconnected
+            && self.busy.is_none()
+            && !self.closing
+            && self.stream.is_some()
+            && self.frame.is_some()
+    }
+
     fn can_drive(&self) -> bool {
         self.open
-            && self.mine()
+            && self.mine_here()
             && !self.viewer_reconnected
             && self.busy.is_none()
             && !self.closing
@@ -240,12 +313,11 @@ impl Screen {
     }
 
     fn can_watch(&self) -> bool {
-        self.open
-            && self.status.as_ref().is_some_and(|status| status.running)
-            && (!self.human() || (self.mine() && !self.viewer_reconnected))
+        self.open && self.showable() && (!self.human() || (self.mine() && !self.viewer_reconnected))
     }
 
     fn sync_modifiers(&mut self, next: Modifiers) -> Vec<Input> {
+        let next = input::remote_modifiers(next);
         let old = std::mem::replace(&mut self.modifiers, next);
         [
             (old.shift, next.shift, rfb::KEYSYM_SHIFT),
@@ -297,6 +369,8 @@ impl Workspace {
             return;
         }
         self.screen.open = true;
+        self.screen.bring_tab = true;
+        self.screen.started = false;
         self.screen.focus.get_or_insert_with(|| cx.focus_handle());
         self.screen.retry_at = None;
         self.screen.error = None;
@@ -354,6 +428,37 @@ impl Workspace {
         .detach();
     }
 
+    /// Opening the view is the request to see a screen: with none up, start the desktop once.
+    fn start_screen_if_none(&mut self, cx: &mut Context<Self>) {
+        let screen = &self.screen;
+        if screen.open
+            && !screen.started
+            && !screen.showable()
+            && screen.status.as_ref().is_some_and(|status| {
+                status.installed && status.blocker.is_none() && status.screens.is_empty()
+            })
+        {
+            self.screen.started = true;
+            self.screen_act(ScreenOp::Start, cx);
+        }
+    }
+
+    fn choose_screen(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        if self.screen.current() == id || self.screen.busy.is_some() || self.screen.closing {
+            return;
+        }
+        let inputs = self.screen.releases();
+        if self.screen.mine() {
+            self.send_screen_input(inputs, cx);
+        }
+        self.screen.stop_stream(cx);
+        self.screen.choice = Some(id);
+        self.screen.error = None;
+        self.screen.retry_at = None;
+        self.ensure_screen_stream(cx);
+        cx.notify();
+    }
+
     fn ensure_screen_stream(&mut self, cx: &mut Context<Self>) {
         if !self.screen.can_watch()
             || self.screen.observing
@@ -373,15 +478,27 @@ impl Workspace {
             self.screen.error = Some("The gateway's display endpoint is unavailable.".into());
             return;
         }
+        let listed = self
+            .screen
+            .status
+            .as_ref()
+            .is_some_and(|status| !status.screens.is_empty());
         let params = Observe {
             viewer_id: self
                 .screen
                 .viewer_id
                 .clone()
                 .filter(|_| !self.screen.viewer_reconnected),
+            // A gateway that lists no screens has only the desktop and knows neither field.
+            screen: listed.then(|| self.screen.current()),
+            session_id: (listed && self.screen.bring_tab)
+                .then(|| self.stage_tile().session.as_ref())
+                .flatten()
+                .map(|session| session.session_id.clone()),
         };
         let op = ScreenOp::Observe(self.screen.view);
         self.screen.observing = self.call(Operation::Screen(op), params, cx);
+        self.screen.bring_tab &= !self.screen.observing;
     }
 
     fn watch_screen(&mut self, observed: Observed, cx: &mut Context<Self>) {
@@ -419,6 +536,14 @@ impl Workspace {
                         ) {
                             break;
                         }
+                    }
+                    Ok(rfb::Notice::CutText(text)) => {
+                        // Only what the person in control copied: watching never touches a clipboard.
+                        let _ = app.update(cx, |app, cx| {
+                            if app.screen.view == view && app.screen.can_drive() {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                        });
                     }
                     Ok(rfb::Notice::Closed { code, reason }) => {
                         let _ = app.update(cx, |app, cx| {
@@ -495,7 +620,11 @@ impl Workspace {
 
     fn screen_button_act(&mut self, op: ScreenOp, window: &mut Window, cx: &mut Context<Self>) {
         self.screen_act(op, cx);
-        self.focus_draft(window, cx);
+        if matches!(op, ScreenOp::TakeOver) {
+            self.focus_screen_input(window, cx);
+        } else {
+            self.focus_draft(window, cx);
+        }
     }
 
     fn screen_act(&mut self, op: ScreenOp, cx: &mut Context<Self>) {
@@ -505,20 +634,14 @@ impl Workspace {
         self.screen.error = None;
         let sent = match op {
             ScreenOp::Start => {
-                self.screen.busy = Some("Starting the screen…");
+                self.screen.busy = Some("Starting the screen");
                 self.call(Operation::Screen(op), StartScreen {}, cx)
             }
-            ScreenOp::TakeOver
-                if !self.screen.human()
-                    && !self.screen.closing
-                    && self.screen.stream.is_some()
-                    && self.screen.frame.is_some()
-                    && !self.screen.viewer_reconnected =>
-            {
+            ScreenOp::TakeOver if self.screen.can_take() => {
                 let Some(viewer_id) = self.screen.viewer_id.clone() else {
                     return;
                 };
-                self.screen.busy = Some("Taking over…");
+                self.screen.busy = Some("Taking control");
                 self.call(
                     Operation::Screen(op),
                     Acquire {
@@ -532,7 +655,7 @@ impl Workspace {
                 let Some(release) = self.screen.release_request() else {
                     return;
                 };
-                self.screen.busy = Some("Handing back…");
+                self.screen.busy = Some("Handing back");
                 let inputs = self.screen.releases();
                 if self
                     .screen
@@ -633,6 +756,7 @@ impl Workspace {
                             self.poll_screen(cx);
                         }
                         self.ensure_screen_stream(cx);
+                        self.start_screen_if_none(cx);
                     }
                     Err(reason) if self.screen.status.is_none() && !self.screen.open => {
                         self.screen.supported = Some(false);
@@ -789,204 +913,287 @@ impl Workspace {
         )
     }
 
+    /// The screen floats on the stage; everything you can do to it sits in one dock below.
     fn screen_pane(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
-        let screen = &self.screen;
-        let status = screen.status.as_ref();
-        let human = screen.human();
-        let mine = screen.mine();
-        let running = status.is_some_and(|s| s.running);
-        let holder = match (human, mine) {
-            (true, true) => "You have control. The agent waits until you hand back.",
-            (true, false) => "Someone else has control of this screen.",
-            (false, _) => "The agent is driving. Take over to use the screen yourself.",
+        let body = match self.screen.frame.clone() {
+            Some(image) => self.screen_surface(image, palette, cx).into_any_element(),
+            None => self.screen_placeholder(palette, cx),
         };
-        let mut pane = column()
+        column()
             .flex_1()
             .min_w_0()
             .h_full()
-            .p(px(16.))
-            .gap(px(12.))
+            .px(px(24.))
+            .pt(px(24.))
+            .pb(px(16.))
+            .gap(px(16.))
             .child(
-                row()
-                    .gap(px(10.))
-                    .child(crate::icons::icon(
-                        "monitor",
-                        palette.ink.opacity(0.75),
-                        16.,
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.ink)
-                            .child("Agent's screen"),
-                    )
-                    .when_some(
-                        status.map(|s| s.geometry.clone()).filter(|g| !g.is_empty()),
-                        |r, g| r.child(muted(g, palette).text_size(px(12.))),
-                    )
-                    .child(div().flex_1())
-                    .children(
-                        screen
-                            .busy
-                            .map(|busy| muted(busy, palette).text_size(px(12.))),
-                    )
-                    .when(
-                        running
-                            && !human
-                            && screen.frame.is_some()
-                            && screen.busy.is_none()
-                            && self.boot == Boot::Ready,
-                        |r| {
-                            r.child(
-                                button("screen-take-over", "Take over", palette)
-                                    .relative()
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .rounded(px(6.))
-                                    .text_size(px(12.))
-                                    .bg(palette.brand)
-                                    .text_color(palette.on_brand)
-                                    .children(probe::region(&self.probe, "screen-take-over", None))
-                                    .tooltip(tooltip(
-                                        "Pause the agent's screen use and take control",
-                                        palette,
-                                    ))
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.screen_button_act(ScreenOp::TakeOver, window, cx)
-                                    })),
-                            )
-                        },
-                    )
-                    .when(
-                        mine && screen.busy.is_none() && self.boot == Boot::Ready,
-                        |r| {
-                            r.child(
-                                button("screen-hand-back", "Hand back", palette)
-                                    .relative()
-                                    .h(px(28.))
-                                    .px(px(10.))
-                                    .rounded(px(6.))
-                                    .text_size(px(12.))
-                                    .border_color(palette.line)
-                                    .children(probe::region(&self.probe, "screen-hand-back", None))
-                                    .tooltip(tooltip("Give control back to the agent", palette))
-                                    .on_click(cx.listener(|app, _, window, cx| {
-                                        app.screen_button_act(ScreenOp::Release, window, cx)
-                                    })),
-                            )
-                        },
-                    )
-                    .child(
-                        button("screen-close", "", palette)
-                            .relative()
-                            .size(px(28.))
-                            .px(px(0.))
-                            .rounded(px(6.))
-                            .justify_center()
-                            .child(crate::icons::icon("close", palette.muted, 14.))
-                            .children(probe::region(&self.probe, "screen-close", None))
-                            .tooltip(tooltip_with(
-                                if mine {
-                                    "Close (you keep control)"
-                                } else {
-                                    "Close"
-                                },
-                                Some("Esc"),
-                                palette,
-                            ))
-                            .on_click(
-                                cx.listener(|app, _, window, cx| app.close_screen(window, cx)),
-                            ),
-                    ),
-            );
-        if let Some(error) = &screen.error {
-            pane = pane.child(
                 div()
                     .relative()
-                    .text_size(px(12.))
-                    .text_color(palette.error)
-                    .children(probe::region(&self.probe, "screen-error", None))
-                    .child(error.clone()),
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(probe::region(&self.probe, "screen-frame", None))
+                    .child(body),
+            )
+            .child(row().justify_center().child(self.screen_dock(palette, cx)))
+    }
+
+    /// What to say while there is no picture, and whether that is only a matter of time.
+    fn screen_absence(&self) -> (String, Option<String>, bool) {
+        let screen = &self.screen;
+        let waiting = |title: &str| (title.to_owned(), None, true);
+        let Some(status) = &screen.status else {
+            return waiting("Finding the agent's screen");
+        };
+        let missing = status
+            .screens
+            .iter()
+            .find(|item| item.id == screen.current())
+            .and_then(|item| item.missing.clone());
+        if let Some(package) = missing {
+            let title = format!("Showing the agent's browser needs {package}");
+            return (
+                title,
+                Some("Install it on the agent's machine.".into()),
+                false,
             );
         }
-        let body: AnyElement = match status {
-            None => muted("Reading the screen…", palette).into_any_element(),
-            Some(status) if !status.installed => column()
-                .gap(px(8.))
-                .child(muted(
-                    format!(
-                        "The screen isn't installed on this machine{}.",
-                        if status.missing.is_empty() {
-                            String::new()
-                        } else {
-                            format!(" (missing {})", status.missing.join(", "))
-                        }
-                    ),
-                    palette,
-                ))
-                .children(status.install_command.clone().map(|command| {
-                    div()
-                        .font_family("JetBrains Mono")
-                        .text_size(px(12.))
-                        .text_color(palette.ink)
-                        .child(command)
-                }))
-                .into_any_element(),
-            Some(status) if !status.running => column()
-                .gap(px(10.))
-                .child(muted(
-                    status.blocker.clone().unwrap_or_else(|| {
-                        "The screen is stopped. It starts when the agent needs it, or now.".into()
-                    }),
-                    palette,
-                ))
-                .when(status.blocker.is_none() && screen.busy.is_none(), |c| {
-                    c.child(
-                        button("screen-start", "Start screen", palette)
-                            .relative()
-                            .h(px(30.))
-                            .px(px(12.))
-                            .rounded(px(8.))
-                            .text_size(px(13.))
-                            .border_color(palette.line)
-                            .children(probe::region(&self.probe, "screen-start", None))
-                            .on_click(cx.listener(|app, _, window, cx| {
-                                app.screen_button_act(ScreenOp::Start, window, cx)
-                            })),
+        if screen.showable() {
+            return if screen.human() && !screen.mine() {
+                let detail = "It comes back here when they hand control back.";
+                (
+                    "Someone else is in control".into(),
+                    Some(detail.into()),
+                    false,
+                )
+            } else if screen.mine() && screen.viewer_reconnected {
+                let detail = "Hand back, then take control again.";
+                (
+                    "The connection was replaced".into(),
+                    Some(detail.into()),
+                    false,
+                )
+            } else if screen.current() == BROWSER {
+                waiting("Opening the agent's browser")
+            } else {
+                waiting("Opening the agent's desktop")
+            };
+        }
+        if !status.installed {
+            let detail = match (&status.install_command, status.missing.is_empty()) {
+                (Some(command), _) => Some(command.clone()),
+                (None, false) => Some(format!("Missing {}.", status.missing.join(", "))),
+                (None, true) => None,
+            };
+            return ("No screen on the agent's machine".into(), detail, false);
+        }
+        if let Some(blocker) = &status.blocker {
+            return (
+                "The screen can't start".into(),
+                Some(blocker.clone()),
+                false,
+            );
+        }
+        if screen.busy.is_some() {
+            return waiting("Starting the screen");
+        }
+        ("No screen is running".into(), None, false)
+    }
+
+    fn screen_placeholder(&self, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (title, detail, waiting) = self.screen_absence();
+        let glyph = crate::icons::icon("monitor", palette.ink.opacity(0.5), 28.);
+        let startable = !waiting
+            && !self.screen.showable()
+            && self.screen.status.as_ref().is_some_and(|status| {
+                status.installed && status.blocker.is_none() && status.screens.is_empty()
+            });
+        column()
+            .relative()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap(px(10.))
+            .rounded(px(12.))
+            .border_1()
+            .border_color(palette.hairline)
+            .bg(palette.ink.opacity(0.03))
+            .children(probe::region(&self.probe, "screen-empty", None))
+            .child(if waiting && !crate::shell_widgets::reduced_motion() {
+                div()
+                    .child(glyph)
+                    .with_animation(
+                        "screen-waiting",
+                        Animation::new(Duration::from_millis(1400)).repeat(),
+                        |glyph, t| glyph.opacity(0.7 + 0.3 * (t * std::f32::consts::TAU).cos()),
                     )
-                })
-                .into_any_element(),
-            Some(_) => div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.))
-                .overflow_hidden()
-                .bg(gpui::black().opacity(if palette.dark { 0.35 } else { 0.06 }))
-                .children(probe::region(&self.probe, "screen-frame", None))
-                .child(match screen.frame.clone() {
-                    Some(image) => self.screen_surface(image, cx).into_any_element(),
-                    None => muted(
-                        if human && !mine {
-                            "Someone else is using the screen."
-                        } else if mine && screen.viewer_reconnected {
-                            "Hand back control to reconnect the viewer."
-                        } else {
-                            "Waiting for the first frame…"
-                        },
-                        palette,
-                    )
-                    .into_any_element(),
-                })
-                .into_any_element(),
+                    .into_any_element()
+            } else {
+                glyph.into_any_element()
+            })
+            .child(
+                div()
+                    .text_size(crate::theme::scaled(14.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink)
+                    .child(title),
+            )
+            .children(detail.map(|detail| {
+                muted(detail, palette)
+                    .max_w(px(420.))
+                    .text_center()
+                    .text_size(crate::theme::scaled(13.))
+            }))
+            .when(startable, |empty| {
+                empty.child(
+                    self.dock_button("screen-start", "Start screen", true, palette)
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.screen_button_act(ScreenOp::Start, window, cx)
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn dock_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        primary: bool,
+        palette: Palette,
+    ) -> Stateful<Div> {
+        button(id, label, palette)
+            .relative()
+            .flex_none()
+            .h(px(32.))
+            .px(px(14.))
+            .rounded(px(8.))
+            .text_size(crate::theme::scaled(13.))
+            .when(primary, |b| {
+                b.bg(palette.brand).text_color(palette.on_brand)
+            })
+            .when(!primary, |b| b.border_color(palette.line))
+            .children(probe::region(&self.probe, id, None))
+    }
+
+    fn screen_dock(&self, palette: Palette, cx: &mut Context<Self>) -> Div {
+        let screen = &self.screen;
+        let ready = screen.busy.is_none() && self.boot == Boot::Ready;
+        let (dot, state) = if let Some(error) = &screen.error {
+            (palette.error, error.clone())
+        } else if let Some(busy) = screen.busy {
+            (palette.muted, busy.to_owned())
+        } else if screen.mine_here() {
+            (palette.brand, "You're in control".to_owned())
+        } else if screen.mine() {
+            (palette.muted, "You control the other screen".to_owned())
+        } else if screen.human() {
+            (palette.muted, "Someone else is in control".to_owned())
+        } else if screen.frame.is_some() {
+            (palette.online, "Live".to_owned())
+        } else {
+            (palette.muted, "Agent's screen".to_owned())
         };
-        pane.child(body)
-            .child(muted(holder, palette).text_size(px(12.)))
+        let both = screen
+            .status
+            .as_ref()
+            .is_some_and(|status| status.has(BROWSER) && status.has(DESKTOP));
+        let this = cx.entity().downgrade();
+        row()
+            .relative()
+            .max_w_full()
+            .items_center()
+            .gap(px(12.))
+            .p(px(6.))
+            .pl(px(14.))
+            .rounded(px(14.))
+            .border_1()
+            .border_color(palette.line)
+            .bg(palette.elevated)
+            .children(probe::region(&self.probe, "screen-dock", None))
+            .child(
+                row()
+                    .relative()
+                    .min_w_0()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(screen.error.is_some(), |state| {
+                        state.children(probe::region(&self.probe, "screen-error", None))
+                    })
+                    .child(div().flex_none().size(px(7.)).rounded_full().bg(dot))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(crate::theme::scaled(13.))
+                            .text_color(palette.ink)
+                            .child(state),
+                    ),
+            )
+            .when(both, |dock| {
+                dock.child(div().flex_none().child(segmented(
+                    "screen-choice",
+                    &[(BROWSER, "Browser"), (DESKTOP, "Desktop")],
+                    screen.current(),
+                    palette,
+                    |label| {
+                        probe::region(
+                            &self.probe,
+                            format!("screen-choice-{}", label.to_lowercase()),
+                            None,
+                        )
+                    },
+                    move |id, _, cx| {
+                        let _ = this.update(cx, |app, cx| app.choose_screen(id, cx));
+                    },
+                )))
+            })
+            .when(ready && screen.can_take(), |dock| {
+                dock.child(
+                    self.dock_button("screen-take-over", "Take control", true, palette)
+                        .tooltip(tooltip(
+                            "Pause the agent here and use the screen yourself",
+                            palette,
+                        ))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.screen_button_act(ScreenOp::TakeOver, window, cx)
+                        })),
+                )
+            })
+            .when(ready && screen.mine(), |dock| {
+                dock.child(
+                    self.dock_button("screen-hand-back", "Hand back", false, palette)
+                        .tooltip(tooltip("Let the agent carry on", palette))
+                        .on_click(cx.listener(|app, _, window, cx| {
+                            app.screen_button_act(ScreenOp::Release, window, cx)
+                        })),
+                )
+            })
+            .child(
+                button("screen-close", "", palette)
+                    .relative()
+                    .flex_none()
+                    .size(px(32.))
+                    .px(px(0.))
+                    .rounded(px(8.))
+                    .justify_center()
+                    .child(crate::icons::icon("close", palette.muted, 14.))
+                    .children(probe::region(&self.probe, "screen-close", None))
+                    .tooltip(tooltip_with(
+                        if screen.mine() {
+                            "Close (you keep control)"
+                        } else {
+                            "Close"
+                        },
+                        Some("Esc"),
+                        palette,
+                    ))
+                    .on_click(cx.listener(|app, _, window, cx| app.close_screen(window, cx))),
+            )
     }
 
     pub(crate) fn screen_observation(&self) -> serde_json::Value {
@@ -1002,6 +1209,7 @@ impl Workspace {
             "frames": self.screen.painted.frames,
             "view": self.screen.view,
             "driving": self.screen.can_drive(),
+            "current": self.screen.current(),
             "busy": self.screen.busy,
             "error": self.screen.error,
         })
@@ -1022,6 +1230,7 @@ mod tests {
                 holder: "human".into(),
                 viewer_hash: Some("63a9e8a8c2d8".into()),
                 epoch: 7,
+                screen: String::new(),
             },
             ..Status::default()
         };
@@ -1043,6 +1252,37 @@ mod tests {
     }
 
     #[test]
+    fn opens_on_the_agents_browser_and_control_stays_on_the_screen_it_was_taken_on() {
+        let info = |id: &str| super::ScreenInfo {
+            id: id.into(),
+            missing: None,
+        };
+        let mut screen = Screen {
+            open: true,
+            viewer_id: Some("viewer-1".into()),
+            status: Some(Status {
+                running: true,
+                screens: vec![info("browser"), info("desktop")],
+                lease: Lease {
+                    holder: "human".into(),
+                    viewer_hash: Some("63a9e8a8c2d8".into()),
+                    epoch: 1,
+                    screen: "browser".into(),
+                },
+                ..Status::default()
+            }),
+            ..Screen::default()
+        };
+        assert_eq!(screen.current(), "browser");
+        assert!(screen.showable() && screen.mine_here());
+        screen.choice = Some("desktop");
+        assert!(screen.mine() && !screen.mine_here());
+        // The picked screen went away: back to the agent's own.
+        screen.status.as_mut().unwrap().screens.pop();
+        assert_eq!(screen.current(), "browser");
+    }
+
+    #[test]
     fn releases_keys_modifiers_and_pointer_buttons_once() {
         let mut screen = Screen {
             keys: [("a".into(), 97)].into(),
@@ -1054,23 +1294,24 @@ mod tests {
             pointer: (120, 80),
             ..Screen::default()
         };
-        assert_eq!(
-            screen.releases(),
-            [
-                Input::Key {
-                    keysym: 97,
-                    down: false
-                },
-                Input::Key {
-                    keysym: super::rfb::KEYSYM_CONTROL,
-                    down: false
-                },
-                Input::Pointer {
-                    x: 120,
-                    y: 80,
-                    buttons: 0
-                },
-            ]
+        // No Debug on Input: what someone types must not be printable.
+        assert!(
+            screen.releases()
+                == [
+                    Input::Key {
+                        keysym: 97,
+                        down: false
+                    },
+                    Input::Key {
+                        keysym: super::rfb::KEYSYM_CONTROL,
+                        down: false
+                    },
+                    Input::Pointer {
+                        x: 120,
+                        y: 80,
+                        buttons: 0
+                    },
+                ]
         );
         assert!(screen.releases().is_empty());
     }

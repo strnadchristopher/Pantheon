@@ -84,8 +84,13 @@ def build_browser_env() -> dict:
 def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     """Every LOCAL session is a browser Hermes launched with this profile's Bot Desktop DISPLAY, so it is the
     screen a human who took over is typing into. Cloud / user-supplied CDP sessions are another browser. A
-    human lease with the screen already gone still fences (computer_use does the same)."""
-    if not (session_info.get("features") or {}).get("local"):
+    human lease with the screen already gone still fences (computer_use does the same). An attached CDP
+    browser counts when its own screen is one the viewer can take over (``bots.desktop.browser_screen``)."""
+    features = session_info.get("features") or {}
+    if features.get("cdp_override"):
+        from bots.desktop.browser_screen import viewable
+        return viewable()
+    if not features.get("local"):
         return False
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
@@ -100,6 +105,20 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     return _bd_lease.human_holds()
 
 
+def admit_agent(session_info: dict[str, Any]):
+    """The lease under which the agent may act on ``session_info``'s browser, or ``HumanHasControl``. An
+    attached browser on its own screen keeps working while a human is on the Bot Desktop."""
+    from bots.desktop import browser_screen as _bd_screen, lease as _bd_lease
+    elsewhere = bool((session_info.get("features") or {}).get("cdp_override")) and _bd_screen.resolve() is not None
+    return _bd_lease.assert_agent_may_act(other_screen=_bd_screen.DESKTOP if elsewhere else None)
+
+
+def fenced_session(task_id: Optional[str]) -> dict[str, Any]:
+    """``session_for_task``, or the attached CDP browser a task drives without a session of its own."""
+    from browser.session_cdp import get_cdp_override_raw
+    return session_for_task(task_id) or ({"features": {"cdp_override": True}} if get_cdp_override_raw() else {})
+
+
 def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     """Run ``fn`` under the Bot Desktop lease fence when ``session_info`` is the bot's LOCAL browser.
 
@@ -110,7 +129,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
         return fn()
     from bots.desktop import lease as _bd_lease
     try:
-        admitted = _bd_lease.assert_agent_may_act()
+        admitted = admit_agent(session_info)
     except _bd_lease.HumanHasControl as e:
         return {"success": False, "error": str(e), "code": "human_has_control"}
     result = fn()
