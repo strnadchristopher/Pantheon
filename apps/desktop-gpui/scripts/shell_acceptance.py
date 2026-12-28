@@ -25,6 +25,7 @@ from parity_driver import USAGE_OFFER_ANCHORS, X11, Window, apply_rect, require
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
 SESSION_ROWS = 96  # > one 80-row page, so Load more is exercised
 ROW_HEIGHT = 40
+PILLS_HEIGHT = 18  # what the project and agent pills add over a title
 ICON_ANCHORS = ("rail-chat", "nav-agents", "nav-connections", "nav-capabilities", "nav-library",
                 "nav-routines", "rail-updates", "rail-notifications", "rail-settings")
 # The MVP shell hides the rail; its icons live in the sidebar.
@@ -46,16 +47,20 @@ def rows(frame):
 
 def check_rows(frame, view):
     found = rows(frame)
+
+    def expected(name):
+        return ROW_HEIGHT + PILLS_HEIGHT * (name.replace("stored:", "pills:", 1) in frame["anchors"])
+
     require(len(found) >= 20, f"{view}: only {len(found)} synthetic rows painted")
     sidebar_left, _, sidebar_right, _ = apply_rect(frame["anchors"]["sidebar"])
     ordered = sorted(found.items(), key=lambda item: item[1][1])
     for name, (left, top, right, bottom) in ordered:
         # The absolute probe is inside the button's two 1px borders.
         outer_height = bottom - top + 2
-        require(abs(outer_height - ROW_HEIGHT) <= 0.5, f"{view}: {name} is {outer_height:.1f}px tall")
+        require(abs(outer_height - expected(name)) <= 0.5, f"{view}: {name} is {outer_height:.1f}px tall")
         require(sidebar_left <= left and right <= sidebar_right + 1, f"{view}: {name} escapes the sidebar")
     for (above, rect_a), (below, rect_b) in pairwise(ordered):
-        require(rect_b[1] - rect_a[1] >= ROW_HEIGHT - 0.5, f"{view}: {below} overlaps {above}")
+        require(rect_b[1] - rect_a[1] >= expected(above) - 0.5, f"{view}: {below} overlaps {above}")
 
 
 def check_status(frame, view):
