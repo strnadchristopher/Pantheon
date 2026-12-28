@@ -33,6 +33,8 @@ from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _res
 from tools.code_execution_rpc import (
     _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
+from agent.redaction.as_read import strip_codes
+from agent.redaction.cut import clean_cut
 from tools.results import head_tail_split, truncation_notice
 
 logger = logging.getLogger(__name__)
@@ -94,7 +96,9 @@ def _spill_full_stdout(stdout_text: str, env: Any = None) -> Optional[str]:
         from utils.spill_safety import ensure_spill_dir, write_text_exclusive
         from tools.results import _persist_hosted
         if len(stdout_text) > MAX_SPILLED_STDOUT_BYTES:
-            stdout_text = (stdout_text[:MAX_SPILLED_STDOUT_BYTES]
+            from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+            end = clean_cut(stdout_text, MAX_SPILLED_STDOUT_BYTES, redact_code_output, keep="head")
+            stdout_text = (stdout_text[:end]
                            + f"\n\n[... spill capped at {MAX_SPILLED_STDOUT_BYTES:,} bytes ...]")
         stdout_text = _sanitize_output_text(stdout_text)
         digest = hashlib.sha256(stdout_text.encode("utf-8", errors="replace")).hexdigest()[:12]
@@ -534,9 +538,8 @@ def _format_interrupted_output(stdout_text: str) -> str:
 def _sanitize_output_text(text: str) -> str:
     """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
     so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
-    from utils.text import strip_ansi
-    from agent.redact import redact_code_output
-    return redact_code_output(strip_ansi(text))
+    from agent.redact import redact_code_output  # health: allow PLC0415 -- as on main: not loaded with this module
+    return redact_code_output(strip_codes(text, redact_code_output))
 
 
 def _clean_output(stdout_text: str, env: Any = None) -> tuple[str, dict[str, Any]]:
