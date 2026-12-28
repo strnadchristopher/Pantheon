@@ -51,6 +51,20 @@ def _unwrapped(content: str) -> str:
     return match.group(1) if match else content
 
 
+def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
+    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
+    preview = " ".join(str(reason).split())[:80] if reason else ""
+    return f" {label}: {preview}" if preview else f" {label}"
+
+
+def _payload_failure_suffix(payload: dict) -> str:
+    """``_result_failure_suffix`` for an already-parsed payload."""
+    error = payload.get("error")
+    if not error and payload.get("success") is not False:
+        return ""
+    return _failure_suffix(error)
+
+
 def is_outcome_stub(content: str) -> bool:
     """Recognize our short verdicts even when the backend omitted an archive pointer."""
     content = content.partition(ARCHIVE_POINTER_SEP)[0]

@@ -36,7 +36,7 @@ from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import compute_threshold_tokens, effective_input_window
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, _result_dict, _unwrapped, delegate_stub, fallback_tool_action, is_outcome_stub, stub_arguments, terminal_stub,
+    ProactivePruneMixin, _failure_suffix, _payload_failure_suffix, _result_dict, _unwrapped, delegate_stub, fallback_tool_action, is_outcome_stub, stub_arguments, terminal_stub,
     tool_output_text, unfinished_outcome,
 )
 from agent.context_compressor_summary import SummaryDispatchMixin
@@ -1756,12 +1756,6 @@ def _sum_skills_list(name, args, content, content_len, line_count):
     return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
-def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
-    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
-    return f" {label}: {preview}" if preview else f" {label}"
-
-
 def _result_failure_suffix(content: str) -> str:
     """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
     Without the outcome in the stub a failed call compresses into the same line as a success and the
@@ -1771,14 +1765,6 @@ def _result_failure_suffix(content: str) -> str:
     if (body := _unwrapped(content)) == content and (payload := _json_dict(content)):
         return _payload_failure_suffix(payload)
     return _failure_suffix(None) if _payload_failure_suffix(_result_dict(body)) else ""
-
-
-def _payload_failure_suffix(payload: dict) -> str:
-    """``_result_failure_suffix`` for an already-parsed payload."""
-    error = payload.get("error")
-    if not error and payload.get("success") is not False:
-        return ""
-    return _failure_suffix(error)
 
 
 def _sum_cronjob_manage(name, args, content, content_len, line_count):
