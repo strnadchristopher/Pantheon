@@ -381,8 +381,7 @@ impl Workspace {
                                 .text_size(crate::theme::scaled(12.))
                                 .children(probe::region(&self.probe, "projects-menu-new", None))
                                 .on_click(cx.listener(|app, _, window, cx| {
-                                    app.show(Overlay::Appearance, window, cx);
-                                    app.settings_tab = 1;
+                                    app.show_project_settings(window, cx);
                                     app.create_project(window, cx);
                                 })),
                         )
@@ -636,8 +635,7 @@ impl Workspace {
                 let Some(id) = app.boards.project.clone() else {
                     return;
                 };
-                app.show(Overlay::Appearance, window, cx);
-                app.settings_tab = 1;
+                app.show_project_settings(window, cx);
                 if app
                     .pantheon
                     .editing

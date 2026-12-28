@@ -4,7 +4,9 @@
 //! catches up, and a refusal reverts with a quiet note on the row.
 use super::{Operation, Workspace};
 use crate::editor::Editor;
-use gpui::{AppContext, Context, Entity, FocusHandle, Pixels, Point, Window};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, Pixels, Point, ScrollAnchor, ScrollHandle, Window,
+};
 pub(crate) use hermes_desktop_gpui::wire::Project;
 use hermes_desktop_gpui::{
     gateway::Reply,
@@ -391,12 +393,29 @@ pub(crate) struct Pantheon {
     pub undo_focus: Option<FocusHandle>,
     pub editing: Option<ProjectEdit>,
     pub project_note: Option<String>,
+    pub projects_place: ProjectsPlace,
     save_token: u64,
     /// Live `prompt.enhanced` texts by what was typed, until history carries them.
     pub enhanced: BTreeMap<String, String>,
     /// Transcript rows whose sent text is unfolded.
     pub enhanced_open: BTreeSet<(u64, usize)>,
     token: u64,
+}
+
+/// Where Projects sits in the Chats settings, which start above it.
+pub(crate) struct ProjectsPlace {
+    pub scroll: ScrollHandle,
+    pub anchor: ScrollAnchor,
+}
+
+impl Default for ProjectsPlace {
+    fn default() -> Self {
+        let scroll = ScrollHandle::new();
+        Self {
+            anchor: ScrollAnchor::for_handle(scroll.clone()),
+            scroll,
+        }
+    }
 }
 
 impl Pantheon {
@@ -1181,6 +1200,21 @@ impl Workspace {
     }
 
     // --- projects in Settings -----------------------------------------------
+
+    /// Settings opened at Projects, scrolled into view.
+    pub(crate) fn show_project_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(super::Overlay::Appearance, window, cx);
+        self.settings_tab = 1;
+        // The anchor knows its place only once Settings has been drawn.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |app, window, cx| {
+                app.pantheon.projects_place.anchor.scroll_to(window, cx);
+                cx.on_next_frame(window, |_, _, cx| cx.notify());
+                cx.notify();
+            });
+            cx.notify();
+        });
+    }
 
     pub(crate) fn create_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.pantheon.supported {

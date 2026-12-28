@@ -130,7 +130,13 @@ impl Workspace {
                                     .when(self.settings_tab == ERRORS_TAB, |column| column.h_full())
                                     .children(self.settings_rows(p, cx)),
                             )
-                            .scrollbar(p),
+                            .map(|content| {
+                                if self.settings_tab == 1 {
+                                    content.scrollbar_on(&self.pantheon.projects_place.scroll, p)
+                                } else {
+                                    content.scrollbar(p)
+                                }
+                            }),
                     ),
             )
     }
