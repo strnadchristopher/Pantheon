@@ -3090,6 +3090,7 @@ impl Workspace {
             .observe(self.banner.as_deref(), std::time::Instant::now());
         self.sync_window_background(window);
         self.sync_text_size(window);
+        self.sync_agent_avatars(window);
     }
 
     /// The footer approval closes once the status bar it hangs from is gone.

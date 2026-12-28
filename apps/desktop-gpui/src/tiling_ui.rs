@@ -528,9 +528,10 @@ impl Workspace {
                             format!("bot-chat-identity/{key}"),
                             None,
                         ))
-                        .child(crate::agent_avatar_ui::avatar(
+                        .child(crate::agent_avatar_ui::home_mark(
                             self.home_name(),
                             if covers { 20. } else { 24. },
+                            palette.ink,
                         ))
                         .child(
                             div()

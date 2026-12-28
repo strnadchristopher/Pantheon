@@ -145,7 +145,7 @@ impl Workspace {
                         .flex_none()
                         .text_size(crate::theme::scaled(13.))
                         .text_color(palette.muted)
-                        .children(self.manager_name().map(|name| {
+                        .children(self.manager_name().and_then(|name| {
                             crate::agent_avatar_ui::avatar(name, crate::agent_avatar_ui::INLINE)
                         }))
                         .child(match self.manager_name() {
@@ -1173,11 +1173,9 @@ impl Workspace {
                 format!("{prefix}-thread-back"),
                 None,
             )))
-            .children(
-                agent.map(|agent| {
-                    crate::agent_avatar_ui::avatar(agent, crate::agent_avatar_ui::INLINE)
-                }),
-            )
+            .children(agent.and_then(|agent| {
+                crate::agent_avatar_ui::avatar(agent, crate::agent_avatar_ui::INLINE)
+            }))
             .child(
                 div()
                     .relative()

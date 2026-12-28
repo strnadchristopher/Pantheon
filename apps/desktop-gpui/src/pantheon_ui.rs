@@ -90,7 +90,7 @@ pub(crate) fn owner_pills(
             row()
                 .flex_none()
                 .gap(px(4.))
-                .child(avatar(agent, agent_avatar_ui::INLINE))
+                .children(avatar(agent, agent_avatar_ui::INLINE))
                 .child(pill(
                     agent,
                     agent_ink(agent, palette),
@@ -124,7 +124,7 @@ pub(crate) fn chat_name(
         .min_w_0()
         .gap(px(6.))
         .children(project.map(|project| project_dot(&project.color, palette)))
-        .children(agent.map(|agent| avatar(agent, agent_avatar_ui::INLINE)))
+        .children(agent.and_then(|agent| avatar(agent, agent_avatar_ui::INLINE)))
         .child(
             row()
                 .flex_1()

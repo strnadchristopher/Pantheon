@@ -27,7 +27,11 @@ impl Workspace {
                         .relative()
                         .flex_none()
                         .size(px(20.))
-                        .child(crate::agent_avatar_ui::avatar(self.home_name(), 20.))
+                        .child(crate::agent_avatar_ui::home_mark(
+                            self.home_name(),
+                            20.,
+                            palette.ink,
+                        ))
                         .children(probe::region(&self.probe, "home-row-icon", None)),
                 )
                 .child(
