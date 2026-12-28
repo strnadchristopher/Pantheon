@@ -249,6 +249,40 @@ async def test_a_stop_of_a_returned_message_ends_it_and_holds_the_rest_only_when
 
 
 @pytest.mark.asyncio
+async def test_a_cancel_refused_by_a_claim_that_goes_back_still_cancels_the_message(monkeypatch):
+    """Queued when the cancel reads it, claimed when the cancel writes, queued again when it looks why."""
+    executed = []
+    runner, _adapter, authority, chat = await open_chat(monkeypatch, "owner", executed)
+    at_the_gate, go_on = asyncio.Event(), asyncio.Event()
+
+    async def wait():
+        at_the_gate.set()
+        await go_on.wait()
+    stop_in_the_gap(monkeypatch, runner, "A", before=wait)
+    schedule, commit = authority._schedule, authority._commit_cancel
+    monkeypatch.setattr(authority, "_schedule", lambda ref: None)
+    await chat.type("A")
+
+    async def claimed_then_returned(*args):
+        if go_on.is_set():
+            return await commit(*args)
+        monkeypatch.setattr(authority, "_schedule", schedule)
+        schedule(chat.ref)
+        await at_the_gate.wait()
+        try:
+            return await commit(*args)
+        finally:
+            go_on.set()
+            await returned(chat)
+    monkeypatch.setattr(authority, "_commit_cancel", claimed_then_returned)
+    reply = await chat.call("prompt.cancel", admission_id=chat.rows()["A"].admission_id)
+    assert "error" not in reply and chat.state("A") == ("terminal", "cancelled"), reply
+    await settle_gateway_runtime(runner)
+    await idle(await restart(monkeypatch, executed))
+    assert executed == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("seed", range(8))
 async def test_a_stop_at_any_moment_keeps_every_message_once_and_every_choice_of_the_person(monkeypatch, seed):
     """Four chats and one gateway stop at a random moment, among Stops with each ``hold_queue`` choice, single
@@ -291,7 +325,9 @@ async def test_a_stop_at_any_moment_keeps_every_message_once_and_every_choice_of
         if verb == "cancel" and sent:
             text = rng.choice(sent)
             reply = await chat.call("prompt.cancel", admission_id=chat.rows()[text].admission_id)
-            assert "error" not in reply, reply
+            # Refused only for a message that ended between the cancel's own reads: nothing is left to cancel.
+            assert "error" not in reply or (reply["error"]["message"], chat.state(text)[0]) == (
+                "stale_generation", "terminal"), (reply, chat.state(text))
             rows = chat.rows()
             ended.update({other: runs(other) for other, row in rows.items() if other == text or (
                 row.generation is not None and row.generation == rows[text].generation)})
