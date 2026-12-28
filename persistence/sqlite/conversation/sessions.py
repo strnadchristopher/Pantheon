@@ -219,7 +219,8 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         runtime_revision=int(row.get("runtime_revision") or 0),
         runtime_generation=int(row.get("runtime_generation") or 0),
         lineage_origin_id=origin_id,
-        model_config_corrupt=is_corrupt_model_config(row.get("model_config")),
+        # A config that decoded to something is not corrupt: parse the cell a second time only when it did not.
+        model_config_corrupt=not config and is_corrupt_model_config(row.get("model_config")),
         model_config_json=row.get("model_config"),
         origin_json=row.get("origin_json"),
         tool_names=row.get("tool_names"),
