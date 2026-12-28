@@ -670,6 +670,10 @@ class InMemorySessionRepository(SessionTitlesConfigMixin, SessionDeleteMixin, Se
         row = self._table(scope).get(session_id)
         return None if row is None else self._last_active(scope, row)
 
+    def runtime_counters(self, session_id: SessionId) -> Optional[tuple[int, int]]:
+        record = self.get(session_id)
+        return None if record is None else (record.runtime_revision, record.runtime_generation)
+
     def owns_session(self, session_id: SessionId) -> bool:
         scope = self._backend.scope
         row = self._table(scope).get(session_id)

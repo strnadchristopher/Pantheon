@@ -5,6 +5,7 @@ change to the entry files (edit, touch, add, remove) must be seen on the next ca
 from __future__ import annotations
 
 import os
+import sys
 
 import pytest
 
@@ -86,6 +87,23 @@ def test_edit_touch_add_and_remove_invalidate(catalog, parses):
 
     (catalog / "beta.yaml").unlink()
     assert [e.name for e in pc.load_catalog()] == ["alpha", "gamma"]
+
+
+def test_checking_an_unchanged_catalog_costs_a_few_calls_per_file(catalog, monkeypatch):
+    """The desktop polls the list, and every Python call here holds the GIL against the gateway loop."""
+    monkeypatch.setattr("utils.files.RACY_MTIME_WINDOW_NS", -10**12)  # settled files: stat only
+    # Frames under tests/ are the suite's home-directory guard wrapping every stat, not the check.
+    for i in range(300):
+        (catalog / f"e{i:03}.yaml").write_text(yaml.safe_dump(_entry(f"e{i:03}")))
+    pc.load_catalog()
+    calls = []
+    sys.setprofile(lambda _frame, event, _arg: calls.append(1) if event == "call" and "tests" not in _frame.f_code.co_filename else None)
+    try:
+        entries = pc.load_catalog()
+    finally:
+        sys.setprofile(None)
+    assert [e.name for e in entries] == ["alpha", "beta"] + [f"e{i:03}" for i in range(300)]
+    assert len(calls) < 40 * len(entries), f"{len(calls)} Python calls to check {len(entries)} unchanged files"
 
 
 def test_removed_yaml_is_not_part_of_the_entry_signature(catalog, parses):

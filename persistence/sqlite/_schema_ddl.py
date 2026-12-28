@@ -176,6 +176,11 @@ def local_policy_target_expr(value_col: str = 'value') -> str:
     return f"(CASE WHEN json_valid({value_col}) THEN json_extract({value_col}, '$.entry.session_id') END)"
 
 
+# A webhook chat's signed ingress admission: what ``webhook_ingress_payloads`` asks for, and what its index holds.
+WEBHOOK_CHAT_ID_SQL = "json_extract(payload_json, '$.native_text_v1.source.chat_id')"
+WEBHOOK_INGRESS_SQL = ("json_extract(payload_json, '$.native_text_v1.source.platform')='webhook' "
+                       "AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL")
+
 SCHEMA_SQL = f"""
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER NOT NULL
@@ -352,6 +357,10 @@ CREATE INDEX IF NOT EXISTS session_admissions_pending
 -- The WHERE is built from CRON_PRINCIPAL_ID, the literal the run queries inline, so they cannot drift.
 CREATE INDEX IF NOT EXISTS idx_session_admissions_cron_request
     ON session_admissions(principal_id, request_id, target_session_id) WHERE principal_id = '{CRON_PRINCIPAL_ID}';
+-- Every webhook reply looks up its ingress admission by chat id, on the gateway loop; without this it parsed
+-- the JSON of every stored admission. Partial and built from the same literals as the query.
+CREATE INDEX IF NOT EXISTS idx_session_admissions_webhook_chat
+    ON session_admissions({WEBHOOK_CHAT_ID_SQL}) WHERE {WEBHOOK_INGRESS_SQL};
 CREATE TABLE IF NOT EXISTS worker_executions (
     execution_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE RESTRICT,

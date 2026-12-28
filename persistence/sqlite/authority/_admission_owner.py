@@ -16,6 +16,8 @@ from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
+from .._schema_ddl import WEBHOOK_CHAT_ID_SQL, WEBHOOK_INGRESS_SQL
+
 from ._runtime import (
     ADMISSION_PREFIX,
     RESULT_PREFIX,
@@ -321,10 +323,7 @@ def _busy(holder, session_id, target):
 def webhook_ingress_payloads(holder, chat_id):
     # Only the signed ingress admission carries the destination; later automation rows
     # (process/watch completions) on the same chat share its source but never compete.
-    query = """SELECT payload_json FROM session_admissions
-        WHERE json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
-          AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'
-          AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL"""
+    query = f"SELECT payload_json FROM session_admissions WHERE {WEBHOOK_CHAT_ID_SQL}=? AND {WEBHOOK_INGRESS_SQL}"
     return [json.loads(row['payload_json']) for row in holder._read_all(query, (chat_id,))]
 
 

@@ -1136,6 +1136,10 @@ class SessionRepository(Protocol):
         """The row, after queued usage is flushed; on a thread running an asyncio event loop the read does not wait for the usage writer and sees the committed totals."""
         ...
 
+    def runtime_counters(self, session_id: SessionId) -> Optional[tuple[int, int]]:
+        """``(runtime_revision, runtime_generation)`` of the row, ``None`` without one. Reads no other column and waits for no usage writer: what a caller on the event loop uses instead of :meth:`get`."""
+        ...
+
     def owns_session(self, session_id: SessionId) -> bool:
         """Whether the row exists and its owner is unset or the scope's profile."""
         ...

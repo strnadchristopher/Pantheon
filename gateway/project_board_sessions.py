@@ -68,9 +68,9 @@ def named_card(authority, card):
     if card['session_id'] and (name := agent_name(authority, card['session_id'])):
         card = dict(card, agent_name=name)
     if card['session_id'] and card['status'] != 'todo':
-        session = authority_persistence(authority).sessions.get(card['session_id'])
-        if session and session.title and session.title.strip():
-            card = dict(card, title=session.title)
+        title = authority_persistence(authority).sessions.get_title(card['session_id'])
+        if title and title.strip():
+            card = dict(card, title=title)
     if card['session_id'] and card['status'] == 'running':
         try:
             activity = latest_action(authority, card['session_id'])
@@ -727,7 +727,7 @@ def _project_pr(link, config, observation, changes, declared=False):
 
 
 def refresh(authority, row, config, observation=None):
-    if row['session_id'] and authority_persistence(authority).sessions.get(row['session_id']) is None:
+    if row['session_id'] and authority_persistence(authority).sessions.list_row(row['session_id']) is None:
         with database(authority) as db, write_txn(db):
             current = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?',
                                  (row['project_id'], row['id'])).fetchone()
