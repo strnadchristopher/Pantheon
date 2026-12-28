@@ -530,8 +530,18 @@ pub fn home_row(message: &Message) -> HomeRow {
 
 /// How the gateway records a message Oracle sent a Project Manager on the person's behalf.
 pub const HANDOFF_KIND: &str = "oracle_handoff";
-/// The words the gateway puts before it (what the Project Manager reads).
-pub const HANDOFF_PREFIX: &str = "From Oracle, on the user's behalf:";
+/// The words the gateway puts before it (what the Project Manager reads) are
+/// `From <main agent>, on the user's behalf:`.
+const HANDOFF_PREFACE_END: &str = ", on the user's behalf:";
+/// Who the preface named before it carried the main agent's own name.
+const HANDOFF_FORMER_NAME: &str = "Oracle";
+
+/// The name in a handoff's preface and the words after it.
+fn handoff_preface(text: &str) -> Option<(&str, &str)> {
+    text.strip_prefix("From ")?
+        .split_once(HANDOFF_PREFACE_END)
+        .filter(|(name, _)| !name.is_empty() && !name.contains('\n'))
+}
 
 /// A message Oracle sent a Project Manager: what the bubble shows (its words without the
 /// gateway's preface), or `None` for anything else.
@@ -541,11 +551,19 @@ pub fn oracle_handoff(message: &Message) -> Option<String> {
     }
     let text = message.text();
     let trimmed = text.trim_start();
-    let stripped = trimmed.strip_prefix(HANDOFF_PREFIX);
-    if message.display_kind.as_deref() != Some(HANDOFF_KIND) && stripped.is_none() {
+    let preface = handoff_preface(trimmed);
+    // Unmarked, only the former name's preface counts: a person can type the rest.
+    if message.display_kind.as_deref() != Some(HANDOFF_KIND)
+        && preface.is_none_or(|(name, _)| name != HANDOFF_FORMER_NAME)
+    {
         return None;
     }
-    Some(stripped.unwrap_or(trimmed).trim().to_owned())
+    Some(
+        preface
+            .map_or(trimmed, |(_, words)| words)
+            .trim()
+            .to_owned(),
+    )
 }
 
 // --- reading it -----------------------------------------------------------------------------
@@ -896,7 +914,13 @@ mod tests {
             oracle_handoff(&marked).as_deref(),
             Some("Ship the icon set as Outline.")
         );
-        // The fixture or an older gateway: the preface alone marks it.
+        let named = message(json!({"role": "user", "display_kind": "oracle_handoff",
+            "text": "From Juniper, on the user's behalf:\n\nShip the icon set as Outline."}));
+        assert_eq!(
+            oracle_handoff(&named).as_deref(),
+            Some("Ship the icon set as Outline.")
+        );
+        // An older gateway: the preface alone marks it.
         let prefixed = message(json!({"role": "user",
             "text": "From Oracle, on the user's behalf:\n\nPrioritise the login fix."}));
         assert_eq!(
@@ -911,6 +935,7 @@ mod tests {
         );
         for value in [
             json!({"role": "user", "text": "Ship it."}),
+            json!({"role": "user", "text": "From Sam, on the user's behalf: hello"}),
             json!({"role": "assistant", "text": "From Oracle, on the user's behalf: no"}),
         ] {
             assert_eq!(oracle_handoff(&message(value)), None);

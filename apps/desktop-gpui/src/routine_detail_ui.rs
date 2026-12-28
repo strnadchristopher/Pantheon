@@ -346,7 +346,7 @@ impl Workspace {
     /// One of a few settings, written as soon as it is picked.
     fn routine_choice<T: Copy + PartialEq + 'static>(
         &self,
-        (title, id): (&'static str, &'static str),
+        (title, id): (SharedString, &'static str),
         job: &Routine,
         action: Action,
         choices: [(T, &'static str, &'static str); 3],
@@ -418,7 +418,10 @@ impl Workspace {
 
     fn routine_controls(&self, job: &Routine, palette: Palette, cx: &mut Context<Self>) -> Div {
         let body = column().gap(px(16.)).min_w_0().child(self.routine_choice(
-            ("Oracle updates", "routine-notify"),
+            (
+                format!("{} updates", self.home_name()).into(),
+                "routine-notify",
+            ),
             job,
             Action::Notify,
             [
@@ -436,7 +439,7 @@ impl Workspace {
         let body = body
             .when(job.lifetime != Lifetime::Once, |body| {
                 body.child(self.routine_choice(
-                    ("Review policy", "routine-lifetime"),
+                    ("Review policy".into(), "routine-lifetime"),
                     job,
                     Action::Lifetime,
                     [

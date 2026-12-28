@@ -270,7 +270,13 @@ impl Workspace {
     }
 
     /// One calm line where a section has nothing to show.
-    fn calm_line(&self, name: &'static str, text: &'static str, palette: Palette) -> Div {
+    fn calm_line(
+        &self,
+        name: &'static str,
+        text: impl Into<SharedString>,
+        palette: Palette,
+    ) -> Div {
+        let text: SharedString = text.into();
         div()
             .relative()
             .px(px(4.))
@@ -709,7 +715,10 @@ impl Workspace {
             .when(read.projects.is_empty(), |section| {
                 section.child(self.calm_line(
                     "oracle-projects-calm",
-                    "No projects yet. Oracle keeps your work here until you start one.",
+                    format!(
+                        "No projects yet. {} keeps your work here until you start one.",
+                        self.home_name()
+                    ),
                     palette,
                 ))
             })
