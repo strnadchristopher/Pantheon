@@ -1,0 +1,6 @@
+name: wayland
+description: >-
+  Native Wayland desktop control for Hyprland: real screenshots, mouse and keyboard with no X11 and no root.
+  Acts in the foreground, so it moves the pointer and focuses the target window.
+version: 1.0.0
+author: Christopher Strnad
