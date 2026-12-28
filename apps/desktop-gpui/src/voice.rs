@@ -1152,8 +1152,8 @@ pub fn failure_label(reason: &str) -> &'static str {
         "provider_error" => {
             "The selected voice provider could not continue. Check the gateway profile and try again."
         }
-        "backlog" => "The gateway was too busy to keep up with voice. Try again.",
-        _ => "Voice ended. Start again to reconnect.",
+        "backlog" => "The gateway got too busy and the call dropped. Want to reconnect?",
+        _ => "The voice call dropped. Want to reconnect?",
     }
 }
 

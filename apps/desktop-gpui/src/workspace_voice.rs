@@ -21,7 +21,9 @@ use hermes_desktop_gpui::{
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
+    cell::Cell,
     collections::{HashMap, VecDeque},
+    rc::Rc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -41,7 +43,7 @@ pub(super) struct Voice {
     /// The user picked a provider in this consent panel; a late account read leaves it alone.
     choice_touched: bool,
     call: Option<Call>,
-    failure: Option<(u64, String)>,
+    dropped: Option<Dropped>,
     live_default: Option<LiveDefault>,
     live_default_busy: bool,
     live_default_error: Option<String>,
@@ -174,7 +176,67 @@ impl Call {
     }
 }
 
+/// A call that dropped or never connected: the bar offers to reconnect, then slides out.
+struct Dropped {
+    /// The call whose tick also runs this offer down.
+    id: u64,
+    tile: u64,
+    sentence: String,
+    remaining: Duration,
+    ticked: Instant,
+    hovered: bool,
+    leaving: Option<Instant>,
+    height: Rc<Cell<Pixels>>,
+}
+
+const OFFER_FOR: Duration = Duration::from_secs(10);
+const OFFER_LEAVES: Duration = Duration::from_millis(180);
+
+impl Dropped {
+    fn new(id: u64, tile: u64, sentence: &str, now: Instant) -> Self {
+        Self {
+            id,
+            tile,
+            sentence: sentence.to_owned(),
+            remaining: OFFER_FOR,
+            ticked: now,
+            hovered: false,
+            leaving: None,
+            height: Rc::default(),
+        }
+    }
+
+    /// Runs the offer down, except under the pointer. True once it should start to leave.
+    fn tick(&mut self, now: Instant) -> bool {
+        let passed = now.duration_since(self.ticked);
+        self.ticked = now;
+        if !self.hovered {
+            self.remaining = self.remaining.saturating_sub(passed);
+        }
+        self.leaving.is_none() && self.remaining.is_zero()
+    }
+}
+
 impl Voice {
+    /// False once nothing is left of the offer call `id` ended with.
+    fn tick_offer(&mut self, id: u64, now: Instant, cx: &mut Context<Workspace>) -> bool {
+        let Some(offer) = self.dropped.as_mut().filter(|offer| offer.id == id) else {
+            return false;
+        };
+        if offer.tick(now) {
+            offer.leaving = Some(now);
+            cx.notify();
+        }
+        if offer.leaving.is_some_and(|at| {
+            crate::shell_widgets::reduced_motion() || now.duration_since(at) >= OFFER_LEAVES
+        }) {
+            self.dropped = None;
+            cx.notify();
+            return false;
+        }
+        true
+    }
+
     pub(super) fn take_close(&mut self) -> Option<(u64, u64)> {
         self.consent_for = None;
         self.call.take().map(|call| (call.tile, call.stream))
@@ -418,11 +480,12 @@ impl Workspace {
 
     pub(crate) fn end_voice(&mut self, notice: Option<&str>) {
         self.file_spoken(Instant::now(), true);
+        let id = self.voice.call.as_ref().map_or(0, |call| call.id);
         if let Some((key, stream)) = self.voice.take_close() {
             self.send_voice(voice::close_frame(stream));
             if let Some(notice) = notice {
                 if self.gateway_features.contains("voice_auto_engine") {
-                    self.voice.failure = Some((key, notice.into()));
+                    self.voice.dropped = Some(Dropped::new(id, key, notice, Instant::now()));
                 } else if let Some(tile) = self.tile_mut(key) {
                     tile.notice = Some(notice.into());
                 }
@@ -522,7 +585,7 @@ impl Workspace {
         if !has_session && tile.stored.is_some() {
             return;
         }
-        self.voice.failure = None;
+        self.voice.dropped = None;
         self.voice.next_stream += 1;
         let stream = self.voice.next_stream;
         let agent = self
@@ -580,7 +643,9 @@ impl Workspace {
                 cx.background_executor()
                     .timer(Duration::from_millis(20))
                     .await;
-                let keep = weak.update(cx, |app, cx| app.voice_tick(stream, cx));
+                let keep = weak.update(cx, |app, cx| {
+                    app.voice_tick(stream, cx) || app.voice.tick_offer(stream, Instant::now(), cx)
+                });
                 if !matches!(keep, Ok(true)) {
                     break;
                 }
@@ -1834,28 +1899,83 @@ impl Workspace {
                         .on_click(cx.listener(move |app, _, _, cx| app.toggle_voice(key, cx)))))
                 .into_any_element());
         }
-        if let Some((_, sentence)) = self.voice.failure.as_ref().filter(|(tile, _)| *tile == key) {
-            return Some(
-                panel
-                    .children(probe::region(&self.probe, "voice-failure", None))
-                    .child(
-                        line(palette.error)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .py(px(8.))
-                                    .text_color(palette.ink.opacity(0.86))
-                                    .child(sentence.clone()),
-                            )
-                            .child(
-                                button("voice-retry", "Retry", palette)
+        if let Some(offer) = self
+            .voice
+            .dropped
+            .as_ref()
+            .filter(|offer| offer.tile == key)
+        {
+            let height = offer.height.clone();
+            let linked = self.boot == Boot::Ready;
+            let bar = panel
+                .child(
+                    canvas(
+                        move |bounds, _, _| height.set(bounds.size.height),
+                        |_, _, _, _| (),
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+                .children(probe::region(&self.probe, "voice-failure", None))
+                .child(
+                    line(palette.error)
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .py(px(8.))
+                                .text_color(palette.ink.opacity(0.86))
+                                .child(offer.sentence.clone()),
+                        )
+                        .when(linked, |line| {
+                            line.child(
+                                button("voice-retry", "Reconnect", palette)
                                     .relative()
                                     .children(probe::region(&self.probe, "voice-retry", None))
                                     .on_click(
                                         cx.listener(move |app, _, _, cx| app.toggle_voice(key, cx)),
                                     ),
-                            ),
+                            )
+                        })
+                        .child(
+                            button("voice-dismiss", "", palette)
+                                .relative()
+                                .flex_none()
+                                .size(px(20.))
+                                .px_0()
+                                .justify_center()
+                                .child(crate::icons::icon("close", palette.muted, 12.))
+                                .tooltip(crate::shell_widgets::tooltip("Dismiss", palette))
+                                .children(probe::region(&self.probe, "voice-dismiss", None))
+                                .on_click(cx.listener(|app, _, _, cx| {
+                                    if let Some(offer) = app.voice.dropped.as_mut() {
+                                        offer.leaving.get_or_insert_with(Instant::now);
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .id(("voice-dropped", key))
+                .on_hover(cx.listener(|app, over: &bool, _, _| {
+                    if let Some(offer) = app.voice.dropped.as_mut() {
+                        offer.hovered = *over;
+                    }
+                }));
+            if offer.leaving.is_none() {
+                return Some(bar.into_any_element());
+            }
+            // The dock stands on the text box, so a shrinking frame slides the bar in behind it.
+            let full = f32::from(offer.height.get());
+            return Some(
+                div()
+                    .w_full()
+                    .flex_none()
+                    .overflow_hidden()
+                    .child(bar)
+                    .with_animation(
+                        ("voice-dropped-leaves", key),
+                        Animation::new(OFFER_LEAVES).with_easing(ease_out_quint()),
+                        move |frame, t| frame.h(px(full * (1. - t))),
                     )
                     .into_any_element(),
             );
@@ -2003,5 +2123,23 @@ impl Workspace {
                 .when(notes, |panel| panel.pb(px(8.)))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Dropped;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn the_reconnect_offer_leaves_after_ten_seconds_and_waits_under_the_pointer() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut offer = Dropped::new(1, 1, "The voice call dropped.", start);
+        assert!(!offer.tick(at(9)));
+        offer.hovered = true;
+        assert!(!offer.tick(at(60)));
+        offer.hovered = false;
+        assert!(offer.tick(at(61)));
     }
 }

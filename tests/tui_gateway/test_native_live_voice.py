@@ -11,6 +11,7 @@ import pytest
 from gateway.session_contract import SessionActor, SessionRef
 from hermes_cli import projects_db
 from persistence.core.errors import AuthorityRefusal
+from tests.waiting import async_wait_until
 from tui_gateway import native_voice, server, ws
 
 
@@ -376,12 +377,6 @@ def _open_bridge(provider, frames, tmp_path):
     return native_voice.NativeVoice(connection, write, dial=dial, startup=lambda *_: ("key", {}, {}))
 
 
-async def _until(ready):
-    async with asyncio.timeout(5):
-        while not ready():
-            await asyncio.sleep(0.005)
-
-
 @pytest.mark.parametrize("held", [100, 470])
 def test_speech_held_through_a_stall_reaches_the_provider(held, tmp_path):
     """Frames that pile up while the loop is busy, or while a barge-in reconnects, arrive at once."""
@@ -391,11 +386,11 @@ def test_speech_held_through_a_stall_reaches_the_provider(held, tmp_path):
         await voice.handle({"voice_live": "open", "stream": 1, "session_id": "chat"})
         assert (await provider.command())["type"] == "session.start"
         await provider.inbound.put({"type": "session.started"})
-        await _until(lambda: voice.ready)
+        await async_wait_until(lambda: voice.ready, timeout=5)
         pcm = base64.b64encode(bytes(960)).decode()
         for _ in range(held):
             await voice.handle({"voice_live": "pcm", "stream": 1, "data": pcm})
-        await _until(lambda: provider.outbound.qsize() == held)
+        await async_wait_until(lambda: provider.outbound.qsize() == held, timeout=5)
         assert not [frame for frame in frames if frame["audio_in"] == "closed"]
         await voice.close()
 

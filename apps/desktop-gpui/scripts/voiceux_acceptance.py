@@ -126,14 +126,35 @@ def journey(window, out, log):
     require(frame["state"]["draft"] == "Synthetic dictated text" and not frame["state"]["composerRecording"],
             "Talk did not land the dictated words before the call")
     require("voice-confirm" not in frame["anchors"], "Talk offered another provider choice")
+    gone = lambda f: "voice-bar" not in f["anchors"]
+
+    def refused():
+        (log.with_name("live-voice-refuse")).touch()
+        window.click("voice-toggle")
+        return window.wait(lambda f: "voice-retry" in f["anchors"], "the refused call made no offer")
+
+    # Left alone it slides out, the pointer holds it, and the cross sends it off at once.
+    window.ids.move(0, 0)
+    time.sleep(11)
+    window.wait(gone, "the reconnect offer stayed")
+    bar = refused()["anchors"]["voice-failure"]["rect"]
+    window.ids.move(int(bar[0] + 60), int((bar[1] + bar[3]) / 2))
+    time.sleep(12)
+    require("voice-retry" in window.read()["anchors"], "the offer left under the pointer")
+    window.click("voice-dismiss")
+    window.wait(gone, "Dismiss left the offer")
+
     looks = (("light", lambda: set_appearance(window, "Light")), ("glass", lambda: walglass_theme(window, out, True)),
              ("dark", lambda: walglass_theme(window, out, False)))
     for look, wear in looks:
         wear()
-        attached(window.wait(lambda f: "voice-retry" in f["anchors"], "the ended bar left with the look"))
+        attached(refused())
         shot(f"voice-connection-failure-{look}.png")
+        if look != "dark":
+            window.click("voice-dismiss")
+            window.wait(gone, "Dismiss left the offer")
 
-    # One retry starts the engine picked by the gateway and the meter follows the microphone.
+    # One press starts the engine picked by the gateway and the meter follows the microphone.
     window.click("voice-retry")
     window.wait(lambda f: "voice-mic-level" in f["anchors"] and "voice-end" in f["anchors"],
                 "the Live voice panel has no microphone meter")
@@ -145,7 +166,7 @@ def journey(window, out, log):
         attached(window.read())
         shot(f"voice-call-meter-{looks[index - 1][0]}.png")
         window.click("voice-end")
-        window.wait(lambda f: "voice-end" not in f["anchors"], "Live voice did not end")
+        window.wait(gone, "hanging up left a bar")
         wear()
     walglass_theme(window, out, False)
     mic.write_text("quiet", encoding="utf-8")
