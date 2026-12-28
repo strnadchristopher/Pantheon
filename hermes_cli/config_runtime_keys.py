@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 # Core-owned keys read at runtime but deliberately absent from DEFAULT_CONFIG -> their reader.
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
+    "computer_use.wayland.host": "plugins/computer_use/wayland/__init__.py (unset = this machine)",
+    "computer_use.wayland.stop_key": "plugins/computer_use/wayland/__init__.py (unset = SUPER+SHIFT+ESCAPE)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
     "dashboard.sessions": "hermes_cli/web_server_session_relay.py sessions_mode() (legacy|gateway; unset = gateway, legacy on Hermes Cloud)",
     # Live voice engines: optional overrides documented in config_defaults_voice.py but left unseeded,

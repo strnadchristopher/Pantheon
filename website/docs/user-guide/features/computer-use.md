@@ -509,6 +509,28 @@ Override the driver binary path (tests / CI / local builds):
 HERMES_CUA_DRIVER_CMD=/path/to/your/cua-driver
 ```
 
+### Native Wayland on Hyprland (opt-in)
+
+The `wayland` backend drives a Hyprland desktop without X11, root or cua-driver.
+The desktop needs `grim`. It can be this machine, or another one you reach over SSH with a key:
+
+```yaml
+computer_use:
+  backend: wayland
+  wayland:
+    host: ""                       # an SSH host whose desktop to drive; "" = this machine
+    stop_key: SUPER+SHIFT+ESCAPE   # stops and resumes computer use, pressed on that desktop
+```
+
+A remote desktop also needs `python3`. Nothing is installed there: the helper runs in memory
+and exits with the connection.
+
+- **It acts in the foreground.** Your pointer moves and the target window takes focus.
+- **It works from pixels.** There are no element indices, so the model clicks by coordinate.
+- **The stop shortcut stays in force** for every session until you press it again. If you already
+  use that key for something else, computer use refuses to start instead of replacing it.
+- **It is your real desktop**, even when the terminal backend is a sandbox.
+
 ### Windows auto-start (opt-in)
 
 On Windows, cua-driver can run from a per-boot Scheduled Task
