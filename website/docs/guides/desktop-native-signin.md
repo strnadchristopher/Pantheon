@@ -1,7 +1,7 @@
 ---
 sidebar_position: 18
 title: "Desktop Native Sign-In (RFC 8252)"
-description: "How the Hermes Desktop app signs in to a gated machine using your system browser and PKCE, and how Hermes Cloud accounts and machines are signed in"
+description: "How the Hermes Desktop app signs in to a gated machine using your system browser and PKCE"
 ---
 
 # Desktop Native Sign-In (RFC 8252)
