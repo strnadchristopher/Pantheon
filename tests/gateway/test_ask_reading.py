@@ -14,6 +14,8 @@ BLOCKS = '\n\n::blocks{id="14300cee"}\n\n'
      'that card stays untested.', 'Question for Sam: may I rent a machine for two hours, at about $0.53 an hour?'),
     ('**Want me to apply to the program for you?** It pays 15%.\n\n' + LONG, 'Want me to apply to the program for you?'),
     ('Both are built.\n\nWhich colour should it be?' + BLOCKS, 'Which colour should it be?'),
+    ('**Sam, can you restart the Mac and log back in?** It needs a password.\n\n' + LONG,
+     'Sam, can you restart the Mac and log back in?'),
 ])
 def test_a_question_is_read_whole_wherever_it_sits(reply, ask):
     kind, text, _, worded = closing_ask(reply)
@@ -27,6 +29,8 @@ def test_a_question_is_read_whole_wherever_it_sits(reply, ask):
     "It waits for Maggie's server move. **You don't need to do anything for this.** She will message me.",
     'Nothing of mine is running, so **please message me when Ernest posts his result**.',
     'Why did it fail? The cache was stale.\n\nIt is fixed and merged.',
+    'A background check will tell me what changed once the build ends.',
+    'Opened the pull request; it needs your review.',
     '## What changed?\n\nThe limit is gone.\n\n```\nReady?\n```', '', None,
 ])
 def test_a_report_or_a_word_to_another_agent_asks_nothing(reply):
@@ -34,6 +38,8 @@ def test_a_report_or_a_word_to_another_agent_asks_nothing(reply):
 
 
 def test_a_question_put_to_another_agent_is_not_worded_for_the_person():
+    text = 'Griffin: can I have the workstation from 4:00 to 4:45?'
+    assert closing_ask(LONG + '\n\n' + text) == ('question', text, '', False)
     text = "Flora, can you get Griffin's yes for 6:20 to 6:40?"
     assert closing_ask(LONG + '\n\n' + text) == ('question', text, '', False)
     text = 'Christopher, can you unlock the Mac?'
@@ -45,6 +51,10 @@ def test_a_question_put_to_another_agent_is_not_worded_for_the_person():
     "The emails are sent, so I'm leaving the card in Needs You for the password.",
     'Run the installer on the laptop. Tell me when it is done and I will check it.',
     'Should I ' + 'really ' * 120 + 'do it?',
+    '**The fix is on the phone.** **Please do this:** start a new chat and send "hi".\n\n' + LONG,
+    '**Your one step:** in the new build, swipe past the last chat.\n\n' + LONG,
+    'The layout is built, but it needs your sudo to install.\n\n' + LONG,
+    'All four tools are ready. **I need your pick on the file:**\n\n1. Use the old copy.\n2. Skip it.\n\n' + LONG,
 ])
 def test_a_need_it_cannot_quote_whole_is_left_for_an_agent_to_word(reply):
     assert closing_ask(reply) == ('task', UNWORDED, '', False)
