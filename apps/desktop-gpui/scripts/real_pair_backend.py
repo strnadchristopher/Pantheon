@@ -111,6 +111,8 @@ class Model(BaseHTTPRequestHandler):
             return self._complete(body, text)
         typed = _typed(last)
         settings = control("model.json", {})
+        if isinstance(settings, list):  # one script a turn: the first whose ``when`` is in the typed text
+            settings = next((rule for rule in settings if rule["when"] in typed), {})
         delay = float(settings.get("delay", 0.0))
         if "take your time" in typed.casefold():
             delay = max(delay, float(settings.get("slow_delay", 8.0)))
