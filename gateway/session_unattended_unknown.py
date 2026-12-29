@@ -80,8 +80,13 @@ def settle_recovered_unattended(store, epoch) -> int:
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
     from gateway.session_ingress_media import release_admission_media
     from persistence.core.errors import AuthorityRefusal
+    from gateway import force_update
+    from gateway.session_restart_resume import is_chat_wake
     found = _self_settling_unknown(store.admissions.list_unknown())
-    unattended = [row for row, notice in found if notice == AUTOMATION_INTERRUPTED_NOTICE]
+    # A forced update continues a chat's wake-up turn too: ``recover_lost_at_boot`` decides that row.
+    forced = force_update.running() is not None
+    unattended = [row for row, notice in found
+                  if notice == AUTOMATION_INTERRUPTED_NOTICE and not (forced and is_chat_wake(row))]
     settled = 0
     for row in unattended:
         try:

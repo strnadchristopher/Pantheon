@@ -192,16 +192,18 @@ class ClientLifecycleMixin:
         from run_agent import _quietly, cleanup_browser, cleanup_vm
 
         def kill_processes() -> None:
+            from gateway.force_update import kept_processes
             from terminal_backends.process_registry import process_registry
             # A session can run several task IDs; delegated IDs also differ from session_id.
             # Never match the environment key (e.g. "default"), shared by parent and siblings.
             owners = getattr(self, "_process_owner_task_ids", ())
+            kept = kept_processes(process_registry)
             for process in process_registry.list_sessions():
                 if process["owner_task_id"] in owners and process["status"] == "running":
                     # An explicitly persisted job (terminal persist_on_release=true) survives
                     # agent close — session end, compression, error recovery (#41225). The
                     # user can still stop it on purpose via process_manage kill.
-                    if process.get("persist_on_release"):
+                    if process.get("persist_on_release") or process["session_id"] in kept:
                         continue
                     process_registry.kill_process(
                         process["session_id"], source="agent_close", consume_output=True,

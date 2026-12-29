@@ -166,13 +166,13 @@ def owner_stop_notice(captured, outcome, row=None):
     notice = {_INTERRUPT_REASON_GATEWAY_RESTART: RESTART_INTERRUPT_NOTICE,
               _INTERRUPT_REASON_GATEWAY_SHUTDOWN: SHUTDOWN_INTERRUPT_NOTICE}.get(cause)
     if notice is not None and row is not None:
+        from gateway import session_restart_resume as restart_resume
+        if restart_resume.resumable(captured, outcome, row):
+            return restart_resume.RESUMING_NOTICE
         from gateway.session_unattended_unknown import is_unattended
         if is_unattended(row):
             from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
             return AUTOMATION_INTERRUPTED_NOTICE
-        from gateway import session_restart_resume as restart_resume
-        if restart_resume.resumable(captured, outcome, row):
-            return restart_resume.RESUMING_NOTICE
     return notice
 
 

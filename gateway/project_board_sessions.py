@@ -15,6 +15,7 @@ from gateway.ask_reading import UNWORDED, closing_ask
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
+from gateway.session_restart_resume import dropped, input_seq, is_waiting, marker
 from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
@@ -293,7 +294,8 @@ def latest_turn_seq(authority, sid):
 
 
 def _machinery_payload(payload):
-    return bool(payload.get('local_automation_v1') or payload.get('agent_message_v1') or (payload.get('native_text_v1') or {}).get('automation'))
+    return bool(payload.get('local_automation_v1') or payload.get('agent_message_v1')
+                or marker(payload).get('wake') or (payload.get('native_text_v1') or {}).get('automation'))
 
 
 def _machinery(admission):
@@ -369,12 +371,12 @@ def _declared(store, sid, row, latest):
     if not row['completed_by']:
         return False
     covered = row['completed_seq'] or 0
-    if latest is None or latest.seq <= covered:
+    if latest is None or input_seq(latest) <= covered:
         return True
     if not _machinery(latest):
         return False
     return all(_machinery(a) for a in store.admissions.list(session_id=sid, pending_only=False)
-               if a.seq > covered and 'text' in a.payload)
+               if input_seq(a) > covered and 'text' in a.payload)
 
 
 _QUESTION_TAIL = 80  # transcript rows read to find what a finished turn ended on
@@ -556,13 +558,13 @@ def session_projection(authority, row, link=None):
     cleared = {} if declared or not row['completed_by'] else dict(completed_by=None, completed_seq=None)
     unmerged = bool(link) and project_pull_request.stored_state(link) not in {'MERGED', 'CLOSED'}
     finished = row['status'] == 'done' or (declared and not unmerged)
-    if admission.status in {'started', 'queued'}:
-        # A background notification reopens neither finished work nor a question the user still owes.
+    if admission.status in {'started', 'queued'} or is_waiting(store, admission):
+        # A turn a restart cut is in progress until its continuation ends. A background notification reopens neither finished work nor a question the user still owes.
         ask = asks.open_for(store, sid)
         if _machinery(admission) and (finished or (ask and ask['level'] == 'person')):
             return {}
         if ask and not _machinery(admission):
-            asks.clear(store, session_id=sid, before_seq=admission.seq, reason='the thread was given new input')
+            asks.clear(store, session_id=sid, before_seq=input_seq(admission), reason='the thread was given new input')
         return dict(status='running', detail=None, **cleared)
     if lapsed := missed(authority, sid):
         # The agent went on without an answer it asked for: that is the person's to settle, whatever it said after.
@@ -577,7 +579,7 @@ def session_projection(authority, row, link=None):
         return cleared
     if not _machinery(admission) and asks.open_for(store, sid):
         # A quick turn may start and end between two reads of the board.
-        asks.clear(store, session_id=sid, before_seq=admission.seq, reason='the thread was given new input')
+        asks.clear(store, session_id=sid, before_seq=input_seq(admission), reason='the thread was given new input')
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
     summary = card_detail(result.get('error') or result.get('final_response')) or _UNFINISHED.get(
         admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
@@ -599,7 +601,7 @@ def session_projection(authority, row, link=None):
     else:
         # A stop someone asked for is not a blocker. A crash or a restart is, for the manager to pick up.
         # He hears of one only in an agent's words: an error is not something he can act on.
-        broke = None if admission.outcome == 'interrupted' else (
+        broke = None if admission.outcome == 'interrupted' and not dropped(store, admission) else (
             'task', f'Get this thread going again: {summary}', '', False)
         held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
