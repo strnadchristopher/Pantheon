@@ -744,6 +744,12 @@ impl Workspace {
                 .selections
                 .insert(stored_session_id.clone(), choice.clone());
         }
+        // `install` paints these prompts: their `message.start` echo adds nothing.
+        if snapshot.not_modified != Some(true) {
+            for prompt in snapshot.pending.iter().filter(|p| p.is_opening_prompt()) {
+                self.own_inputs.note(&prompt.input_id);
+            }
+        }
         let spoken = self.voice.spoken_lines(&stored_session_id).to_vec();
         let home = self.home.saved.owns(key);
         if let Some(tile) = self.tile_mut(key) {

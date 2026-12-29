@@ -3,7 +3,8 @@ import json
 import os
 import time
 
-from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_QUESTION, HOME_TASK,
+from transcript_fixture import (FORMER_HOME, HOME, HOME_ATTENTION, HOME_OPENING_PROMPT, HOME_OPENING_REPLY,
+                                HOME_QUESTION, HOME_TASK,
                                 LONG_HOME_ROWS, HOME_TASK_MODEL, HOME_TASK_PROMPT, HOME_TASK_PROVIDER, HOME_TASK_RESULT)
 from parity_driver import apply_rect, require
 
@@ -191,6 +192,15 @@ def journey(window, out, log):
     if os.environ.get('PARITY_HOME_STEP') == 'subagents':
         subagents_alone(window, out, log)
         return
+    if os.environ.get('PARITY_HOME_STEP') == 'opening':
+        window.click('noah-home')
+        window.state(home=True, session=FORMER_HOME)
+        window.click(f'stored:{HOME}')
+        window.state(home=False, session=HOME)
+        window.click('noah-home')
+        window.state(home=True, session=HOME, running=False)
+        opening_prompt(window, out, log)
+        return
     window.click('noah-home')
     window.state(home=True, session=FORMER_HOME)
     window.click('draft')
@@ -241,6 +251,7 @@ def journey(window, out, log):
             'fixture did not submit exactly one reply to the canonical Home')
     window.png(out / 'shared-home-replied.png')
     message_time(window, out)
+    opening_prompt(window, out, log)
 
     window.click('draft')
     window.ids.type_ascii(HOME_TASK_PROMPT)
@@ -270,6 +281,34 @@ def journey(window, out, log):
     window.wait(lambda _f: saved.exists() and saved.read_text() == '125000',
                 'gateway did not receive the changed prompt cap')
     print('Shared Home attention, quiet transcript, and task navigation passed (Oracle row, subagent bar and list)', flush=True)
+
+
+def opening_prompt(window, out, log):
+    """PARITY_HOME_STEP=opening: a new Home thread reloads before the prompt is stored; it stays on screen, once."""
+    said = ['user', HOME_OPENING_PROMPT]
+    calls_path = log.with_name('composer-calls.jsonl')
+
+    def reads():
+        lines = calls_path.read_text(encoding='utf-8-sig').splitlines() if calls_path.is_file() else []
+        return sum(json.loads(line)['method'] == 'session.resume' for line in lines)
+
+    before = reads()
+    window.click('draft')
+    window.ids.type_ascii(HOME_OPENING_PROMPT)
+    window.click('send')
+    window.wait(lambda f: f['state']['running'] and not f['state']['refreshing'] and reads() > before,
+                'Home did not read its transcript again')
+    time.sleep(0.5)
+    window.png(out / 'home-opening-prompt.png')
+    shown = window.read()['state']['messages']
+    require(shown.count(said) == 1, f'the sent message is on screen {shown.count(said)} times before it is stored')
+    log.with_name('home-opening.release').touch()
+    window.click('noah-home')
+    settled = window.wait(lambda f: not f['state']['running'] and not f['state']['refreshing']
+                          and ['assistant', HOME_OPENING_REPLY] in f['state']['messages'], 'the reply did not arrive')
+    count = settled['state']['messages'].count(said)
+    require(count == 1, f'the sent message is on screen {count} times once it is stored')
+    print('The prompt that opens a new Home thread stays on screen', flush=True)
 
 
 def quiet(frame):

@@ -5,7 +5,7 @@
 //! The echoed row is a plain `user` row: the next `session.resume` replaces the whole transcript
 //! with the stored rows, so it is never duplicated there. A backend without the capability sends no
 //! `user_message`, so nothing here needs to read the capability.
-use crate::wire::Message;
+use crate::wire::{Message, PendingAdmission};
 use serde_json::Value;
 use std::collections::VecDeque;
 
@@ -77,10 +77,106 @@ pub fn echoed_message(payload: &Value, own: &OwnInputs, awaiting_own: bool) -> O
     Some(message)
 }
 
+/// Adds the prompts a snapshot holds only in `pending` to the rows read with it, and says how many.
+/// A turn is announced before its prompt is stored (a new Home thread says `transcript_changed` in
+/// between), so a transcript read then would otherwise take the person's message off the screen.
+/// `held` are the rows kept above `rows`; `in_flight` is a send this window still paints itself.
+pub fn keep_opening_prompts(
+    held: &[Message],
+    rows: &mut Vec<Message>,
+    pending: &[PendingAdmission],
+    in_flight: Option<&str>,
+) -> usize {
+    let stored = rows.len();
+    for prompt in pending.iter().filter(|prompt| prompt.is_opening_prompt()) {
+        let shown = || held.iter().chain(rows.iter()).rev();
+        let by_id = shown().any(|row| {
+            row.role == "user"
+                && row.display_metadata["submission_id"].as_str() == Some(&prompt.input_id)
+        });
+        // A row with no id (a live bubble, an older gateway): the newest thing said is this prompt.
+        let by_words = shown().find(|row| row.role == "user").is_some_and(|row| {
+            row.display_metadata["submission_id"].is_null() && row.text() == prompt.text
+        });
+        if by_id || by_words || in_flight == Some(prompt.text.as_str()) {
+            continue;
+        }
+        let mut row = Message::plain("user", prompt.text.clone());
+        row.display_metadata = serde_json::json!({ "submission_id": prompt.input_id });
+        rows.push(row);
+    }
+    rows.len() - stored
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn pending(id: &str, text: &str, extra: Value) -> PendingAdmission {
+        let mut item =
+            json!({"input_id": id, "text": text, "status": "started", "automation": false});
+        for (key, value) in extra.as_object().unwrap() {
+            item[key] = value.clone();
+        }
+        serde_json::from_value(item).unwrap()
+    }
+
+    fn stored(id: &str, text: &str) -> Message {
+        let mut row = Message::plain("user", text.into());
+        row.display_metadata = json!({"submission_id": id});
+        row
+    }
+
+    fn texts(rows: &[Message]) -> Vec<String> {
+        rows.iter().map(Message::text).collect()
+    }
+
+    #[test]
+    fn a_read_before_the_prompt_is_stored_keeps_it_and_a_later_read_shows_it_once() {
+        let prompt = [pending("new", "handle restarts", json!({}))];
+        let mut rows = vec![
+            stored("old", "hello"),
+            Message::plain("assistant", "hi".into()),
+        ];
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None), 1);
+        assert_eq!(texts(&rows), ["hello", "hi", "handle restarts"]);
+        // The turn stored it (the receipt is still listed) and has answered in part.
+        let mut rows = vec![
+            stored("new", "handle restarts\n\n@image:/a.png"),
+            Message::plain("assistant", "looking".into()),
+        ];
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None), 0);
+        // The same words said before are another message.
+        let mut rows = vec![stored("old", "handle restarts")];
+        assert_eq!(keep_opening_prompts(&[], &mut rows, &prompt, None), 1);
+    }
+
+    #[test]
+    fn a_prompt_already_on_screen_is_not_painted_again() {
+        let prompt = [pending("new", "handle restarts", json!({}))];
+        let mut tail = vec![Message::plain("assistant", "looking".into())];
+        let held = [stored("new", "handle restarts")];
+        assert_eq!(keep_opening_prompts(&held, &mut tail, &prompt, None), 0);
+        let held = [Message::plain("user", "handle restarts".into())];
+        assert_eq!(keep_opening_prompts(&held, &mut tail, &prompt, None), 0);
+        let sending = Some("handle restarts");
+        assert_eq!(keep_opening_prompts(&[], &mut tail, &prompt, sending), 0);
+    }
+
+    #[test]
+    fn queued_steering_and_machine_inputs_are_not_opening_prompts() {
+        for extra in [
+            json!({"status": "queued"}),
+            json!({"steering": true}),
+            json!({"automation": true}),
+            json!({"display_kind": "agent_message"}),
+            json!({"text": " "}),
+        ] {
+            let item = [pending("new", "words", extra)];
+            assert_eq!(keep_opening_prompts(&[], &mut Vec::new(), &item, None), 0);
+        }
+    }
 
     fn start(submission_id: Value) -> Value {
         json!({"turn_id": "t", "user_message": {

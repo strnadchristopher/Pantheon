@@ -185,6 +185,10 @@ def home_page(fixture, p):
             "next_cursor": str(start) if start else None}
 
 
+HOME_OPENING_PROMPT = "Plan the restart change."
+HOME_OPENING_REPLY = "Here is the restart plan."
+
+
 def home_request(fixture, method, p):
     if method == "session.transcript" and fixture.home_dispatch_fixture:
         return home_page(fixture, p)
@@ -199,6 +203,11 @@ def home_request(fixture, method, p):
         if asked.exists() and HOME in fixture.sessions:
             asked.unlink()
             fixture.submit(HOME, {"input_id": "another-device", "text": HOME_TASK_PROMPT})
+    if fixture.quota_log_path and "opening" in fixture.sessions.get(HOME, {}):
+        release = fixture.quota_log_path.with_name("home-opening.release")
+        if release.exists():
+            release.unlink()
+            store_home_prompt(fixture)
     if fixture.home_dispatch_pending and fixture.quota_log_path:
         release = fixture.quota_log_path.with_name("home-dispatch.release")
         if release.exists():
@@ -233,7 +242,28 @@ def home_request(fixture, method, p):
     return None
 
 
+def open_home_thread(fixture, text):
+    """A new Home thread: the transcript is announced as changed while the prompt is only in `pending`."""
+    row = fixture.sessions[HOME]
+    prompt = row["messages"].pop()
+    submission = next(reversed(fixture.inputs))[1]
+    prompt["display_metadata"] = {"submission_id": submission}
+    row["opening"] = prompt
+    row["pending"] = [{"input_id": submission, "text": text, "status": "started", "automation": False}]
+    fixture.event(HOME, "session.updated", {"transcript_changed": True})
+    return True
+
+
+def store_home_prompt(fixture):
+    row = fixture.sessions[HOME]
+    row["messages"].append(row.pop("opening"))
+    row["pending"] = []
+    fixture.complete(HOME, HOME_OPENING_REPLY)
+
+
 def submit_home_task(fixture, sid, text):
+    if fixture.home_dispatch_fixture and sid == HOME and text == HOME_OPENING_PROMPT:
+        return open_home_thread(fixture, text)
     if not (fixture.home_dispatch_fixture and sid == HOME and text == HOME_TASK_PROMPT):
         return False
     fixture.home_dispatch_pending = True
