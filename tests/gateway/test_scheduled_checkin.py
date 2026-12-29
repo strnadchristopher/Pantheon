@@ -121,6 +121,20 @@ async def test_a_check_in_can_escalate_and_settle_and_does_not_clear_an_open_ask
 
 
 @pytest.mark.asyncio
+async def test_a_check_in_never_replaces_the_question_its_chat_has_open(tmp_path, monkeypatch):
+    async with checkins(tmp_path, monkeypatch) as env:
+        ask = {'action': 'ask', 'text': 'Ship build 41?', 'why': 'His call.'}
+        first = await env.fire(env.new_schedule(env.main), lambda run: run.call(**ask))
+        assert first['success'] and first['with'] == 'the user', first
+        other, same = await env.fire(env.new_schedule(env.main), lambda run: [
+            run.call(**{**ask, 'text': 'Should build 41 go out?'}), run.call(**ask)])
+        assert not other['success'] and first['ask'] in other['error'] and 'Ship build 41?' in other['error'], other
+        assert same['ask'] == first['ask']
+        left, = asks.listed(env.store)
+        assert (left['id'], left['level'], left['session_id']) == (first['ask'], 'person', env.main)
+
+
+@pytest.mark.asyncio
 async def test_a_check_in_cannot_start_work_and_other_schedules_get_no_agent_tool(tmp_path, monkeypatch):
     async with checkins(tmp_path, monkeypatch) as env:
         refused = await env.fire(env.new_schedule(env.main), lambda run: [
