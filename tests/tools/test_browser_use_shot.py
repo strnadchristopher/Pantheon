@@ -26,7 +26,8 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
     import browser_harness.helpers as h
 
     LOG = os.environ["FAKE_CDP_LOG"]
-    state = {"hidden": True, "activate_works": os.environ["FAKE_ACTIVATE_WORKS"] == "1"}
+    state = {"hidden": True, "activate_works": os.environ["FAKE_ACTIVATE_WORKS"] == "1",
+             "wake_works": os.environ["FAKE_WAKE_WORKS"] == "1", "dialog": os.environ["FAKE_DIALOG"] == "1"}
 
     def log(entry):
         with open(LOG, "a") as f:
@@ -38,13 +39,18 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
         return base64.b64encode(buf.getvalue()).decode()
 
     def cdp(method, session_id=None, _response_timeout=5.0, **params):
-        log({"method": method, "timeout": _response_timeout, **params})
+        log({"method": method, "timeout": _response_timeout, **({"session": session_id} if session_id else {}), **params})
         if method == "Runtime.evaluate":
             return {"result": {"value": "hidden" if state["hidden"] else "visible"}}
         if method == "Target.activateTarget":
             if not state["activate_works"]:
                 raise RuntimeError("Target.activateTarget wasn't found")
             state["hidden"] = False
+            return {}
+        if method == "Emulation.setFocusEmulationEnabled":
+            if not state["wake_works"]:
+                raise RuntimeError("'Emulation.setFocusEmulationEnabled' wasn't found")
+            state["hidden"] = not params["enabled"]
             return {}
         if method == "Target.createTarget":
             return {"targetId": "T2"}
@@ -57,7 +63,8 @@ _FAKE_TRANSPORT = textwrap.dedent("""\
         raise AssertionError(method)
 
     h.cdp = cdp
-    h._send = lambda req: {}
+    META = {"session": {"session_id": "S1"}, "pending_dialog": {"dialog": {"type": "alert"} if state["dialog"] else None}}
+    h._send = lambda req: META.get(req.get("meta"), {})
     h.current_tab = lambda: {"targetId": "T1", "target_id": "T1", "url": "about:blank", "title": ""}
     import browser_harness.admin as admin, browser_harness.telemetry as telemetry
     admin.ensure_daemon = admin.print_update_banner = lambda *a, **k: None
@@ -88,7 +95,7 @@ def run_exec(monkeypatch, tmp_path):
     log = tmp_path / "cdp.jsonl"
 
     def run(activate_works: bool, cloud: bool = False, code: str = "print(capture_screenshot({shot!r}))",
-            autospawn_daemon_kind: str = ""):
+            autospawn_daemon_kind: str = "", wake_works: bool = True, dialog: bool = False):
         monkeypatch.setattr(bs_cloud, "get_cloud_provider", (lambda: object()) if cloud else (lambda: None))
         if autospawn_daemon_kind:  # direct-API Browser Use config: the harness picks its own browser
             monkeypatch.setattr(bs_cloud, "get_cloud_provider", lambda: SimpleNamespace(name="browser-use"))
@@ -100,6 +107,8 @@ def run_exec(monkeypatch, tmp_path):
                                          "features": {} if cloud else {"local": True}})
         monkeypatch.setenv("FAKE_CDP_LOG", str(log))
         monkeypatch.setenv("FAKE_ACTIVATE_WORKS", "1" if activate_works else "0")
+        monkeypatch.setenv("FAKE_WAKE_WORKS", "1" if wake_works else "0")
+        monkeypatch.setenv("FAKE_DIALOG", "1" if dialog else "0")
         shot = tmp_path / "shot.png"
         result = bu_cli.browser_exec(code.format(shot=str(shot)), task_id="t", timeout_s=60)
         if not isinstance(result, str):  # a native screenshot result (image attached)
@@ -110,20 +119,46 @@ def run_exec(monkeypatch, tmp_path):
     return run
 
 
+WAKE = "Emulation.setFocusEmulationEnabled"
+
+
+@pytest.mark.parametrize("wake_works", [True, False], ids=["woken", "wake-unsupported"])
 @pytest.mark.parametrize("as_path", [False, True], ids=["str", "pathlib"])
-def test_hidden_tab_screenshot_on_the_users_chrome_never_switches_their_tab(run_exec, as_path):
+def test_hidden_tab_screenshot_on_the_users_chrome_never_switches_their_tab(run_exec, as_path, wake_works):
     # a pathlib.Path on the jpeg fallback, where the extension decides the re-encode
     code = "from pathlib import Path\nprint(capture_screenshot(Path({shot!r})))" if as_path else \
         "print(capture_screenshot({shot!r}))"
-    result, shot, calls = run_exec(True, code=code)
+    result, shot, calls = run_exec(True, code=code, wake_works=wake_works)
 
     assert result.get("success") is True, result.get("stderr") or result
     with Image.open(shot) as img:
         assert img.format == "PNG"  # the path says .png, so a jpeg fallback is re-encoded
-    # the user's visible tab stays put: one bounded png, then jpeg, no activation
+    # the user's visible tab stays put. The woken tab answers png at once; otherwise one bounded png, then jpeg
     assert "Target.activateTarget" not in [c["method"] for c in calls], calls
     shots = [c for c in calls if c["method"] == "Page.captureScreenshot"]
-    assert [s["format"] for s in shots] == ["png", "jpeg"] and shots[0]["timeout"] <= 10, shots
+    assert [s["format"] for s in shots] == (["png"] if wake_works else ["png", "jpeg"]), shots
+    assert shots[0]["timeout"] <= 10, shots
+
+
+def test_the_agents_hidden_tab_is_woken_before_the_page_is_used_and_released_when_it_moves_on(run_exec):
+    code = "cdp('Runtime.evaluate', expression='work'); cdp('Runtime.evaluate', expression='more'); switch_tab('T2')"
+    result, _, calls = run_exec(True, code=code)
+
+    assert result.get("success") is True, result.get("stderr") or result
+    wakes = [(c["enabled"], c.get("session")) for c in calls if c["method"] == WAKE]
+    assert wakes == [(True, None), (False, "S1")], calls  # woken once, then the tab it leaves is released
+    assert [c["method"] for c in calls].index(WAKE) < [c.get("expression") for c in calls].index("work")
+    assert "Target.activateTarget" not in [c["method"] for c in calls]
+
+
+def test_an_open_dialog_is_reached_without_touching_the_frozen_page(run_exec):
+    # page calls hang behind a dialog: the call that answers it must go out first
+    result, _, calls = run_exec(True, dialog=True, code="cdp('Target.activateTarget', targetId='T1')\n"
+                                                        "cdp('Runtime.evaluate', expression='mine')")
+
+    assert result.get("success") is True, result.get("stderr") or result
+    assert [c.get("expression") for c in calls if c["method"] == "Runtime.evaluate"] == ["mine"], calls
+    assert WAKE not in [c["method"] for c in calls]
 
 
 @pytest.mark.parametrize("activate_works", [True, False], ids=["activated", "activation-unsupported"])
