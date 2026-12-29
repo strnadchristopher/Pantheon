@@ -204,17 +204,20 @@ async def open_notification(authority, key, kind, name, body, *, session_id=None
 
 def _facing(store, sid):
     """``(row, routine)`` when *sid* is a chat the person has, or a routine's run; else None: an internal
-    or hidden session (a worker, a subagent) never notifies."""
+    or hidden session (a worker, a subagent) never notifies. The main chat always faces them: an archived
+    flag on its row hides it from the chat list, not from the person using it."""
     from gateway.session_home import is_home
     from gateway.session_project_manager import managers
     from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
     row = store.sessions.get(sid)
-    if row is None or row.archived:
+    if row is None:
+        return None
+    if is_home(store, sid):
+        return row, False
+    if row.archived:
         return None
     if row.source == 'cron':
         return row, True
-    if is_home(store, sid):
-        return row, False
     if row.source in INTERNAL_LISTING_SOURCES or (row.hidden and sid not in managers(store)):
         return None
     return row, False

@@ -10,7 +10,7 @@ import pytest
 
 from approval import gate
 from approval.gateway_wait import _ApprovalEntry
-from gateway import session_home_attention as attention, session_home_dispatch as dispatch
+from gateway import session_home_attention as attention, session_home_dispatch as dispatch, session_waiting
 from gateway.session_features import FEATURES
 from gateway.session_local import create_local_session
 from hermes_cli import project_board, projects_db
@@ -137,6 +137,38 @@ async def test_attention_groups_every_kind_of_session_by_state_then_project(tmp_
         assert [c['id'] for c in task['ask']['choices']] == ['once', 'deny', 'session', 'always']
         assert [c['label'] for c in task['ask']['choices']][:2] == ['Approve', 'Deny']
         assert task['card']['id'] == 'running'
+
+
+@pytest.mark.asyncio
+async def test_the_main_chat_is_a_row_only_while_an_approval_in_it_needs_the_person(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        _owner(monkeypatch, env)
+        home = (await _resume(env.viewer))['session_id']
+        env.store.sessions.set_archived(home, True)
+        env.authority.executing[home] = 4
+        assert _row(await rpc(env.viewer, 'home.attention'), home) == (None, None), 'an ordinary turn is no row'
+
+        entry = _approval(env, home, 4, 'route-home', 'appr-home')
+        group, row = _row(await rpc(env.viewer, 'home.attention'), home)
+        assert group == 'needs_you' and row['waiting_on'] == 'approval' and row['ask']['prompt_id'] == 'appr-home'
+        answered = await rpc(env.viewer, 'home.attention.answer', session_id=home, execution_generation=4,
+                             prompt_id='appr-home', kind='approval', choice='once')
+        assert answered['status'] == 'resolved' and entry.result == 'once'
+        assert _row(await rpc(env.viewer, 'home.attention'), home) == (None, None)
+
+        # One that ran out stays until it is dealt with, and grants nothing.
+        lapsed = _approval(env, home, 4, 'route-home-2', 'appr-late')
+        prompt = dict(env.authority.sessions[home].controls.pending['appr-late'][1])
+        gate._gateway_queues.pop('route-home-2')
+        session_waiting.timed_out(env.authority, home, prompt)
+        for running in (True, False):
+            if not running:
+                env.authority.executing.pop(home)
+            group, row = _row(await rpc(env.viewer, 'home.attention'), home)
+            assert group == 'needs_you' and row['waiting_on'] == 'approval_timeout'
+        assert await rpc(env.viewer, 'approval.missed', session_id=home, prompt_id='appr-late',
+                         action='dismiss') == {'status': 'dismissed'}
+        assert _row(await rpc(env.viewer, 'home.attention'), home) == (None, None) and lapsed.result is None
 
 
 @pytest.mark.asyncio
