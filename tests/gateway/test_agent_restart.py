@@ -31,7 +31,8 @@ def test_the_restart_command_alone_is_routed(command, monkeypatch, tmp_path):
 @pytest.mark.parametrize('command', [
     'pantheon gateway stop', 'hermes gateway restart && echo done', 'hermes gateway restart; true',
     'hermes gateway restart --all', 'hermes gateway restart\necho done', 'systemctl --user restart hermes-gateway',
-    f'kill -9 {os.getpid()}',
+    f'kill -9 {os.getpid()}', 'hermes gateway restart --latest',
+    'curl -X POST http://127.0.0.1:9120/api/hermes/fork-runtime/restart',
 ])
 def test_everything_else_stays_blocked_and_names_the_supported_command(command, monkeypatch, tmp_path):
     monkeypatch.setattr('gateway.systemd_scope._is_supervised_gateway_process', lambda: True)

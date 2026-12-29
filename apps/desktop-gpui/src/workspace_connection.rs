@@ -530,6 +530,7 @@ impl Workspace {
                     | Operation::OpenUpdates(_)
                     | Operation::BackendCheck
                     | Operation::BackendApply
+                    | Operation::BackendRestart
                     | Operation::BackendStage
                     | Operation::PluginCatalog
                     | Operation::PluginInstallCreate(_)
@@ -673,6 +674,7 @@ impl Workspace {
                         | Operation::ChildSession(_)
                         | Operation::BackendCheck
                         | Operation::BackendApply
+                        | Operation::BackendRestart
                         | Operation::BackendStage
                         | Operation::PluginCatalog
                         | Operation::PluginInstallCreate(_)

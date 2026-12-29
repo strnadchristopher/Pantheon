@@ -503,6 +503,29 @@ async def update_fork_runtime(request: ForkRuntimeUpdateRequest):
     return await asyncio.to_thread(start_update, request.channel, request.build, request.force)
 
 
+class BackendRestartRequest(BaseModel):
+    latest: bool = False
+
+
+@router.post("/api/hermes/fork-runtime/restart")
+async def restart_fork_runtime(request: BackendRestartRequest):
+    """Restart the backend now, or with ``latest`` switch it to the newest staged release.
+
+    One action for both. ``action`` says which happened, ``before`` is the running commit and ``build`` what it
+    comes back on. Running threads are cut and continued either way. Nothing newer staged: a plain restart.
+    """
+    from hermes_cli.fork_runtime_update import running_commit, start_switch
+
+    if request.latest:
+        switch = await asyncio.to_thread(start_switch)
+        if not switch.pop("current", False):
+            return {"action": "switch", **switch}
+    before = await asyncio.to_thread(running_commit)
+    with http_failure("Failed to spawn gateway restart", 500, "Failed to restart gateway"):
+        _spawn_gateway_restart(None, interrupt=True)
+    return {"ok": True, "action": "restart", "before": before, "build": before}
+
+
 @router.get("/api/hermes/update/check")
 async def check_hermes_update(force: bool = False, profile: Optional[str] = None):
     """Report whether a Hermes update is available, without applying it.

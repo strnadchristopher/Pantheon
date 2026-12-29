@@ -278,6 +278,7 @@
   {"current_path": "hermes_cli.web_routers.git:git_worktree_add_route", "decision": "undecided", "handler": "POST /api/git/worktree/add", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_worktree_remove_route", "decision": "undecided", "handler": "POST /api/git/worktree/remove", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:post_health_retirement", "decision": "undecided", "handler": "POST /api/health/retirement", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.actions:restart_fork_runtime", "decision": "undecided", "handler": "POST /api/hermes/fork-runtime/restart", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:stage_fork_runtime", "decision": "undecided", "handler": "POST /api/hermes/fork-runtime/stage", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:update_fork_runtime", "decision": "undecided", "handler": "POST /api/hermes/fork-runtime/update", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.actions:update_hermes", "decision": "undecided", "handler": "POST /api/hermes/update", "kind": "http", "ref": ""},

@@ -156,6 +156,7 @@ impl Workspace {
             Operation::OpenUpdates(origin) => self.finish_updates_open(origin, reply, cx),
             Operation::BackendCheck => self.finish_backend_check(reply, cx),
             Operation::BackendApply => self.finish_backend_apply(reply, cx),
+            Operation::BackendRestart => self.finish_backend_restart(reply, cx),
             Operation::BackendStage => self.finish_backend_stage(reply, cx),
             Operation::PluginCatalog => self.finish_plugin_catalog(reply, cx),
             Operation::PluginInstallCreate(name) => {
