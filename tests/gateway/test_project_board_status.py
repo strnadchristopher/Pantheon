@@ -75,7 +75,7 @@ def start(env, sid, text, automation=False):
     payload = {'text': text}
     if automation:
         payload['local_automation_v1'] = {'display_kind': 'process_complete', 'display_text': 'Process finished'}
-    ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+    ledger.admit(epoch=authority.epoch, principal_id='automation:local' if automation else 'human', session_id=sid,
                  request_id=f'turn-{uuid.uuid4().hex}', payload=payload)
     # The board check ``_claim_next`` makes before every local claim.
     pending = [admission_row(row) for row in ledger.list(session_id=sid)]
@@ -543,6 +543,8 @@ def test_mark_done_is_done_until_the_user_writes_again(env):
             assert (await listed(env, pid))['status'] == 'done'
         turn(env, sid, 'Background process proc_1 finished', '[SILENT]', automation=True)
         assert (await listed(env, pid))['status'] == 'done'
+        finish(env, start(env, sid, 'Now compare option C'), '', outcome='interrupted')
+        assert (await listed(env, pid))['status'] == 'done', 'a Stop does not bring back what he marked done'
         turn(env, sid, 'Now compare option C', 'Option C costs more.')
         card = await listed(env, pid)
         assert (card['status'], card['detail'], stored(env, pid)['completed_by']) == ('done', 'Option C costs more.', None)
@@ -1015,4 +1017,110 @@ def test_an_unchanged_projection_still_returns_a_concurrent_edit(env):
                 project_board.update(db, row, title='Renamed meanwhile')
         card = project_board_sessions.refresh(env['authority'], row, config)
         assert card['title'] == 'Renamed meanwhile'
+    run(go(), env)
+
+
+def cut(env, claimed):
+    """Settle *claimed* as a gateway restart does, through the owner's own settlement."""
+    from gateway.run import _INTERRUPT_REASON_GATEWAY_RESTART
+    from gateway.session_results import finish_result
+    captured = {'result': {'final_response': '', 'messages': [], 'interrupted': True,
+                           'interrupt_message': _INTERRUPT_REASON_GATEWAY_RESTART}, 'usage': {}}
+    finish_result(authority_persistence(env['authority']), epoch=env['authority'].epoch, row=admission_row(claimed),
+                  response='', outcome='interrupted', result=captured)
+
+
+def boot(env, sid):
+    """The next gateway's resume pass; returns the continuation it started, or None."""
+    from gateway.session_restart_resume import resume_at_boot
+    authority = env['authority']
+    ledger = authority_persistence(authority).admissions
+    if not resume_at_boot(authority_persistence(authority), authority.epoch, set()):
+        return None
+    return ledger.claim(epoch=authority.epoch, session_id=sid)
+
+
+def test_a_turn_a_restart_cut_stays_in_progress_and_its_own_question_still_asks(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        cut(env, start(env, sid, 'Do the thing'))
+        assert (await listed(env, pid))['status'] == 'running'  # the next gateway has not admitted it yet
+        again = boot(env, sid)
+        assert (await listed(env, pid))['status'] == 'running'
+        write(env, sid, {'role': 'user', 'content': 'Do the thing'},
+              {'role': 'assistant', 'content': 'Two tests fail. Should I ship it?'})
+        finish(env, again, 'Two tests fail. Should I ship it?')
+        await needs(env, pid, sid, 'Should I ship it?')
+    run(go(), env)
+
+
+def test_a_question_raised_before_the_cut_survives_the_continuation(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        claimed = start(env, sid, 'Do the thing')
+        asks.create(authority_persistence(env['authority']), session_id=sid, seq=claimed.seq, project_id=pid,
+                    kind='question', text='Which key?', why='Two exist.', level='person')
+        cut(env, claimed)
+        await listed(env, pid)
+        finish(env, boot(env, sid), 'Did the rest.')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Which key?'), card
+    run(go(), env)
+
+
+def test_a_cut_wake_of_finished_work_does_not_reopen_it(env, monkeypatch):
+    from gateway import session_restart_resume
+    monkeypatch.setattr(session_restart_resume, '_forced', lambda: True)
+
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Do the thing', 'It is done.')
+        project_board_sessions.complete_from_agent(env['authority'], sid)
+        assert (await listed(env, pid))['status'] == 'done'
+        waking = start(env, sid, 'Background process proc_1 finished', automation=True)
+        for _ in range(2):  # the second cut hits the continuation, which must remember it began as a wake
+            cut(env, waking)
+            assert (await listed(env, pid))['status'] == 'done'
+            waking = boot(env, sid)
+            assert (await listed(env, pid))['status'] == 'done'
+        finish(env, waking, 'The build passed.')
+        assert (await listed(env, pid))['status'] == 'done' and stored(env, pid)['completed_by'] == 'agent'
+    run(go(), env)
+
+
+def test_a_continuation_waiting_for_the_backend_is_not_reported_as_a_failure(env):
+    from gateway.session_results import finish_result
+
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        cut(env, start(env, sid, 'Do the thing'))
+        captured = {'result': {'final_response': '', 'messages': [], 'failed': True, 'error': 'no provider',
+                               'resolution_failed': True}, 'usage': {}}
+        finish_result(authority_persistence(env['authority']), epoch=env['authority'].epoch,
+                      row=admission_row(boot(env, sid)), response='', outcome='failed', result=captured)
+        card = await listed(env, pid)
+        assert card['status'] == 'running' and not card['detail'], card
+        assert asks.open_for(authority_persistence(env['authority']), sid) is None
+    run(go(), env)
+
+
+@pytest.mark.parametrize('why', ['too old', 'cut too often'])
+def test_a_continuation_that_never_comes_goes_to_the_manager(env, monkeypatch, why):
+    from gateway import session_restart_resume
+
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        claimed = start(env, sid, 'Do the thing')
+        if why == 'too old':
+            cut(env, claimed)
+            monkeypatch.setattr(session_restart_resume, '_fresh', lambda intent: False)
+        else:
+            for _ in range(session_restart_resume.MAX_ATTEMPTS):
+                cut(env, claimed)
+                claimed = boot(env, sid)
+            cut(env, claimed)
+        assert boot(env, sid) is None
+        card = await listed(env, pid)
+        ask = asks.open_for(authority_persistence(env['authority']), sid)
+        assert card['status'] == 'running' and ask['level'] == 'manager', (card, ask)
     run(go(), env)

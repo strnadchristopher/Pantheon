@@ -26,6 +26,8 @@ if "activity_tick" not in globals():
     from activity_fixture import ACTIVITY_METHODS, activity_request, activity_tick, guard_child_resume, submit_activity
 if "VoiceFixture" not in globals():
     from voice_fixture import CONTINUITY_RESULT, VoiceFixture
+if "backend_update_check" not in globals():
+    from backend_update_fixture import BACKEND_UPDATE_ROUTES, backend_update_check, backend_update_post
 if "ProjectBoardLane" not in globals():
     from project_board_fixture import ProjectBoardLane
 if "ProjectManagerLane" not in globals():
@@ -1579,45 +1581,7 @@ class Fixture:
         raise ValueError("unsupported_request")
 
     def backend_check(self, params):
-        """The backend release check: offered, staging through its phases, selected, cut over."""
-        if log := os.environ.get("PARITY_REFRESH_LOG"):
-            with Path(log).open("a", encoding="utf-8") as stream:
-                print(params["channel"], file=stream)
-        channel = params["channel"]
-        if channel not in {"beta", "stable"}:
-            raise ValueError("invalid channel")
-        build = "b" * 40 if channel == "beta" else "20261211.0715-" + "b" * 12
-        job = self.backend_job
-        if job is not None and job["state"] == "running" and job["action"] == "stage":
-            self.stage_polls += 1
-            if self.stage_polls == 2:
-                job["phase"] = "installing"
-            elif self.stage_polls > 3:
-                job["state"] = "done"
-                self.backend_staged = True
-        elif job is not None and job["state"] == "running":
-            self.cutover_polls += 1
-            if self.cutover_polls > 2:
-                if self.cutovers == 1:
-                    job.update(state="failed", error="The updated backend did not start correctly, "
-                               "so the previous version was restored.",
-                               log=["systemctl --user start hermes-gateway.service hermes-dashboard.service",
-                                    "Verify: hermes-gateway.service is not running the selected build",
-                                    "The new services did not verify. Restoring the previous ones."])
-                else:
-                    job["state"] = "done"
-                    self.backend_updated = True
-        if self.backend_updated:
-            return {"current": build, "selected_commit": "b" * 40, "running_commit": "b" * 40,
-                    "running_version": "0.15.0", "available": None, "handoff_required": False,
-                    "message": "The running backend matches the Pantheon release.", "job": job}
-        if not self.backend_staged:
-            return {"current": None, "selected_commit": None, "running_commit": "a" * 40,
-                    "running_version": "0.14.2", "available": build, "commit": "b" * 40,
-                    "handoff_required": False, "message": "A release is available.", "job": job}
-        return {"current": build, "selected_commit": "b" * 40, "running_commit": "a" * 40,
-                "running_version": "0.14.2", "available": None, "handoff_required": True,
-                "message": "The release is selected.", "job": job}
+        return backend_update_check(self, params)
 
     def http_post(self, route, params):
         if route == "/api/routines/action":
@@ -1629,32 +1593,8 @@ class Fixture:
             if self.quota_log_path and self.quota_log_path.with_name("transcribe-refuse").exists():
                 raise TranscriptionRefused(TRANSCRIPTION_REFUSAL)
             return {"ok": True, "transcript": "Synthetic dictated text"}
-        if route == "/api/hermes/fork-runtime/stage":
-            build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
-            if params["build"] != build:
-                return {"ok": False, "moved": True, "build": build, "message": "Checking again."}
-            if self.backend_staged:
-                return {"ok": True, "build": build}
-            if self.backend_job is None or self.backend_job["state"] != "running":
-                self.stage_polls = 0
-                self.backend_job = {"action": "stage", "build": build, "state": "running",
-                                    "phase": "downloading"}
-            return {"ok": True, "build": build}
-        if route == "/api/hermes/fork-runtime/update":
-            if self.backend_busy > 0:
-                self.backend_busy -= 1
-                return {"ok": False, "waiting": True, "message": "Waiting for active work to finish",
-                        "active": ["Refactor the sidebar (agent turn)", "Nightly digest (cron)"]}
-            if self.backend_updated:
-                return {"ok": False, "message": "The backend is already up to date."}
-            build = "b" * 40 if params["channel"] == "beta" else "20261211.0715-" + "b" * 12
-            if params["build"] != build:
-                return {"ok": False, "message": "The selected backend release changed. Check again."}
-            if self.backend_job is None or self.backend_job["state"] != "running":
-                self.cutovers += 1
-                self.cutover_polls = 0
-                self.backend_job = {"action": "cutover", "build": build, "state": "running"}
-            return {"ok": True, "build": self.backend_job["build"]}
+        if route in BACKEND_UPDATE_ROUTES:
+            return backend_update_post(self, route, params)
         if route != "/api/cron/jobs":
             raise ValueError("unsupported_request")
         routine = {"id": f"routine-{len(self.routines) + 1}", "enabled": True,

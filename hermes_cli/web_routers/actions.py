@@ -479,6 +479,7 @@ async def check_fork_runtime_update(channel: Literal["stable", "beta"], stage: b
 class ForkRuntimeUpdateRequest(BaseModel):
     channel: Literal["stable", "beta"]
     build: str
+    force: bool = False
 
 
 @router.post("/api/hermes/fork-runtime/stage")
@@ -493,12 +494,13 @@ async def stage_fork_runtime(request: ForkRuntimeUpdateRequest):
 async def update_fork_runtime(request: ForkRuntimeUpdateRequest):
     """Cut the backend's user services over to the staged Pantheon release (Update backend).
 
-    Refuses while turns are active (``waiting``). The detached job stops and restarts this
+    Refuses while turns are active (``waiting``), unless ``force``: a person confirmed that running
+    threads may be stopped, and the update continues them afterwards. The detached job stops and restarts this
     backend; the desktop reconnects and reads its result from the check's ``job``.
     """
     from hermes_cli.fork_runtime_update import start_update
 
-    return await asyncio.to_thread(start_update, request.channel, request.build)
+    return await asyncio.to_thread(start_update, request.channel, request.build, request.force)
 
 
 @router.get("/api/hermes/update/check")

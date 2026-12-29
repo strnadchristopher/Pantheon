@@ -48,6 +48,7 @@ ORDER = tuple(STEPS)
 
 # Clients show these as they are, so they never carry exception text, paths or titles.
 MESSAGES = {
+    "protected": "A release, migration or install was still running, so nothing was changed.",
     "busy_timeout": "Chats were still running, so nothing was changed.",
     "incompatible": "The new version can't run the current settings, so nothing was changed.",
     "unhealthy": "The new version didn't start properly. The previous version is back.",
@@ -56,7 +57,8 @@ MESSAGES = {
     "step_timeout": "This step is taking longer than it should.",
     "failed": "The update couldn't be completed.",
 }
-_PUBLIC = ("run_id", "detail", "target", "previous", "started_at", "step_started_at", "updated_at", "finished_at")
+_PUBLIC = ("run_id", "detail", "target", "previous", "started_at", "step_started_at", "updated_at", "finished_at",
+           "forced", "threads_stopped", "threads_continued")
 
 
 def default_root():
@@ -157,7 +159,7 @@ class Run:
         with contextlib.suppress(OSError, ValueError, TypeError):
             _write(self.root, {**record, "updated_at": time.time()})
 
-    def begin(self, target, previous=None):
+    def begin(self, target, previous=None, forced=False):
         """Start a run. A live run for the same target (an idle wait handing over) is continued."""
         now, current = time.time(), _read(self.root) or {}
         owner = {"pid": self.pid, "pid_start": _process_start(self.pid)}
@@ -167,7 +169,7 @@ class Run:
         self._save({
             "run_id": str(time.time_ns()), "state": "running", "target": target, "previous": previous,
             "step": ORDER[0], "limit_s": STEPS[ORDER[0]][1], "progress": 0.0, "detail": None, "code": None,
-            "started_at": now, "step_started_at": now, "finished_at": None, **owner,
+            "started_at": now, "step_started_at": now, "finished_at": None, "forced": forced, **owner,
         })
         return self
 
@@ -190,6 +192,12 @@ class Run:
             record["limit_s"] = limit
         record["detail"] = detail
         self._save(record)
+
+    def note(self, **counts):
+        """Add public numbers (``threads_stopped``, ``threads_continued``) to the run."""
+        record = self._owned()
+        if record is not None:
+            self._save({**record, **counts})
 
     def finish(self, state, code=None):
         record = self._owned()

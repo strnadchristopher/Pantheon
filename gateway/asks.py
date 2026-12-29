@@ -20,6 +20,7 @@ KINDS = ('question', 'task')
 TEXT_MAX = 600
 CHOICES_MAX = 4
 HOLD = 20 * 60
+NEW_INPUT = 'the thread was given new input'  # the one reason a Stop takes back (``reopen``)
 KEEP = 7 * 24 * 3600  # settled asks stay this long, so a late answer reads as already answered
 YES_NO = ({'id': 'yes', 'label': 'Yes'}, {'id': 'no', 'label': 'No'})
 
@@ -191,7 +192,7 @@ def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, no
             if ask['state'] == 'open' and (ask['id'] == ask_id or ask['session_id'] == session_id) and (
                     before_seq is None or ask['seq'] < before_seq):
                 _settle(ask, 'cleared', now, reason=reason)
-                ask['cleared_for'] = before_seq
+                ask['cleared_for'] = before_seq if reason == NEW_INPUT else None
                 ended.append(dict(ask))
         return ended
 

@@ -108,6 +108,8 @@ def finish_result(store, *, epoch, row, response, outcome, result=None, prepared
     if notice == restart_resume.RESUMING_NOTICE and not restart_resume.mark(store, row):
         from gateway.session_settlement_recovery import RESTART_INTERRUPT_NOTICE
         notice = RESTART_INTERRUPT_NOTICE
+    if restart_resume.gave_up(result, outcome, row):
+        restart_resume.note_dropped(store, row['admission_id'], 'restarts cut it too many times')
     # A continuation the backend could not run at all (its provider did not resolve) waits for a
     # healthy backend instead of spending its one chance; the notice replaces the failed-turn closer.
     if (notice is None and outcome == 'failed' and restart_resume.PAYLOAD_KEY in (row.get('payload') or {})

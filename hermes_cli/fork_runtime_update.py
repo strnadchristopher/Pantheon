@@ -5,6 +5,11 @@ apply`` does). The Update backend button then runs a one-shot cutover of the two
 services: stop them, point both at the selected release, start them, verify the running
 build and roll back when it does not verify. The cutover runs in a transient systemd
 unit, so stopping the gateway and dashboard leaves the restart worker running.
+
+Force update is the same cutover without the wait. It records every running thread first, cuts them
+as a restart (so the gateway continues each one, exactly once), proves the new version answers a real
+client, and puts the old version back when it does not. A release, migration or system install that is
+running is never cut: the worker gives it ``PROTECTED_TIMEOUT`` to finish, then changes nothing.
 """
 from __future__ import annotations
 
@@ -33,6 +38,9 @@ WAITING = "Waiting for active work to finish"
 # A job that has not recorded its own pid yet is still starting.
 START_GRACE = 30
 VERIFY_TIMEOUT = 120
+PROTECTED_TIMEOUT = 600
+# How long the new backend has to admit the continuations it owes, counted from when it is healthy.
+RESUME_TIMEOUT = 60
 IDLE_TIMEOUT = 120
 STAGE_RETRY_DELAY = 60
 _FAILURES = (OSError, ValueError, KeyError, TypeError, httpx.HTTPError, subprocess.SubprocessError)
@@ -151,7 +159,7 @@ def _update_job(root, **fields):
     release._atomic_json(root / JOB, {**job, **fields})
 
 
-def _start(root, action, name, candidate, *, requested=False):
+def _start(root, action, name, candidate, *, requested=False, force=False):
     """Record and launch one job. A running job is never replaced.
 
     ``requested`` is a click: it stages again at once instead of waiting out a failure's delay.
@@ -171,6 +179,8 @@ def _start(root, action, name, candidate, *, requested=False):
         job = {"action": action, "channel": name, "build": candidate.build, "commit": candidate.commit,
                "run_id": run_id, "run_lock": True,
                "state": "running", "pid": None, "started_at": time.time(), "error": None}
+        if force:
+            job["force"] = True
         if action == "stage":
             # The stage the worker has reached: downloading, then installing (see _stage).
             job["phase"] = "downloading"
@@ -257,8 +267,11 @@ def cutover_problem():
     return services.preflight_apply(release.release_root().resolve())
 
 
-def start_update(name, build):
-    """POST /api/hermes/fork-runtime/update: begin the cutover to the release the check offers."""
+def start_update(name, build, force=False):
+    """POST /api/hermes/fork-runtime/update: begin the cutover to the release the check offers.
+
+    ``force`` is a person's confirmed Force update: running threads are cut and continued afterwards.
+    """
     from hermes_cli.version_info import get_code_identity
 
     root = release.release_root().resolve()
@@ -277,12 +290,12 @@ def start_update(name, build):
         if _superseded(candidate, release.latest(name)):
             return {"ok": False, "moved": True,
                     "message": "A newer backend release was published. It downloads on the next check."}
-        if work := _active_work():
+        if not force and (work := _active_work()):
             # Never restart over live work: say what is running and let the desktop wait or cancel.
             return {"ok": False, "waiting": True, "message": WAITING, "active": _describe(work)}
         if reason := cutover_problem():
             return {"ok": False, "message": reason}
-        return _started(_start(root, action, name, candidate), action, name, build)
+        return _started(_start(root, action, name, candidate, force=force), action, name, build)
     except _FAILURES as exc:
         return {"ok": False, "message": f"Could not start the backend update: {exc}"}
 
@@ -423,14 +436,151 @@ def _deadman_hold(root):
             marker.unlink()
 
 
+def _gateway_home():
+    from hermes_constants import get_default_hermes_root
+
+    return get_default_hermes_root()
+
+
+def _clear_of_protected_steps(root, report, step, homes):
+    """Return once no running thread is inside a step a cut would damage; refuse after the time limit."""
+    from hermes_cli import force_update_record as record
+
+    deadline, told = time.monotonic() + PROTECTED_TIMEOUT, None
+    while held := record.holding([thread for home in homes for thread in record.running_threads(home)]):
+        if held != told:
+            print(f"Holding: {'; '.join(held)}", flush=True)
+            told = held
+        _update_job(root, waiting=True, holding=held)
+        # The public status never names a chat; the signed-in check's job does.
+        report.step(step, detail=f"{len(held)} release, migration or install still finishing",
+                    limit=PROTECTED_TIMEOUT + 60)
+        if time.monotonic() >= deadline:
+            raise CutoverError("protected", f"{'. '.join(held)}. Nothing was stopped.")
+        time.sleep(2)
+    _update_job(root, waiting=False, holding=[])
+
+
+def _cut_threads(home):
+    """Ask the gateway for its own forced restart, so each turn is cut as a restart and nothing drains.
+    ``systemctl stop`` follows at once, which keeps systemd from starting the old version again. A gateway
+    that does not answer is stopped by that alone; the force mark still has its turns continued."""
+    from gateway.control_socket import pause_gateway_for_update
+
+    answer = pause_gateway_for_update(home, timeout=10, force=True)
+    print(f"Forced stop: {'accepted' if answer and answer.get('pausing') else answer}", flush=True)
+
+
+async def _client_answers(home, commit):
+    from hermes_cli.gateway_client import connect_gateway
+    from hermes_cli.gateway_runtime import discover_gateway_endpoint
+
+    # Dial the owner that is already there: a client's default would start a gateway of its own.
+    found = discover_gateway_endpoint(home)
+    if found.state != "ready" or found.endpoint is None:
+        raise ValueError(f"The gateway is {found.state}")
+    if commit and found.endpoint.code_sha and found.endpoint.code_sha != commit:
+        raise ValueError(f"The gateway runs {found.endpoint.code_sha}, not {commit}")
+    async with connect_gateway(endpoint=found.endpoint) as client:
+        await client.rpc("runtime.describe")
+        await client.rpc("session.list", limit=1)
+
+
+def _serves(home, commit=None, timeout=VERIFY_TIMEOUT, interval=2.0):
+    """True once a real client can connect to the gateway, on *commit*, and read from it."""
+    import asyncio
+
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            asyncio.run(asyncio.wait_for(_client_answers(home, commit), 30))
+            return True
+        except (*_FAILURES, TimeoutError) as exc:
+            print(f"Client check: {exc or type(exc).__name__}", flush=True)
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(interval)
+
+
+def _runs_todays_config(root, build):
+    """Why release *build* cannot run a turn with the current settings, or None. Asked before anything stops."""
+    directory = root / "releases" / build
+    script = directory / "source/scripts/fork-runtime/release_preflight.py"
+    if not script.is_file():
+        return None
+    try:
+        # Its exit status repeats the verdict it prints, so a refusal is not an error here.
+        done = subprocess.run([str(directory / "venv/bin/python"), "-I", str(script)], stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120, cwd=directory, check=False)
+        verdict = json.loads(done.stdout.strip().splitlines()[-1])
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as exc:
+        print(f"Settings check gave no verdict: {exc}", flush=True)
+        return None  # a slow host is no evidence against the release; the client check still decides
+    return None if verdict.get("ok") else f"The new version can't run the current settings: {verdict}"
+
+
+class _Forced:
+    """One forced update's record and mark, from just before the stop until its threads are accounted for."""
+
+    def __init__(self, root, build, run_id, report):
+        from hermes_cli.web_routers.update_wait import _candidate_gateway_homes
+
+        self.root, self.build, self.run_id, self.report = root, build, run_id, report
+        self.home, self.homes, self.record = _gateway_home(), _candidate_gateway_homes(), None
+        selected = release._selected_release(root)
+        self.commit = selected.commit if selected else None
+
+    def stop(self):
+        """Write down what is running, then cut it."""
+        from gateway import force_update
+        from hermes_cli import force_update_record as record
+        from hermes_cli.version_info import get_code_identity
+
+        self.record = record.collect(self.homes, previous=get_code_identity().get("sha"), target=self.build,
+                                     work=_active_work())
+        path = record.save(self.root, self.run_id, self.record)
+        print(f"Recorded {len(self.record['threads'])} running threads in {path}", flush=True)
+        self.report.note(threads_stopped=len(self.record["threads"]))
+        force_update.begin(self.run_id, SWITCHING_TTL + RESUME_TIMEOUT, home=self.home)
+        _cut_threads(self.home)
+
+    def settle(self, *, rolled_back):
+        """Wait for the running backend to continue the recorded threads, and publish what happened."""
+        from gateway import force_update
+        from hermes_cli import force_update_record as record
+
+        if self.record is None:
+            return
+        deadline = time.monotonic() + RESUME_TIMEOUT
+        while True:
+            threads = record.outcomes(self.record["threads"])
+            if all(t["state"] in ("continued", "finished") for t in threads) or time.monotonic() >= deadline:
+                break
+            time.sleep(1)
+        force_update.end(self.run_id, home=self.home)
+        record.save(self.root, self.run_id, {**self.record, "threads": threads, "rolled_back": rolled_back,
+                                             "finished_at": time.time()})
+        names = {state: [record.label(t) for t in threads if t["state"] == state]
+                 for state in ("continued", "finished", "pending", "not_continued")}
+        print(f"Threads: {json.dumps(names)}", flush=True)
+        self.report.note(threads_continued=len(names["continued"]))
+        _update_job(self.root, result={
+            "previous": self.record["previous"], "rolled_back": rolled_back, "continued": names["continued"],
+            "finished": names["finished"], "not_continued": names["pending"] + names["not_continued"],
+            "routines_stopped": [str(unit.get("title") or "Routine") for unit in self.record["other_work"]
+                                 if unit.get("kind") == "cron"]})
+
+
 def _cutover(root, build):
     from hermes_cli import fork_runtime_services as services
     from hermes_cli.version_info import get_code_identity
 
     # This worker still runs the release being replaced.
-    report = update_status.Run(root).begin(build, get_code_identity().get("sha"))
+    job = read_job(root) or {}
+    force = bool(job.get("force"))
+    report = update_status.Run(root).begin(build, get_code_identity().get("sha"), forced=force)
     try:
-        _switch_services(root, build, report)
+        _switch_services(root, build, report, _Forced(root, build, job["run_id"], report) if force else None)
     except BaseException as exc:
         if isinstance(exc, services.ServiceRestoreError):
             report.finish("failed", "restore_failed")
@@ -440,13 +590,16 @@ def _cutover(root, build):
     report.finish("succeeded")
 
 
-def _switch_services(root, build, report):
+def _switch_services(root, build, report, forced=None):
     from hermes_cli import fork_runtime_services as services
 
     # Let the reply that started this job reach the desktop before its connection drops.
     time.sleep(1)
     with services.service_session(root, interactive=False) as change, contextlib.ExitStack() as hold:
-        _wait_for_idle(root, report)
+        if forced:
+            _clear_of_protected_steps(root, report, "waiting", forced.homes)
+        else:
+            _wait_for_idle(root, report)
         report.step("checking")
         if release._read_selection(root)["current"] != build:
             raise ValueError("The selected backend release changed. Check again.")
@@ -454,9 +607,16 @@ def _switch_services(root, build, report):
         # both services are down, so failing there costs every session in flight.
         if reason := services.preflight_apply(root):
             raise CutoverError("incompatible", reason)
+        if forced:
+            if reason := _runs_todays_config(root, build):
+                raise CutoverError("incompatible", reason)
+            # The checks above take a while; a release may have started meanwhile.
+            _clear_of_protected_steps(root, report, "checking", forced.homes)
         hold.enter_context(_deadman_hold(root))  # from the stop until verified or restored
         report.step("stopping")
         try:
+            if forced:
+                forced.stop()
             _systemctl("stop", *services.UNITS)
             change("apply", build)
         except services.ServiceRestoreError:
@@ -465,23 +625,34 @@ def _switch_services(root, build, report):
             raise
         except _FAILURES:
             _systemctl("start", *services.UNITS)
+            if forced:
+                forced.settle(rolled_back=True)
             raise
         report.step("starting")
         try:
             _systemctl("start", *services.UNITS)
             report.step("verifying")
-            if not _verifies(change, build):
+            if not _verifies(change, build) or (forced and not _serves(forced.home, forced.commit)):
                 raise ValueError("The updated backend did not verify.")
         except _FAILURES as exc:
             print(f"{exc} Restoring the previous services.", flush=True)
             report.step("restoring", code="unhealthy")
             try:
+                if forced:
+                    # The new version may already be continuing threads; they are cut and continued again.
+                    _cut_threads(forced.home)
                 _systemctl("stop", *services.UNITS)
                 change("rollback")
                 _systemctl("start", *services.UNITS)
+                if forced and not _serves(forced.home):
+                    raise ValueError("The previous version does not answer either.")
             except _FAILURES as failure:
                 raise CutoverError("restore_failed", f"{exc} Restoring failed too: {failure}") from failure
+            if forced:
+                forced.settle(rolled_back=True)
             raise CutoverError("unhealthy", f"{exc} The previous services were restored and started.") from exc
+        if forced:
+            forced.settle(rolled_back=False)
         print(f"Both services run {build}", flush=True)
 
 
