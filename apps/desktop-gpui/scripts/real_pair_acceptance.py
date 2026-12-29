@@ -1711,6 +1711,7 @@ def agent_messages(j, check):
 def agent_messages_across(j, check):
     """Agents in two projects message and answer, the recipient idle and then mid-turn. Both threads show
     both sides, live and after the gateway and the app restart, and nothing asks for the user."""
+    from parity_driver import apply_rect
     b = j.backend
     cards = {}
     for name, task in (("Alpha", "Build the alpha parser"), ("Beta", "Build the beta importer")):
@@ -1744,8 +1745,22 @@ def agent_messages_across(j, check):
         who = {"to" if sent else "sender": names[other], "project": homes[other], "text": text}
         match = lambda f: any(who.items() <= row.items() for row in texts(f, prefix))
         side = "sent" if sent else "received"
-        found = soft_wait(w, match, 15)
+        found = soft_wait(w, match, 5)
+        for _ in range(12):  # only rows in view are painted, and the thread opens at its end
+            if found:
+                break
+            left, top, right, bottom = apply_rect(w.read()["anchors"]["transcript-viewport"])
+            w.ids.move_in_client(w.window, round((left + right) / 2), round((top + bottom) / 2))
+            for pressed in (True, False):
+                w.ids.xtest.XTestFakeButtonEvent(w.ids.display, 4, pressed, 0)
+            w.ids.lib.XFlush(w.ids.display)
+            found = soft_wait(w, match, 0.5)
         check(f"{homes[sid]} shows what it {side}: {text}", found is not None, texts(w.read(), "agent-message"))
+
+    def alone(sid):
+        """*sid* in the only pane, so every row read is its own."""
+        new_chat(w)
+        open_chat(w, sid)
 
     def said(sid, text):
         rows = gw("session.resume", session_id=sid)["messages"]
@@ -1761,16 +1776,16 @@ def agent_messages_across(j, check):
         {"when": "START-IDLE", "calls": say(beta, "QUESTION-IDLE which schema?"), "reply": "Asked Beta."},
         {"when": "QUESTION-IDLE", "calls": say(alpha, "ANSWER-IDLE version two"), "reply": "Answered Alpha."},
         {"when": "ANSWER-IDLE", "reply": "Alpha has it, idle."}])
-    open_chat(w, alpha)
+    alone(alpha)
     type_into_draft(w, "START-IDLE")
     press_send(w, "START-IDLE")
     check("the answer reached an idle recipient's sender", until(alpha, "Alpha has it, idle."))
-    shows(alpha, beta, "QUESTION-IDLE which schema?", True)
     shows(alpha, beta, "ANSWER-IDLE version two", False)
+    shows(alpha, beta, "QUESTION-IDLE which schema?", True)
     shot(w, j.out, "across-idle-alpha", settle=1)
-    open_chat(w, beta)
-    shows(beta, alpha, "QUESTION-IDLE which schema?", False)
+    alone(beta)
     shows(beta, alpha, "ANSWER-IDLE version two", True)
+    shows(beta, alpha, "QUESTION-IDLE which schema?", False)
     shot(w, j.out, "across-idle-beta", settle=1)
 
     b.set_control("model.json", [
@@ -1791,8 +1806,8 @@ def agent_messages_across(j, check):
     at = [next((i for i, text in enumerate(order) if part in text), -1)
           for part in ("Beta finished its long turn.", "QUESTION-MID")]
     check("the message did not cut into the running turn", 0 <= at[0] < at[1], at)
-    shows(beta, alpha, "QUESTION-MID which port?", False)
     shows(beta, alpha, "ANSWER-MID port nine", True)
+    shows(beta, alpha, "QUESTION-MID which port?", False)
     check("nothing is left waiting", soft_wait(w, lambda f: "queued-preview/0" not in f["anchors"], 5) is not None)
     shot(w, j.out, "across-mid-beta", settle=1)
 
@@ -1806,11 +1821,9 @@ def agent_messages_across(j, check):
     b.start()
     w = j.restart()
     for sid, other, asked, answered in ((alpha, beta, True, False), (beta, alpha, False, True)):
-        open_chat(w, sid)
+        alone(sid)
         for text, sent in (("ANSWER-MID port nine", answered), ("QUESTION-MID which port?", asked),
                            ("ANSWER-IDLE version two", answered), ("QUESTION-IDLE which schema?", asked)):
-            if not any(row["text"] == text for row in texts(w.read(), "agent-message")):
-                w.ids.key("Prior")
             shows(sid, other, text, sent)
         shot(w, j.out, f"across-reloaded-{homes[sid].lower()}", settle=1)
 
