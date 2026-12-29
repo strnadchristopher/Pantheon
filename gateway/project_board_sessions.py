@@ -9,6 +9,7 @@ import uuid
 import weakref
 from pathlib import Path
 
+from gateway import asks
 from gateway.agent_identity import agent_name, agent_note, assign_agent
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
@@ -499,24 +500,28 @@ _UNFINISHED = {
 }
 
 
-def _open_question(authority, store, sid):
-    """The question the last settled turn left with the user, read while a later turn runs."""
-    for admission in reversed(store.admissions.list(session_id=sid, pending_only=False)):
-        if admission.status != 'terminal' or 'text' not in admission.payload:
-            continue
-        result = _settled(store, admission)
-        if not _silent(admission, result):
-            return _waiting_question(authority, sid, admission.seq, result.get('final_response') or '')
-    return None
+def _held(store, row, sid, seq, kind, text, why):
+    """The projection of a turn that ended needing something: Needs You once its ask reached the person,
+    In Progress while an agent holds it, None when it is settled. A card already Done raises nothing."""
+    ask = asks.open_for(store, sid)
+    if ask is None and text and row['status'] != 'done':
+        ask = asks.create(store, session_id=sid, seq=seq, project_id=row['project_id'], kind=kind,
+                          text=text, why=why, level='manager')
+    if ask is None or ask['state'] != 'open':
+        return None
+    if ask['level'] == 'person':
+        return dict(status='needs_you', detail=(ask['message'] or ask['text'])[:240])
+    holder = 'its Project Manager' if ask['level'] == 'manager' else 'the main agent'
+    return dict(status='running', detail=f"Asked {holder}: {ask['text']}"[:240])
 
 
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
-    A finished turn is Done only when completion was declared (by the agent or the user) or a
-    linked pull request says so. Until then a session that is running, or that background work will
-    wake (``will_wake``), is In Progress unless it left the user a question; an open pull request
-    does not change that. Otherwise its result waits for the user in Needs You."""
+    Needs You takes a parked prompt, a missed approval, or an ask that climbed to the person
+    (``gateway.asks``). A turn that ended on a question, or broke, asks the thread's Project Manager
+    first and stays In Progress meanwhile, as does a session that is running or that background work
+    will wake (``will_wake``). Any other finished turn is Done, unless its pull request says otherwise."""
     sid = row['session_id']
     store = authority_persistence(authority)
     if sid is None or row['status'] in {'triage', 'todo'}:
@@ -542,8 +547,11 @@ def session_projection(authority, row, link=None):
     finished = row['status'] == 'done' or (declared and not unmerged)
     if admission.status in {'started', 'queued'}:
         # A background notification reopens neither finished work nor a question the user still owes.
-        if _machinery(admission) and (finished or _open_question(authority, store, sid)):
+        ask = asks.open_for(store, sid)
+        if _machinery(admission) and (finished or (ask and ask['level'] == 'person')):
             return {}
+        if ask and not _machinery(admission):
+            asks.clear(store, session_id=sid, before_seq=admission.seq, reason='the thread was given new input')
         return dict(status='running', detail=None, **cleared)
     if lapsed := missed(authority, sid):
         # The agent went on without an answer it asked for: that is the person's to settle, whatever it said after.
@@ -552,7 +560,7 @@ def session_projection(authority, row, link=None):
     if judged is None:
         # Nothing but silent turns: they leave the card where it was, and never In Progress for good.
         stopped = row['status'] == 'running' and not finished and not will_wake(authority, sid)
-        return dict(status='needs_you', **cleared) if stopped else cleared
+        return dict(status='done', **cleared) if stopped else cleared
     admission, result = judged
     if row['attempt'] and admission.seq <= row['prior_seq']:
         return cleared
@@ -561,17 +569,24 @@ def session_projection(authority, row, link=None):
         admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
     # A declaration covers the turn it was made on, however that turn ended: a person who marks a
     # failed, interrupted or restart-stopped turn done has read it. A later turn decides afresh.
-    if not successful and not (declared and admission.seq <= (row['completed_seq'] or 0)):
-        return dict(status='needs_you', detail=summary, **cleared)
-    if (successful and not finished and will_wake(authority, sid)
-            and not _waiting_question(authority, sid, admission.seq)):
-        return dict(status='running', detail=None, **cleared)
-    if declared:
+    if declared and (successful or admission.seq <= (row['completed_seq'] or 0)):
+        if asks.open_for(store, sid):
+            asks.clear(store, session_id=sid, reason='the work was finished')
         return dict(status='done', detail=summary)
-    if link and project_pull_request.stored_state(link) != 'CLOSED':
-        return dict(status='done', detail=summary)  # the pull request decides (``_project_pr``)
-    question = _waiting_question(authority, sid, admission.seq)
-    return dict(status='needs_you', detail=question or summary, **cleared)
+    if successful:
+        question = _waiting_question(authority, sid, admission.seq)
+        # An approval nobody answered reads as a statement, so it is a task rather than a question.
+        kind = 'question' if question and question.endswith('?') else 'task'
+        held = _held(store, row, sid, admission.seq, kind, question, 'The thread ended its turn waiting on this.')
+    else:
+        # A stop someone asked for is not a blocker. A crash or a restart is, for the manager to pick up.
+        broke = None if admission.outcome == 'interrupted' else f'Get this thread going again: {summary}'
+        held = _held(store, row, sid, admission.seq, 'task', broke, 'The thread stopped before it finished.')
+    if held:
+        return dict(held, **cleared)
+    if successful and not finished and will_wake(authority, sid):
+        return dict(status='running', detail=None, **cleared)
+    return dict(status='done', detail=summary, **cleared)  # an open pull request decides (``_project_pr``)
 
 
 # A pull request the chat itself opened: the result of `gh pr create`, a POST to the pulls API, or a
@@ -704,7 +719,8 @@ def _project_pr(link, config, observation, changes, declared=False):
         state = project_pull_request.stored_state(fresh)
     else:
         fresh, state = observation or (link, stored)
-    status = {'MERGED': 'done', 'OPEN': 'pr_open'}.get(state, 'needs_you')
+    # A closed pull request is an outcome; one GitHub cannot show right now is still open as far as we know.
+    status = {'MERGED': 'done', 'CLOSED': 'done'}.get(state, 'pr_open')
     if state == 'UNAVAILABLE':
         detail = 'GitHub status unavailable'
         # A transient error cannot erase a known close. A new input still retires its link.
