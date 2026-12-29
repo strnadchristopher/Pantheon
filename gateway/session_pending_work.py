@@ -20,11 +20,12 @@ def _process_owners(runner):
 
 
 def will_wake(authority, sid):
-    """A background process with completion notification, a background subagent, or a finished
-    subagent's notice still being delivered."""
+    """A background process with completion notification, a background subagent, a finished subagent's
+    notice still being delivered, or a compute job whose result has not reached the chat (``compute_watch``)."""
     runner = authority.runner
     owners = set(_process_owners(runner))
     owners.update(unit['session'] for unit in delegation_units(time.time()) + queued_notice_units(runner))
+    owners.update(getattr(authority, 'compute_owners', ()))
     owners.discard(None)
     if not owners:
         return False

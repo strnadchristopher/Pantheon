@@ -3,6 +3,7 @@ from datetime import datetime
 from importlib import import_module
 import json
 import time
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -196,7 +197,7 @@ def test_a_cancelled_job_is_stopped_on_its_host(db, far):
 
 def test_only_his_own_words_open_his_hours(db, far, monkeypatch):
     from gateway import compute_watch, local_desktop_ui
-    monkeypatch.setattr(local_desktop_ui, 'project_turn', lambda task_id: ('authority', 'chat'))
+    monkeypatch.setattr(local_desktop_ui, 'project_turn', lambda task_id: (SimpleNamespace(), 'chat'))
     monkeypatch.setattr(compute_watch, 'person_said', lambda authority, chat, words: words == 'run it on my computer now')
     monkeypatch.setattr(compute_watch, 'leads', lambda authority, chat: False)
     monkeypatch.setattr(tool.time, 'time', lambda: at(28, 20))
