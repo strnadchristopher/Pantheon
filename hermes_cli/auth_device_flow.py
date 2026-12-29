@@ -19,14 +19,11 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from typing import Any, Callable, Dict, FrozenSet, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlparse
 from agent.deadline import poll_until
 from hermes_cli.auth_constants import (
-    AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
-    DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
-from hermes_cli.auth_error_copy import DeviceCodeExpired
-from utils import is_truthy_value
+    AuthError, OAUTH_OVER_SSH_DOCS_URL, httpx)
 
 # Log-record parity with the origin module (caplog tests pin "hermes_cli.auth").
 logger = logging.getLogger("hermes_cli.auth")
@@ -280,68 +277,6 @@ def _default_verify() -> bool | ssl.SSLContext:
     return True
 
 
-def _resolve_verify(
-    *, insecure: Optional[bool] = None, ca_bundle: Optional[str] = None,
-    auth_state: Optional[dict[str, Any]] = None) -> bool | ssl.SSLContext:
-    from hermes_cli.auth import _default_verify
-    tls_state = auth_state.get("tls") if isinstance(auth_state, dict) else {}
-    tls_state = tls_state if isinstance(tls_state, dict) else {}
-    effective_insecure = (
-        is_truthy_value(insecure, default=False) if insecure is not None
-        else is_truthy_value(tls_state.get("insecure", False), default=False))
-    effective_ca = (
-        ca_bundle or tls_state.get("ca_bundle") or os.getenv("HERMES_CA_BUNDLE")
-        or os.getenv("SSL_CERT_FILE") or os.getenv("REQUESTS_CA_BUNDLE"))
-    if effective_insecure:
-        return False
-    if effective_ca:
-        ca_path = str(effective_ca)
-        if not os.path.isfile(ca_path):
-            logger.warning(
-                "CA bundle path does not exist: %s — falling back to default certificates",
-                ca_path)
-            return _default_verify()
-        return ssl.create_default_context(cafile=ca_path)
-    return _default_verify()
-
-
-def _request_device_code(
-    client: httpx.Client, portal_base_url: str, client_id: str, scope: Optional[str],
-) -> dict[str, Any]:
-    """POST to the device code endpoint. Returns device_code, user_code, etc."""
-    from hermes_cli.auth_nous import _require_independent_client
-    client_id = _require_independent_client(client_id)
-    response = client.post(
-        f"{portal_base_url}/api/oauth/device/code",
-        data={"client_id": client_id, **({"scope": scope} if scope else {})})
-    response.raise_for_status()
-    data = response.json()
-    required_fields = [
-        "device_code", "user_code", "verification_uri", "verification_uri_complete", "expires_in",
-        "interval"]
-    missing = [f for f in required_fields if f not in data]
-    if missing:
-        raise ValueError(f"Device code response missing fields: {', '.join(missing)}")
-    return data
-
-
-def _nous_device_auth_timeout_message(portal_base_url: str) -> str:
-    """Actionable timeout text: the usual cause is Portal sign-in failing in the browser tab.
-
-    A bare "Timed out waiting for device authorization" gives the user nothing to act on. The most common
-    cause is Portal sign-in failing in the opened browser tab (including the server-side CAPTCHA loop from
-    20605), so point at the Portal login page and the retry command. See #20605.
-    """
-    portal = (portal_base_url or DEFAULT_NOUS_PORTAL_URL).rstrip("/")
-    return (
-        "Timed out waiting for device authorization.\n"
-        "  Portal sign-in is required before the device code can be approved.\n"
-        "  If the browser showed a CAPTCHA / 'You did not pass CAPTCHA' error,\n"
-        "  finish signing in at the Portal in a normal browser tab, then retry:\n"
-        "    hermes model\n"
-        f"  Portal login: {portal}/login")
-
-
 def _print_device_code_instructions(
     verification_url: str, user_code: str, *, open_browser: bool, failure_dash: str = "--",
     swallow_open_errors: bool = False) -> None:
@@ -444,40 +379,6 @@ def _poll_device_token_generic(
         raise on_error(response, error_payload)
     # Still failing when the code ran out: a service outage (``__cause__``), not a sign-in left unapproved.
     raise on_timeout() from (ConnectionError(f"token endpoint answered HTTP {unavailable}") if unavailable else None)
-
-
-def _poll_for_token(
-    client: httpx.Client, portal_base_url: str, client_id: str, device_code: str,
-    expires_in: int, poll_interval: int, cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
-    """Poll the Nous token endpoint until the user approves or the code expires."""
-    from hermes_cli.auth_nous import _require_independent_client
-    client_id = _require_independent_client(client_id)
-
-    def _validate(payload: dict[str, Any]) -> None:
-        if "access_token" not in payload:
-            raise ValueError("Token response did not include access_token")
-
-    def _error(_response, error_payload) -> Exception:
-        # Plain copy per OAuth error code; the raw ``code: description`` stays on a Details line.
-        from hermes_cli.auth_error_copy import device_flow_error
-        return device_flow_error(
-            str(error_payload.get("error", "") or ""),
-            str(error_payload.get("error_description") or "Unknown authentication error"))
-
-    return _poll_device_token_generic(
-        lambda: client.post(
-            f"{portal_base_url}/api/oauth/token",
-            data={
-                "grant_type": DEVICE_CODE_GRANT_TYPE, "client_id": client_id,
-                "device_code": device_code}),
-        expires_in=expires_in,
-        poll_interval=max(1, min(poll_interval, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS)),
-        validate_success=_validate, on_error=_error,
-        on_non_json_error=lambda _r: RuntimeError(
-            "Token endpoint returned a non-JSON error response"),
-        # Keep the timeout guidance with the device-code polling error.
-        on_timeout=lambda: DeviceCodeExpired(_nous_device_auth_timeout_message(portal_base_url)),
-        cancelled=cancelled)
 
 
 def _prompt_yes_no(prompt: str, *, default: str) -> bool:

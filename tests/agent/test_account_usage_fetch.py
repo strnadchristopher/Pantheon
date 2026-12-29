@@ -13,7 +13,6 @@ from agent.account_usage import (
     render_account_usage_lines,
 )
 from agent.account_usage_nous import _fetch_portal_account
-from agent.billing_usage import fetch_nous_account as _billing_fetch_nous_account
 from providers.base import ProviderProfile
 
 
@@ -320,12 +319,10 @@ def test_plugin_usage_hook_failure_never_reaches_threading_excepthook(monkeypatc
     assert escaped == []
 
 
-@pytest.mark.parametrize("fetch", [_fetch_portal_account, _billing_fetch_nous_account])
-def test_fetch_portal_account_is_wall_clock_bounded(monkeypatch, fetch):
+def test_fetch_portal_account_is_wall_clock_bounded(monkeypatch):
     """A portal that accepts the connection but never answers must release the
     caller at ``timeout``, not when the wedged worker finishes on its own
-    (``Executor.__exit__`` used to join it via ``shutdown(wait=True)``) — on the
-    /usage path and the /billing path alike (#115982)."""
+    (``Executor.__exit__`` used to join it via ``shutdown(wait=True)``) (#115982)."""
     release = threading.Event()
 
     def hanging_portal_fetch(*, force_fresh):
@@ -338,7 +335,7 @@ def test_fetch_portal_account_is_wall_clock_bounded(monkeypatch, fetch):
     started = time.monotonic()
     try:
         with pytest.raises(concurrent.futures.TimeoutError):
-            fetch(timeout=0.5)
+            _fetch_portal_account(timeout=0.5)
     finally:
         release.set()
     assert time.monotonic() - started < 10

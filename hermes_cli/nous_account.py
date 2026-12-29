@@ -2,25 +2,14 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
-import logging
-import threading
-import time
-import urllib.request
-from dataclasses import dataclass, field, fields
-from datetime import datetime, timezone, UTC
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Literal, Optional
 
-from hermes_cli.nous_billing import BillingLookupFailure, classify_billing_lookup_failure
+from hermes_cli.nous_billing import BillingLookupFailure
 
 
 NousAccountInfoSource = Literal["jwt", "account_api", "inference_key", "none", "error"]
-
-# Free tool-pool coverage categories, byte-aligned with the Portal's TOOL_COVERAGE_CATEGORIES
-# (minted into `tool_access.coverage` on the JWT and /api/oauth/account). `fal-video` is
-# intentionally excluded from the pool.
-TOOL_COVERAGE_CATEGORIES = ("firecrawl", "fal", "fal-video", "openai-audio", "browser-use", "modal")
 
 @dataclass(frozen=True)
 class NousPortalSubscriptionInfo:
@@ -321,41 +310,8 @@ def cached_nous_portal_account_info(*, any_age: bool = False) -> Optional[NousPo
     return None
 
 
-def local_nous_portal_account_info() -> Optional[NousPortalAccountInfo]:
-    return None
-
-
-def nous_login_refreshable(category: str) -> bool:
-    return False
-
-
 def stored_token_account_info() -> Optional[NousPortalAccountInfo]:
     return None
-
-
-def nous_token_account(access_token: str) -> Optional[str]:
-    """The account a Nous access token belongs to (its user and org claims, which a refresh keeps),
-    or None for a token that does not say (opaque, or no user claim). Read from the token alone."""
-    from hermes_cli.auth_constants import _decode_jwt_claims
-
-    claims = _decode_jwt_claims(access_token)
-    sub, org = claims.get("sub"), claims.get("org_id")
-    return f"{sub}:{org if _nonblank(org) else ''}" if _nonblank(sub) else None
-
-
-def nous_policy_notice(*, removed: bool) -> str:
-    """One-line notice for a list the org's policy narrowed, else ``""``.
-
-    Blocked models are omitted, which reads as "unsupported"; this says which it is without
-    enumerating them. ``removed`` must reflect whether the filter actually dropped anything — the
-    catalog read fails open, so the claim alone would label a full list as filtered.
-    """
-    if not removed or nous_policy_present() is not True:
-        return ""
-    return (
-        "Your organization restricts which models are available — "
-        "models outside its policy are not listed."
-    )
 
 
 def resolve_nous_portal_base_url() -> str:
