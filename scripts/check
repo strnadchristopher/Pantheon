@@ -117,6 +117,7 @@ _GUARDS = {
     "config-readers": ["scripts/check_config_yaml_readers.py"],
     "profile-create-entry": ["scripts/check_profile_create_entry.py"],
     "tool-discovery": ["scripts/check_tool_discovery.py"],
+    "cli-name": ["scripts/check_cli_name.py"],
     "packaged-imports": ["scripts/check_packaged_imports.py"],
     "os-marker-fakes": ["scripts/ci/check_os_marker_fakes.py"],
     "agents-md": ["scripts/ci/agent_text_inventory.py"],
