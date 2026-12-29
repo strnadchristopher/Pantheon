@@ -747,6 +747,17 @@ def test_a_turn_that_ends_with_background_work_out_is_in_progress(env, backgroun
     run(go(), env)
 
 
+def test_a_card_waits_in_progress_for_its_compute_job(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        env['authority'].compute_owners = frozenset({sid})
+        turn(env, sid, 'Train the model', 'It is queued for tonight.')
+        assert (await listed(env, pid))['status'] == 'running'
+        env['authority'].compute_owners = frozenset()
+        assert (await listed(env, pid))['status'] == 'needs_you'
+    run(go(), env)
+
+
 def test_background_work_that_wakes_nobody_does_not_hold_a_result(env, background):
     async def go():
         pid, sid = await board_chat(env, repo='')

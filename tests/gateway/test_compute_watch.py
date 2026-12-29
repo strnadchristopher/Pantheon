@@ -1,9 +1,11 @@
 """Compute notices travel owner, Project Manager, main agent through the real owner FIFO, and never to the person."""
 from importlib import import_module
+import json
 
 import pytest
 
 from gateway import compute_watch as watch
+from gateway.session_pending_work import will_wake
 from gateway.session_authority import SessionAuthority
 from gateway.session_contract import SessionRef, Submission
 from persistence.core.errors import AuthorityRefusal
@@ -12,6 +14,7 @@ from tests.gateway.test_shared_home import synthetic_owner
 from tests.waiting import async_wait_until
 
 store = import_module('plugins.compute-scheduler.store')
+tool = import_module('plugins.compute-scheduler.tool')
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
 
 
@@ -24,6 +27,7 @@ def failed_job(owner):
     with store.opened() as db:
         job = store.add(db, 0, title='Build', host='archie', command='false', resources='["cpu"]', seconds=60,
                         fallback='wait', owner=owner)
+        store.change(db, job, state='failed')
         store.notify(db, store.job(db, job), 0, 'It failed.')
     return job
 
@@ -136,3 +140,68 @@ async def test_a_problem_nobody_could_be_told_is_tried_again(tmp_path, monkeypat
         env.store.state_meta.set(watch.HOME_SESSION_KEY, main)
         await watch.deliver(env.authority, 1 + watch.CLIMB_SECONDS)
         assert len(received(env, main)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_chat_has_work_out_until_the_result_reaches_it(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid, other = board_thread(env, 'voice'), board_thread(env, 'other')
+        monkeypatch.setattr('gateway.local_desktop_ui.project_turn', lambda task_id: (env.authority, sid))
+        assert not will_wake(env.authority, sid)
+        job = json.loads(tool.compute_queue({'action': 'submit', 'title': 'Build', 'command': 'true', 'minutes': 1}))['job']
+        assert will_wake(env.authority, sid) and not will_wake(env.authority, other)
+        with store.opened() as db:
+            store.change(db, job, state='done')
+            store.notify(db, store.job(db, job), 0, 'It finished.', problem=False)
+        watch.refresh(env.authority)
+        assert will_wake(env.authority, sid), 'the job ended, but its result has not reached the chat'
+        await watch.deliver(env.authority, 1)
+        watch.refresh(env.authority)
+        assert received(env, sid)
+        assert sid not in env.authority.compute_owners
+
+
+@pytest.mark.asyncio
+async def test_a_result_that_went_to_someone_else_holds_the_chat_no_longer(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(watch, 'host_owner_subject', lambda: env.owner.subject)
+        env.store.state_meta.set(watch.HOME_SESSION_KEY, board_thread(env, 'main'))
+        failed_job('local-deleted')
+        watch.refresh(env.authority)
+        assert env.authority.compute_owners == {'local-deleted'}
+        await watch.deliver(env.authority, 1)
+        watch.refresh(env.authority)
+        assert not env.authority.compute_owners
+
+
+@pytest.mark.asyncio
+async def test_a_restart_knows_the_waiting_chats_before_the_first_pass(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        sid = board_thread(env, 'voice')
+        with store.opened() as db:
+            store.add(db, 0, title='Build', host='archie', command='true', resources='["cpu"]', seconds=60,
+                      fallback='wait', owner=sid)
+        await watch.start(env.authority)
+        try:
+            assert will_wake(env.authority, sid)
+        finally:
+            env.authority._compute_watch.cancel()
+
+
+@pytest.mark.asyncio
+async def test_the_watcher_waits_until_the_gateway_has_started(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        with store.opened():
+            pass
+        passes, bound, looks = [], [], []
+        monkeypatch.setattr(watch, 'TICK_SECONDS', 0.01)
+        monkeypatch.setattr(watch, '_tick', passes.append)
+        monkeypatch.setattr(watch, 'owner_for_home', lambda home: looks.append(home) or bound or None)
+        await watch.start(env.authority)
+        try:
+            await async_wait_until(lambda: len(looks) > 2, what='the watcher looked while the gateway starts')
+            assert not passes
+            bound.append(env.authority)
+            await async_wait_until(lambda: passes, what='first watcher pass')
+        finally:
+            env.authority._compute_watch.cancel()

@@ -1968,6 +1968,8 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     authority._loop = asyncio.get_running_loop()
     authority.boot_holds = boot_holds
     await usage_hold.start(authority)  # holds gate their queues before any FIFO is scheduled
+    from gateway import compute_watch, one_off_archive, session_restart_resume
+    await compute_watch.start(authority)  # before anything reads a card
     from gateway.project_board_sessions import recover_routing
     await asyncio.to_thread(recover_routing, authority)
     # Prepare while private; publish and register in one loop step, with no intervening await.
@@ -1979,11 +1981,9 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     await recover_project_managers(authority)
     from gateway.project_board_archive import recover as recover_board_archive
     await recover_board_archive(authority)
-    from gateway import compute_watch, one_off_archive, session_restart_resume
     session_restart_resume.start_watch(authority)  # continuations that wait for the backend to run turns again
     usage_hold.watch(authority)
     one_off_archive.start(authority)
-    compute_watch.start(authority)
     if register:
         runner.session_authority = authority
     from gateway.session_cron import bind_owner
