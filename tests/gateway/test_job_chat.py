@@ -132,7 +132,7 @@ async def test_new_gives_a_project_manager_its_full_guidance_again(tmp_path, mon
     from gateway import session_project_manager_tools as tools
     async with project_gateway(tmp_path, monkeypatch) as env:
         sid = (await rpc(env.viewer, 'projects.manager.resolve', project_id=env.pid))['session_id']
-        monkeypatch.setattr(registry, 'get_entry', lambda name: object())
+        monkeypatch.setattr(tools, 'turn_tools', lambda agent: {'project_thread'})  # as inside the manager's tool turn
         full = tools.guidance(env.authority, sid)
         seed_messages(env.store, sid, {'role': 'user', 'content': 'Hi', 'api_content': f'Hi\n\n{full}'},
                       {'role': 'assistant', 'content': 'Hello.'})
