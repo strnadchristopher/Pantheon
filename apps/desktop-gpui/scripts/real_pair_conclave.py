@@ -53,6 +53,8 @@ def conclave(j, check, pair):
         {"when": "main-tell", "calls": message(peer, "HOME-ORDER ship it"), "reply": "MAIN-TOLD the courier knows."},
         {"when": "HOME-ORDER", "reply": "Shipping."},
         {"when": "conclave-ask", "reply": "CONCLAVE-REPLY all is well."},
+        {"when": "conclave-wait", "reply": "WAITED-CONCLAVE done."},
+        {"when": "main-wait", "reply": "WAITED-MAIN done."},
         {"when": "START-RISK", "calls": message(home, "PEER-RISK clean the folder"), "reply": "Asked."},
         {"when": "PEER-RISK", "calls": [["terminal", {"command": f"rm -rf {risky}"}]], "reply": "RISK-REPLY settled."}])
     pair.send(w, "main-hello")
@@ -108,6 +110,40 @@ def conclave(j, check, pair):
     check("and so is Conclave", holds("PEER-REPORT", "HOME-ANSWER", "conclave-ask", "CONCLAVE-REPLY")
           and "MAIN-REPLY" not in words(), words())
     pair.shot(w, j.out, "conclave-reloaded", settle=1)
+
+    def waiting(text):
+        """The gateway's own entry for *text* while its turn has begun and no row holds it yet."""
+        snap = pair.gw("session.resume", session_id=home)
+        stored = any(text in str(row.get("text")) for row in snap.get("messages") or [])
+        return next((p for p in snap["pending"] if p["text"] == text and p["status"] == "started" and not stored), None)
+
+    for text, own, other, ready, settled, view in (
+            ("conclave-wait", "conclave-home", "noah-home", "HOME-ANSWER", "MAIN-REPLY", "conclave"),
+            ("main-wait", "noah-home", "conclave-home", "MAIN-REPLY", "HOME-ANSWER", "main")):
+        b.set_control("hold-store.json", text)
+        w.click(own)
+        holds(ready)  # typing before the view has switched loses the composer's focus
+        pair.type_into_draft(w, text)
+        pair.press_send(w, text)
+        deadline = time.monotonic() + 30
+        while waiting(text) is None and time.monotonic() < deadline:
+            time.sleep(0.3)
+        w = j.restart()
+        w.click(other)
+        loaded = pair.soft_wait(w, lambda f, settled=settled: settled in words(f), 30) is not None
+        time.sleep(2)
+        shown = words()
+        pair.shot(w, j.out, f"{text}-other-view", settle=0.5)
+        w.click(own)
+        kept = pair.soft_wait(w, lambda f, text=text: words(f).count(text) == 1, 15) is not None
+        pair.shot(w, j.out, f"{text}-own-view", settle=0.5)
+        entry = waiting(text)  # still unstored, so both views were read inside the window
+        check(f"{text}: refreshed before it was stored", entry is not None and entry["audience"] == view, entry)
+        check(f"{text}: does not show in the other view", loaded and text not in shown, shown)
+        check(f"{text}: stays in its own view", kept, words())
+        b.set_control("hold-store.json", None)
+        check(f"{text}: is answered there, shown once", holds(f"WAITED-{view.upper()}")
+              and words().count(text) == 1, words())
 
     pair.gw("prompt.submit", session_id=peer, input_id=str(uuid.uuid4()), text="START-RISK")
     deadline = time.monotonic() + 60
