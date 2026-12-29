@@ -257,6 +257,7 @@ scripts/oracle_attention* PARITY_ORACLE_ATTENTION_ONLY=1
 scripts/notifications_* PARITY_NOTIFICATIONS_ONLY=1
 scripts/notification_service.py PARITY_NOTIFICATIONS_ONLY=1
 scripts/approvals_* PARITY_APPROVALS_ONLY=1
+scripts/slow_answers* PARITY_APPROVALS_ONLY=1,PARITY_ORACLE_ATTENTION_ONLY=1,PARITY_NOTIFICATIONS_ONLY=1
 scripts/credentials_* PARITY_CREDENTIALS_ONLY=1
 scripts/test_project_board_fixture.py PARITY_PROJECT_BOARD_ONLY=1
 plugins/hermes-genui/* PARITY_PLUGIN_FOCUS=1,PARITY_GENUI_APP_ONLY=1,PARITY_GENUI_GALLERY_ONLY=1

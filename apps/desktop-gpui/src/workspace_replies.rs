@@ -483,9 +483,8 @@ impl Workspace {
                     });
                 }
             }
-            Operation::Answer(key, kind) => {
+            Operation::Answer(key, kind, prompt) => {
                 if let Some(tile) = self.tile_mut(key) {
-                    tile.answering = None;
                     let answer = match kind {
                         PromptKind::Approval => reply.decode::<Approve>(),
                         PromptKind::Clarify => reply.decode::<Clarify>(),
@@ -493,11 +492,9 @@ impl Workspace {
                     match answer {
                         Ok(answer) => {
                             tile.prompt_answered(&answer.prompt_id, &answer.status);
-                            tile.clarify
-                                .update(cx, |editor, cx| editor.set_text(String::new(), cx));
                         }
                         Err(reason) => {
-                            tile.answer_refused();
+                            tile.answer_refused(&prompt, cx);
                             tile.notice = Some(reason);
                         }
                     }

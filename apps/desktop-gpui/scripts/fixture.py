@@ -44,6 +44,8 @@ if "NotificationsLane" not in globals():
     from notifications_fixture import NotificationsLane, notifications_enabled
 if "ApprovalsLane" not in globals():
     from approvals_fixture import ApprovalsLane
+if "SlowAnswers" not in globals():
+    from slow_answers_fixture import SlowAnswers
 if "CredentialsLane" not in globals():
     from credentials_fixture import CredentialsLane
 if "RoutinesLane" not in globals():
@@ -201,6 +203,7 @@ class Fixture:
         self.quota_calls = []
         quota_log = os.environ.get("PARITY_NATIVE_QUOTA_LOG") if self.native_fixtures else None
         self.quota_log_path = Path(quota_log) if quota_log else None
+        self.slow = SlowAnswers(self.quota_log_path)
         self.voice = (VoiceFixture(Path(quota_log).with_name("voice-events.jsonl"), write)
                       if quota_log and "1" in (os.environ.get("PARITY_PRAXIS_VOICE"),
                                                os.environ.get("PARITY_VOICEUX_ONLY")) else None)
@@ -1821,7 +1824,7 @@ def dispatch(fixture, request):
         return
     if not {"http_get", "http_post", "http_put", "http_delete", "method", "native_plugin"} & request.keys():
         return
-    if fixture.held_plugin_list(request):
+    if fixture.held_plugin_list(request) or fixture.slow.held(request):
         return
     reply = {"jsonrpc": "2.0", "id": request["id"]}
     activity_tick(fixture)
@@ -1922,6 +1925,11 @@ def main():
             fixture.notices.tick()
             fixture.approvals.tick()
             fixture.usage_hold.tick()
+            for request, lost in fixture.slow.due():
+                if lost:
+                    write({"jsonrpc": "2.0", "id": request["id"], "error": {"code": 4001, "message": "answer lost"}})
+                else:
+                    dispatch(fixture, request)
             if not select.select([sys.stdin], [], [], 0.05)[0]:
                 continue
             chunk = os.read(sys.stdin.fileno(), 65536)

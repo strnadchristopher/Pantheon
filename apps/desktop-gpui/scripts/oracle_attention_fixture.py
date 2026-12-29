@@ -323,5 +323,13 @@ class OracleAttentionLane:
                 self.add(att_row(f"att-many-{index:03d}", f"Synthetic job {index:03d}", "chat", "running",
                               f"Step {index} of a long synthetic run", "action", 60 + index))
             self.changed()
+        if self.flag("attention-person-ask"):
+            ask = att_clarify("att-person", ["Blue", "Green"], free=True)
+            self.add(att_row("att-person", "Pick the accent", "chat", "needs_you", "Which accent should ship?", "ask", 0,
+                             ask={**ask, "prompt_id": "ask:att-person"}))
+            self.changed()
+        if self.flag("attention-person-gone"):
+            self.rows.pop("att-person")
+            self.changed()
         if self.flag("attention-change"):
             self.changed()

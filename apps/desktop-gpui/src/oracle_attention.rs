@@ -535,10 +535,28 @@ pub struct Action {
     pub at: Instant,
 }
 
+/// One read before the answer landed can arrive after it.
+pub use crate::approvals::ANSWER_HELD;
+
+/// The answer given to a row's question, kept until the feed lets go of the question.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Given {
+    pub prompt: String,
+    pub choice: Choice,
+}
+
+impl Given {
+    fn still_asked(&self, row: &Row) -> bool {
+        row.state == "needs_you"
+            && row.ask.as_ref().and_then(|ask| ask.prompt_id.as_ref()) == Some(&self.prompt)
+    }
+}
+
 /// The overlay of the person's actions and choices on the gateway's feed.
 #[derive(Clone, Debug, Default)]
 pub struct Overlay {
     pub actions: BTreeMap<String, Action>,
+    pub given: BTreeMap<String, Given>,
     /// Folds clicked here, until the feed carries them.
     pub folds: BTreeMap<String, bool>,
 }
@@ -565,10 +583,23 @@ impl Overlay {
         true
     }
 
-    pub fn applied(&mut self, key: &str) {
+    pub fn applied(&mut self, key: &str, now: Instant) {
         if let Some(action) = self.actions.get_mut(key) {
             action.outcome = Outcome::Applied;
+            action.at = now;
         }
+    }
+
+    /// An answer that did not arrive, to send again.
+    pub fn retry(&self, key: &str) -> Option<&Choice> {
+        let out = self
+            .actions
+            .get(key)
+            .is_some_and(|action| !matches!(action.outcome, Outcome::Refused(_)));
+        self.given
+            .get(key)
+            .filter(|_| !out)
+            .map(|given| &given.choice)
     }
 
     pub fn refused(&mut self, key: &str, why: String, now: Instant) {
@@ -586,11 +617,27 @@ impl Overlay {
 
     /// A fresh feed: an applied action whose row the gateway now shows elsewhere (or no
     /// longer) is done; one still pending holds; refusals fade after a while.
+    /// An accepted answer also holds against a late feed that still asks its question.
     pub fn settle(&mut self, feed: &Feed, now: Instant) {
+        let given = &self.given;
         self.actions.retain(|key, action| match &action.outcome {
             Outcome::Pending => true,
-            Outcome::Applied => feed.revision == action.revision && feed.row(key).is_some(),
+            Outcome::Applied => feed.row(key).is_some_and(|(_, _, row)| {
+                let late = given.get(key).map(|given| {
+                    given.still_asked(row) && now.duration_since(action.at) < ANSWER_HELD
+                });
+                late.unwrap_or(feed.revision == action.revision)
+            }),
             Outcome::Refused(_) => now.duration_since(action.at) < REFUSAL_FOR,
+        });
+        let actions = &self.actions;
+        self.given.retain(|key, given| {
+            actions
+                .get(key)
+                .is_some_and(|action| !matches!(action.outcome, Outcome::Refused(_)))
+                || feed
+                    .row(key)
+                    .is_some_and(|(_, _, row)| given.still_asked(row))
         });
         self.folds.retain(|key, collapsed| {
             let held = feed
@@ -644,6 +691,8 @@ pub struct Shown {
     /// Acted on and waiting on the gateway (buttons quiet, the line says what was done).
     pub pending: bool,
     pub refused: Option<String>,
+    /// The person's answer that did not arrive, to send again.
+    pub retry: Option<Choice>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -758,7 +807,9 @@ pub fn shown(
                         }
                     };
                     let refused = overlay.refusal(&row.key).map(str::to_owned);
+                    let retry = overlay.retry(&row.key).cloned();
                     target.projects[slot].rows.push(Shown {
+                        retry,
                         row,
                         group: to,
                         pending,
@@ -1357,7 +1408,7 @@ mod tests {
         let now = Instant::now();
         let mut overlay = Overlay::default();
         overlay.begin("m1", Act::Merge, "r1", now);
-        overlay.applied("m1");
+        overlay.applied("m1", now);
         overlay.settle(&read, now);
         assert!(
             overlay.actions.contains_key("m1"),
@@ -1389,6 +1440,70 @@ mod tests {
         next.groups[2].collapsed = true;
         overlay.settle(&next, now);
         assert!(overlay.folds.is_empty());
+    }
+
+    #[test]
+    fn an_answer_holds_against_a_late_feed_and_is_kept_when_it_fails() {
+        let read = sample();
+        let now = Instant::now();
+        let act = Act::Answer {
+            label: "Friday".into(),
+            deny: false,
+        };
+        let given = Given {
+            prompt: read
+                .row("q1")
+                .unwrap()
+                .2
+                .ask
+                .as_ref()
+                .unwrap()
+                .prompt_id
+                .clone()
+                .unwrap(),
+            choice: Choice {
+                id: "fri".into(),
+                label: "Friday".into(),
+            },
+        };
+        let mut overlay = Overlay::default();
+        assert!(overlay.begin("q1", act.clone(), &read.revision, now));
+        overlay.given.insert("q1".into(), given.clone());
+        assert_eq!(
+            overlay.retry("q1"),
+            None,
+            "nothing to retry while it is out"
+        );
+        overlay.applied("q1", now);
+        // Read before the answer landed, delivered after it: a newer revision, the same question.
+        let mut late = read.clone();
+        late.revision = "late".into();
+        overlay.settle(&late, now + Duration::from_secs(1));
+        assert!(
+            overlay.actions.contains_key("q1"),
+            "a late feed brought the answered question back"
+        );
+        // A gateway that keeps asking wins in the end, with the answer still at hand.
+        overlay.settle(&late, now + ANSWER_HELD);
+        assert!(!overlay.actions.contains_key("q1"));
+        assert_eq!(overlay.retry("q1"), Some(&given.choice));
+
+        // Failed: the answer outlives the sentence that says why, and goes out again once.
+        assert!(overlay.begin("q1", act.clone(), "late", now));
+        assert!(!overlay.begin("q1", act, "late", now));
+        overlay.refused("q1", "x".into(), now);
+        overlay.settle(&late, now + REFUSAL_FOR);
+        assert_eq!(overlay.retry("q1"), Some(&given.choice));
+        // The question left, or another took its place: the answer goes with it.
+        for group in &mut late.groups {
+            for project in &mut group.projects {
+                for row in project.rows.iter_mut().filter(|row| row.key == "q1") {
+                    row.ask.as_mut().unwrap().prompt_id = Some("next".into());
+                }
+            }
+        }
+        overlay.settle(&late, now + REFUSAL_FOR);
+        assert_eq!(overlay.retry("q1"), None);
     }
 
     #[test]

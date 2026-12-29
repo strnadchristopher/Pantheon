@@ -70,7 +70,12 @@ impl Shown {
     }
 
     fn answers(&self) -> &[model::Choice] {
-        if self.said.is_some() {
+        // One that never left can be given again right here.
+        if self
+            .said
+            .as_deref()
+            .is_some_and(|said| said != NOT_CONNECTED)
+        {
             &[]
         } else {
             &self.notification.answers
@@ -127,6 +132,13 @@ impl Notices {
     }
 
     /// Off the screen, here and in the system.
+    /// An answered one is off the screen while its answer travels, and back if that fails.
+    fn waiting(&self) -> impl Iterator<Item = &Shown> {
+        self.toasts
+            .iter()
+            .filter(|shown| !self.sending.contains_key(&shown.notification.id))
+    }
+
     fn take_down(&mut self, id: &str) {
         self.toasts.retain(|shown| shown.notification.id != id);
         if self.raised.remove(id).is_some()
@@ -168,6 +180,7 @@ impl Notices {
         serde_json::json!({
             "toasts": self.toasts.iter().map(seen).collect::<Vec<_>>(),
             "system": self.raised.values().map(seen).collect::<Vec<_>>(),
+            "showing": self.waiting().map(|shown| &shown.notification.id).collect::<Vec<_>>(),
             "sending": self.sending.len(), "focused": self.focused,
         })
     }
@@ -517,10 +530,11 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.notices.toasts.is_empty() {
+        let toasts: Vec<&Shown> = self.notices.waiting().collect();
+        if toasts.is_empty() {
             return None;
         }
-        let skip = self.notices.toasts.len().saturating_sub(STACK);
+        let skip = toasts.len().saturating_sub(STACK);
         Some(
             div()
                 .absolute()
@@ -532,9 +546,8 @@ impl Workspace {
                 .items_end()
                 .gap(px(8.))
                 .children(
-                    self.notices
-                        .toasts
-                        .iter()
+                    toasts
+                        .into_iter()
                         .skip(skip)
                         .map(|shown| self.notice_toast(shown, palette, cx)),
                 )
@@ -545,7 +558,6 @@ impl Workspace {
     fn notice_toast(&self, shown: &Shown, palette: Palette, cx: &mut Context<Self>) -> AnyElement {
         let id = shown.notification.id.clone();
         let key = |part: &str| format!("{part}/{id}");
-        let sending = self.notices.sending.contains_key(&id);
         let (open, over, close) = (id.clone(), id.clone(), id.clone());
         let answers = shown.answers();
         div()
@@ -614,7 +626,6 @@ impl Workspace {
                     row()
                         .pt(px(6.))
                         .gap(px(6.))
-                        .when(sending, |row| row.opacity(0.5))
                         .children(answers.iter().map(|choice| {
                             let (id, answer) = (id.clone(), choice.id.clone());
                             let name = format!("notice-{}/{id}", choice.id);

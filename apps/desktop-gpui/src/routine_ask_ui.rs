@@ -2,7 +2,7 @@
 //! is doing about it. Plain words only: the subject names the action, the body says what to do.
 use super::{Workspace, page_ui};
 use crate::{
-    probe,
+    icons, probe,
     theme::{Palette, scaled},
     ui::{column, muted, row},
 };
@@ -55,6 +55,19 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some(answer) = self.routines.answered.get(&job.id) {
+            return row()
+                .relative()
+                .gap(px(8.))
+                .text_size(scaled(13.))
+                .children(probe::region(
+                    &self.probe,
+                    format!("{prefix}-answered"),
+                    None,
+                ))
+                .child(icons::icon("circle-check", palette.online, 14.))
+                .child(answer.clone());
+        }
         let mut buttons: Vec<Stateful<Div>> = Vec::new();
         let need = job.needs_you.as_ref();
         let repair = job.repair.as_ref();
@@ -154,7 +167,16 @@ impl Workspace {
                 cx,
             ));
         }
-        row().gap(px(8.)).flex_wrap().children(buttons)
+        column()
+            .gap(px(8.))
+            .children(self.routines.unsent.get(&job.id).map(|answer| {
+                page_ui::small(
+                    format!("“{answer}” did not go through. Try again."),
+                    palette,
+                )
+                .text_color(palette.error)
+            }))
+            .child(row().gap(px(8.)).flex_wrap().children(buttons))
     }
 
     /// The card on top of a job that needs the person.
@@ -259,6 +281,12 @@ impl Workspace {
                 .snapshot
                 .as_ref()
                 .is_some_and(|snapshot| request.allowed(snapshot));
+        let answers = job.attention()
+            && matches!(
+                action,
+                Action::Ask | Action::Keep | Action::Pause | Action::Run | Action::Repair
+            );
+        let words = label.to_owned();
         self.hub_button(
             probe_id.to_owned(),
             label.to_owned(),
@@ -269,14 +297,16 @@ impl Workspace {
                 if app.visible_page().is_some() {
                     app.overlay_focus.focus(window);
                 }
-                app.write_routine(
-                    Write {
-                        action: request.action,
-                        id: request.id.clone(),
-                        value: request.value.clone(),
-                    },
-                    cx,
-                )
+                let request = Write {
+                    action: request.action,
+                    id: request.id.clone(),
+                    value: request.value.clone(),
+                };
+                if answers {
+                    app.answer_routine(request, words.clone(), cx)
+                } else {
+                    app.write_routine(request, cx)
+                }
             },
             cx,
         )

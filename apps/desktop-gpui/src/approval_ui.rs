@@ -12,9 +12,12 @@ use crate::{
 };
 use gpui::{prelude::*, *};
 use hermes_desktop_gpui::{
-    approvals::{self as model, HURRY, Missed, Outcome, RECEIPT_FOR, Receipt, Subject, WaitKind},
+    approvals::{
+        self as model, Answers, HURRY, Missed, Outcome, RECEIPT_FOR, Receipt, Subject, WaitKind,
+    },
     gateway::Reply,
     project_board::Status,
+    project_manager::clip,
     wire::{PendingPrompt, PromptKind, SettleMissed},
 };
 use std::time::{Duration, Instant};
@@ -26,8 +29,7 @@ const CODE: &str = "JetBrains Mono";
 /// What a chat shows around its open prompts (which stay in `Tile::prompts`).
 #[derive(Default)]
 pub(crate) struct PromptState {
-    /// The choice on its way to the gateway, for the prompt in `Tile::answering`.
-    choice: Option<String>,
+    pub(super) answers: Answers,
     receipt: Option<Receipt>,
     missed: Option<Missed>,
     /// `ask_again` or `dismiss`, while the gateway settles the missed approval.
@@ -55,12 +57,19 @@ impl PromptState {
 
     /// The connection is gone, and with it every answer on its way.
     pub(super) fn disconnected(&mut self) {
-        self.choice = None;
+        if self.answers.waiting() {
+            self.receipt = None;
+        }
+        self.answers.disconnected();
         self.settling = None;
     }
 
     fn live(&self, prompts: &[PendingPrompt]) -> bool {
-        self.receipt.is_some() || prompts.iter().any(|prompt| counts_down(prompt).is_some())
+        let now = Instant::now();
+        self.receipt.is_some()
+            || prompts.iter().any(|prompt| {
+                counts_down(prompt).is_some() || self.answers.hides(&prompt.prompt_id, now)
+            })
     }
 }
 
@@ -71,6 +80,38 @@ fn counts_down(prompt: &PendingPrompt) -> Option<u64> {
 }
 
 impl Tile {
+    /// The prompts still waiting for the person: one just answered is not among them.
+    pub(super) fn open_prompts(&self) -> impl Iterator<Item = &PendingPrompt> {
+        let now = Instant::now();
+        self.prompts
+            .iter()
+            .filter(move |prompt| !self.approvals.answers.hides(&prompt.prompt_id, now))
+    }
+
+    /// The person answered: the prompt gives way to its receipt before the gateway has a word.
+    pub(super) fn prompt_answering(&mut self, prompt_id: &str, value: &str) {
+        let now = Instant::now();
+        let Some(prompt) = self.prompts.iter().find(|p| p.prompt_id == prompt_id) else {
+            return;
+        };
+        let (outcome, line) = match prompt.kind {
+            PromptKind::Approval => (Outcome::of_choice(value), Subject::of(prompt).line()),
+            PromptKind::Clarify if value.is_empty() => (
+                Outcome::Skipped,
+                prompt.question.clone().unwrap_or_default(),
+            ),
+            PromptKind::Clarify => (Outcome::Answered, value.to_owned()),
+        };
+        if self.approvals.answers.begin(prompt_id, value, now) {
+            self.approvals.receipt = Some(Receipt {
+                prompt_id: prompt_id.to_owned(),
+                outcome,
+                line,
+                at: now,
+            });
+        }
+    }
+
     pub(super) fn prompt_opened(&mut self, prompt: PendingPrompt) {
         if self
             .approvals
@@ -97,16 +138,22 @@ impl Tile {
             return;
         };
         let prompt = self.prompts.remove(index);
-        let mut outcome = outcome;
-        if self.answering.as_deref() == Some(prompt_id) {
-            self.answering = None;
-            let own = self.approvals.choice.take();
-            outcome = outcome.or(own.as_deref().map(Outcome::of_choice));
-        }
+        let own = self
+            .approvals
+            .answers
+            .out(prompt_id)
+            .map(Outcome::of_choice);
+        self.approvals.answers.accepted(prompt_id, Instant::now());
         match outcome.filter(|_| prompt.kind == PromptKind::Approval) {
-            Some(Outcome::Timeout) => self.approvals.install(Some(prompt.into())),
+            Some(Outcome::Timeout) => {
+                self.drop_receipt(prompt_id);
+                self.approvals.install(Some(prompt.into()));
+            }
+            // Its receipt has been up since the click.
+            Some(outcome) if own == Some(outcome) => {}
             Some(outcome) => {
                 self.approvals.receipt = Some(Receipt {
+                    prompt_id: prompt_id.to_owned(),
                     outcome,
                     line: Subject::of(&prompt).line(),
                     at: Instant::now(),
@@ -116,19 +163,35 @@ impl Tile {
         }
     }
 
-    pub(super) fn answer_refused(&mut self) {
-        self.approvals.choice = None;
+    fn drop_receipt(&mut self, prompt_id: &str) {
+        self.approvals
+            .receipt
+            .take_if(|receipt| receipt.prompt_id == prompt_id);
+    }
+
+    /// The answer did not go through: the prompt is back, and typed words are back in its field.
+    pub(super) fn answer_refused(&mut self, prompt_id: &str, cx: &mut App) {
+        let Some(value) = self.approvals.answers.refused(prompt_id) else {
+            return;
+        };
+        self.drop_receipt(prompt_id);
+        let typed = self
+            .prompts
+            .iter()
+            .any(|prompt| prompt.prompt_id == prompt_id && prompt.choices.is_empty());
+        if typed && self.clarify.read(cx).text.is_empty() {
+            self.clarify
+                .update(cx, |editor, cx| editor.set_text(value, cx));
+        }
     }
 
     /// This window's own answer came back.
     pub(super) fn prompt_answered(&mut self, prompt_id: &str, status: &str) {
-        let outcome = self
-            .approvals
-            .choice
-            .take()
-            .filter(|_| status == "resolved")
-            .map(|choice| Outcome::of_choice(&choice));
-        self.prompt_settled(prompt_id, outcome);
+        if status != "resolved" {
+            self.drop_receipt(prompt_id);
+            self.notice = Some("Already settled, so your answer was not used.".into());
+        }
+        self.prompt_settled(prompt_id, None);
     }
 }
 
@@ -140,18 +203,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.answer(prompt_id.clone(), choice.clone(), cx);
-        let key = self.active;
-        let Some(tile) = self
-            .tile_mut(key)
-            .filter(|tile| tile.answering.as_deref() == Some(prompt_id.as_str()))
-        else {
-            return;
-        };
-        tile.approvals.choice = Some(choice);
-        // The buttons are about to go: the keys return to the composer (a board's panel keeps
-        // them, see `answer`).
-        if !self.board_open() {
+        self.answer(prompt_id.clone(), choice, cx);
+        // The buttons went: the keys return to the composer (a board's panel keeps them, see
+        // `answer`).
+        if self.tile().approvals.answers.out(&prompt_id).is_some() && !self.board_open() {
             self.focus_draft(window, cx);
         }
     }
@@ -258,12 +313,15 @@ impl Workspace {
         if let Some(missed) = &state.missed {
             cards.push(self.missed_card(tile, missed, palette, cx));
         }
-        if let Some(receipt) = state.receipt.as_ref().filter(|_| tile.prompts.is_empty()) {
+        if let Some(receipt) = state
+            .receipt
+            .as_ref()
+            .filter(|_| tile.open_prompts().next().is_none())
+        {
             cards.push(self.receipt_card(receipt, palette));
         }
         cards.extend(
-            tile.prompts
-                .iter()
+            tile.open_prompts()
                 .take(SHOWN)
                 .map(|prompt| self.prompt_card(tile, prompt, palette, cx)),
         );
@@ -342,7 +400,53 @@ impl Workspace {
                 }
                 None => self.prompt_choices(tile, prompt, palette, cx),
             })
+            .children(
+                tile.approvals
+                    .answers
+                    .failed(&prompt.prompt_id)
+                    .map(|value| self.retry_line(tile, prompt, value, palette, cx)),
+            )
             .into_any_element()
+    }
+
+    /// An answer that did not go through, and the way to send it again.
+    fn retry_line(
+        &self,
+        tile: &Tile,
+        prompt: &PendingPrompt,
+        value: &str,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let label = if value.is_empty() {
+            "Skip"
+        } else if prompt.choices.is_empty() {
+            value
+        } else {
+            model::choice_label(prompt.kind, value)
+        };
+        let again = action("prompt-retry", "Try again", false, palette).children(probe::region(
+            &self.probe,
+            "composer-prompt-retry",
+            None,
+        ));
+        let (id, value) = (prompt.prompt_id.clone(), value.to_owned());
+        row()
+            .gap(px(8.))
+            .child(
+                note(format!("Not sent: “{}”", clip(label, 80)), palette)
+                    .flex_1()
+                    .min_w_0(),
+            )
+            .child(if tile.refreshing {
+                disabled(again).tab_stop(false)
+            } else {
+                again.on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+                    if event.click_count() < 2 {
+                        app.answer_from(id.clone(), value.clone(), window, cx)
+                    }
+                }))
+            })
     }
 
     fn prompt_choices(
@@ -353,12 +457,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let approval = prompt.kind == PromptKind::Approval;
-        let busy = tile.refreshing || tile.answering.is_some();
-        let sent = tile
-            .approvals
-            .choice
-            .as_deref()
-            .filter(|_| tile.answering.as_deref() == Some(prompt.prompt_id.as_str()));
+        let busy = tile.refreshing;
         // Approve leads an approval; a question's choices are equals.
         let lead = prompt
             .choices
@@ -369,17 +468,7 @@ impl Workspace {
             .gap(px(8.))
             .flex_wrap()
             .children(prompt.choices.iter().enumerate().map(|(index, choice)| {
-                let picked = sent == Some(choice.as_str());
-                let label = if picked && approval {
-                    if choice == "deny" {
-                        "Denying…"
-                    } else {
-                        "Approving…"
-                    }
-                } else {
-                    model::choice_label(prompt.kind, choice)
-                }
-                .to_owned();
+                let label = model::choice_label(prompt.kind, choice).to_owned();
                 let id = prompt.prompt_id.clone();
                 let control = action(
                     SharedString::from(format!("choice:{id}:{index}")),
@@ -396,15 +485,15 @@ impl Workspace {
                     None,
                 ));
                 if busy {
-                    return control
-                        .tab_stop(false)
-                        .when(!picked, disabled)
-                        .into_any_element();
+                    return disabled(control).tab_stop(false).into_any_element();
                 }
                 let choice = choice.clone();
                 control
-                    .on_click(cx.listener(move |app, _, window, cx| {
-                        app.answer_from(id.clone(), choice.clone(), window, cx)
+                    .on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+                        // A double click's second half lands on the prompt behind this one.
+                        if event.click_count() < 2 {
+                            app.answer_from(id.clone(), choice.clone(), window, cx)
+                        }
                     }))
                     .into_any_element()
             }))
@@ -418,7 +507,7 @@ impl Workspace {
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let busy = tile.refreshing || tile.answering.is_some();
+        let busy = tile.refreshing;
         let (id, skip) = (prompt.prompt_id.clone(), prompt.prompt_id.clone());
         let send = action("answer", "Answer", true, palette).children(probe::region(
             &self.probe,
@@ -433,6 +522,7 @@ impl Workspace {
             .gap(px(8.))
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .px(px(8.))
@@ -440,20 +530,25 @@ impl Workspace {
                     .rounded(px(7.))
                     .border_1()
                     .border_color(palette.line)
+                    .children(probe::region(&self.probe, "composer-prompt-field", None))
                     .child(tile.clarify.clone()),
             )
             .child(if busy {
                 disabled(send).tab_stop(false)
             } else {
-                send.on_click(
-                    cx.listener(move |app, _, _, cx| app.send_clarification(id.clone(), cx)),
-                )
+                send.on_click(cx.listener(move |app, event: &ClickEvent, _, cx| {
+                    if event.click_count() < 2 {
+                        app.send_clarification(id.clone(), cx)
+                    }
+                }))
             })
             .child(if busy {
                 disabled(pass).tab_stop(false)
             } else {
-                pass.on_click(cx.listener(move |app, _, window, cx| {
-                    app.answer_from(skip.clone(), String::new(), window, cx)
+                pass.on_click(cx.listener(move |app, event: &ClickEvent, window, cx| {
+                    if event.click_count() < 2 {
+                        app.answer_from(skip.clone(), String::new(), window, cx)
+                    }
                 }))
             })
             .into_any_element()
@@ -461,38 +556,21 @@ impl Workspace {
 
     /// How the last approval ended, for a moment.
     fn receipt_card(&self, receipt: &Receipt, palette: Palette) -> AnyElement {
-        let approved = receipt.outcome == Outcome::Approved;
+        let approved = matches!(receipt.outcome, Outcome::Approved | Outcome::Answered);
         let (icon, tone) = if approved {
             ("circle-check", palette.online)
         } else {
             ("circle-cross", palette.muted)
         };
-        shell(palette)
-            .children(probe::region(&self.probe, "composer-prompt-receipt", None))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .min_w_0()
-                    .text_size(scaled(13.))
-                    .line_height(scaled(20.))
-                    .child(icons::icon(icon, tone, 14.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(palette.ink)
-                            .child(receipt.outcome.label()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(palette.muted)
-                            .child(receipt.line.clone()),
-                    ),
-            )
-            .into_any_element()
+        receipt_line(
+            icon,
+            tone,
+            receipt.outcome.label(),
+            receipt.line.clone(),
+            palette,
+        )
+        .children(probe::region(&self.probe, "composer-prompt-receipt", None))
+        .into_any_element()
     }
 
     /// An approval that ran out: what it was for, and the way back to it.
@@ -556,18 +634,52 @@ impl Workspace {
     pub(crate) fn prompts_observation(&self, tile: &Tile) -> serde_json::Value {
         let state = &tile.approvals;
         serde_json::json!({
-            "open": tile.prompts.iter().map(|prompt| match prompt.kind {
+            "open": tile.open_prompts().map(|prompt| match prompt.kind {
                 PromptKind::Approval => format!("{}?", Subject::of(prompt).action),
                 PromptKind::Clarify => prompt.question.clone().unwrap_or_default(),
             }).collect::<Vec<_>>(),
-            "left": tile.prompts.first().and_then(counts_down),
-            "answering": tile.answering.is_some(),
+            "left": tile.open_prompts().next().and_then(counts_down),
+            "answering": state.answers.waiting(),
+            "failed": tile.prompts.iter().find_map(|prompt| state.answers.failed(&prompt.prompt_id)),
             "receipt": state.receipt.as_ref().map(|receipt| [receipt.outcome.label(), &receipt.line]),
             "missed": state.missed.as_ref().map(|missed| missed.subject().line()),
             "settling": state.settling,
             "error": state.error,
         })
     }
+}
+
+/// One quiet line in a card's place: what the person just chose.
+pub(super) fn receipt_line(
+    icon: &'static str,
+    tone: Hsla,
+    label: &'static str,
+    line: String,
+    palette: Palette,
+) -> Div {
+    shell(palette).child(
+        row()
+            .gap(px(8.))
+            .min_w_0()
+            .text_size(scaled(13.))
+            .line_height(scaled(20.))
+            .child(icons::icon(icon, tone, 14.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(palette.ink)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(palette.muted)
+                    .child(line),
+            ),
+    )
 }
 
 pub(super) fn shell(palette: Palette) -> Div {

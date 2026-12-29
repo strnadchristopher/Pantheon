@@ -6,6 +6,7 @@ from pathlib import Path
 
 from parity_driver import Unavailable, apply_rect, require
 from shell_acceptance import scroll_rows, set_appearance
+from slow_answers import hold, release
 
 
 def sample():
@@ -91,6 +92,30 @@ def repair_sample():
          "about": "A very long description that keeps going to show how the row behaves when the text is far "
          "longer than the space it has, at every window size.", "repair": {"enabled": False}},
     ], "items": []}
+
+
+def slow_ask_journey(window, store, shot, log):
+    """Done on a job's ask with the gateway seconds behind, and then the answer lost."""
+    store.write_text(json.dumps(repair_sample()), encoding="utf-8")
+    window.click("sidebar-routines")
+    window.click("routine-refresh")
+    window.wait(lambda f: "routine-row-3" in f["anchors"], "the repair routines did not load")
+    window.click("routine-row")
+    window.wait(lambda f: "routine-ask-done" in f["anchors"], "no Done on the ask")
+    hold(log)
+    window.click("routine-ask-done")
+    window.wait(lambda f: "routine-ask-answered" in f["anchors"] and "routine-ask-done" not in f["anchors"],
+                "Done waited for the gateway")
+    shot("ask-answered")
+    release(log, lost=True)
+    window.wait(lambda f: "routine-ask-done" in f["anchors"], "a lost Done did not bring its buttons back")
+    shot("ask-lost")
+    window.click("routine-ask-done")
+    window.wait(lambda f: next(r for r in json.loads(store.read_text(encoding="utf-8"))["routines"]
+                               if r["id"] == "guard")["needs_you"] is None, "the second Done did not settle the ask")
+    window.click("routine-back")
+    window.click("close")
+    window.ready()
 
 
 def repair_journey(window, out, store, shot):
@@ -296,6 +321,7 @@ def journey(window, out, log):
         job_chat_journey(window, shot)
         # The self-repair steps first: a later step (a refused schedule) is red on beta too.
         ask_notification_journey(window, store)
+        slow_ask_journey(window, store, shot, Path(log))
         repair_journey(window, out, store, shot)
         store.write_text(json.dumps(sample()), encoding="utf-8")
         window.resize("wide")

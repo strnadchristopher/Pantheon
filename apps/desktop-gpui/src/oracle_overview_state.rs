@@ -204,10 +204,10 @@ impl Workspace {
         self.attention_connected(cx);
     }
 
-    pub(super) fn oracle_disconnected(&mut self) {
+    pub(super) fn oracle_disconnected(&mut self, cx: &mut Context<Self>) {
         self.home.overview.refresh.reset();
         self.home.overview.stale = true;
-        self.attention_disconnected();
+        self.attention_disconnected(cx);
     }
 
     // --- a thread in the pane ------------------------------------------------------------------
