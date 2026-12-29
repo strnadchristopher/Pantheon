@@ -3204,6 +3204,9 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     from hermes_cli.gateway_service_owner import unit_belongs_to_caller
     if not unit_belongs_to_caller(unit_path, system, "rewrite"):
         return False
+    from hermes_cli.fork_runtime_services import other_release_pinned
+    if other_release_pinned(unit_path, PROJECT_ROOT):
+        return False
     # systemd_unit_is_current is the HERMES_HOME-sync chokepoint; its env mutation persists for the regenerate below.
     current = systemd_unit_is_current(system=system)
     if _retire_hermes_replace_dropin(system=system):
@@ -3618,26 +3621,17 @@ def _systemd_graceful_restart_action(system: bool, pid: int) -> str | None:
     """SIGUSR1-drain the live gateway ``pid``; return the follow-up ``systemctl`` verb (``"start"`` /
     ``"restart"``) the caller must still issue, or None when systemd already owns the relaunch."""
     scope_label = _service_scope_label(system).capitalize()
-    # Graceful in-band restart, mirroring the systemd branch. Previously this sent a bare SIGTERM and waited
-    # ``_get_restart_drain_timeout()`` — which defaults to 0, so the wait could never succeed and every
-    # restart fell through to ``kickstart -k``. A bare SIGTERM also leaves ``restart_requested`` False, so
-    # the gateway exits 1 instead of 75 and reports itself to chat as "shutting down" rather than
-    # "restarting", losing the resume_pending handoff. SIGUSR1 is the drain-aware path: refuse new turns,
-    # wait for in-flight work (``agent.restart_after_turn_timeout``), then stop() within
-    # ``agent.restart_drain_timeout``. The wait budget must cover BOTH phases plus headroom (#77184) — the
-    # raw drain timeout covers only the second. Announce the wait BEFORE it runs: it can last the full
-    # budget while the old gateway finishes in-flight agent runs, and it streams into surfaces with no other
-    # feedback — the desktop updater's live output most of all, where a silent stop here reads as "update
-    # stuck" (#44515).
-    wait_budget = _get_restart_exit_wait_budget()
-    print(
-        f"⏳ {scope_label} service restarting gracefully (PID {pid}) — "
-        f"waiting up to {wait_budget:.0f}s for in-flight turns + drain..."
-    )
     from gateway.status import get_process_start_time
-    from hermes_cli.update_cmd_drain_report import drain_progress_reporter, leave_restart_pending
+    from hermes_cli.gateway_restart_now import stop_for_restart
+    from hermes_cli.update_cmd_drain_report import leave_restart_pending
     born = get_process_start_time(pid)  # the identity signalled: a recycled PID never reads as pending
-    if not _graceful_restart_via_sigusr1(pid, wait_budget, on_progress=drain_progress_reporter(budget_s=wait_budget)):
+    exited, wait_budget = stop_for_restart(
+        pid,
+        now=f"⏳ {scope_label} service restarting now (PID {pid}); interrupted chats continue once it is back...",
+        drain=f"⏳ {scope_label} service restarting gracefully (PID {pid}) — "
+              "waiting up to {budget}s for in-flight turns + drain...",
+    )
+    if not exited:
         if leave_restart_pending(pid, f"Gateway PID {pid}", start_time=born):  # the budget bounds the wait, never the work
             return None
         print(f"⚠ Graceful restart did not complete within {int(wait_budget)}s; forcing a service restart...")
@@ -5295,6 +5289,12 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
 
 
 def _cmd_restart(args):
+    from hermes_cli.gateway_restart_now import clean_interrupt
+    with clean_interrupt():
+        _restart_gateway(args)
+
+
+def _restart_gateway(args):
     _refuse_from_inside_gateway("restart", "restart loops")
     from hermes_cli.gateway_profile_lifecycle import profile_lifecycle
     if profile_lifecycle("restart", args):

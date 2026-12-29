@@ -267,6 +267,15 @@ def test_a_detached_job_outlives_a_forced_stop_and_only_that(ledger, monkeypatch
     assert stop() == (["child"], ["child"])
 
 
+def test_a_persons_restart_leaves_a_mark_that_is_not_an_update(ledger):
+    force_update.begin_restart()
+    assert force_update.running().startswith(force_update.RESTART_PREFIX)
+    assert force_update.update_running() is None
+    force_update.begin("1", 60)
+    force_update.begin_restart()
+    assert force_update.running() == force_update.update_running() == "1", "a restart replaced the update's mark"
+
+
 @pytest.mark.parametrize(("command", "kind"), [
     ("gh release create v1 a.zip", "release"),
     ("cd app && npm publish --access public", "release"),

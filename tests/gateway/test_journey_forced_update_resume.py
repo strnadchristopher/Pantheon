@@ -27,7 +27,7 @@ from hermes_cli import force_update_record as record
 from tests.gateway.fixtures.local_recovery_probe import child_env, daemon, rpc, websocket
 from tests.waiting import async_wait_until
 
-FORCED_NOTE = 'a forced update'
+FORCED_NOTE = 'Continue it now from everything above this note'
 
 
 class Model(BaseHTTPRequestHandler):

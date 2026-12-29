@@ -146,6 +146,10 @@ if _HERMES_EXPORTED_TMP:
             del os.environ[_key]
     del os.environ[SCRATCH_DIR_MARKER_ENV]
 
+# A shell started by a released gateway inherits the live release's state folder, which outranks
+# HERMES_HOME: a test seeding "its" install state would write into the running release.
+os.environ.pop("HERMES_INSTALL_STATE_DIR", None)
+
 from persistence.sqlite._state.guard import _real_platform_state_root
 
 _real_test_root = _real_platform_state_root() or (Path.home() / ".hermes").resolve()

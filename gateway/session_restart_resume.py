@@ -36,14 +36,15 @@ What is not resumed, by design:
 * a continuation that was itself restart-interrupted ``MAX_ATTEMPTS`` times (a crash loop), and an intent
   older than the auto-continue freshness window.
 
-A forced backend update (``force_update.running``) continues more, because the person who pressed it
-accepted cutting every turn and asked for each to go on. While its mark stands:
+A forced backend update or a person's "restart now" (``force_update.running``) continues more, because the
+person who pressed it accepted cutting every turn and asked for each to go on. While its mark stands:
 
 * a chat's turn that a wake-up started (a finished process, a manager's update) resumes as well. Cron
   runs, webhooks and Kanban attempts keep their own recovery;
 * an unanswered side-effecting call no longer waits for review: the continuation is told what was
   running and to check the real state before repeating it;
-* being cut off spends no attempt, so a rollback's second stop cannot use up the crash-loop cap.
+* being cut off by an update spends no attempt, so a rollback's second stop cannot use up the crash-loop
+  cap. A restart does spend one, so a turn that keeps restarting the gateway is not resumed forever.
 
 A tool that was waiting for approval never ran; the continuation asks again, so an approval is never
 carried across a restart and never granted by one.
@@ -72,7 +73,7 @@ _NOTE = ('[System note: Your previous turn was interrupted by a Hermes backend r
          'with side effects, do not repeat work that already completed, then finish the request. The '
          'interrupted request was:]\n\n')
 
-_FORCED_NOTE = ('[System note: This turn was interrupted by a Hermes backend restart (a forced update) before it '
+_FORCED_NOTE = ('[System note: This turn was interrupted by a Hermes backend restart before it '
                 'finished. Continue it now from everything above this note.{doing} Before repeating any step that '
                 'reaches outside this chat (an install, a push, a merge, a deploy, a message sent, a purchase), '
                 'check the real state first: it may have partly or fully happened. Do not repeat finished work. '
@@ -94,6 +95,12 @@ def _attempt(row) -> int:
 def _forced() -> bool:
     from gateway import force_update
     return force_update.running() is not None
+
+
+def _capped(row) -> bool:
+    """Whether ``row`` used up its continuations. A forced update's cuts are not the turn's doing."""
+    from gateway import force_update
+    return force_update.update_running() is None and _attempt(row) >= MAX_ATTEMPTS
 
 
 def is_chat_wake(row) -> bool:
@@ -120,7 +127,7 @@ def resumable(captured, outcome, row) -> bool:
     # A forced update that could not reach the gateway's own restart verb stops it with a plain SIGTERM.
     if cause == _INTERRUPT_REASON_GATEWAY_SHUTDOWN and not forced:
         return False
-    return _continues(row, forced) and (forced or _attempt(row) < MAX_ATTEMPTS)
+    return _continues(row, forced) and not _capped(row)
 
 
 def gave_up(captured, outcome, row) -> bool:
@@ -128,7 +135,7 @@ def gave_up(captured, outcome, row) -> bool:
     from gateway.run import _INTERRUPT_REASON_GATEWAY_RESTART
     cause = ((captured or {}).get('result') or {}).get('interrupt_message')
     return (outcome == 'interrupted' and cause == _INTERRUPT_REASON_GATEWAY_RESTART
-            and not _forced() and _attempt(row) >= MAX_ATTEMPTS)
+            and _capped(row))
 
 
 def note_dropped(store, admission_id, reason):
@@ -184,11 +191,13 @@ def submission_id(row):
 def mark(store, row, *, unsaved=False) -> bool:
     """Write the resume intent for an interrupted ``row``; False (the caller keeps the resend notice)
     when it cannot be stored, so a viewer is never promised a continuation that has no record."""
+    from gateway import force_update
+    forced = _forced()
     payload = row.get('payload') or {}
     original = (payload.get(PAYLOAD_KEY) or {}).get('text', payload.get('text', ''))
     intent = {'admission_id': row['admission_id'], 'session_id': row['target_session_id'],
               'principal_id': row['principal_id'], 'at': time.time(),
-              'attempt': _attempt(row) + (0 if (forced := _forced()) else 1),
+              'attempt': _attempt(row) + (0 if force_update.update_running() else 1),
               # Read now: settling the row closes its transcript with a notice, which hides the last call.
               'text': original, **_origin(row), **({'forced': True, 'doing': _doing(store, row['target_session_id'])} if forced else {}),
               **({'submission_id': submission_id(row)} if unsaved else {})}
@@ -367,7 +376,7 @@ def recover_lost_at_boot(store, epoch, holds) -> dict:
         reason, saved = None, True
         if sid in holds or (sid in stops and stops[sid] == row['generation']):
             reason = 'a person stopped it'
-        elif not forced and _attempt(row) >= MAX_ATTEMPTS:
+        elif _capped(row):
             reason = f'it was already resumed {MAX_ATTEMPTS} times (crash loop)'
         else:
             try:
