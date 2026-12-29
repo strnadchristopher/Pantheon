@@ -382,6 +382,27 @@ def _eligible(reader, sid, row):
     return not row.hidden or sid in reader.managers
 
 
+def _home_row(reader):
+    """The main chat, only while an approval or a question in it waits for the person, or one ran out
+    unanswered: its ordinary turns are never rows."""
+    from gateway.agent_identity import main_agent_name
+    from gateway.session_home import HOME_SESSION_KEY
+    saved = reader.store.state_meta.get(HOME_SESSION_KEY)
+    if not saved:
+        return
+    sid = next((sid for sid in list(reader.authority.executing) if reader.is_home(sid)), None)
+    sid = sid or str(reader.store.lineage.tip(saved))
+    prompt, _ = _waiting(reader.authority, sid)
+    if prompt:
+        (text, ask), since, waiting = prompt_ask(sid, prompt), reader.first_seen(sid, 'ask'), prompt['kind']
+    elif lapsed := missed(reader.authority, sid):
+        (text, ask), since, waiting = missed_ask(sid, lapsed), lapsed['at'], 'approval_timeout'
+    else:
+        return
+    reader.add(_row(sid, sid, _line(main_agent_name(reader.store), TITLE_MAX), 'chat', 'needs_you', text, since,
+                    line_kind='ask', ask=ask, waiting=waiting))
+
+
 def _ask_rows(reader):
     """Asks from agents without a card: a Project Manager's own, or the main agent's."""
     for sid, held in reader.asks.items():
@@ -492,6 +513,7 @@ def _grouped(reader, prefs):
 def snapshot(authority, principal):
     reader = _Reader(authority, principal)
     _card_rows(reader)
+    _home_row(reader)
     _ask_rows(reader)
     _live_rows(reader)
     _recent_rows(reader)

@@ -346,6 +346,26 @@ def test_yes_approves_the_exact_command_shown_and_never_the_next_one(world):
     run(go(), world.env)
 
 
+def test_an_approval_in_the_main_chat_notifies_once_even_when_its_row_is_archived(world):
+    async def go():
+        sid = await create(world.env)
+        store = authority_persistence(world.authority)
+        store.sessions.bind_home(sid)
+        store.sessions.set_archived(sid, True)
+        entry = park(world, sid, 'git push origin fix', 'appr-home')
+        await look(world)
+        wire, = opened(world)
+        assert wire['session_id'] == sid and len(world.pushed) == 1
+        assert (await answer(world, wire, 'yes'))['outcome'] == 'accepted' and entry.result == 'once'
+
+        other = await create(world.env, 'put-away')
+        store.sessions.set_archived(other, True)
+        park(world, other, 'rm -rf build', 'appr-put-away')
+        await look(world)
+        assert len(opened(world)) == 1, 'any other archived chat stays silent'
+    run(go(), world.env)
+
+
 def test_clearing_on_one_device_clears_every_device(world):
     async def go():
         phone = []
