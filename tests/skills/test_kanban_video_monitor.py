@@ -13,8 +13,9 @@ SCRIPT = (Path(__file__).resolve().parents[2] / "optional-skills" / "creative"
           / "kanban-video-orchestrator" / "scripts" / "monitor.py")
 
 
-@pytest.fixture
-def monitor(tmp_path, monkeypatch):
+@pytest.fixture(params=[("pantheon", "hermes"), ("hermes",)], ids=["current", "alias-only"])
+def monitor(tmp_path, monkeypatch, request):
+    installed = request.param
     home = tmp_path / ".hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -24,8 +25,10 @@ def monitor(tmp_path, monkeypatch):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
+    monkeypatch.setattr(module, "shutil", SimpleNamespace(which=lambda name: name if name in installed else None))
+
     def run_cli(argv, **_kwargs):
-        assert argv[:2] == ["hermes", "kanban"]
+        assert argv[:2] == [installed[0], "kanban"]
         return SimpleNamespace(returncode=0, stdout=kanban.run_slash(shlex.join(argv[2:])))
 
     monkeypatch.setattr(module.subprocess, "run", run_cli)

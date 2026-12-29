@@ -231,7 +231,7 @@ _PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
 
 def pin_hermes_home(root, command: str, *, powershell: bool = False) -> str:
     """*command* (``pantheon …``) run with ``HERMES_HOME`` set to *root*, quoted for a POSIX shell
-    (``HERMES_HOME='…' hermes …``) or PowerShell (``$env:HERMES_HOME='…'; hermes …``). A relative *root*
+    (``HERMES_HOME='…' pantheon …``) or PowerShell (``$env:HERMES_HOME='…'; pantheon …``). A relative *root*
     is made absolute against this process's cwd first: a fresh shell starts somewhere else."""
     import ntpath
     import posixpath
