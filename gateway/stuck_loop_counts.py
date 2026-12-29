@@ -79,7 +79,11 @@ def _as_strikes(strikes: "Mapping[str, Optional[Strike]] | Iterable[str]") -> di
 
 def increment_restart_failure_counts(path: Path, strikes: "Mapping[str, Optional[Strike]] | Iterable[str]") -> None:
     """Graceful stop: count each stuck turn in *strikes* (``{key: (conversation, turn_token)}``, or bare
-    keys) and drop every other counter (their loop is broken)."""
+    keys) and drop every other counter (their loop is broken). A forced update cuts healthy threads on
+    purpose, so its stop counts nothing."""
+    from gateway import force_update
+    if force_update.running():
+        return
     with _COUNTS_LOCK:
         old_counts, old_strikes = _load(path)
         counts, kept = {}, {}
@@ -126,7 +130,11 @@ async def count_crash_left_turns(runner: Any, max_age_seconds: int) -> None:
     """Unclean start: count each turn the dead process left in flight that recovery is about to
     re-arm (same age bound: a marker recovery discards is not a replay). The dead process never
     reached shutdown's count, so a resume that hangs until the next SIGKILL was otherwise replayed
-    at every boot (#96181). A turn a timed-out stop already counted keeps its token and is skipped."""
+    at every boot (#96181). A turn a timed-out stop already counted keeps its token and is skipped.
+    A forced update left them in flight on purpose, so none of those count."""
+    from gateway import force_update
+    if force_update.running():
+        return
     struck = await runner.async_session_store.turn_strikes(max_age_seconds)
     if struck:
         await asyncio.to_thread(add_restart_failure_counts, runner._stuck_loop_counts_path(), struck)

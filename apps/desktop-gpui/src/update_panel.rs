@@ -37,6 +37,9 @@ impl Method for ForkRuntimeCheck {
 struct ForkRuntimeUpdate {
     channel: &'static str,
     build: String,
+    /// Force update: stop running threads now; the backend continues them afterwards.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    force: bool,
 }
 
 impl Method for ForkRuntimeUpdate {
@@ -122,6 +125,26 @@ struct Job {
     error: Option<String>,
     #[serde(default)]
     log: Vec<String>,
+    /// Force update: the threads inside a step that must finish before anything stops.
+    #[serde(default)]
+    holding: Vec<String>,
+    /// Force update: what became of the threads it stopped.
+    #[serde(default)]
+    result: Option<ForceResult>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct ForceResult {
+    #[serde(default)]
+    previous: Option<String>,
+    #[serde(default)]
+    rolled_back: bool,
+    #[serde(default)]
+    continued: Vec<String>,
+    #[serde(default)]
+    not_continued: Vec<String>,
+    #[serde(default)]
+    routines_stopped: Vec<String>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -198,6 +221,8 @@ pub(crate) enum View {
     Installing(String),
     Ready(String),
     Waiting,
+    /// A force update lets a release, migration or install finish before it stops anything.
+    Holding,
     Updating,
     /// The click's check found nothing newer.
     Current(Option<String>),
@@ -225,6 +250,7 @@ impl View {
             View::Installing(build) => format!("Installing {lower} update: {build}"),
             View::Ready(build) => format!("{subject} update ready: {build}"),
             View::Waiting => "Waiting for active work to finish".into(),
+            View::Holding => "Waiting for a step that must not be cut".into(),
             View::Updating => format!("Updating {lower}…"),
             View::Failed { summary, .. } => summary.clone(),
         }
@@ -241,6 +267,7 @@ impl View {
             View::Installing(_) => "installing",
             View::Ready(_) => "ready",
             View::Waiting => "waiting",
+            View::Holding => "holding",
             View::Updating => "updating",
             View::Failed { .. } => "failed",
         }
@@ -278,6 +305,8 @@ pub(crate) struct State {
     waiting_for_idle: bool,
     /// The work the backend said a restart would interrupt.
     active: Vec<String>,
+    /// Force update was pressed once; the card asks before it stops anything.
+    confirm_force: bool,
     /// The cutover request is in flight.
     starting: bool,
     /// The cutover runs; checks poll until the backend reports its result.
@@ -309,7 +338,11 @@ fn backend_view(state: &State, reply: Option<&Result<ForkRuntimeStatus, String>>
     if job.is_some_and(|job| {
         job.action == JobAction::Cutover && job.state == JobState::Running && job.waiting
     }) {
-        return View::Waiting;
+        return if job.is_some_and(|job| !job.holding.is_empty()) {
+            View::Holding
+        } else {
+            View::Waiting
+        };
     }
     if state.waiting_for_idle && state.requested.is_some() {
         return View::Waiting;
@@ -425,7 +458,7 @@ pub(crate) fn backend_bar(view: &View, failed_at: Option<u8>) -> Option<Bar> {
     match view {
         View::Downloading(_) => bar(0, Some(0), None),
         View::Installing(_) => bar(1, Some(1), None),
-        View::Ready(_) | View::Waiting | View::Updating => bar(3, None, None),
+        View::Ready(_) | View::Waiting | View::Holding | View::Updating => bar(3, None, None),
         View::Failed { .. } => {
             let stage = failed_at?;
             bar(stage, None, Some(stage))
@@ -446,12 +479,64 @@ pub(crate) fn backend_button(view: &View) -> (&'static str, bool) {
         View::Installing(_) => ("Installing…", false),
         View::Ready(_) => ("Restart backend", true),
         View::Waiting => ("Cancel restart", true),
+        View::Holding => ("Waiting…", false),
         View::Updating => ("Restarting…", false),
         View::Failed { retry: true, .. } => ("Restart backend", true),
         View::Failed { .. } => ("Try again", true),
         View::Available(_) => ("Update backend", true),
         View::UpToDate(_) | View::Current(_) | View::Terminal(_) => ("Check for updates", true),
     }
+}
+
+/// Force update is offered beside the button that waits, once there is a release to switch to.
+fn force_offered(view: &View) -> bool {
+    matches!(
+        view,
+        View::Ready(_) | View::Waiting | View::Failed { retry: true, .. }
+    )
+}
+
+/// What a finished force update did, for the card. Empty for every other job.
+fn force_result_lines(job: Option<&Job>) -> Vec<String> {
+    let Some((job, result)) = job.and_then(|job| Some((job, job.result.as_ref()?))) else {
+        return Vec::new();
+    };
+    if job.state == JobState::Running {
+        return Vec::new();
+    }
+    let threads = |count: usize| match count {
+        1 => "1 thread".to_owned(),
+        count => format!("{count} threads"),
+    };
+    let new = short_build(&job.build);
+    let old = result.previous.as_deref().map(short_build);
+    let mut lines = vec![match (&old, result.rolled_back) {
+        (Some(old), true) => format!("{new} didn't start properly, so {old} is back."),
+        (None, true) => format!("{new} didn't start properly, so the previous version is back."),
+        (Some(old), false) => format!("Updated from {old} to {new}."),
+        (None, false) => format!("Updated to {new}."),
+    }];
+    if result.continued.is_empty() && result.not_continued.is_empty() {
+        lines.push("No threads needed continuing.".into());
+    }
+    if !result.continued.is_empty() {
+        lines.push(format!("{} continued:", threads(result.continued.len())));
+        lines.extend(result.continued.iter().map(|name| format!("• {name}")));
+    }
+    if !result.not_continued.is_empty() {
+        lines.push(format!(
+            "{} did not continue. Send a message there to go on:",
+            threads(result.not_continued.len())
+        ));
+        lines.extend(result.not_continued.iter().map(|name| format!("• {name}")));
+    }
+    if !result.routines_stopped.is_empty() {
+        lines.push(format!(
+            "Routines cut off: {}.",
+            result.routines_stopped.join(", ")
+        ));
+    }
+    lines
 }
 
 /// The app update facts the view needs (the prepared update itself cannot be built in tests).
@@ -554,6 +639,7 @@ pub(crate) fn app_bar(view: &View, ready: bool, failed_at: Option<Phase>) -> Opt
         | View::UpToDate(_)
         | View::Available(_)
         | View::Terminal(_)
+        | View::Holding
         | View::Updating
         | View::Current(_) => None,
     }
@@ -570,9 +656,11 @@ pub(crate) fn app_button(view: &View, ready: bool) -> (&'static str, bool) {
         View::Failed { .. } if ready => ("Restart to update", true),
         View::Failed { .. } => ("Try again", true),
         View::Available(_) => ("Update app", true),
-        View::UpToDate(_) | View::Current(_) | View::Terminal(_) | View::Updating => {
-            ("Check for updates", true)
-        }
+        View::UpToDate(_)
+        | View::Current(_)
+        | View::Terminal(_)
+        | View::Holding
+        | View::Updating => ("Check for updates", true),
     }
 }
 
@@ -629,6 +717,7 @@ impl Workspace {
             | View::Downloading(_)
             | View::Installing(_)
             | View::Updating
+            | View::Holding
             | View::Waiting => {}
             // Up to date, staged or failed: report again (a check never downloads).
             View::UpToDate(_)
@@ -725,7 +814,11 @@ impl Workspace {
             | View::UpToDate(_)
             | View::Current(_)
             | View::Terminal(_) => self.check_backend_before_download(cx),
-            View::Checking | View::Downloading(_) | View::Installing(_) | View::Updating => {}
+            View::Checking
+            | View::Downloading(_)
+            | View::Installing(_)
+            | View::Holding
+            | View::Updating => {}
         }
     }
 
@@ -894,6 +987,14 @@ impl Workspace {
     }
 
     pub(super) fn apply_backend_update(&mut self, cx: &mut Context<Self>) {
+        self.request_backend_update(false, cx);
+    }
+
+    /// `force`: the person confirmed that running threads stop now and continue afterwards. It
+    /// takes over a restart that is still waiting for them.
+    fn request_backend_update(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.backend_update.confirm_force = false;
+        cx.notify();
         let Some(Ok(status)) = self.backend_status() else {
             return;
         };
@@ -903,9 +1004,10 @@ impl Workspace {
         let request = ForkRuntimeUpdate {
             channel: channel_arg(self.backend_update_channel()),
             build: build.clone(),
+            force,
         };
         let state = &mut self.backend_update;
-        if state.starting || state.updating.is_some() || state.requested.is_some() {
+        if state.updating.is_some() || (!force && (state.starting || state.requested.is_some())) {
             return;
         }
         state.error = None;
@@ -926,7 +1028,7 @@ impl Workspace {
         let Some(request) = self.backend_update.requested.clone() else {
             return;
         };
-        if self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
+        if !request.force && self.tabs.iter().any(|tile| tile.prevents_update_restart()) {
             return;
         }
         // Disconnected: stay waiting and try again on the next tick.
@@ -1050,6 +1152,7 @@ impl Workspace {
             self.backend_update.details,
             |app, cx| app.backend_action(cx),
             |app| &mut app.backend_update.details,
+            self.force_update_controls(&backend, palette, cx),
             palette,
             cx,
         ));
@@ -1081,6 +1184,7 @@ impl Workspace {
             app.details,
             |app, cx| app.update_native_app(cx),
             |app| &mut app.native_update.details,
+            (None, None),
             palette,
             cx,
         ));
@@ -1125,10 +1229,98 @@ impl Workspace {
         rows
     }
 
-    /// While Restart backend waits: what is still running, here and on the backend.
+    /// Force update beside the card's button, and below it the question it asks first.
+    fn force_update_controls(
+        &self,
+        view: &View,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> (Option<AnyElement>, Option<AnyElement>) {
+        if !force_offered(view) {
+            return (None, None);
+        }
+        let region = |id: &'static str| crate::probe::region(&self.probe, id, None);
+        if !self.backend_update.confirm_force {
+            let ask = button("force-update", "Force update…", palette)
+                .flex_none()
+                .relative()
+                .children(region("force-update"))
+                .on_click(cx.listener(|app, _, _, cx| {
+                    app.backend_update.confirm_force = true;
+                    cx.notify();
+                }));
+            return (Some(ask.into_any_element()), None);
+        }
+        let question = column()
+            .gap(px(8.))
+            .p(px(10.))
+            .rounded(px(6.))
+            .bg(palette.error.opacity(0.08))
+            .relative()
+            .children(region("force-update-confirm"))
+            .child(
+                div()
+                    .text_size(crate::theme::scaled(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Stop running threads and update now?"),
+            )
+            .child(
+                muted(
+                    "Every running thread stops, the backend updates and restarts, and those threads \
+                     continue on their own afterwards. A release, migration or install that is under \
+                     way finishes first.",
+                    palette,
+                )
+                .text_size(crate::theme::scaled(12.)),
+            )
+            .child(
+                row()
+                    .gap(px(8.))
+                    .child(
+                        button("force-update-go", "Stop threads and update", palette)
+                            .relative()
+                            .bg(palette.error.opacity(0.14))
+                            .text_color(palette.error)
+                            .children(region("force-update-go"))
+                            .on_click(
+                                cx.listener(|app, _, _, cx| app.request_backend_update(true, cx)),
+                            ),
+                    )
+                    .child(
+                        button("force-update-cancel", "Cancel", palette)
+                            .relative()
+                            .children(region("force-update-cancel"))
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.backend_update.confirm_force = false;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        (None, Some(question.into_any_element()))
+    }
+
+    /// While Restart backend waits: what is still running, here and on the backend. While a force
+    /// update holds, the threads holding it; after one, what became of the threads it stopped.
     fn backend_waiting_lines(&self, view: &View) -> Vec<String> {
+        let job = match self.backend_status() {
+            Some(Ok(status)) => status.job.as_ref(),
+            _ => None,
+        };
+        if *view == View::Holding {
+            let mut lines = vec!["The update starts when this finishes:".to_owned()];
+            lines.extend(
+                job.iter()
+                    .flat_map(|job| &job.holding)
+                    .map(|line| format!("• {line}")),
+            );
+            return lines;
+        }
         if *view != View::Waiting {
-            return Vec::new();
+            return if *view == View::Updating {
+                Vec::new()
+            } else {
+                force_result_lines(job)
+            };
         }
         waiting_lines(
             &self.backend_update.active,
@@ -1152,6 +1344,7 @@ impl Workspace {
         details_open: bool,
         update: fn(&mut Self, &mut Context<Self>),
         details: fn(&mut Self) -> &mut bool,
+        (beside, below): (Option<AnyElement>, Option<AnyElement>),
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1165,6 +1358,7 @@ impl Workspace {
             | View::Installing(_)
             | View::Ready(_)
             | View::Waiting
+            | View::Holding
             | View::Updating
             | View::Current(_)
             | View::Failed { .. } => None,
@@ -1192,6 +1386,7 @@ impl Workspace {
                                 )),
                         ),
                     )
+                    .children(beside)
                     .child(
                         button(id, label, palette)
                             .flex_none()
@@ -1203,6 +1398,7 @@ impl Workspace {
                             }),
                     ),
             )
+            .children(below)
             .when_some(bar, |card, bar| {
                 card.child(stage_bar(id, bar, palette, &self.probe))
             })
@@ -1498,6 +1694,7 @@ mod tests {
             | other @ View::Installing(_)
             | other @ View::Ready(_)
             | other @ View::Waiting
+            | other @ View::Holding
             | other @ View::Updating
             | other @ View::Current(_) => panic!("expected a failure, got {other:?}"),
         }
@@ -1539,12 +1736,78 @@ mod tests {
     }
 
     #[test]
+    fn force_update_is_a_separate_choice_and_reports_its_threads() {
+        let request = |force| {
+            serde_json::to_value(ForkRuntimeUpdate {
+                channel: "beta",
+                build: COMMIT.into(),
+                force,
+            })
+            .unwrap()
+        };
+        assert_eq!(request(true)["force"], true);
+        assert_eq!(request(false).get("force"), None);
+        for (shown, offered) in [
+            (View::Ready("a".into()), true),
+            (View::Waiting, true),
+            (View::Holding, false),
+            (View::Updating, false),
+            (View::UpToDate(None), false),
+            (View::Available("a".into()), false),
+        ] {
+            assert_eq!(force_offered(&shown), offered, "{shown:?}");
+        }
+
+        let job = |fields: serde_json::Value| {
+            let mut job = serde_json::json!({"action": "cutover", "build": COMMIT, "force": true});
+            job.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            status(serde_json::json!({"current": COMMIT, "running_commit": COMMIT, "job": job}))
+        };
+        let idle = State::default();
+        let holding = job(serde_json::json!({"state": "running", "waiting": true,
+            "holding": ["Erica: Ship it is partway through a release (gh release create v1)"]}));
+        assert_eq!(view(&idle, &holding), View::Holding);
+
+        let lines = |status: &Option<Result<ForkRuntimeStatus, String>>| {
+            force_result_lines(status.as_ref().unwrap().as_ref().unwrap().job.as_ref())
+        };
+        let previous = "f".repeat(40);
+        let done = job(
+            serde_json::json!({"state": "done", "result": {"previous": previous,
+            "rolled_back": false, "continued": ["Erica: Ship it", "Paula: Core"],
+            "not_continued": ["Old chat"], "routines_stopped": ["Nightly digest"]}}),
+        );
+        assert_eq!(
+            lines(&done),
+            [
+                "Updated from fffffff to 0123456.",
+                "2 threads continued:",
+                "• Erica: Ship it",
+                "• Paula: Core",
+                "1 thread did not continue. Send a message there to go on:",
+                "• Old chat",
+                "Routines cut off: Nightly digest.",
+            ]
+        );
+        let back = job(serde_json::json!({"state": "failed", "error": "x",
+            "result": {"previous": previous, "rolled_back": true, "continued": ["Erica: Ship it"]}}));
+        assert_eq!(
+            lines(&back)[0],
+            "0123456 didn't start properly, so fffffff is back."
+        );
+        assert!(lines(&job(serde_json::json!({"state": "done"}))).is_empty());
+    }
+
+    #[test]
     fn backend_local_progress_wins_over_the_last_check() {
         let ready = status(serde_json::json!({"current": COMMIT, "handoff_required": true}));
         let waiting = State {
             requested: Some(ForkRuntimeUpdate {
                 channel: "beta",
                 build: COMMIT.into(),
+                force: false,
             }),
             ..State::default()
         };

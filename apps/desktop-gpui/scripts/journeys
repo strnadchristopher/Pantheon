@@ -214,7 +214,7 @@ src/transcript_tool_card.rs logic
 src/transcript_tool_ui.rs PARITY_PRAXIS_ONLY=1
 src/ui.rs full
 src/ui_settings.rs logic
-src/update_panel.rs PARITY_APP_UPDATE_ONLY=1,PARITY_UPDATER_ONLY=1
+src/update_panel.rs PARITY_APP_UPDATE_ONLY=1,PARITY_UPDATER_ONLY=1,PARITY_FORCE_UPDATE_ONLY=1
 src/updates_page.rs PARITY_APP_UPDATE_ONLY=1
 src/updates_ui.rs PARITY_FIVE_ONLY=1
 src/usage_hold.rs logic
@@ -278,6 +278,8 @@ scripts/revive_* PARITY_REVIVE_ONLY=1
 scripts/editor_acceptance.py PARITY_EDITOR_ONLY=1
 scripts/app_update_acceptance.py PARITY_APP_UPDATE_ONLY=1
 scripts/backend_update_acceptance.py PARITY_BACKEND_UPDATE_ONLY=1
+scripts/force_update_acceptance.py PARITY_FORCE_UPDATE_ONLY=1
+scripts/backend_update_fixture.py PARITY_UPDATER_ONLY=1,PARITY_FORCE_UPDATE_ONLY=1
 scripts/model_switch_acceptance.py PARITY_MODEL_SWITCH_ONLY=1
 scripts/home_actions_acceptance.py PARITY_HOME_ONLY=1
 scripts/shared_home_acceptance.py PARITY_HOME_ONLY=1

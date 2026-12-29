@@ -68,6 +68,12 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     # `sc stop`) presuppose a service install this guard has no evidence of and stay uncovered.
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bhermes\b[^\n]*\bgateway)"
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\bhermes)"
+    # Branch F: a forced backend update (Settings, Force update) cuts every running thread. Only a person
+    # presses it: refuse a request that asks the endpoint for ``force`` and a direct call of its worker.
+    r"|(?:fork-runtime/update\b[\s\S]{0,400}?\bforce\b)"
+    r"|(?:\bforce\b[\s\S]{0,400}?fork-runtime/update\b)"
+    r"|(?:-m\s+hermes_cli\.fork_runtime_update\b)"
+    r"|(?:\bstart_update\([^)]*\bforce\b)"
 )
 
 # Branch E: process killers whose TARGET is the interpreter image hosting the gateway. A supervised

@@ -1117,6 +1117,10 @@ def focused_update_journey(window, out):
         from app_update_acceptance import exercise
         exercise(window, out)
         return True
+    if os.environ.get("PARITY_FORCE_UPDATE_ONLY") == "1":
+        from force_update_acceptance import exercise
+        exercise(window, out)
+        return True
     if os.environ.get("PARITY_UPDATER_ONLY") == "1":
         from updater_acceptance import journey as updater
         updater(window, out)

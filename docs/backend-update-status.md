@@ -59,6 +59,9 @@ where the hold rule below bridges the restart.
   "updated_at": 1798279130.4,
   "finished_at": null,
   "error": null,
+  "forced": false,
+  "threads_stopped": null,
+  "threads_continued": null,
   "hold_s": 30,
   "now": 1798279141.0
 }
@@ -77,6 +80,8 @@ When `state` is `idle`, only `schema`, `state` and `now` are promised.
 | `target`, `previous` | release ids: a 40 character commit, or a Stable build such as `20261211.0715-bbbbbbbbbbbb` |
 | `*_at`, `now` | Unix seconds on the server clock. Compute ages as `now - x_at`, never with the device clock |
 | `error` | `null`, or `{"code", "message"}`. `message` is plain text that is safe to show |
+| `forced` | `true` for a Force update: running threads were stopped and are continued afterwards |
+| `threads_stopped`, `threads_continued` | Force update only: how many threads it stopped, and how many the backend continued. `null` until known |
 | `hold_s` | how long to keep the last active payload when nobody answers |
 
 ### Steps
@@ -113,6 +118,7 @@ The server works out `stalled`; clients do not time steps. An updater that dies 
 
 | `code` | Meaning |
 |---|---|
+| `protected` | Force update: a release, migration or install did not finish in time; nothing was changed |
 | `busy_timeout` | chats never went idle; nothing was changed |
 | `incompatible` | the new version cannot run the current config; nothing was changed |
 | `unhealthy` | the new version did not come up healthy; see `message` for whether the old one was restored |
@@ -120,6 +126,25 @@ The server works out `stalled`; clients do not time steps. An updater that dies 
 | `updater_died` | the updater stopped before finishing |
 | `step_timeout` | set with `stalled` |
 | `failed` | anything else |
+
+## Force update
+
+`POST /api/hermes/fork-runtime/update` with `"force": true` (signed in, like the rest of that API). It is the
+same update without the wait, and it reports through the same payload.
+
+1. `waiting` only appears while a running thread is inside a release, migration or system install. That step gets
+   10 minutes to finish. After that the update fails with `protected` and nothing was stopped.
+2. Every running thread is written to `force-updates/<run_id>.json` in the release store, then stopped.
+3. The new version must run the expected commit and answer a real client. Otherwise the previous version is put
+   back, and must pass the same client check.
+4. The backend that ends up running continues each stopped thread once, with a short note. A continued thread is
+   running, not waiting for anyone.
+
+The signed-in `GET /api/hermes/fork-runtime/check` carries the names in its `job`: `holding` (the threads holding
+the update, while it waits) and `result` (`previous`, `rolled_back`, `continued`, `finished`, `not_continued`,
+`routines_stopped`). They never appear in the public payload.
+
+Clients reconnect exactly as for any other update.
 
 ## Client rules
 

@@ -88,7 +88,8 @@ def test_force_restart_resumes_interrupted_chats_from_their_transcript(tmp_path)
     ran = home / 'ran.log'
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests, peer.tool_turns = [], 3
-    peer.command = f'echo started >> {ran}; sleep 120; echo finished >> {ran}'
+    # Not ``sleep``: the terminal tool refuses a long foreground one.
+    peer.command = f"echo started >> {ran}; python3 -c 'import time; time.sleep(120)'; echo finished >> {ran}"
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
     thread.start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'
