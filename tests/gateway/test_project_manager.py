@@ -609,7 +609,7 @@ async def test_manager_sends_the_full_board_once_per_context_then_only_changes(t
         delta = json.loads(changed.split('unchanged; project_board list returns the whole board): ')[1])
         assert [card['card'] for card in delta['changed']] == ['card-7'] and delta['changed'][0]['detail'] == 'Which branch?'
         # Changed notes resend the guidance in full; the board stays a delta against the one full copy.
-        assert 'Ship on Fridays.' in changed and len(changed) * 3 < len(first)
+        assert 'Ship on Fridays.' in changed and len(changed) * 2 < len(first)
 
         # Once compaction archives the full copy, the next turn carries it again.
         env.store.messages.compact(parent, [])

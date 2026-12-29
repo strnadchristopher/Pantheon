@@ -10,7 +10,7 @@ import uuid
 from pydantic import BaseModel, ConfigDict, Field
 
 from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests
-from gateway.agent_identity import agent_name, main_agent_name, manager_name
+from gateway.agent_identity import MESSAGING_NOTE, agent_name, main_agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
@@ -116,7 +116,7 @@ def update_turn():
 
 def _identity(name):
     return (f"You are {name}, this project's manager. Each thread has its own named agent (`agent` on the board); "
-            'call them by name.')
+            f'call them by name. {MESSAGING_NOTE}')
 
 
 def guidance(authority, sid, api_mode=None):

@@ -20,11 +20,11 @@
         "type": "string"
       },
       "subagent_id": {
-        "description": "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list').",
+        "description": "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list'; steer also takes 'all').",
         "type": "string"
       },
       "tasks": {
-        "description": "One entry per subagent; several run in parallel. The user sets the entry limit with delegation.max_concurrent_children. Required when spawning.",
+        "description": "One entry per subagent; they run in parallel, and any beyond the user's concurrency limit queue. Required when spawning.",
         "items": {
           "properties": {
             "context": {
@@ -55,7 +55,7 @@
           ],
           "type": "object"
         },
-        "maxItems": 10,
+        "maxItems": 50,
         "minItems": 1,
         "type": "array"
       }

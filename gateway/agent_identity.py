@@ -69,5 +69,11 @@ def assign_agent(authority, session_id):
         return agent_names.name_thread(db, session_id)
 
 
+MESSAGING_NOTE = (
+    'You can message any agent in any project: desktop_project agents lists them, message writes to one. Do it '
+    'unprompted to ask the owner of related work, flag a conflict or hand over a finding. Never ask the user to pass '
+    'a message on. Each message costs its recipient a turn, so send no status, thanks or FYI.')
+
+
 def agent_note(name):
-    return f'You are {name}, the agent who owns this thread.' if name else ''
+    return f'You are {name}, the agent who owns this thread. {MESSAGING_NOTE}' if name else ''

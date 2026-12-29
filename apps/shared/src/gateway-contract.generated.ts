@@ -7059,6 +7059,8 @@ export interface UserEchoAttachment {
 export interface AgentSender {
   agent_name: string
   session_id: string
+  role?: string | null
+  project?: string | null
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {
@@ -7216,6 +7218,16 @@ export interface ToolCompletePayload {
   revision?: number | null
   labels?: ToolLabel[] | null
   image_path?: string | null
+  agent_messages_sent?: AgentMessageSent[] | null
+}
+/** An agent message this call delivered (``agent.message_metadata.agent_messages_sent``). The stored tool row carries the same list as ``display_metadata.agent_messages_sent``. */
+export interface AgentMessageSent {
+  call: number
+  agent_name: string
+  session_id: string
+  status: string
+  role?: string | null
+  project?: string | null
 }
 /** ``agent_callbacks`` tool_gen_callback. */
 export interface ToolGeneratingPayload {

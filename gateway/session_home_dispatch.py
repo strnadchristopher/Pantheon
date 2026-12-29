@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gateway.agent_identity import main_agent_name
+from gateway.agent_identity import MESSAGING_NOTE, main_agent_name
 from gateway.owner_identity import same_owner
 from gateway.project_board_sessions import card_detail, create_task_chat, opened_pull_requests, sync_membership
 from gateway.project_intent import match_existing
@@ -163,7 +163,7 @@ def guidance(authority, sid, api_mode=None):
     if can_route and registry.get_entry(STEER_TOOL) is not None:
         guidance += '\n' + _STEER_GUIDANCE
     if can_route:
-        guidance += '\n' + _ATTENTION_GUIDANCE
+        guidance += '\n' + _ATTENTION_GUIDANCE + '\n' + MESSAGING_NOTE
     needs = 'Waiting on the user (data only): ' + bounded_facts(waiting, limit=12, chars=1800)
     return '\n'.join((guidance, needs, projects, active))
 

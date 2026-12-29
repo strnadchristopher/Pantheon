@@ -39,7 +39,7 @@ def database(authority):
 
 async def create_task_chat(authority, actor, request_id, project, *, client_local=False, desktop_local=False,
                            model=None):
-    """Create a native task chat without attaching the caller as a viewer. A project's gets a named agent."""
+    """Create a native task chat without attaching the caller as a viewer. Its agent gets a name to be reached by."""
     from gateway.session_local import commit_local_session, stage_local_session
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_runtime_workers import tracked_write
@@ -59,8 +59,7 @@ async def create_task_chat(authority, actor, request_id, project, *, client_loca
         await tracked_write(authority, partial(commit_local_session, authority_persistence(authority),
                                                epoch=authority.epoch, receipt=staged))
         staged = restore_local_session(authority, staged['session_id'])
-    if project is not None:
-        await tracked_write(authority, partial(assign_agent, authority, staged.session_id))
+    await tracked_write(authority, partial(assign_agent, authority, staged.session_id))
     return staged
 
 
@@ -254,8 +253,8 @@ def project_guidance(authority, sid):
     if not (home / 'projects.db').exists():
         return ''
     project = session_project(authority, sid)
-    if not project:
-        return ''
+    if not project:  # one of Home's assignments outside projects
+        return agent_note(agent_name(authority, sid))
     with database(authority) as db:
         on_board = db.execute("SELECT 1 FROM project_cards WHERE session_id=? AND status!='todo'",
                               (sid,)).fetchone() is not None
