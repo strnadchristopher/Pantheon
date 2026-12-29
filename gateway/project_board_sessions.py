@@ -543,12 +543,16 @@ def _held(store, row, sid, seq, found, why, *, old):
     return dict(status='running', detail=f"Asked {holder}: {ask['text']}"[:240])
 
 
-def _broke(store, sid, admission, summary):
+def _broke(store, sid, admission, summary, reply):
     """What a turn that did not finish leaves to ask, as ``_held`` takes it. A stop someone asked for is
-    not a blocker, but what the thread was waiting on before it is still wanted. A crash or a restart is
-    one, for the manager to pick up: he hears of it only in an agent's words, as he cannot act on an error."""
+    not a blocker, but a question its *reply* still got out is wanted, or else what the thread was waiting
+    on before it. A crash or a restart is one, for the manager to pick up: he hears of it only in an
+    agent's words, as he cannot act on an error."""
     if admission.outcome != 'interrupted' or dropped(store, admission):
         return 'task', f'Get this thread going again: {summary}', '', False
+    said = closing_ask(reply)
+    if said and said[0] == 'question' and said[3]:
+        return said
     lost = asks.cleared_by_input(store, sid)
     if lost and all(a.outcome in {'interrupted', 'cancelled'} for a in store.admissions.list(session_id=sid, pending_only=False)
                     if a.seq >= lost['cleared_for'] and 'text' in a.payload):
@@ -629,7 +633,7 @@ def session_projection(authority, row, link=None):
         held = _held(store, row, sid, admission.seq, _waiting_ask(authority, sid, admission.seq),
                      'The thread ended its turn waiting on this.', old=old)
     else:
-        broke = _broke(store, sid, admission, summary)
+        broke = _broke(store, sid, admission, summary, result.get('final_response') or '')
         held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
         return dict(held, **cleared)
