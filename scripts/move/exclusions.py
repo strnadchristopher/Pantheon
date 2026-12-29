@@ -91,7 +91,7 @@ BY_HAND: tuple[tuple[str, str], ...] = (
     ("hermes_cli/update_receipt.py", 'if (parent / "hermes_cli" / "main.py").is_file():'),
     ("hermes_cli/windows_ssh_runtime.py", 'launches_module = logical_argv[1:3] == ["-m", "hermes_cli.main"]'),
     ("persistence/sqlite/_state/holders.py", "_HERMES_PYTHON_MODULES = frozenset({"),
-    ("tools/skill_lock.py", 'if verb == "hermes" or (verb.startswith("python") and "hermes_cli.main" in args):'),
+    ("tools/skill_lock.py", 'if verb in ("pantheon", "hermes") or (verb.startswith("python") and "hermes_cli.main" in args):'),
 )
 
 

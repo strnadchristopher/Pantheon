@@ -168,9 +168,11 @@ def remove_path_from_shell_configs():
 def remove_wrapper_script():
     """Remove the hermes wrapper script if it exists."""
     wrapper_paths = [
+        Path.home() / ".local" / "bin" / "pantheon",
         Path.home() / ".local" / "bin" / "hermes",
         Path.home() / ".local" / "bin" / "hermes-acp",
         Path.home() / ".local" / "bin" / "hermes-agent",
+        Path("/usr/local/bin/pantheon"),
         Path("/usr/local/bin/hermes"),
         Path("/usr/local/bin/hermes-acp"),
         Path("/usr/local/bin/hermes-agent"),

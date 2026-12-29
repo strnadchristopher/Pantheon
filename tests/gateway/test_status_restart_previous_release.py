@@ -28,7 +28,7 @@ def test_gateway_status_imports_against_v0236_pm_environments(monkeypatch):
     status = importlib.import_module("gateway.status")
     status._gateway_command_subcommand.cache_clear()
     try:
-        assert status.cli_launcher_names() == frozenset({"hermes", "hermes.exe"})
+        assert status.cli_launcher_names() == frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe"})
         assert status.looks_like_gateway_command_line("hermes gateway run") is True
         assert status.looks_like_gateway_command_line("hermes-canary.exe gateway run") is False
     finally:
@@ -48,7 +48,7 @@ def test_gateway_status_v0236_fallback_recognizes_named_channel_install(monkeypa
     status = importlib.import_module("gateway.status")
     status._gateway_command_subcommand.cache_clear()
     try:
-        assert status.cli_launcher_names() == frozenset({"hermes", "hermes.exe", "hermes-canary", "hermes-canary.exe"})
+        assert status.cli_launcher_names() == frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe", "hermes-canary", "hermes-canary.exe"})
         assert status.looks_like_gateway_command_line("hermes-canary gateway run") is True
         assert status.looks_like_gateway_command_line("hermes-canary.exe gateway run") is True
 
@@ -58,7 +58,7 @@ def test_gateway_status_v0236_fallback_recognizes_named_channel_install(monkeypa
         monkeypatch.setattr(legacy_pm_env, "cli_command_name", broken)
         status.cli_launcher_names.cache_clear()
         status._gateway_command_subcommand.cache_clear()
-        assert status.cli_launcher_names() == frozenset({"hermes", "hermes.exe"})
+        assert status.cli_launcher_names() == frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe"})
         assert status.looks_like_gateway_command_line("hermes-canary gateway run") is False
     finally:
         status.cli_launcher_names.cache_clear()
