@@ -23,7 +23,7 @@ FORK = "https://github.com/strnadchristopher/Pantheon"
 BETA_REF = "refs/heads/beta"
 FEEDS = {
     "stable": FORK + "/releases/latest/download/latest.json",
-    "beta": "https://api.github.com/repos/strnadchristopher/Pantheon/git/ref/heads/beta",
+    "beta": FORK + ".git",
 }
 BUILD = re.compile(r"(\d{8}\.\d{4})-([0-9a-f]{12})")
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -77,16 +77,32 @@ def channel() -> str:
     return chosen if chosen in FEEDS else "stable"
 
 
+def _beta_commit() -> str:
+    """The beta branch's commit, asked over Git: GitHub's API allows an address 60 anonymous
+    requests an hour, which every Pantheon process and tool behind it shares."""
+    with tempfile.TemporaryDirectory() as scratch:
+        try:
+            done = subprocess.run([*_git(), "ls-remote", "--exit-code", FEEDS["beta"], BETA_REF], cwd=scratch,
+                                  env=_environment(Path(scratch)), stdin=subprocess.DEVNULL, capture_output=True,
+                                  check=True, text=True, encoding="utf-8", timeout=15)
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"Could not read the Pantheon beta branch: {exc.stderr.strip() or exc}") from exc
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError(f"Could not read the Pantheon beta branch: {exc}") from exc
+    commit, _, ref = done.stdout.strip().partition("\t")
+    if ref != BETA_REF:
+        raise ValueError("Invalid Pantheon beta branch ref")
+    return commit
+
+
 def latest(name: str | None = None) -> Release:
     name = name or channel()
-    with httpx.Client(follow_redirects=name == "stable", timeout=15) as client:
+    if name == "beta":
+        return Release.beta(_beta_commit())
+    with httpx.Client(follow_redirects=True, timeout=15) as client:
         result = client.get(FEEDS[name], headers={"Cache-Control": "no-cache"})
         result.raise_for_status()
         data = result.json()
-    if name == "beta":
-        if data["ref"] != BETA_REF or data["object"]["type"] != "commit":
-            raise ValueError("Invalid Pantheon beta branch ref")
-        return Release.beta(data["object"]["sha"])
     candidate = Release.parse(data["buildId"], data["commit"])
     if candidate.is_beta:
         raise ValueError("Invalid stable release identity")

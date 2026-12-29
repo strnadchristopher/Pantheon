@@ -1,5 +1,6 @@
 """The backend's release channel: Settings' saved choice picks the feed it reads."""
 import json
+import subprocess
 
 import httpx
 import pytest
@@ -77,7 +78,27 @@ def test_advertised_release_reads_the_chosen_feed_and_refetches_on_switch(tmp_pa
     _save(tmp_path, {"backendUpdateChannel": "beta"})
     assert fork._advertised_release() == releases["beta"]
     assert asked == ["stable", "beta"]
-    assert fork.FEEDS["beta"].endswith("/Pantheon/git/ref/heads/beta")
+
+
+def test_beta_is_read_from_the_git_branch_not_the_rate_limited_api(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+
+    def git(*args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=repo,
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    repo.mkdir()
+    git("init", "--quiet", "--initial-branch=main")
+    git("commit", "--quiet", "--allow-empty", "-m", "one")
+    assert "api.github.com" not in fork.FEEDS["beta"]
+    monkeypatch.setattr(fork, "_git", lambda: ["git"])
+    monkeypatch.setitem(fork.FEEDS, "beta", str(repo))
+    monkeypatch.setattr(fork.httpx, "Client", lambda **_: pytest.fail("beta must not use the HTTP API"))
+    with pytest.raises(ValueError, match="Could not read the Pantheon beta branch"):
+        fork.latest("beta")
+    git("branch", "beta")
+    git("commit", "--quiet", "--allow-empty", "-m", "two")  # main moves on; beta does not
+    assert fork.latest("beta") == fork.Release.beta(git("rev-parse", "beta"))
 
 
 @pytest.mark.parametrize("name", ["stable", "beta"])
@@ -103,9 +124,7 @@ async def test_native_runtime_check_uses_the_requested_feed_and_running_identity
     monkeypatch.setattr(update, "cutover_problem", lambda: None)
     commit = "b" * 40
     build = "20261211.0715-" + commit[:12] if name == "stable" else commit
-    payload = {"buildId": build, "commit": commit} if name == "stable" else {
-        "ref": fork.BETA_REF, "object": {"type": "commit", "sha": commit},
-    }
+    payload = {"buildId": build, "commit": commit}
     requests = []
 
     def feed(request):
@@ -116,6 +135,7 @@ async def test_native_runtime_check_uses_the_requested_feed_and_running_identity
     monkeypatch.setattr(fork.httpx, "Client", lambda **kwargs: http_client(
         transport=httpx.MockTransport(feed), **kwargs,
     ))
+    monkeypatch.setattr(fork, "_beta_commit", lambda: requests.append(fork.FEEDS["beta"]) or commit)
     route = "/api/hermes/fork-runtime/check"
     offered = await client.get(route, params={"channel": name})
     assert offered.status_code == 200
