@@ -58,7 +58,7 @@ def test_an_x_server_cannot_touch_the_desktops_display():
 def test_a_visible_display_stops_the_run_before_launch(tmp_path: Path, leak: str):
     broken = tmp_path / "bin" / "bwrap"  # a sandbox that isolates only half of it
     broken.parent.mkdir()
-    broken.write_text(f"""#!/bin/bash
+    broken.write_text(f"""#!/usr/bin/env bash
 while [ "$1" != bash ]; do shift; done
 exec {shutil.which('bwrap')} {leak} --dir /tmp/.X11-unix -- "$@"
 """, encoding="utf-8")
