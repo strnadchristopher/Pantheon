@@ -5,10 +5,15 @@ admission is committed (or its subagent read it); its ``id`` and ``batch`` make 
 admission.
 """
 import json
+import time
 
 from persistence.core.errors import AuthorityRefusal
 
 KEY = 'agent_message_outbox:v1:held'
+SENT_KEY = 'agent_message_outbox:v1:scheduled'
+#: Scheduled messages: (how many, within seconds), to one agent and to all of them.
+EACH_LIMITS = ((2, 3600), (12, 86400))
+ALL_LIMIT = (6, 3600)
 
 
 def _load(raw):
@@ -19,16 +24,16 @@ def _load(raw):
     return held if isinstance(held, dict) else {}
 
 
-def _change(store, edit):
+def _change(store, edit, key=KEY):
     """Run *edit* on the entries under compare-and-swap and return what it returned."""
-    if store.state_meta.get(KEY) is None:
-        store.state_meta.set(KEY, '{}')
+    if store.state_meta.get(key) is None:
+        store.state_meta.set(key, '{}')
     for _ in range(64):
-        raw = store.state_meta.get(KEY)
+        raw = store.state_meta.get(key)
         held = _load(raw)
         result = edit(held)
         value = json.dumps(held, separators=(',', ':'))
-        if value == raw or store.state_meta.replace(KEY, raw, value):
+        if value == raw or store.state_meta.replace(key, raw, value):
             return result
     raise AuthorityRefusal('session_busy', detail='The saved messages kept changing; try again.')
 
@@ -54,3 +59,24 @@ def update(store, ids, **fields):
 def remove(store, ids):
     """Take *ids* out and return the entries this call removed, so two readers never both get one."""
     return _change(store, lambda held: [held.pop(key) for key in ids if key in held])
+
+
+def reserve_scheduled(store, to, now=None):
+    """Count one scheduled message to *to* and return 0, or the seconds until one is allowed."""
+    now = time.time() if now is None else now
+
+    def edit(sent):
+        for who in list(sent):
+            sent[who] = [at for at in sent[who] if now - at < 86400]
+            if not sent[who]:
+                del sent[who]
+        mine, everyone = sent.get(to, []), [at for times in sent.values() for at in times]
+        wait = 0
+        for times, (most, within) in (*((mine, limit) for limit in EACH_LIMITS), (everyone, ALL_LIMIT)):
+            recent = sorted(at for at in times if now - at < within)
+            if len(recent) >= most:
+                wait = max(wait, recent[-most] + within - now)
+        if not wait:
+            sent[to] = [*mine, now]
+        return wait
+    return _change(store, edit, SENT_KEY)

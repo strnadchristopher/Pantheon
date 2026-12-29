@@ -64,6 +64,7 @@ async def _act(authority, session_id, args):
     store = authority_persistence(authority)
     async with async_owner_scope(authority):
         turn, _, _, me, check = await calling(authority, session_id)
+        session_id = me.session_id  # a scheduled run asks and settles from the chat of the agent it acts for
         action, text = args['action'], str(args.get('text') or '').strip()
         if action == 'ask':
             work = partial(asks.create, store, session_id=session_id, seq=turn.seq, project_id=me.project_id,

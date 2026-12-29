@@ -22,6 +22,10 @@ Past either, messages are saved too, delivered later as one, and the main agent 
 A ``delegate_task`` child sends through its parent's chat, signed with its own ID. Its address is
 ``<session>#<subagent>``. Words for it wait in the outbox until it reads them, because the only way into its turn
 (steer) marks text as the user's; once it is gone they go to its parent's chat.
+
+A scheduled run the main agent or a manager created (``session_checkin``) signs as that agent and names its
+schedule; replies go to the agent's chat. Its sends have durable limits (``outbox.reserve_scheduled``), wait apart
+from the agent's own, and never count as the answer to a thread's ask.
 """
 import asyncio
 from collections import deque
@@ -40,7 +44,7 @@ from gateway.project_board_sessions import database
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_coordinator_tools import assignment_digest, check_claim
-from gateway.session_cron import _admit_local_delivery, owner_for_home
+from gateway.session_cron import _admit_local_delivery, frozen_job, owner_for_home
 from gateway.session_display import AGENT_MESSAGE
 from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
@@ -59,6 +63,7 @@ TEXT_LIMIT = 8000
 MAX_HOPS = 4
 HOURLY_LIMIT = 12
 CAPABILITIES = frozenset({'session:create', 'session:read', 'session:submit'})  # create: a manager's first chat
+_SCHEDULE_FULL = 'scheduled messages have reached their limit'
 _ONLY_AGENTS = 'Only a running project thread, Home assignment, Project Manager or main agent can message another agent.'
 DIRECTORY_LIMIT = 40
 TICK_SECONDS = 15
@@ -90,6 +95,11 @@ SENDER_FIELDS = ('agent_name', 'session_id', 'role', 'project', 'subagent_id', '
 
 def _address(session_id, subagent_id=None):
     return f'{session_id}#{subagent_id}' if subagent_id else session_id
+
+
+def _source(sender):
+    """Whose messages these are, for limits and batches: a chat, its subagent, or its schedule."""
+    return _address(sender['session_id'], sender.get('subagent_id') or sender.get('schedule_id'))
 
 
 def stamp(sender, text, described):
@@ -126,6 +136,7 @@ class Agent(NamedTuple):
     project: str = ''
     finished: bool = False
     card: dict | None = None
+    schedule: dict | None = None  # the job, when its own scheduled run is what sends
 
     def wire(self):
         """Who this is, for a client or a model."""
@@ -174,6 +185,24 @@ def agents_of(authority, actor):
             *(Agent(names.get(card['session_id']), card['session_id'], 'thread', card['project_id'],
                     projects[card['project_id']]['name'], card['status'] == 'done', dict(card)) for card in cards),
             *loose]
+
+
+def coordinator_role(store, session_id):
+    if session_id and is_home(store, session_id):
+        return 'main'
+    return 'manager' if session_id and is_project_manager(store, session_id) else None
+
+
+def _scheduled_sender(authority, agents, session_id):
+    """The main agent or manager whose schedule started run *session_id*, addressed at its own chat."""
+    store, job = authority_persistence(authority), frozen_job(authority, session_id)
+    creator = job and job.get('creator_session_id')
+    role = coordinator_role(store, creator)
+    pid = is_project_manager(store, creator) if role == 'manager' else None
+    found = next((agent for agent in agents if role and (agent.role, agent.project_id) == (role, pid)), None)
+    if found is None or not found.session_id or not found.name:
+        raise AuthorityRefusal('permission_denied', detail=_ONLY_AGENTS)
+    return found._replace(schedule={'id': job['id'], 'name': short_line(job.get('title') or job.get('name') or job['id'], 80)})
 
 
 def _sender(authority, agents, session_id):
@@ -254,6 +283,7 @@ async def calling(authority, session_id, *, sending=False):
     if turn is None:
         raise AuthorityRefusal('permission_denied', detail=_ONLY_AGENTS)
     subject = turn.principal_id
+    find_sender = _scheduled_sender if subject == CRON_PRINCIPAL_ID and frozen_job(authority, session_id) else _sender
     if not same_owner(host_owner_subject(), subject):
         if not (subject == CRON_PRINCIPAL_ID or subject.startswith('automation:')):
             raise AuthorityRefusal('permission_denied', detail=_ONLY_AGENTS)
@@ -264,7 +294,7 @@ async def calling(authority, session_id, *, sending=False):
     check()
     actor = SessionActor(subject, authority.profile_id, CAPABILITIES, 'agent_message')
     agents = await asyncio.to_thread(agents_of, authority, actor)
-    return turn, actor, agents, await asyncio.to_thread(_sender, authority, agents, session_id), check
+    return turn, actor, agents, await asyncio.to_thread(find_sender, authority, agents, session_id), check
 
 
 async def _child_calling(authority, child):
@@ -289,7 +319,7 @@ def _child_name(agent):
 def _pair(entry):
     """Messages of one pair wait and arrive together, in order."""
     sender, to = entry['sender'], entry['to']
-    return (_address(sender['session_id'], sender.get('subagent_id')),
+    return (_source(sender),
             _address(to['session_id'] or f'manager:{to["project_id"]}', to.get('subagent_id')))
 
 
@@ -354,6 +384,8 @@ async def deliver(authority, session_id, to, text, child=None):
         turn, actor, agents, me, check = await (_child_calling(authority, child) if child else
                                                 calling(authority, session_id, sending=True))
         recipient, subagent_id, listener = _addressee(agents, me, to, child)
+        if me.schedule and subagent_id:
+            raise AuthorityRefusal('not_found', detail='A scheduled run messages an agent, not its subagent.')
         hops = await asyncio.to_thread(hops_of, store, session_id, turn) + 1
         sender = {**me.wire(), 'hops': hops}
         described = _described(me, recipient)
@@ -361,7 +393,11 @@ async def deliver(authority, session_id, to, text, child=None):
             sender.update(agent_name=_child_name(me), role='subagent', subagent_id=child['subagent_id'],
                           subagent_task=short_line(child['goal'], 120))
             described = f'a subagent working for {me.name}, {described}'
-        address = _address(session_id, sender.get('subagent_id'))
+        if me.schedule:
+            sender['schedule_id'] = me.schedule['id']
+            described = f'{described}, sent by its scheduled run "{me.schedule["name"]}"'
+            text = f'Scheduled check-in "{me.schedule["name"]}":\n\n{text}'
+        address = _source(sender)
         target = {'name': recipient.name, 'role': recipient.role, 'session_id': recipient.session_id,
                   'project_id': recipient.project_id, 'project': recipient.project}
         if subagent_id:
@@ -397,12 +433,18 @@ async def deliver(authority, session_id, to, text, child=None):
                 return result(existing.status, note='Already sent in this turn.')
         entry = {'id': request_id, 'sender': sender, 'described': described, 'text': text, 'to': target,
                  'at': time.time(), 'due': 0, 'why': ''}
-        if held := _hold_for(authority, address, hops):
+        if me.schedule:
+            wait = await asyncio.to_thread(outbox.reserve_scheduled, store, _pair(entry)[1])
+            held = (wait, _SCHEDULE_FULL) if wait else None
+            entry['counted'] = not wait
+        else:
+            held = _hold_for(authority, address, hops)
+        if held:
             wait, entry['why'] = held
             pair = [item['due'] for item in saved if _pair(item) == _pair(entry)]
             entry['due'] = min([time.time() + wait, *pair])
         check()
-        if not entry['why']:
+        if not entry['why'] and not me.schedule:
             sent_this_hour(authority, address).append(time.monotonic())  # before the await: parallel calls each count
         status = await _hand_over(authority, actor, entry, listener, [item for item in saved if _pair(item) == _pair(entry)])
         if status != 'held':
@@ -423,7 +465,8 @@ async def _admit(authority, actor, target, request_id, entry):
         actor, Submission(request_id, SessionRef(authority.profile_id, target),
                           {'text': submission_text(sender, entry['text'])}, 'queue'),
         _agent_message=stamp(sender, entry['text'], entry['described']))
-    if sender['role'] in ('manager', 'main'):  # word from them is what the thread was waiting on
+    # Word from them is what the thread was waiting on; a routine check-in is not.
+    if sender['role'] in ('manager', 'main') and not sender.get('schedule_id'):
         await asyncio.to_thread(_answered, store, target, sender)
     return receipt
 
@@ -496,7 +539,8 @@ async def _tell(authority):
             by_sender.setdefault(_pair(entry)[0], []).append(entry)
     for address, held in by_sender.items():
         first, ids = held[0], [entry['id'] for entry in held]
-        quiet = first['sender']['role'] == 'main' or time.monotonic() - told.get(address, float('-inf')) < TELL_SECONDS
+        own = first['sender']['role'] == 'main' and not first['sender'].get('schedule_id')
+        quiet = own or time.monotonic() - told.get(address, float('-inf')) < TELL_SECONDS
         if not quiet:
             sender = first['sender']
             names = ', '.join(dict.fromkeys(entry['to']['name'] for entry in held))
@@ -509,6 +553,16 @@ async def _tell(authority):
                 continue
             told[address] = time.monotonic()
         await asyncio.to_thread(outbox.update, store, ids, told=True)
+
+
+async def _count_scheduled(store, group):
+    """Whether *group* may go now. It counts as one message, once, however often sending it is tried."""
+    if any(entry.get('counted') for entry in group):
+        return True
+    ids = [entry['id'] for entry in group]
+    wait = await asyncio.to_thread(outbox.reserve_scheduled, store, _pair(group[0])[1])
+    await asyncio.to_thread(outbox.update, store, ids, **({'due': time.time() + wait} if wait else {'counted': True}))
+    return not wait
 
 
 async def flush(authority, now=None):
@@ -527,7 +581,10 @@ async def flush(authority, now=None):
                     await asyncio.to_thread(outbox.update, store, [entry['id'] for entry in group], due=0)
                     subagents.steer_subagent(child, _NUDGE)
             elif due or child:
-                if any(entry['why'] for entry in group):
+                if group[0]['sender'].get('schedule_id'):
+                    if not await _count_scheduled(store, group):
+                        continue
+                elif any(entry['why'] for entry in group):
                     sent_this_hour(authority, address).append(time.monotonic())
                 await _send_saved(authority, group)
         await _tell(authority)
