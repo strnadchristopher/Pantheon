@@ -4,10 +4,13 @@
 use crate::project_manager::clip;
 use crate::wire::{PendingPrompt, PromptKind};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// An answered prompt's receipt stays in the prompt's place this long.
 pub const RECEIPT_FOR: Duration = Duration::from_secs(5);
+/// How long an accepted answer outlives snapshots that still ask its question.
+pub const ANSWER_HELD: Duration = Duration::from_secs(15);
 /// The countdown stands out for the last seconds.
 pub const HURRY: u64 = 15;
 
@@ -166,6 +169,9 @@ pub enum Outcome {
     Approved,
     Denied,
     Timeout,
+    /// A question, answered or passed over in this window.
+    Answered,
+    Skipped,
 }
 
 impl Outcome {
@@ -182,13 +188,103 @@ impl Outcome {
             Self::Approved => "Approved",
             Self::Denied => "Denied",
             Self::Timeout => "Approval timed out",
+            Self::Answered => "Answered",
+            Self::Skipped => "Skipped",
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    Out,
+    Accepted,
+    Failed,
+}
+
+/// The answers given in this window, by prompt. An answered prompt is off the screen from the click
+/// on; one whose answer failed comes back with that answer still here.
+#[derive(Debug, Default)]
+pub struct Answers(BTreeMap<String, (String, Sent, Instant)>);
+
+impl Answers {
+    /// False when this prompt already has its answer.
+    pub fn begin(&mut self, prompt: &str, value: &str, now: Instant) -> bool {
+        if self.hides(prompt, now) {
+            return false;
+        }
+        self.0
+            .insert(prompt.to_owned(), (value.to_owned(), Sent::Out, now));
+        true
+    }
+
+    /// A snapshot read before the answer landed still lists the prompt, for a moment.
+    pub fn hides(&self, prompt: &str, now: Instant) -> bool {
+        self.0.get(prompt).is_some_and(|(_, sent, at)| match sent {
+            Sent::Out => true,
+            Sent::Accepted => now.duration_since(*at) < ANSWER_HELD,
+            Sent::Failed => false,
+        })
+    }
+
+    /// The answer on its way, if there is one.
+    pub fn out(&self, prompt: &str) -> Option<&str> {
+        self.0
+            .get(prompt)
+            .filter(|(_, sent, _)| *sent == Sent::Out)
+            .map(|(value, ..)| value.as_str())
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.0.values().any(|(_, sent, _)| *sent == Sent::Out)
+    }
+
+    pub fn accepted(&mut self, prompt: &str, now: Instant) {
+        if let Some((_, sent, at)) = self.0.get_mut(prompt) {
+            (*sent, *at) = (Sent::Accepted, now);
+        }
+    }
+
+    /// The answer did not go through; it is returned, and kept. One already settled stays so.
+    pub fn refused(&mut self, prompt: &str) -> Option<String> {
+        let (value, sent, _) = self.0.get_mut(prompt)?;
+        (*sent == Sent::Out).then(|| {
+            *sent = Sent::Failed;
+            value.clone()
+        })
+    }
+
+    /// The connection is gone: whether an answer arrived is for the next snapshot to say.
+    pub fn disconnected(&mut self) {
+        for (_, sent, _) in self
+            .0
+            .values_mut()
+            .filter(|(_, sent, _)| *sent == Sent::Out)
+        {
+            *sent = Sent::Failed;
+        }
+    }
+
+    pub fn failed(&self, prompt: &str) -> Option<&str> {
+        self.0
+            .get(prompt)
+            .filter(|(_, sent, _)| *sent == Sent::Failed)
+            .map(|(value, ..)| value.as_str())
+    }
+
+    /// A snapshot came: forget answers to prompts it no longer lists.
+    pub fn follow(&mut self, prompts: &[PendingPrompt], now: Instant) {
+        self.0.retain(|id, (_, sent, at)| match sent {
+            Sent::Out => true,
+            Sent::Accepted => now.duration_since(*at) < ANSWER_HELD,
+            Sent::Failed => prompts.iter().any(|prompt| &prompt.prompt_id == id),
+        });
     }
 }
 
 /// The last approval answered in a chat, shown for a moment in the prompt's place.
 #[derive(Clone, Debug)]
 pub struct Receipt {
+    pub prompt_id: String,
     pub outcome: Outcome,
     pub line: String,
     pub at: Instant,
@@ -288,6 +384,30 @@ mod tests {
             .unwrap()
             .extend(value.as_object().unwrap().clone());
         serde_json::from_value(base).unwrap()
+    }
+
+    #[test]
+    fn an_answered_prompt_stays_gone_and_a_failed_answer_is_kept() {
+        let now = Instant::now();
+        let mut answers = Answers::default();
+        assert!(answers.begin("p", "once", now));
+        assert!(!answers.begin("p", "deny", now), "a second click went out");
+        assert_eq!(answers.out("p"), Some("once"));
+        answers.accepted("p", now);
+        answers.follow(&[], now);
+        assert!(answers.hides("p", now), "a late snapshot brought it back");
+        assert_eq!(answers.refused("p"), None, "a settled answer cannot fail");
+        assert!(!answers.hides("p", now + ANSWER_HELD));
+
+        assert!(answers.begin("q", "Crocus", now));
+        assert_eq!(answers.refused("q").as_deref(), Some("Crocus"));
+        assert!(!answers.hides("q", now));
+        assert_eq!(answers.failed("q"), Some("Crocus"));
+        assert!(answers.begin("q", "Crocus", now), "it can be sent again");
+        answers.disconnected();
+        assert_eq!(answers.failed("q"), Some("Crocus"));
+        answers.follow(&[], now);
+        assert_eq!(answers.failed("q"), None, "the question left");
     }
 
     #[test]

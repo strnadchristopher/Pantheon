@@ -20,6 +20,7 @@ from itertools import pairwise
 
 from frame_capture import CaptureError
 from parity_driver import Unavailable, apply_rect, require
+from slow_answers import double_click, hold, release, sent, stays
 
 HOME = "fixture-shared-home"
 LARGE = [1600, 1100]
@@ -266,6 +267,32 @@ def check_answers(window, out, log):
                         and "attention-refused:att-q3" in f["anchors"], "a refused action did not roll back")
     require("changed since you saw it" in where(frame, "att-q3")[2]["refused"], "the refusal is not a sentence")
     shot(window, out, "attention-refused")
+
+
+def check_slow_ask(window, out, log):
+    """An agent's own ask, answered in Oracle's chat with the gateway seconds behind."""
+    flag(log, "attention-person-ask")
+    window.wait(lambda f: "ask-choice/Blue" in f["anchors"], "the agent's ask has no card")
+    before = sent(log)
+    hold(log)
+    double_click(window, "ask-choice/Blue")
+    window.wait(lambda f: "ask-card" not in f["anchors"] and "ask-answered" in f["anchors"]
+                and where(f, "att-person")[0] == "running", "the answered ask waited for the gateway")
+    shot(window, out, "ask-answered", 0)
+    reads = feed(window.read())["reads"]
+    flag(log, "attention-change")  # the feed still asks
+    window.wait(lambda f: feed(f)["reads"] > reads, "the list was not read again")
+    stays(window, lambda f: "ask-card" not in f["anchors"], "a feed from before the answer brought the ask back")
+    require(sent(log) == before + 1, f"a double click sent {sent(log) - before} answers")
+    release(log, lost=True)
+    window.wait(lambda f: "ask-card" in f["anchors"] and "ask-retry" in f["anchors"], "a lost answer did not bring the ask back")
+    shot(window, out, "ask-lost")
+    window.click("ask-retry")
+    window.wait(lambda f: where(f, "att-person")[2]["line"] == "Booking Blue" and "ask-card" not in f["anchors"],
+                "the retry did not land")
+    require(sent(log) == before + 2, "the retry did not go out once")
+    flag(log, "attention-person-gone")
+    window.wait(lambda f: where(f, "att-person")[0] is None, "the ask's row stayed")
 
 
 def check_review(window, out):
@@ -626,6 +653,7 @@ def journey(window, out, log):
         check(window, out)
     check_live(window, log)
     check_answers(window, out, log)
+    check_slow_ask(window, out, log)
     check_review(window, out)
     check_merge(window, out)
     check_dismiss(window, out)

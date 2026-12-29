@@ -14,6 +14,7 @@ from pathlib import Path
 
 from parity_driver import apply_rect, eventually, require
 from shell_acceptance import set_appearance
+from slow_answers import hold, release
 
 CHAT = "notice-chat"
 YES_NO = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
@@ -141,6 +142,14 @@ def focused(scene):
     scene.shows([], [], "an answer to a busy gateway was not sent again")
     taps = [call["request_id"] for call in scene.answered("n4")]
     require(len(taps) == 2 and taps[0] == taps[1], f"the retry was not the same tap: {taps}")
+
+    hold(Path(scene.log))
+    scene.send({"open": note("n6")})
+    window.click("notice-yes/n6")
+    window.wait(lambda f: f["state"]["notices"]["showing"] == [] and f["state"]["notices"]["sending"] == 1
+                and "notice/n6" not in f["anchors"], "the answered toast waited for the gateway")
+    release(Path(scene.log))
+    scene.shows([], [], "the slow answer did not land")
 
     scene.send({"open": note("n5", answers=False, body="Pick a name for the release.")})
     scene.shows(["n5"], [], "no toast for the fifth")

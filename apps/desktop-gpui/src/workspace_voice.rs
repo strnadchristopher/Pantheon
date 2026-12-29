@@ -1204,7 +1204,7 @@ impl Workspace {
         if let Intent::Choice(index) = intent {
             if owned
                 && call.steering.is_none()
-                && tile.answering.is_none()
+                && !tile.approvals.answers.waiting()
                 && tile.clarify.read(cx).text.trim().is_empty()
                 && let [prompt] = tile.prompts.as_slice()
                 && prompt.kind == PromptKind::Clarify

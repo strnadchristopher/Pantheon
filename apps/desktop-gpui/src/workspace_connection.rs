@@ -54,7 +54,7 @@ impl Workspace {
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
-        self.board_disconnected();
+        self.board_disconnected(cx);
         self.configured = false;
         self.pending_setup = None;
         self.active_list_etag = None;
@@ -182,7 +182,7 @@ impl Workspace {
         self.held.clear();
         self.refresh_after_snapshot.clear();
         self.closed_transcripts.clear();
-        self.board_disconnected();
+        self.board_disconnected(cx);
         self.inbox.loading = false;
         self.listing = false;
         self.history.loading = false;
@@ -249,7 +249,6 @@ impl Workspace {
             tile.running = false;
             tile.turn_clock = TurnClock::default();
             tile.interrupting = false;
-            tile.answering = None;
             tile.approvals.disconnected();
             tile.editing_effort = false;
             if tile.effort_requested.take().is_some() {

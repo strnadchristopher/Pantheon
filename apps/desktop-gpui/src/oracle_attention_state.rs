@@ -143,7 +143,11 @@ impl Workspace {
     fn finish_read(&mut self, reply: Reply, cx: &mut Context<Self>) {
         let attention = &mut self.home.attention;
         match reply.decode::<model::ReadAttention>() {
-            Ok(feed) if feed.not_modified => {}
+            Ok(feed) if feed.not_modified => {
+                if let Some(feed) = &attention.feed {
+                    attention.overlay.settle(feed, Instant::now());
+                }
+            }
             Ok(feed) => {
                 let feed = feed.cleaned();
                 attention.overlay.settle(&feed, Instant::now());
@@ -246,7 +250,7 @@ impl Workspace {
     }
 
     /// Nothing out will answer: actions in flight read as refused, folds wait for the next read.
-    pub(super) fn attention_disconnected(&mut self) {
+    pub(super) fn attention_disconnected(&mut self, cx: &mut Context<Self>) {
         let attention = &mut self.home.attention;
         attention.refresh.reset();
         attention.stale = true;
@@ -264,6 +268,7 @@ impl Workspace {
                 .overlay
                 .refused(&key, model::refusal(&act, "offline"), now);
         }
+        self.follow_ask(cx);
     }
 
     /// Before layout: a stale feed is read once anything shows it.
@@ -308,7 +313,7 @@ impl Workspace {
                     }
                 } else {
                     for key in keys {
-                        self.home.attention.overlay.applied(&key);
+                        self.home.attention.overlay.applied(&key, now);
                     }
                 }
             }
@@ -334,12 +339,17 @@ impl Workspace {
                 match (result, act) {
                     // Answered in the chat or on another client first: say so, and let the
                     // read that follows put the row where it is now.
-                    (Ok(status), _) if status == "already_resolved" => self
-                        .home
-                        .attention
-                        .overlay
-                        .refused(&key, model::ALREADY_ANSWERED.into(), Instant::now()),
-                    (Ok(_), _) => self.home.attention.overlay.applied(&key),
+                    (Ok(status), _) if status == "already_resolved" => {
+                        let overlay = &mut self.home.attention.overlay;
+                        overlay.given.remove(&key);
+                        overlay.refused(&key, model::ALREADY_ANSWERED.into(), Instant::now());
+                    }
+                    (Ok(_), act) => {
+                        self.home.attention.overlay.applied(&key, Instant::now());
+                        if matches!(act, Some(Act::Answer { .. })) {
+                            self.recheck_answer(key, cx);
+                        }
+                    }
                     (Err(reason), Some(act)) => {
                         let why = model::refusal(&act, &reason);
                         self.home
@@ -351,9 +361,23 @@ impl Workspace {
                 }
             }
         }
+        self.follow_ask(cx);
         // Read what is true now; a push follows too, but this answer is the person's own.
         self.read_attention(cx);
         cx.notify();
+    }
+
+    /// An accepted answer hides its question only so long: a gateway still asking then is right.
+    fn recheck_answer(&mut self, key: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |app, cx| {
+            cx.background_executor().timer(model::ANSWER_HELD).await;
+            let _ = app.update(cx, |app, cx| {
+                if app.home.attention.overlay.actions.contains_key(&key) {
+                    app.read_attention(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     // --- the person's actions ----------------------------------------------------------------
@@ -422,6 +446,13 @@ impl Workspace {
         if !self.begin(&key, act.clone(), cx) {
             return;
         }
+        self.home.attention.overlay.given.insert(
+            key.clone(),
+            model::Given {
+                prompt: prompt.clone(),
+                choice: choice.clone(),
+            },
+        );
         let params = model::Answer {
             session_id: session,
             execution_generation: generation,
@@ -433,6 +464,7 @@ impl Workspace {
         if !self.call(Operation::Attention(Op::Act(key.clone())), params, cx) {
             self.refuse_offline(&key, &act);
         }
+        self.follow_ask(cx);
     }
 
     /// Merge asks once more on the row ("Merge PR #41 into main?"), then goes through the

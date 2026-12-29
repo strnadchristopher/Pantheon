@@ -432,7 +432,6 @@ pub struct Tile {
     pub(crate) steps: hermes_desktop_gpui::oracle_steps::Steps,
     pub tool: Option<String>,
     pub interrupting: bool,
-    pub answering: Option<String>,
     pub(crate) approvals: approval_ui::PromptState,
     pub draft_effort: Option<Effort>,
     pub draft_model: Option<hermes_desktop_gpui::model_catalog::ModelChoice>,
@@ -614,7 +613,8 @@ enum Operation {
         tile: u64,
         generation: u64,
     },
-    Answer(u64, PromptKind),
+    /// The chat, and the prompt being answered.
+    Answer(u64, PromptKind, String),
     /// The chat, and the missed approval being settled.
     SettleMissed(u64, String),
     Detach,
@@ -2132,7 +2132,7 @@ The quick brown fox jumps over the lazy dog.
                 || tile.recorder.is_some()
                 || tile.transcribing
                 || tile.interrupting
-                || tile.answering.is_some()
+                || tile.approvals.answers.waiting()
                 || !tile.clarify.read(cx).text.is_empty()
                 || self.voice.has_call(tile.key)
                 || self.is_home(tile)
@@ -2630,14 +2630,14 @@ The quick brown fox jumps over the lazy dog.
         if self.tile().clarify.read(cx).focus.is_focused(window) {
             let tile = self.tile();
             let answer = tile.clarify.read(cx);
-            if !answer.is_composing()
-                && !answer.text.trim().is_empty()
-                && let Some(prompt) = tile
-                    .prompts
-                    .iter()
-                    .find(|p| p.kind == PromptKind::Clarify && p.choices.is_empty())
-            {
-                self.answer(prompt.prompt_id.clone(), answer.text.clone(), cx);
+            let text = answer.text.clone();
+            let ready = !answer.is_composing() && !text.trim().is_empty();
+            let asked = tile
+                .open_prompts()
+                .find(|p| p.kind == PromptKind::Clarify && p.choices.is_empty())
+                .map(|prompt| prompt.prompt_id.clone());
+            if let Some(id) = asked.filter(|_| ready) {
+                self.answer(id, text, cx);
             }
         } else if self.run_builtin_command(self.active, window, cx) {
             // `/new`, `/model` and the gateway's own commands never become a message.
@@ -2886,7 +2886,7 @@ The quick brown fox jumps over the lazy dog.
     pub fn answer(&mut self, prompt_id: String, value: String, cx: &mut Context<Self>) {
         let key = self.active;
         let tile = self.tile();
-        if tile.refreshing || tile.answering.is_some() {
+        if tile.refreshing {
             return;
         }
         let Some(session_id) = tile
@@ -2896,7 +2896,7 @@ The quick brown fox jumps over the lazy dog.
         else {
             return;
         };
-        let Some(prompt) = tile.prompts.iter().find(|prompt| {
+        let Some(prompt) = tile.open_prompts().find(|prompt| {
             prompt.prompt_id == prompt_id
                 && prompt.execution_generation == tile.generation
                 && prompt.multi_select != Some(true)
@@ -2907,8 +2907,17 @@ The quick brown fox jumps over the lazy dog.
             return;
         };
         let execution_generation = prompt.execution_generation;
-        let operation = Operation::Answer(key, prompt.kind);
-        let accepted = match prompt.kind {
+        let (kind, typed) = (prompt.kind, prompt.choices.is_empty());
+        let operation = Operation::Answer(key, kind, prompt_id.clone());
+        // Off the screen now; the gateway hears of it behind that.
+        if let Some(tile) = self.tile_mut(key) {
+            tile.prompt_answering(&prompt_id, &value);
+            if typed {
+                tile.clarify
+                    .update(cx, |editor, cx| editor.set_text(String::new(), cx));
+            }
+        }
+        let accepted = match kind {
             PromptKind::Approval => self.call(
                 operation,
                 Approve {
@@ -2930,8 +2939,13 @@ The quick brown fox jumps over the lazy dog.
                 cx,
             ),
         };
-        if accepted && let Some(tile) = self.tile_mut(key) {
-            tile.answering = Some(prompt_id);
+        if !accepted {
+            if let Some(tile) = self.tile_mut(key) {
+                tile.answer_refused(&prompt_id, cx);
+                tile.notice = Some("Pantheon is not connected. Your answer was not sent.".into());
+            }
+        } else {
+            self.tick_prompts(key, cx);
             // The answer button disappears. Keep keyboard navigation inside the panel.
             if self.board_open() && self.boards.panel.is_some() {
                 self.focus_board_panel();

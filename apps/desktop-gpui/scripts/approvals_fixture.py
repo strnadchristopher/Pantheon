@@ -122,6 +122,13 @@ class ApprovalsLane:
             **({"outcome": outcome} if outcome else {})})
 
     def tick(self):
+        gap = self.fixture.quota_log_path.with_name("approvals-gap") if self.on else None
+        if gap and gap.exists():
+            # The open chat re-reads itself while its question still stands.
+            sid = next(sid for sid, row in self.fixture.sessions.items()
+                       if row["prompts"] and not sid.startswith("ap-"))
+            gap.unlink()
+            self.fixture.event(sid, "session.replay_gap", {})
         for prompt_id, (sid, deadline) in list(self.deadlines.items()):
             if time.monotonic() < deadline:
                 continue
@@ -137,9 +144,6 @@ class ApprovalsLane:
         if prompt is None:
             return {"status": "already_resolved", "prompt_id": p["prompt_id"]}
         value = p["choice" if method == "approval.respond" else "answer"]
-        hold = self.fixture.quota_log_path.with_name("approvals-hold")
-        while hold.exists():
-            time.sleep(0.02)
         approval = prompt["kind"] == "approval"
         self.settled(sid, prompt, ("denied" if value == "deny" else "approved") if approval else None)
         self.fixture.complete(sid, "Left it as it was." if value == "deny" else "Done.")
@@ -185,6 +189,8 @@ class ApprovalsLane:
     def request(self, method, p):
         if not self.on:
             return None
+        if method == "session.resume" and self.fixture.sessions.get(p.get("session_id"), {}).get("prompts"):
+            self.fixture.quota_log_path.with_name("approvals-stale-read").touch()
         if method in ("approval.respond", "clarify.respond"):
             return self.respond(method, p["session_id"], p)
         if method in ("approvals.settings", "approvals.settings.update"):

@@ -2366,9 +2366,9 @@ impl Workspace {
     }
 
     /// The connection dropped: nothing in flight will answer.
-    pub(super) fn board_disconnected(&mut self) {
+    pub(super) fn board_disconnected(&mut self, cx: &mut Context<Self>) {
         self.manager_disconnected();
-        self.oracle_disconnected();
+        self.oracle_disconnected(cx);
         self.boards.listing = None;
         self.boards.files.disconnected();
         self.boards.relist = false;

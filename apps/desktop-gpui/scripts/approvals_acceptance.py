@@ -12,6 +12,7 @@ import os
 import time
 
 from parity_driver import require
+from slow_answers import double_click, hold, release, sent, stays
 
 
 def prompts(frame):
@@ -40,18 +41,17 @@ def receipt(window, *words):
 
 
 def check_chat(window, out, log, look):
-    hold = log.with_name("approvals-hold")
     frame = ask(window, "Tidy the agent notes", "Write to AGENTS.md?")
     require(50 <= prompts(frame)["left"] <= 60 and "composer-prompt-clock" in frame["anchors"], "no countdown")
     require("composer-prompt/session" not in frame["anchors"], "a protected write offers a standing grant")
     shot(window, out, f"pending-{look}", 1.2)
     require(prompts(window.read())["left"] < prompts(frame)["left"], "the countdown stands still")
-    hold.touch()
+    hold(log)
     window.click("composer-prompt/once")
-    window.wait(lambda f: prompts(f)["answering"], "Approve did not leave")
-    shot(window, out, f"approving-{look}", 0.2)
-    hold.unlink()
-    receipt(window, "Approved", "Write to AGENTS.md")
+    frame = receipt(window, "Approved", "Write to AGENTS.md")  # with the gateway yet to say a word
+    require(prompts(frame)["answering"] and not prompts(frame)["open"], "Approve waited for the gateway")
+    release(log)
+    window.wait(lambda f: not prompts(f)["answering"], "the approval did not land")
     shot(window, out, f"approved-{look}")
     window.wait(lambda f: prompts(f)["receipt"] is None, "the receipt never left")
 
@@ -85,6 +85,44 @@ def check_chat(window, out, log, look):
     shot(window, out, f"question-typed-{look}")
     window.click("composer-prompt-skip")
     window.wait(lambda f: not prompts(f)["open"] and not f["state"]["running"], "Skip did not settle the question")
+
+
+def check_slow(window, out, log):
+    """A gateway seconds behind: one click answers at once and once, and a lost answer comes back."""
+    question = "Which name should the spring release carry?"
+    ask(window, "Name the release", question)
+    before = sent(log)
+    hold(log)
+    double_click(window, "composer-prompt/Crocus")
+    receipt(window, "Answered", "Crocus")
+    shot(window, out, "slow-answered", 0)
+    stale = log.with_name("approvals-stale-read")
+    stale.unlink(missing_ok=True)
+    log.with_name("approvals-gap").touch()
+    stays(window, lambda f: not prompts(f)["open"], "a snapshot from before the answer brought the question back", 3)
+    require(stale.exists(), "the chat did not re-read itself while the answer was out")
+    require(sent(log) == before + 1, f"a double click sent {sent(log) - before} answers")
+    release(log, lost=True)
+    window.wait(lambda f: prompts(f)["open"] == [question] and prompts(f)["failed"] == "Crocus"
+                and prompts(f)["receipt"] is None and "composer-prompt-retry" in f["anchors"],
+                "the lost answer did not bring its question back")
+    shot(window, out, "slow-lost")
+    window.click("composer-prompt-retry")
+    receipt(window, "Answered", "Crocus")
+    window.wait(lambda f: not prompts(f)["answering"] and not f["state"]["running"], "the retry did not land")
+    require(sent(log) == before + 2, "the retry did not go out once")
+
+    ask(window, "Draft the invitation", "Who is the invitation for?")
+    hold(log)
+    window.click("composer-prompt-field")
+    window.ids.type_ascii("The whole team")
+    window.ids.key("Return")
+    receipt(window, "Answered", "The whole team")
+    release(log, lost=True)
+    window.wait(lambda f: prompts(f)["failed"] == "The whole team", "the typed answer was lost")
+    shot(window, out, "slow-lost-typed")
+    window.click("composer-prompt-retry")
+    window.wait(lambda f: not prompts(f)["open"] and not f["state"]["running"], "the typed retry did not land")
 
 
 def check_keys(window, out):
@@ -227,6 +265,7 @@ def journey(window, out, log):
             check_chat(window, out, log, look)
             if look == "dark":
                 check_keys(window, out)
+                check_slow(window, out, log)
             check_lists(window, out, look)
         if part != "chats":
             check_settings(window, out, log, look)
