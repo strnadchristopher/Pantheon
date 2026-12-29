@@ -10615,6 +10615,22 @@
             ],
             "default": null,
             "title": "Display Kind"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
           }
         },
         "required": [

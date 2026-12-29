@@ -86,6 +86,23 @@ async def test_agent_traffic_and_the_persons_chat_read_as_two_views_of_one_sessi
 
 
 @pytest.mark.asyncio
+async def test_a_prompt_not_stored_yet_says_which_view_it_was_typed_in(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        home, release = (await _resume(env.viewer))['session_id'], asyncio.Event()
+
+        async def model(event):
+            await release.wait()
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=home, input_id='a', text='Note to agents', audience='conclave')
+        await rpc(env.viewer, 'prompt.submit', session_id=home, input_id='b', text='What is for lunch')
+        pending = (await _resume(env.viewer))['pending']
+        release.set()
+        assert {row['input_id']: row['audience'] for row in pending} == {'a': 'conclave', 'b': 'main'}
+
+
+@pytest.mark.asyncio
 async def test_stored_rows_are_placed_by_kind_and_each_view_pages_whole(tmp_path, monkeypatch):
     """Rows from before Conclave: nothing is rewritten, and no row is in both views or neither."""
     async with project_gateway(tmp_path, monkeypatch) as env:

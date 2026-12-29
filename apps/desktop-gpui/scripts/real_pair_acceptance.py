@@ -27,6 +27,7 @@ from types import SimpleNamespace
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import real_pair_conclave
 from r5_acceptance import hover, open_menu, r5, rows_by_id as rows
 
 VIEWPORTS = {"wide": [1280, 860], "narrow": [1024, 720]}
@@ -1826,6 +1827,11 @@ def agent_messages_across(j, check):
                            ("ANSWER-IDLE version two", answered), ("QUESTION-IDLE which schema?", asked)):
             shows(sid, other, text, sent)
         shot(w, j.out, f"across-reloaded-{homes[sid].lower()}", settle=1)
+
+
+@step
+def conclave(j, check):
+    real_pair_conclave.conclave(j, check, sys.modules[__name__])
 
 
 @step

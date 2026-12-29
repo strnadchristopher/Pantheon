@@ -282,6 +282,21 @@ def install_fakes(port: int) -> None:
     helper_model.set_backend(helper)
 
 
+def hold_turn_store() -> None:
+    """While ``hold-store.json`` holds text a new turn's message contains, that turn waits before storing it."""
+    from agent import turn_context
+    store = turn_context._persist_turn_start
+
+    def held(agent, messages, *args, **kwargs):
+        said = next((_text(m.get("content")) for m in reversed(messages) if m.get("role") == "user"), "")
+        deadline = time.monotonic() + 120
+        while (text := control("hold-store.json", "")) and text in said and time.monotonic() < deadline:
+            time.sleep(0.1)
+        return store(agent, messages, *args, **kwargs)
+
+    turn_context._persist_turn_start = held
+
+
 def write_home(port: int) -> None:
     import yaml
     from hermes_cli import fork_subscriptions as subscriptions
@@ -321,6 +336,7 @@ def main() -> int:
     spawn_context_thread(server.serve_forever, name="real-pair-model").start()
     write_home(port)
     install_fakes(port)
+    hold_turn_store()
     (control / "model-port").write_text(str(port))
     from gateway.run import start_gateway
     ok = asyncio.run(start_gateway(replace=False, verbosity=1, sessions_only=True))

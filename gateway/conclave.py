@@ -135,10 +135,15 @@ def annotate(store, rows, turn=MAIN):
     return placed
 
 
+def home_audience(store, session_id, payload):
+    """The view an admitted input shows in; every other session has only its main one."""
+    from gateway.session_home import is_home
+    return CONCLAVE if audience_of(payload) == CONCLAVE and is_home(store, session_id) else MAIN
+
+
 def start_fields(store, session_id, payload):
     """``message.start``'s ``audience`` and ``header``; empty for a main-chat turn and for any other session."""
-    from gateway.session_home import is_home
-    if audience_of(payload) == MAIN or not is_home(store, session_id):
+    if home_audience(store, session_id, payload) == MAIN:
         return {}
     sender = (payload.get('display_v1') or {}).get('sender') or payload.get(_AGENT_INPUT)
     return {'audience': CONCLAVE,

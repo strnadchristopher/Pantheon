@@ -5981,6 +5981,7 @@ export interface CanonicalPendingAdmission {
   client?: CanonicalClientLabel | null
   automation?: boolean | null
   display_kind?: 'hidden' | 'oracle_handoff' | 'agent_message' | null
+  audience?: 'main' | 'conclave' | null
 }
 export interface CanonicalPendingPrompt {
   kind: 'approval' | 'clarify'
