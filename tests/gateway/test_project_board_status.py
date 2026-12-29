@@ -85,14 +85,25 @@ def start(env, sid, text, automation=False):
     return claimed
 
 
-def finish(env, claimed, reply, outcome='completed'):
+def steered(env, sid, text, more):
+    """A running turn and the message handed to it: ``(claim, the message's admission id)``."""
+    claimed, authority = start(env, sid, text), env['authority']
+    ledger = authority_persistence(authority).admissions
+    ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+                 request_id=f'steer-{uuid.uuid4().hex}', payload={'text': more})
+    joined = ledger.latest_admission(session_id=sid, payload_marker='text').admission_id
+    ledger.steer(epoch=authority.epoch, admission_id=joined, generation=claimed.generation)
+    return claimed, joined
+
+
+def finish(env, claimed, reply, outcome='completed', transfers=None):
     authority = env['authority']
     result = {'final_response': reply, 'messages': []}
     if outcome == 'failed':
         result.update(failed=True, error=reply)
     authority_persistence(authority).admissions.settle(
         epoch=authority.epoch, admission_id=claimed.admission_id, generation=claimed.generation,
-        outcome=outcome, result={'result': result, 'usage': {}})
+        outcome=outcome, result={'result': result, 'usage': {}}, transfers=transfers)
 
 
 def write(env, sid, *messages):
@@ -469,6 +480,67 @@ def test_agent_completion_is_done_survives_refresh_and_a_new_user_turn_clears_it
     run(go(), env)
 
 
+def test_a_stopped_turn_gives_back_the_ask_its_input_cleared(env):
+    """He writes while a question is open, then presses Stop: the question is still his."""
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'Research the options', 'Option B is cheapest. Should I order it?')
+        await needs(env, pid, sid, 'Should I order it?')
+        first = asks.open_for(authority_persistence(env['authority']), sid)['id']
+        claimed = start(env, sid, 'What about C')
+        assert (await listed(env, pid))['status'] == 'running'
+        finish(env, claimed, '', outcome='interrupted')
+        for _ in range(2):
+            card = await listed(env, pid)
+            assert (card['status'], card['detail']) == ('needs_you', 'Should I order it?'), card
+        assert asks.open_for(authority_persistence(env['authority']), sid)['id'] == first, 'the same ask, no new alert'
+        # The same when a message was steered into the turn he stopped.
+        claimed = steered(env, sid, 'What about C', 'And D')
+        assert (await listed(env, pid))['status'] == 'running'
+        finish(env, claimed[0], '', outcome='interrupted', transfers={claimed[1]: True})
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Should I order it?'), card
+        # A turn that does deal with it ends it, and a later Stop does not bring it back.
+        turn(env, sid, 'Skip it', 'Skipped.')
+        assert (await listed(env, pid))['status'] == 'done'
+        finish(env, start(env, sid, 'One more thing'), '', outcome='interrupted')
+        assert (await listed(env, pid))['status'] == 'done'
+    run(go(), env)
+
+
+def test_a_steered_message_leaves_the_reply_it_joined_in_charge(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        claimed, joined = steered(env, sid, 'Research the options', 'Include option C')
+        write(env, sid, {'role': 'user', 'content': 'Research the options'},
+              {'role': 'assistant', 'content': 'C is cheapest. Should I order it?'})
+        finish(env, claimed, 'C is cheapest. Should I order it?', transfers={joined: True})
+        await needs(env, pid, sid, 'Should I order it?')
+    run(go(), env)
+
+
+def test_work_with_an_open_ask_is_not_complete(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        store = authority_persistence(env['authority'])
+        claimed = start(env, sid, 'Deploy it')
+        held = asks.create(store, session_id=sid, seq=claimed.seq, project_id=pid, kind='question',
+                           text='May I restart the gateway?', why='It is live.', level='person')
+        with pytest.raises(ValueError, match='May I restart the gateway'):
+            project_board_sessions.complete_from_agent(env['authority'], sid)
+        asks.clear(store, ask_id=held['id'], reason='It restarted at 4:10.')
+        project_board_sessions.complete_from_agent(env['authority'], sid)
+        # Asked after completing, in the same turn: the ask wins.
+        asks.create(store, session_id=sid, seq=claimed.seq, project_id=pid, kind='question',
+                    text='May I restart it again?', why='It is live.', level='person')
+        finish(env, claimed, 'Deployed.')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'May I restart it again?'), card
+        asks.clear(store, session_id=sid, reason='It restarted at 4:20.')
+        assert (await listed(env, pid))['status'] == 'done'
+    run(go(), env)
+
+
 def test_mark_done_is_done_until_the_user_writes_again(env):
     async def go():
         pid, sid = await board_chat(env, repo='')
@@ -484,6 +556,8 @@ def test_mark_done_is_done_until_the_user_writes_again(env):
             assert (await listed(env, pid))['status'] == 'done'
         turn(env, sid, 'Background process proc_1 finished', '[SILENT]', automation=True)
         assert (await listed(env, pid))['status'] == 'done'
+        finish(env, start(env, sid, 'Now compare option C'), '', outcome='interrupted')
+        assert (await listed(env, pid))['status'] == 'done', 'a Stop does not bring back what he marked done'
         turn(env, sid, 'Now compare option C', 'Option C costs more.')
         card = await listed(env, pid)
         assert (card['status'], card['detail'], stored(env, pid)['completed_by']) == ('done', 'Option C costs more.', None)

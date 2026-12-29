@@ -20,6 +20,7 @@ KINDS = ('question', 'task')
 TEXT_MAX = 600
 CHOICES_MAX = 4
 HOLD = 20 * 60
+NEW_INPUT = 'the thread was given new input'  # the one reason a Stop takes back (``reopen``)
 KEEP = 7 * 24 * 3600  # settled asks stay this long, so a late answer reads as already answered
 YES_NO = ({'id': 'yes', 'label': 'Yes'}, {'id': 'no', 'label': 'No'})
 
@@ -191,7 +192,27 @@ def clear(store, *, ask_id=None, session_id=None, reason='', before_seq=None, no
             if ask['state'] == 'open' and (ask['id'] == ask_id or ask['session_id'] == session_id) and (
                     before_seq is None or ask['seq'] < before_seq):
                 _settle(ask, 'cleared', now, reason=reason)
+                ask['cleared_for'] = before_seq if reason == NEW_INPUT else None
                 ended.append(dict(ask))
         return ended
 
     return _change(store, edit)
+
+
+def cleared_by_input(store, session_id):
+    """The last ask of a chat that new input cleared, if nothing replaced it since."""
+    held = [ask for ask in _load(store.state_meta.get(KEY)).values() if ask['session_id'] == session_id]
+    if any(ask['state'] == 'open' for ask in held):
+        return None
+    return max((ask for ask in held if ask['state'] == 'cleared' and ask.get('cleared_for')),
+               key=lambda ask: ask['cleared_for'], default=None)
+
+
+def reopen(store, ask_id, seq):
+    """Put a cleared ask back where it was: every turn up to *seq* was stopped before it dealt with it."""
+    def edit(asks):
+        ask = asks.get(ask_id)
+        if ask and ask['state'] == 'cleared' and ask.get('cleared_for'):
+            ask.update(state='open', settled_at=0, reason='', cleared_for=None, seq=seq)
+
+    _change(store, edit)
