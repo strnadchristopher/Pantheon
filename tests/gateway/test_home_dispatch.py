@@ -10,7 +10,7 @@ import pytest
 
 from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
 from agent.interrupt_control import InterruptControlMixin
-from gateway import project_board_sessions, session_home_dispatch as dispatch
+from gateway import asks, project_board_sessions, session_home_dispatch as dispatch
 from gateway.response_filters import display_kind_for_event
 from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
 from gateway.session_authority import SessionAuthority
@@ -337,7 +337,10 @@ async def test_home_dispatch_creates_one_running_project_chat_and_returns_one_du
             assert 'outcome' not in notices[0]['display_metadata']['home_task']
         assert task_runs == [sid]
         board = await rpc(viewer, 'projects.board.list', project_id=pid)
-        assert board['cards'][0]['status'] == ('needs_you' if fails else 'done')
+        assert board['cards'][0]['status'] == ('running' if fails else 'done')
+        # A task that broke is its Project Manager's to pick up before the person hears of it.
+        held = asks.open_for(store, sid)
+        assert (held and (held['level'], held['worded'])) == (('manager', False) if fails else None)
 
         # Even the same human on a separate store cannot open the task or receive its notes.
         other_home = tmp_path / 'personal'
