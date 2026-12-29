@@ -153,8 +153,10 @@ class AgentSender(Payload):
 
     agent_name: str
     session_id: str
-    role: str | None = None  # main | manager | thread
+    role: str | None = None  # main | manager | thread | subagent (session_id is then its parent's chat)
     project: str | None = None
+    subagent_id: str | None = None
+    subagent_task: str | None = None
 
 
 class UserEcho(Payload):

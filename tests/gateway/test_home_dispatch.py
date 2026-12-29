@@ -50,7 +50,9 @@ def _tool(authority, runner, event, action=None, *, name='home_dispatch'):
         assert registry.get_entry('home_steer') is None
         assert registry.get_entry('home_project') is None
         if event.internal and event.turn_origin() == 'home_completion':
-            assert ctx.enabled_toolsets == [] and ctx.disabled_toolsets == ['all']
+            assert {item['function']['name'] for item in get_tool_definitions(
+                enabled_toolsets=ctx.enabled_toolsets, disabled_toolsets=ctx.disabled_toolsets, quiet_mode=True,
+                skip_tool_search_assembly=True)} == {'desktop_project'}
 
 
 async def _stop(authority):

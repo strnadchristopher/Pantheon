@@ -254,12 +254,52 @@ _ACTIONS = {
     "switch": lambda args, tid: project_switch(project=args.get("name", ""), task_id=tid)}
 
 
-def _handle_project(args, **kw):
+def handle_project(args, **kw):
     action = _ACTIONS.get((args.get("action") or "").strip())
     if action is None:
         return json.dumps({"success": False, "error": "Unknown desktop project action"})
     return action(args, kw.get("task_id"))
 
+
+PROJECT_SCHEMA = {
+    "name": "desktop_project",
+    "description": (
+        "Create or switch desktop Projects (named workspaces). create: make one; pass path to "
+        "anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. "
+        "switch: move this chat into an existing project by name/slug/id (the chat's workspace "
+        "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
+        "list: all projects + which one this chat is in. configure: set repo/base_branch. "
+        "link_pr: bind an opened pull request number to this chat. complete: this board task is "
+        "finished and verified and the user has nothing left to decide or review, including after "
+        "you carry out their closing instruction (file it, send it, drop it). "
+        "agents: who else is working, on what, in which project (name: one project, finished threads included). "
+        "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
+        "project) to ask about their work, flag a conflict or hand over a finding; "
+        "any answer arrives later as its own turn, so do not wait. "
+        "ask: you are blocked on one specific question, or a task (kind) you are certain no agent can do; it goes "
+        "to your manager first, never for finished work or a review. escalate: hand up an ask you were given. "
+        "settle: an ask is already done or no longer needed."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string",
+                       "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "agents", "message",
+                                "ask", "escalate", "settle"]},
+            "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
+            "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
+            "kind": {"type": "string", "enum": ["question", "task"]},
+            "why": {"type": "string", "description": "ask: why no agent can settle it."},
+            "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
+            "ask": {"type": "string", "description": "escalate, settle: ask id."},
+            "repo": {"type": "string", "description": "GitHub owner/repository"},
+            "base_branch": {"type": "string"},
+            "number": {"type": "integer"},
+            "path": {"type": "string", "description": "create: repo/folder to anchor to."},
+        },
+        "required": ["action"],
+    },
+}
 
 # One action enum instead of three tools: each re-taught "desktop Projects" (244 -> ~145 tok).
 # Consolidated (#95681, maintainer-directed): project_list/create/switch each re-taught "desktop Projects
@@ -267,44 +307,6 @@ def _handle_project(args, **kw):
 registry.register(
     name="desktop_project",
     toolset="project",
-    schema={
-        "name": "desktop_project",
-        "description": (
-            "Create or switch desktop Projects (named workspaces). create: make one; pass path to "
-            "anchor it to a repo/folder. This chat stays where it is and the active project is unchanged. "
-            "switch: move this chat into an existing project by name/slug/id (the chat's workspace "
-            "moves there, the sidebar follows); the intentional way to move the session, not `cd`. "
-            "list: all projects + which one this chat is in. configure: set repo/base_branch. "
-            "link_pr: bind an opened pull request number to this chat. complete: this board task is "
-            "finished and verified and the user has nothing left to decide or review, including after "
-            "you carry out their closing instruction (file it, send it, drop it). "
-            "agents: who else is working, on what, in which project (name: one project, finished threads included). "
-            "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
-            "project) to ask about their work, flag a conflict or hand over a finding; "
-            "any answer arrives later as its own turn, so do not wait. "
-            "ask: you are blocked on one specific question, or a task (kind) you are certain no agent can do; it goes "
-            "to your manager first, never for finished work or a review. escalate: hand up an ask you were given. "
-            "settle: an ask is already done or no longer needed."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "action": {"type": "string",
-                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "agents", "message",
-                                    "ask", "escalate", "settle"]},
-                "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
-                "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
-                "kind": {"type": "string", "enum": ["question", "task"]},
-                "why": {"type": "string", "description": "ask: why no agent can settle it."},
-                "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
-                "ask": {"type": "string", "description": "escalate, settle: ask id."},
-                "repo": {"type": "string", "description": "GitHub owner/repository"},
-                "base_branch": {"type": "string"},
-                "number": {"type": "integer"},
-                "path": {"type": "string", "description": "create: repo/folder to anchor to."},
-            },
-            "required": ["action"],
-        },
-    },
-    handler=_handle_project,
+    schema=PROJECT_SCHEMA,
+    handler=handle_project,
 )

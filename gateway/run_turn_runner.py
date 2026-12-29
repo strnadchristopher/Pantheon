@@ -659,12 +659,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             authority, session_id, _ = self._approval_owner
             if update_turn() or completion_turn():
                 notes = []
-            elif guidance := manager_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
+            elif guidance := manager_guidance(authority, session_id, agent):
                 notes = [*notes, guidance]
             else:
                 if guidance := project_guidance(authority, session_id):
                     notes = [*notes, guidance]
-                if guidance := home_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
+                if guidance := home_guidance(authority, session_id, agent):
                     notes = [*notes, guidance]
                 if guidance := job_guidance(authority, session_id, getattr(agent, 'api_mode', None)):
                     notes = [*notes, guidance]
