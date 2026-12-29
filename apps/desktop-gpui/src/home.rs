@@ -6,6 +6,7 @@ use hermes_desktop_gpui::drafts::Home as SavedHome;
 pub(super) struct Offered {
     pub(super) overview: bool,
     pub(super) attention: bool,
+    pub(super) conclave: bool,
 }
 
 #[derive(Default)]
@@ -16,6 +17,7 @@ pub(super) struct Home {
     /// The tile whose resume in flight leaves the transcript out.
     pub(super) paged: Option<u64>,
     pub(super) opening: Option<super::older_messages::Opening>,
+    pub(super) conclave_focus: std::cell::OnceCell<gpui::FocusHandle>,
     /// What the last connection offered, kept while the next one is dialled, so a dropped
     /// socket does not put Oracle back among the tiles.
     pub(super) offered: Offered,
@@ -82,7 +84,16 @@ impl Workspace {
     }
 
     pub(crate) fn open_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.home_enabled() {
+        self.open_home_view(hermes_desktop_gpui::conclave::View::Main, window, cx);
+    }
+
+    pub(super) fn open_home_view(
+        &mut self,
+        view: hermes_desktop_gpui::conclave::View,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.home_enabled() || !view.is_main() && !self.conclave_supported() {
             return;
         }
         let replacement = self.navigation_replacement(cx);
@@ -120,6 +131,7 @@ impl Workspace {
             self.blank_tile(cx)
         };
         self.home.saved.key = Some(key);
+        self.select_home_transcript(key, view, window, cx);
         self.select_navigation(key, replacement, window, cx);
         self.focus_draft(window, cx);
         self.resume(key, cx);
@@ -134,7 +146,8 @@ impl Workspace {
         {
             return;
         }
-        let paged = self.transcript_pages_supported();
+        self.configure_home_views(key, cx);
+        let paged = self.transcript_pages_supported() || self.conclave_supported();
         self.request_home(key, created, paged, cx);
     }
 

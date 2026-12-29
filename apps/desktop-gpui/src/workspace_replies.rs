@@ -414,7 +414,9 @@ impl Workspace {
                 self.opened(key, reply.into_hydrated_snapshot(Resume::NAME), false, cx)
             }
             Operation::NewestMessages(key) => self.newest_messages(key, reply, cx),
-            Operation::OlderMessages(key, cursor) => self.older_messages(key, &cursor, reply, cx),
+            Operation::OlderMessages(key, cursor, view) => {
+                self.older_messages(key, &cursor, view, reply, cx)
+            }
             Operation::DeliverOutbox(key, id) => self.outbox_reply(key, &id, reply, cx),
             Operation::BusyInput {
                 tile,
@@ -563,6 +565,10 @@ impl Workspace {
                 );
                 self.models.bind_scope(catalog_owner);
                 self.restore_workspace_state(cx);
+                self.offer_conclave(
+                    hermes_desktop_gpui::conclave::View::offered(&runtime.capabilities),
+                    cx,
+                );
                 self.runtime = Some(runtime);
                 self.mark_pantheon_supported();
                 if let Some(status) = self.pending_setup.take() {
@@ -860,6 +866,7 @@ impl Workspace {
         if tile.submission.pending().is_none() {
             return;
         }
+        let audience = tile.submit_view();
         let (sent, completed) = match tile.transition_submission(Submission::Idle) {
             Submission::AwaitingReceipt(sent) => (sent, false),
             Submission::CompletedBeforeReceipt(sent) => (sent, true),
@@ -892,11 +899,11 @@ impl Workspace {
                         tile.send_accepted = Some(Instant::now());
                         tile.approvals.moved_on();
                     }
-                    tile.images.clear();
+                    tile.in_home_view(audience, |tile| tile.images.clear());
                     tile.send_attempts = 0;
                 }
                 if !completed && !already_reconciled {
-                    tile.push_message(Message::plain("user", sent.text));
+                    tile.push_view_message(audience, Message::plain("user", sent.text));
                     tile.animated_from = tile.messages.len();
                     tile.flush_transcript_activity();
                 }

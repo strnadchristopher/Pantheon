@@ -259,7 +259,9 @@ impl Workspace {
             && let Ok(changed) = serde_json::from_value::<Changed>(event.payload.clone())
         {
             let notification = changed.notification;
-            if notification.state == model::State::Open {
+            if notification.state == model::State::Open
+                && !(self.conclave_supported() && !notification.audience.is_main())
+            {
                 if let Some(notification) = self.notices.book.opened(notification) {
                     self.remember_notices();
                     self.show_notice(notification, None, cx);
@@ -465,7 +467,12 @@ impl Workspace {
             Op::Clear => {}
             Op::List => {
                 if let Ok(listed) = reply.decode::<List>() {
-                    let result = self.notices.book.listed(listed.notifications, clock::now());
+                    let notices = listed
+                        .notifications
+                        .into_iter()
+                        .filter(|notice| !self.conclave_supported() || notice.audience.is_main())
+                        .collect();
+                    let result = self.notices.book.listed(notices, clock::now());
                     for id in &result.remove {
                         self.notices.cleared(id);
                     }

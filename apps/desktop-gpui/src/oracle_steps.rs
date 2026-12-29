@@ -111,6 +111,17 @@ impl Steps {
         true
     }
 
+    pub fn remove(&mut self, generation: u64, id: &str) -> Option<Message> {
+        if self.generation != generation {
+            return None;
+        }
+        let index = self
+            .calls
+            .iter()
+            .position(|row| row.tool_call_id.as_deref() == Some(id))?;
+        Some(self.calls.remove(index))
+    }
+
     /// The chat was read mid-turn: take the calls it already made, unless more were seen live.
     pub fn read(&mut self, messages: &[Message], running: bool, generation: u64) {
         if !running {

@@ -152,7 +152,7 @@ impl Workspace {
                     view.child(muted(notice, palette))
                 })
                 .children(
-                    Self::queued_previews(&tile.pending)
+                    Self::queued_previews(&tile.pending, tile.transcript_view())
                         .into_iter()
                         .map(|preview| muted(preview, palette).px(px(8.)).truncate()),
                 )

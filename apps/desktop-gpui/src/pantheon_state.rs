@@ -718,6 +718,8 @@ impl Workspace {
     pub(super) fn visible_chats(&self) -> Vec<String> {
         self.tabs
             .iter()
+            // Conclave shows a different audience. It does not read main-chat notices or marks.
+            .filter(|tile| !tile.showing_conclave())
             .filter(|tile| {
                 if self.board_open() {
                     self.boards.shown == Some(tile.key)

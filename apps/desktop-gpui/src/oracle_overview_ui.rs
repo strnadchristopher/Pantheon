@@ -54,6 +54,11 @@ impl Workspace {
         width: f32,
         cx: &mut Context<Self>,
     ) -> Div {
+        if tile.showing_conclave() {
+            return column()
+                .size_full()
+                .child(self.chat_surface(tile, palette, None, false, cx));
+        }
         let layout = self.split_layout(Pane::Oracle, width);
         let stage = (!layout.covered).then(|| {
             column()

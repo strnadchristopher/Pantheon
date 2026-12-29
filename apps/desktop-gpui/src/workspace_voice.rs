@@ -1502,8 +1502,10 @@ impl Workspace {
                 let mut message = Message::plain("user", steer.text);
                 message.display_kind = Some("composer_steered".into());
                 message.display_metadata = serde_json::json!({"voice_aside": true});
-                tile.push_message(message);
-                tile.scroll_to_bottom();
+                tile.in_transcript(hermes_desktop_gpui::conclave::View::Main, |tile| {
+                    tile.push_message(message);
+                    tile.scroll_to_bottom();
+                });
             } else {
                 tile.notice = Some("The chat could not confirm the spoken correction.".into());
             }

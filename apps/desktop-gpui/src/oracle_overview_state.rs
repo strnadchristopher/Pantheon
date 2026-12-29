@@ -97,6 +97,7 @@ impl Workspace {
     pub(super) fn hold_oracle(&mut self) {
         if let Some(runtime) = &self.runtime {
             self.home.offered = crate::workspace::home::Offered {
+                conclave: self.home.offered.conclave,
                 overview: runtime
                     .capabilities
                     .iter()

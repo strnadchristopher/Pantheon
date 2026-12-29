@@ -170,6 +170,7 @@ mod tests {
             typed: true,
             attachments: Vec::new(),
             busy: None,
+            audience: Default::default(),
             files: Vec::new(),
             delivery: OutboxDelivery::Queued,
         };
