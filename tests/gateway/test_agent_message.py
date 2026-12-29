@@ -1,17 +1,25 @@
 """Threads, Project Managers and the main agent messaging each other through the real tool, owner FIFO and isolated stores."""
 import asyncio
 import json
+import time
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
 
-from gateway import project_board_sessions as sessions
+from agent.delegation_context import delegated_child_context
+from agent.subagents import registry as subagents
+from agent.subagents.toolsets import _resolve_child_toolsets
+from gateway import agent_outbox as outbox, project_board_sessions as sessions
 from gateway import session_agent_message as messages, session_home_dispatch as dispatch
 from agent.tool_dispatch_helpers import make_tool_result_message
 from gateway.agent_identity import MESSAGING_NOTE, agent_name, assign_agent
+from gateway.run import GatewayRunner, _INTERRUPT_REASON_GATEWAY_RESTART
 from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
 from gateway.session_authority import SessionAuthority
 from gateway.session_cli_turn import cli_turn
+from gateway.session_contract import SessionRef
+from gateway.session_cron import _admit_local_delivery
 from gateway.session_local import create_local_session
 from gateway.session_operator import is_viewer_input
 from gateway.run_turn_progress import _tool_complete_payload
@@ -21,8 +29,10 @@ from hermes_cli.sqlite_util import write_txn
 from tests.gateway.test_home_dispatch import _tool, rpc
 from tests.gateway.test_project_manager import board_thread, project_gateway, resolve
 from tests.gateway.test_shared_home import _resume, synthetic_owner
+from tests.gateway.test_unviewed_completion_notes import _restart
 from tests.waiting import async_wait_until
 from tools import project_tools
+from tools.registry import registry
 from tui_gateway.server import _history_to_messages
 from tui_gateway.user_echo import admission_user_echo
 
@@ -96,29 +106,215 @@ async def test_two_threads_exchange_messages_signed_by_the_gateway(tmp_path, mon
             'agent_name': ada, 'session_id': first, 'role': 'thread', 'project': 'Sample project'}
 
 
+def finish():
+    execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
+    return 'Done.'
+
+
 @pytest.mark.asyncio
-async def test_agents_cannot_keep_each_other_awake(tmp_path, monkeypatch):
+async def test_the_brake_holds_messages_and_tells_the_main_agent(tmp_path, monkeypatch):
+    """Past the hop and hourly bounds nothing is refused or lost: it arrives later, as one message."""
     async with project_gateway(tmp_path, monkeypatch) as env:
         use_owner(env, monkeypatch)
+        home = (await _resume(env.viewer))['session_id']
         (first, ada), (_, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
-        results = []
+        results, told, heard = [], [], []
 
         async def model(event):
             sid = event.source.chat_id
-            results.append(await message(sid, bo if sid == first else ada, f'Again {len(results)}'))
-            execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
-            return 'Done.'
+            if sid == home:
+                told.append(event.text)
+            elif len(results) <= messages.MAX_HOPS:
+                results.append(await message(sid, bo if sid == first else ada, f'Again {len(results)}'))
+                if len(results) == messages.MAX_HOPS + 1:
+                    results.append(await message(sid, bo if sid == first else ada, 'One more'))
+            else:
+                heard.append((sid, event.text))
+            return finish()
 
         env.runner._handle_message = model
         await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Start')
-        await async_wait_until(lambda: any(not item['success'] for item in results), what='the chain stopped')
-        assert [item['success'] for item in results] == [True] * messages.MAX_HOPS + [False]
-        assert 'without the user' in results[-1]['error']
+        await async_wait_until(lambda: len(results) == messages.MAX_HOPS + 2 and told, what='held, and the main agent told')
+        assert all(item['success'] for item in results), results
+        assert [item['status'] for item in results[-2:]] == ['held', 'held']
+        assert 'without the user' in results[-1]['note']
+        assert len(told) == 1 and ada in told[0] and bo in told[0] and 'being held' in told[0]
+        await messages.flush(env.authority)
+        assert heard == [], 'held until its time'
+        # Another gateway reads the same store after a restart: nothing here lives in memory.
+        await messages.flush(env.authority, now=time.time() + messages.HOLD_MOST + 1)
+        await async_wait_until(lambda: heard, what='the held messages, as one')
+        assert len(heard) == 1 and heard[0][1].endswith(f'Again {messages.MAX_HOPS}\n\nOne more')
+        assert outbox.entries(env.store) == []
         # The person speaking starts a fresh chain; the hourly limit still holds.
         monkeypatch.setattr(messages, 'HOURLY_LIMIT', 0)
+        results.clear()
         await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='more', text='Go on')
-        await async_wait_until(lambda: len(results) == messages.MAX_HOPS + 2, what='the next turn')
-        assert 'this hour' in results[-1]['error']
+        await async_wait_until(lambda: results, what='the next turn')
+        assert results[0]['status'] == 'held' and 'in an hour' in results[0]['note']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('sender', ['thread', 'manager', 'main', 'assignment'])
+async def test_a_turn_the_gateway_started_can_message(tmp_path, monkeypatch, sender):
+    """A background completion or automatic check runs under ``automation:<route>``, not the person."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        home = (await _resume(env.viewer))['session_id']
+        thread, _ = agent_thread(env, 'voice')
+        target, bo = agent_thread(env, 'screen')
+        if sender == 'assignment':
+            sid = (await sessions.create_task_chat(env.authority, env.owner, 'loose', None)).session_id
+            env.store.state_meta.set(dispatch._ACTIVE, json.dumps({sid: {
+                'principal': env.owner.subject, 'request_id': 'loose', 'title': 'Loose', 'phase': 'new'}}))
+        else:
+            sid = {'thread': thread, 'main': home}.get(sender) or (await resolve(env))['session_id']
+        sent, heard = [], []
+
+        async def model(event):
+            if event.source.chat_id == sid and event.text == 'Check on it':
+                sent.append(await message(sid, bo, 'The build ended'))
+            elif event.source.chat_id == target:
+                heard.append(event.text)
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=sid, input_id='go', text='Start')
+        await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='the first turn')
+        assert await _admit_local_delivery(env.authority, sid, 'Check on it', {}, request_id='check', producer='process')
+        await async_wait_until(lambda: sent, what='the automatic turn')
+        assert admissions(env, sid)[-1].principal_id.startswith('automation:')
+        assert sent[0]['success'], sent
+        await async_wait_until(lambda: heard, what='the message')
+
+
+@pytest.mark.asyncio
+async def test_a_message_sent_while_the_gateway_restarts_is_kept(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        (first, _), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        sent, heard = [], []
+
+        async def model(event):
+            if event.source.chat_id == first:
+                env.runner._draining = True
+                sent.append(await message(first, bo, 'Before the restart'))
+                env.runner._draining = False
+            else:
+                heard.append(event.text)
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Start')
+        await async_wait_until(lambda: sent, what='the send')
+        assert sent[0]['success'] and sent[0]['status'] == 'held', sent
+        assert admissions(env, second) == [] and len(outbox.entries(env.store)) == 1
+        for _ in range(2):  # the second pass finds nothing left to send
+            await messages.flush(env.authority, now=time.time() + messages.RETRY_SECONDS + 1)
+        await async_wait_until(lambda: heard, what='the saved message')
+        assert len(admissions(env, second)) == 1 and heard[0].endswith('Before the restart')
+
+
+@pytest.mark.asyncio
+async def test_saved_words_and_a_resumed_turn_both_deliver_after_a_real_restart(tmp_path, monkeypatch):
+    """A new gateway over the same state.db: the first turn's saved message goes out, and the turn the restart cut
+    messages again from its continuation."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        monkeypatch.setattr('gateway.owner_identity.host_owner_subject', lambda: env.owner.subject)
+        (first, _), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        gateway, sent, heard = [env.authority], [], []
+        monkeypatch.setattr(project_tools, 'project_turn', lambda task_id: (gateway[0], task_id))
+
+        async def model(event):
+            if event.source.chat_id == second:
+                heard.append(event.text)
+                return finish()
+            if not sent:
+                env.runner._draining = True
+                sent.append(await message(first, bo, 'Before'))
+                execution_result.get()['result'] = {'final_response': '', 'interrupted': True, 'failed': False,
+                                                    'interrupt_message': _INTERRUPT_REASON_GATEWAY_RESTART}
+                return ''
+            gateway[0] = messages.owner_for_home(tmp_path)[0]
+            sent.append(await message(first, bo, 'After'))
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Start')
+        await async_wait_until(lambda: sent and not env.store.admissions.list(session_id=first), what='the cut turn')
+        assert sent[0]['status'] == 'held', sent
+        monkeypatch.setattr(GatewayRunner, '_handle_message', lambda self, event: model(event))
+        _, gateway[0] = await _restart(tmp_path, monkeypatch, env.authority)
+        try:
+            gateway[0]._schedule(SessionRef(gateway[0].profile_id, first))  # the runner's startup does this
+            await async_wait_until(lambda: len(sent) == 2, what='the resumed turn')
+            assert sent[1]['success'], sent
+            await messages.flush(gateway[0], now=time.time() + messages.RETRY_SECONDS + 1)
+            await async_wait_until(lambda: 'Before' in ''.join(heard) and 'After' in ''.join(heard), what='both')
+            assert ''.join(heard).count('Before') == ''.join(heard).count('After') == 1
+            assert outbox.entries(gateway[0].persistence) == []
+        finally:
+            gateway[0]._agent_message_watch.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_subagent_messages_signed_as_itself_and_reads_the_reply(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        (first, ada), (second, bo) = agent_thread(env, 'voice'), agent_thread(env, 'screen')
+        monkeypatch.setattr(messages, 'owner_for_home', lambda home: (env.authority, asyncio_loop))
+        asyncio_loop = asyncio.get_running_loop()
+        steered, sent, seen = [], [], []
+        record = {'subagent_id': 'sa-0-x', 'goal': 'Count the ports', 'owner_chat_id': first, 'accepting_steer': True,
+                  'status': 'running', 'agent': SimpleNamespace(steer=lambda text: steered.append(text) or True)}
+
+        def child(**args):
+            with delegated_child_context():
+                return json.loads(registry.dispatch('agent_message', args, task_id='sa-0-x'))
+
+        async def model(event):
+            sid = event.source.chat_id
+            seen.append((sid, event.text, persisted_user_metadata_for_event(event)))
+            if sid == second:
+                note = cli_turn(event.message_id)['api_text']
+                assert f'{first}#sa-0-x' in note and 'not from the user' in note
+                sent.append(await message(sid, f'{first}#sa-0-x', 'Nine'))
+            return finish()
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=first, input_id='go', text='Start')
+        await async_wait_until(lambda: seen and not env.store.admissions.list(session_id=first), what='the parent ended')
+        assert not (await asyncio.to_thread(partial(child, action='message', name=bo, text='x')))['success']
+        monkeypatch.setitem(subagents._active_subagents, 'sa-0-x', record)
+        asked = await asyncio.to_thread(partial(child, action='message', name=bo, text='How many?'))
+        assert asked['success'], asked
+        await async_wait_until(lambda: sent, what='the answer')
+        assert sent[0]['success'] and sent[0]['role'] == 'subagent', sent
+        signed = seen[1][2]['agent_message']
+        assert (signed['agent_name'], signed['role'], signed['session_id'], signed['subagent_id'], signed['subagent_task']) == (
+            f"{ada}'s subagent", 'subagent', first, 'sa-0-x', 'Count the ports')
+        assert steered and 'Nine' not in steered[0], 'an agent\'s words never ride the user\'s steer marker'
+        read = await asyncio.to_thread(partial(child, action='read'))
+        assert [(item['from'], item['text'], item['reply_to']) for item in read['messages']] == [(bo, 'Nine', second)]
+        assert (await asyncio.to_thread(partial(child, action='read')))['messages'] == []
+        listed = await asyncio.to_thread(partial(child, action='agents'))
+        assert listed['you']['role'] == 'subagent'
+        # It ends with a message unread: its parent's chat gets the words.
+        assert (await asyncio.to_thread(partial(child, action='message', name=bo, text='Sure?')))['success']
+        await async_wait_until(lambda: len(sent) == 2, what='the second answer')
+        subagents._active_subagents.pop('sa-0-x')
+        await messages.flush(env.authority)
+        await async_wait_until(lambda: seen[-1][0] == first and len(seen) == 4, what='the parent has them')
+        assert 'finished before reading' in seen[-1][1] and seen[-1][1].endswith('Nine')
+
+
+def test_every_child_of_a_messaging_agent_gets_the_tool_and_no_other_agent_does():
+    parent = SimpleNamespace(enabled_toolsets=['project', 'file', 'terminal'], disabled_toolsets=None, valid_tool_names=[])
+    for asked in (None, ['file']):
+        granted, _ = _resolve_child_toolsets(parent, asked, 'leaf')
+        assert 'agent_messages' in granted and 'project' not in granted
+    assert json.loads(registry.dispatch('agent_message', {'action': 'agents'}, task_id='sa-0-x'))['success'] is False
 
 
 @pytest.mark.asyncio

@@ -493,6 +493,11 @@ def _register_child(
             owner_session_id = get_session_env("HERMES_UI_SESSION_ID", "") or None
     if owner_session_id and (owner_transport is None or owner_session_record is None):
         owner_transport, owner_session_record = _capture_gateway_steer_authority(owner_session_id)
+    owner_chat_id = None  # the gateway chat whose agents this child may message, and be reached through
+    with _quiet(None):
+        from gateway.session_context import get_session_env
+        if get_session_env("HERMES_SESSION_PLATFORM", "") == "local":
+            owner_chat_id = get_session_env("HERMES_SESSION_CHAT_ID", "") or None
     _raw_depth = getattr(child, "_delegate_depth", 1)
     # Precompute preview and explicit profile ownership outside _active_subagents_lock so 10 s roster
     # polls never rescan prompts or run Path.resolve() while holding the registry lock.
@@ -520,6 +525,7 @@ def _register_child(
         # Immutable live gateway/TUI session that commissioned this child.
         # Empty outside those hosts; RPC authority fails closed.
         "owner_session_id": owner_session_id,
+        "owner_chat_id": owner_chat_id,
         "owner_transport": owner_transport,
         "owner_session_record": owner_session_record,
     })

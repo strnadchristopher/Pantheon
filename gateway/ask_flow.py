@@ -124,7 +124,7 @@ async def _hand(authority, store, actor, agents, asker, ask):
     request_id = f'{REQUEST_PREFIX}ask:{ask["id"]}:{ask["level"]}'
     if await asyncio.to_thread(store.admissions.find, principal_id=actor.subject, session_id=target,
                                request_id=request_id) is None:
-        sent = sent_this_hour(authority, ask['session_id'])
+        sent = sent_this_hour(authority, f'ask:{ask["session_id"]}')  # its messages never use up its asks
         if len(sent) >= HOURLY_LIMIT:
             return True  # not now; an ask nobody could take climbs after ``asks.HOLD``
         sent.append(time.monotonic())
