@@ -30,6 +30,7 @@ src/approvals.rs logic
 src/artifact_media.rs logic
 src/artifacts.rs logic
 src/artifacts_ui.rs PARITY_PAGES_ONLY=1
+src/ask_card_ui.rs full
 src/avatar_choice.rs logic
 src/avatar_picker_ui.rs PARITY_SESSION_REF=1
 src/backend_update.rs PARITY_BACKEND_UPDATE_ONLY=1
