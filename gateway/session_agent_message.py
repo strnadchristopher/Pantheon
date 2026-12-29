@@ -128,6 +128,11 @@ def agents_of(authority, actor):
             "SELECT * FROM project_cards WHERE session_id IS NOT NULL AND status NOT IN ('todo','triage') "
             'AND dismissed_at IS NULL ORDER BY rowid DESC') if card['project_id'] in projects and _own(actor, card)]
         names = agent_names.thread_names(db, [card['session_id'] for card in cards])
+        for sid in [card['session_id'] for card in cards if card['session_id'] not in names]:
+            # A continuation keeps the name of the thread it continues. A thread from before agents had names,
+            # or one the person started from the board, is named here: without a name it could neither send
+            # nor be reached.
+            names[sid] = agent_name(authority, sid) or agent_names.name_thread(db, sid)
         loose = _loose(store, db)
     return [*([main] if main.session_id else []),
             *(Agent(row['manager_name'], bound.get(pid), 'manager', pid, row['name']) for pid, row in projects.items()),
@@ -137,7 +142,7 @@ def agents_of(authority, actor):
 
 
 def _sender(authority, agents, session_id):
-    """The calling chat's own entry. A continuation signs with the name of the thread it continues."""
+    """The calling chat's own entry."""
     store = authority_persistence(authority)
     if is_home(store, session_id):
         found = next((agent for agent in agents if agent.role == 'main'), None)
@@ -145,8 +150,6 @@ def _sender(authority, agents, session_id):
         found = next((agent for agent in agents if agent.role == 'manager' and agent.project_id == pid), None)
     else:
         found = next((agent for agent in agents if agent.session_id == session_id), None)
-        if found is not None and found.name is None:
-            found = found._replace(name=agent_name(authority, session_id))
     if found is None:
         raise AuthorityRefusal('permission_denied', detail=_ONLY_AGENTS)
     if found.name is None:

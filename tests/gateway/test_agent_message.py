@@ -232,6 +232,41 @@ async def test_a_message_to_a_busy_agent_waits_for_its_turn_to_end(tmp_path, mon
         assert order[-3:] == [(second, 'end'), (second, 'start'), (second, 'end')]
 
 
+@pytest.mark.asyncio
+async def test_a_thread_without_a_name_is_named_when_agents_look_each_other_up(tmp_path, monkeypatch):
+    """A thread from before agents had names, or one the person started from the board, still sends,
+    receives and is listed."""
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        near, ada = agent_thread(env, 'voice')
+        old = board_thread(env, 'screen')
+        assert agent_name(env.authority, old) is None
+        sent, listed, heard = [], [], []
+
+        async def model(event):
+            sid = event.source.chat_id
+            if event.text == 'Start':
+                sent.append(await message(sid, f'@session:{old}', 'Which port?'))
+                listed.append(json.loads(await asyncio.to_thread(
+                    project_tools._message_action, {'action': 'agents'}, sid)))
+            else:
+                heard.append(sid)
+                if sid == old:
+                    sent.append(await message(sid, ada, 'Port 9'))
+            execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
+            return 'Done.'
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=near, input_id='go', text='Start')
+        await async_wait_until(lambda: len(heard) == 2, what='the unnamed thread answered')
+        name = agent_name(env.authority, old)
+        assert name and name != ada
+        assert [(item['success'], item['to']) for item in sent] == [(True, name), (True, ada)], sent
+        assert heard == [old, near]
+        assert old in {item['session_id'] for item in listed[0]['agents']}
+        assert agent_name(env.authority, old) == name, 'a name once given is kept'
+
+
 def test_a_name_two_projects_share_asks_for_the_session_id():
     def agent(name, sid, pid, finished=False):
         return messages.Agent(name, sid, 'thread', pid, f'Project {pid}', finished)
