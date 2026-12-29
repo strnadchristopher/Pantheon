@@ -142,6 +142,7 @@ def _container_profile() -> str:
 
 
 from approval.context import get_current_session_key
+from gateway import agent_restart, systemd_scope
 from gateway.session_context import get_session_env
 from utils import is_truthy_value
 from approval.gate import (
@@ -1724,6 +1725,9 @@ def terminal_tool(
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            if env_type == "local" and agent_restart.is_restart_request(command) \
+                    and systemd_scope._is_supervised_gateway_process():
+                return json.dumps(agent_restart.restart_from_agent(), ensure_ascii=False)
 
             capture = command_cwd = None
             creator_session = session_id or session_key or task_id or "terminal"
