@@ -40,7 +40,7 @@ When a user says "delegate is capped at N":
 
 ```bash
 # 1. What does the loaded config actually say?
-hermes config get delegation.max_concurrent_children
+pantheon config get delegation.max_concurrent_children
 
 # 2. Did Hermes' truncator or rejector actually fire?
 #    search_files(pattern="Truncated.*delegate_task|Too many tasks", path="~/.hermes/logs/agent.log")

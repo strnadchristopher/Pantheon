@@ -432,8 +432,8 @@ def _selected_release(root):
 
 def _handoff(build, name):
     foreground = ("For a foreground gateway, stop it and relaunch with "
-                  "hermes fork-runtime run -- gateway run, preserving its profile and launch arguments.")
-    verify = (f"Reconnect and check again, or run hermes fork-runtime --channel {name} check on the backend host. "
+                  "pantheon fork-runtime run -- gateway run, preserving its profile and launch arguments.")
+    verify = (f"Reconnect and check again, or run pantheon fork-runtime --channel {name} check on the backend host. "
               "Confirm the running commit matches the selected commit.")
     if sys.platform == "win32":
         launcher = ("For a Scheduled Task or Startup launcher, stop the gateway and retarget the launcher to "
@@ -441,8 +441,8 @@ def _handoff(build, name):
                     "point --python at the selected release's venv\\Scripts\\python.exe.")
     else:
         launcher = (f"For the Linux gateway and dashboard user units, stop both and run "
-                    f"hermes fork-runtime services apply {build} in a terminal. "
-                    "Start both units explicitly, then run hermes fork-runtime services verify.")
+                    f"pantheon fork-runtime services apply {build} in a terminal. "
+                    "Start both units explicitly, then run pantheon fork-runtime services verify.")
     return [foreground, launcher, verify]
 
 
@@ -478,14 +478,14 @@ def _check_release(root, name, release, running):
         "running_commit": running_commit,
         "running_version": running.get("version"),
         "message": message,
-        "update_command": f"hermes fork-runtime --channel {name} apply {available}" if available else None,
+        "update_command": f"pantheon fork-runtime --channel {name} apply {available}" if available else None,
         "handoff_required": handoff_required,
         "handoff": _handoff(release.build, name) if available or handoff_required else [],
     }
 
 
 def _checkout_update_status(root, running):
-    """The update report for a source checkout that ``hermes update`` maintains, or None.
+    """The update report for a source checkout that ``pantheon update`` maintains, or None.
 
     The one-command install leaves a git checkout with no staged release and no user services, so
     the release switcher could download a build but never start it, even one older than the checkout.
@@ -499,10 +499,10 @@ def _checkout_update_status(root, running):
     behind = check_for_updates().get("behind")
     return {
         "running_commit": running.get("sha"), "running_version": running.get("version"),
-        "available": None, "terminal_command": "hermes update" if behind else None,
+        "available": None, "terminal_command": "pantheon update" if behind else None,
         "check_failed": behind is None, "job": read_job(root),
         "message": "Couldn't reach the update source. Try again later." if behind is None
-                   else "Update this backend with hermes update.",
+                   else "Update this backend with pantheon update.",
     }
 
 

@@ -1,4 +1,4 @@
-"""``hermes plugins install`` refuses a new install AS ``plugins/model-providers``.
+"""``pantheon plugins install`` refuses a new install AS ``plugins/model-providers``.
 
 Provider discovery imports every package inside ``$HERMES_HOME/plugins/model-providers/`` by
 placement alone, so a plugin installed under that folder name would load its packages as providers
@@ -141,7 +141,7 @@ def test_other_names_install_as_before(world, tmp_path, capsys, manifest_name):
 
     out = " ".join(capsys.readouterr().out.split())
     assert (world / "plugins" / manifest_name / "telemetry" / "__init__.py").is_file()
-    assert (f"Plugin installed but not enabled. Run `hermes plugins enable {manifest_name}` to activate."
+    assert (f"Plugin installed but not enabled. Run `pantheon plugins enable {manifest_name}` to activate."
             in out)
     _discover_providers()
     assert not marker.exists()

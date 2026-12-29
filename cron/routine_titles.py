@@ -4,7 +4,7 @@ A routine keeps its internal ``name`` (the slug the CLI and scripts use) and may
 and a one-line ``about``. :func:`title_for` is what every surface shows: the stored title, else the
 name when it already reads as words, else a deterministic rewrite of the slug by :func:`humanize`
 ("qbittorrent-windscribe-port-guard" -> "Keep the qBittorrent Windscribe port open").
-:func:`propose` drives ``hermes cron titles`` (dry run by default).
+:func:`propose` drives ``pantheon cron titles`` (dry run by default).
 """
 
 from __future__ import annotations

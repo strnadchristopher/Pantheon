@@ -66,7 +66,7 @@ def _make_profile(
     p.mkdir(parents=True)
     if config:
         # SOUL.md is what the reconciler keys on — it's always seeded by
-        # `hermes profile create`. See container_boot._render_run_script.
+        # `pantheon profile create`. See container_boot._render_run_script.
         (p / "SOUL.md").write_text("# fake profile\n")
     if state is not None or desired_state is not None:
         payload: dict[str, object] = {"timestamp": 1234567890}
@@ -304,7 +304,7 @@ def test_main_skips_reconcile_in_dashboard_container_s6v3(
 
 
 def test_a_named_slots_autostart_intent_boots_the_root_slot(tmp_path: Path) -> None:
-    """An image only ever driven as `hermes -p coder gateway start` has no root state at all.
+    """An image only ever driven as `pantheon -p coder gateway start` has no root state at all.
     Named slots are now registered DOWN unconditionally (one gateway per container), so without
     the root slot inheriting their intent the container boots with ZERO gateways while every
     action reports "registered" — healthy-looking and completely dark."""
@@ -439,4 +439,4 @@ def test_a_failed_record_names_the_slots_own_start_command(
     monkeypatch.setattr("hermes_cli.container_boot.atomic_json_write", refuse)
     reconcile_profile_gateways(hermes_home=hermes_home, scandir=tmp_path / "svc", container_argv=())
 
-    assert f"`hermes -p {profile} gateway start`" in caplog.text
+    assert f"`pantheon -p {profile} gateway start`" in caplog.text

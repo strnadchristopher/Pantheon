@@ -122,15 +122,15 @@ _REFUSED_ARGUMENTS = {
 # with the client. Rides the ``unsupported_command`` refusal as ``data.detail`` (the reason stays the
 # same, so shipped clients keep working); Ink and Desktop print it under the refusal.
 REFUSAL_HINTS = {
-    'backup export': 'Run `hermes profile export [name] -o <file>` in a terminal.',
-    'backup import': 'Run `hermes profile import <archive> [--name <name>]` in a terminal.',
-    'backup snapshot': 'Run `hermes backup --quick` in a terminal (restore: `hermes --cli`, then /backup snapshot restore).',
-    'backup': 'Run `hermes backup --quick` or `hermes profile export|import` in a terminal.',
+    'backup export': 'Run `pantheon profile export [name] -o <file>` in a terminal.',
+    'backup import': 'Run `pantheon profile import <archive> [--name <name>]` in a terminal.',
+    'backup snapshot': 'Run `pantheon backup --quick` in a terminal (restore: `pantheon --cli`, then /backup snapshot restore).',
+    'backup': 'Run `pantheon backup --quick` or `pantheon profile export|import` in a terminal.',
     'platforms pause': 'Send `/platforms pause <name>` from a messaging chat: it acts on the running gateway.',
     'platforms resume': 'Send `/platforms resume <name>` from a messaging chat: it acts on the running gateway.',
-    'handoff': 'Hand off from the classic CLI: `hermes --cli --resume <session>`, then /handoff <platform>.',
-    'pet hatch': 'Generate a pet from the classic CLI (`hermes --cli`, then /pet hatch), or use /pet to pick one.',
-    'worktree': 'Start in a fresh worktree with `hermes -w`, or use the classic CLI (`hermes --cli`).',
+    'handoff': 'Hand off from the classic CLI: `pantheon --cli --resume <session>`, then /handoff <platform>.',
+    'pet hatch': 'Generate a pet from the classic CLI (`pantheon --cli`, then /pet hatch), or use /pet to pick one.',
+    'worktree': 'Start in a fresh worktree with `pantheon -w`, or use the classic CLI (`pantheon --cli`).',
     'palette': 'Type / to search commands (the composer completes and filters them).',
 }
 

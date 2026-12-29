@@ -69,7 +69,7 @@ def test_old_keys_stay_aliases_of_the_catalog_plugins():
 
 
 def test_the_old_bundled_name_finds_the_catalog_entry_but_saved_names_stay_exact(monkeypatch):
-    """`hermes plugins install|info google_meet` accept the old name; a saved install record's name
+    """`pantheon plugins install|info google_meet` accept the old name; a saved install record's name
     (update / repin) never drifts to another entry."""
     entries = [SimpleNamespace(name="google-meet"), SimpleNamespace(name="teams-pipeline")]
     monkeypatch.setattr(plugin_catalog, "load_catalog_live", lambda: entries)
@@ -110,19 +110,19 @@ def test_a_host_isolated_home_is_told_what_the_catalog_plugins_lose(tmp_path, mo
     meet = next(line for line in said if "Google Meet" in line)
     if isolation == "host":
         assert "msgraph_webhook" in teams and "set plugins.isolation: in_process" in teams
-        assert "`hermes meet` is not available" in meet and "set plugins.isolation: in_process" in meet
+        assert "`pantheon meet` is not available" in meet and "set plugins.isolation: in_process" in meet
     else:
         assert "plugins.isolation" not in teams + meet
 
 
 @pytest.mark.parametrize("isolation", ["host", "in_process"])
 def test_a_missing_plugin_command_under_host_isolation_names_the_setting(tmp_path, monkeypatch, isolation):
-    """The plugin host registers no CLI commands, so `hermes meet` is unknown there with the plugin installed and
+    """The plugin host registers no CLI commands, so `pantheon meet` is unknown there with the plugin installed and
     enabled; "enable it" would change nothing. In-process, the plugin is simply not loaded."""
     home = _home(tmp_path, config=f"plugins:\n  enabled: [google-meet]\n  isolation: {isolation}\n")
     (home / "plugins" / "google-meet").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
-    hint = lcm.moved_command_hint("hermes", "meet")
+    hint = lcm.moved_command_hint("pantheon", "meet")
     if isolation == "host":
         assert "set plugins.isolation: in_process" in hint and "Enable it" not in hint
     else:
@@ -154,5 +154,5 @@ def test_a_malformed_profile_config_still_honours_a_pinned_host_isolation(tmp_pa
     home = _home(tmp_path, config="plugins: [unclosed\n")
     (home / "plugins" / "google-meet").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
-    hint = lcm.moved_command_hint("hermes", "meet")
+    hint = lcm.moved_command_hint("pantheon", "meet")
     assert "your administrator pins plugins.isolation: host" in hint and "Enable it" not in hint

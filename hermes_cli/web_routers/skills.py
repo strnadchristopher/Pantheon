@@ -31,7 +31,7 @@ router = APIRouter()
 
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 load_config = late("load_config", "hermes_cli.config")
-# Labels per searched hub source id (matches `hermes skills search` provenance); keep in
+# Labels per searched hub source id (matches `pantheon skills search` provenance); keep in
 # sync with create_source_router()'s source list.
 _SKILL_HUB_SOURCE_LABELS = {
     "official": "Official catalog",
@@ -546,7 +546,7 @@ def _resolve_managed_skill(name: str, path: Optional[str]):
 
 @router.put("/api/skills/lock")
 async def lock_skill(body: SkillLock, profile: Optional[str] = None):
-    """Lock/unlock a skill against AGENT edits (same record as ``hermes curator lock``).
+    """Lock/unlock a skill against AGENT edits (same record as ``pantheon curator lock``).
     The user's own edits (this dashboard's editor, their editor) stay allowed."""
     from tools import skill_usage
 

@@ -172,7 +172,7 @@ def test_doctor_reports_selected_import_tree_not_interpreter_prefix(tmp_path, mo
 
 @pytest.mark.platforms("posix")
 @pytest.mark.parametrize("method, remedy", [
-    ("git", "hermes pm repair"), ("nix", "Nix"), ("docker", "docker pull"), ("apt", "pkg upgrade"),
+    ("git", "pantheon pm repair"), ("nix", "Nix"), ("docker", "docker pull"), ("apt", "pkg upgrade"),
 ])
 def test_remedies_and_launcher_repairs_respect_install_owner(tmp_path, monkeypatch, capsys, method, remedy):
     project, _home, command = _tree(tmp_path, monkeypatch)
@@ -195,7 +195,7 @@ def test_remedies_and_launcher_repairs_respect_install_owner(tmp_path, monkeypat
         assert command.is_symlink() and command.resolve() == entry
     else:
         assert not command.exists()
-        assert "hermes pm repair" not in out
+        assert "pantheon pm repair" not in out
 
 
 def _bundled_tree(tmp_path, monkeypatch, *, app_dir: Path | None = None, cli_name: str = "hermes",
@@ -410,7 +410,7 @@ sys.exit(doctor.run_doctor(Namespace(fix=False)))
 
 
 def _doctor_after_startup(project: Path, inherited: str, tools: Path) -> subprocess.CompletedProcess:
-    """Doctor's command check in a child that boots like `hermes doctor`: real activation first."""
+    """Doctor's command check in a child that boots like `pantheon doctor`: real activation first."""
     repo = Path(__file__).resolve().parents[2]
     # The payload venv stands in for the bundle's own dependencies.
     (site_packages(project.parent / "venv") / "test-deps.pth").write_text(

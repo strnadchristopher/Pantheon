@@ -64,7 +64,7 @@ function __hermes_worktree_here
     test (path resolve $top) = (path resolve $__hermes_worktree)
 end
 
-function hermes --description 'hermes of the activated checkout'
+function pantheon --description 'hermes of the activated checkout'
     if not __hermes_worktree_here
         echo "hermes: $PWD is outside $__hermes_worktree; refusing (the installed command is hidden while this checkout is active)" >&2
         return 1

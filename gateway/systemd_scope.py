@@ -59,7 +59,7 @@ _OOM_PREFERENCE_PREFIX: list[str] = []
 
 def drop_inherited_oom_preference() -> None:
     """A gateway or dashboard backend started from a scoped command (a kanban worker's client,
-    ``hermes update`` in a terminal) serves everyone and outlives that command: go back to a
+    ``pantheon update`` in a terminal) serves everyone and outlives that command: go back to a
     service's score, so it is not killed first in the command's place. Best effort."""
     if not _IS_LINUX:
         return

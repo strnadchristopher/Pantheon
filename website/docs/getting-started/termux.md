@@ -27,7 +27,7 @@ with tagged `vMAJOR.MINOR.PATCH` releases) is not published yet. Both
 channels are signed with the same key.
 
 The package includes Python, Node.js, npm, uv, ripgrep, ffmpeg, and their runtime libraries.
-The first `hermes dashboard` downloads pnpm and installs the web UI's JavaScript dependencies.
+The first `pantheon dashboard` downloads pnpm and installs the web UI's JavaScript dependencies.
 CI builds the native Python wheels and the TUI before it creates the package.
 The device does not compile core dependencies or assemble its base Python
 environment during installation. The package uses Python 3.14 with the bionic
@@ -89,8 +89,8 @@ Do not use the desktop/server `install.sh` or a glibc Linux archive on this targ
 6. Configure a provider, then start the TUI:
 
    ```bash
-   hermes setup
-   hermes --tui
+   pantheon setup
+   pantheon --tui
    ```
 
 The `hermes`, `hermes-agent`, and `hermes-acp` commands use the packaged runtimes.
@@ -111,7 +111,7 @@ pkg update
 pkg upgrade hermes-agent
 ```
 
-`hermes update` refuses to modify an APT-owned installation.
+`pantheon update` refuses to modify an APT-owned installation.
 It prints the package-manager command instead.
 Canary versions contain `~canary.<timestamp>` and sort before the corresponding
 stable version. Each suite only lists its own channel's packages; to move
@@ -124,14 +124,14 @@ This APT installation does not use systemd, launchd, or Windows Scheduled Tasks.
 Run the gateway in a Termux session:
 
 ```bash
-hermes gateway run
+pantheon gateway run
 ```
 
 For a background process:
 
 ```bash
 mkdir -p "${HERMES_HOME:-$HOME/.hermes}/logs"
-nohup hermes gateway run >> "${HERMES_HOME:-$HOME/.hermes}/logs/gateway.log" 2>&1 &
+nohup pantheon gateway run >> "${HERMES_HOME:-$HOME/.hermes}/logs/gateway.log" 2>&1 &
 ```
 
 :::warning Android process limits
@@ -171,7 +171,7 @@ APT removes the package and its command symlinks. It preserves your configuratio
 - **Package not found:** verify the repository entry, then run `pkg update`.
 - **Signature error:** verify the public key fingerprint. Do not use an unsigned repository or bypass the error.
 - **Missing command:** verify that `$PREFIX/bin` is on `PATH`, or reinstall the package.
-- **Missing library or TUI bundle:** report `hermes --version` and the complete error. The core package must not require a local rebuild.
+- **Missing library or TUI bundle:** report `pantheon --version` and the complete error. The core package must not require a local rebuild.
 - **Gateway stops with the screen off:** review Android's battery and background-process limits.
 
-For general diagnostics, run `hermes doctor`.
+For general diagnostics, run `pantheon doctor`.

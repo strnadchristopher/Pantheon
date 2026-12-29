@@ -96,11 +96,11 @@ def test_backup_out_of_credits_leads_with_primary_relogin_and_names_backup_probl
     text = result["final_response"]
     lead = text.split("\n\n", 1)[0]
     # Root cause first: the primary needs a re-login, with the exact command.
-    assert "Anthropic" in lead and "hermes auth add anthropic" in lead
+    assert "Anthropic" in lead and "pantheon auth add anthropic" in lead
     # ...and the backup's own problem is still stated, not dropped.
     assert "out of credits" in lead
     assert "no credits remaining" in text.lower()
-    assert result["primary_auth_failure"]["relogin"] == "hermes auth add anthropic"
+    assert result["primary_auth_failure"]["relogin"] == "pantheon auth add anthropic"
     assert "sk-backup-test" not in text
 
 
@@ -113,7 +113,7 @@ def test_primary_serving_again_reports_only_its_own_failure(home, backup_url):
                     skip_memory=True, save_trajectories=False, platform="cli")
     result = agent.run_conversation("hello", conversation_history=[], task_id="t")
     assert result["failed"] is True
-    assert "hermes auth add anthropic" not in result["final_response"]
+    assert "pantheon auth add anthropic" not in result["final_response"]
     assert "primary_auth_failure" not in result
 
 
@@ -184,14 +184,14 @@ def test_the_exported_primary_failure_never_carries_a_secret_from_the_primarys_e
     from types import SimpleNamespace
 
     agent = SimpleNamespace(provider="custom", _primary_auth_failure=PrimaryAuthFailure(
-        provider="anthropic", error=f"401 from Anthropic for key {secret}", relogin="hermes auth add anthropic",
+        provider="anthropic", error=f"401 from Anthropic for key {secret}", relogin="pantheon auth add anthropic",
         backup="custom"))
     result: dict = {"failed": True, "final_response": "backup refused", "failure_reason": "auth"}
     lead_failed_turn_with_primary_auth(agent, result)
 
     exported: dict = result["primary_auth_failure"]
     assert secret not in exported["error"] and secret not in result["final_response"]
-    assert exported["provider"] == "anthropic" and exported["relogin"] == "hermes auth add anthropic"
+    assert exported["provider"] == "anthropic" and exported["relogin"] == "pantheon auth add anthropic"
 
 
 def test_a_fallback_on_the_primarys_provider_still_leads_with_the_primary():
@@ -207,14 +207,14 @@ def test_a_fallback_on_the_primarys_provider_still_leads_with_the_primary():
         lead_failed_turn_with_primary_auth(agent, result)
         return result
 
-    failure = PrimaryAuthFailure(provider="anthropic", error="token expired", relogin="hermes auth add anthropic",
+    failure = PrimaryAuthFailure(provider="anthropic", error="token expired", relogin="pantheon auth add anthropic",
                                  backup="anthropic")
     backup_route = SimpleNamespace(provider="anthropic", base_url="https://second-account.test/v1",
                                    _primary_auth_failure=failure)
-    assert "hermes auth add anthropic" in failed_turn(backup_route)["final_response"]
+    assert "pantheon auth add anthropic" in failed_turn(backup_route)["final_response"]
 
     serving_again = PrimaryAuthFailure(provider="anthropic", error="token expired",
-                                       relogin="hermes auth add anthropic", backup="custom")
+                                       relogin="pantheon auth add anthropic", backup="custom")
     primary_route = SimpleNamespace(provider="anthropic", base_url="https://api.anthropic.com",
                                     _primary_auth_failure=serving_again)
     assert "primary_auth_failure" not in failed_turn(primary_route)

@@ -82,7 +82,7 @@ Hermes uses `nemo-relay>=0.11,<0.12`. Its dependency configuration installs Rela
 
 Intel Macs and Android/Termux are not supported by this integration. A missing Relay binding does not prevent Hermes from running, but Relay recording and middleware are unavailable. Use the normal Hermes install or update process rather than changing packages in its managed environment. See Relay's [support matrix](https://docs.nvidia.com/nemo/relay/v0.11.1/reference/support-matrix).
 
-Run `hermes doctor` to check whether Relay configuration already applies to the machine. Hermes reads Relay's user and system files; the optional override below replaces only the user file. An enabled observability component can also pick up inherited OTLP endpoint settings. Review [configuration](#how-configuration-is-applied) before assuming a test will export only to a local file.
+Run `pantheon doctor` to check whether Relay configuration already applies to the machine. Hermes reads Relay's user and system files; the optional override below replaces only the user file. An enabled observability component can also pick up inherited OTLP endpoint settings. Review [configuration](#how-configuration-is-applied) before assuming a test will export only to a local file.
 
 ### 1. Create the configuration file
 
@@ -119,14 +119,14 @@ On macOS or Linux:
 
 ```bash
 export HERMES_NEMO_RELAY_PLUGINS_TOML="$PWD/relay-plugins.toml"
-hermes chat --oneshot -q "Use the terminal tool to run pwd, then report the result."
+pantheon chat --oneshot -q "Use the terminal tool to run pwd, then report the result."
 ```
 
 On Windows PowerShell:
 
 ```powershell
 $env:HERMES_NEMO_RELAY_PLUGINS_TOML = Join-Path (Get-Location) "relay-plugins.toml"
-hermes chat --oneshot -q "Use the terminal tool to run pwd, then report the result."
+pantheon chat --oneshot -q "Use the terminal tool to run pwd, then report the result."
 ```
 
 The override applies to Hermes processes started from that shell. For regular use, configure Relay's user file instead, or set the override in the environment that starts your Hermes service. Restart Hermes after changing Relay configuration.
@@ -149,7 +149,7 @@ Get-Content .\hermes-relay\events.jsonl -Tail 1
 
 Look for records named `hermes.session`, `hermes.turn`, and the model operation. If Hermes ran the requested tool, there will also be `terminal` records. Each scope normally has a start and end record with the same `uuid`; `parent_uuid` links it to its parent. The number of records depends on the run, and append mode keeps previous runs in the same file.
 
-If no file appears, run `hermes doctor` and check `hermes logs --level WARNING`. A Relay initialization failure does not necessarily stop Hermes from answering.
+If no file appears, run `pantheon doctor` and check `pantheon logs --level WARNING`. A Relay initialization failure does not necessarily stop Hermes from answering.
 
 Removing the override restores normal Relay discovery; it does **not** turn off a user or system exporter. To stop exporting, update the configuration that enabled the destination and restart Hermes. `OTEL_SDK_DISABLED=true` disables Relay's OTLP exporters, but not ATOF or ATIF.
 
@@ -216,11 +216,11 @@ filename_template = "trajectory-{session_id}.json"
 
 [ATIF](https://docs.nvidia.com/nemo/relay/v0.11.1/configure-plugins/observability/atif) writes a trajectory when its top-level agent scope closes. A long-running gateway session may therefore show turn spans before it has a completed session trajectory; see [continuous gateway sessions](#continuous-gateway-sessions).
 
-The filename uses a Relay trajectory identifier, not necessarily the ID shown by `hermes sessions`. If you need to join ATIF files to traces, use Relay's [correlation reference](https://docs.nvidia.com/nemo/relay/v0.11.1/configure-plugins/observability/about#correlating-trajectories-and-traces).
+The filename uses a Relay trajectory identifier, not necessarily the ID shown by `pantheon sessions`. If you need to join ATIF files to traces, use Relay's [correlation reference](https://docs.nvidia.com/nemo/relay/v0.11.1/configure-plugins/observability/about#correlating-trajectories-and-traces).
 
 ## Available Relay plugins
 
-Relay plugins are separate from [Hermes plugins](../user-guide/features/plugins.md). Configure them in Relay's `plugins.toml`, not with `hermes plugins enable`. The following components are included in the Relay Python package used by Hermes:
+Relay plugins are separate from [Hermes plugins](../user-guide/features/plugins.md). Configure them in Relay's `plugins.toml`, not with `pantheon plugins enable`. The following components are included in the Relay Python package used by Hermes:
 
 | Plugin | What it adds | Does it change live calls? |
 |---|---|---|
@@ -298,7 +298,7 @@ Hermes can continue without Relay plugins after initialization fails. It also sk
 - Sessions remain separately scoped, but that is not separate plugin policy. Use separate Hermes processes when agents need different destinations or trust settings.
 - Changes take effect after the process restarts. Reading a file with no enabled component or selected dynamic plugin does not by itself enable managed middleware.
 
-Run `hermes doctor` to inspect the effective file paths and validation findings. See [Relay's configuration reference](https://docs.nvidia.com/nemo/relay/v0.11.1/configure-plugins/plugin-configuration-files) for discovery locations and merge rules.
+Run `pantheon doctor` to inspect the effective file paths and validation findings. See [Relay's configuration reference](https://docs.nvidia.com/nemo/relay/v0.11.1/configure-plugins/plugin-configuration-files) for discovery locations and merge rules.
 
 ## Continuous gateway sessions
 
@@ -341,13 +341,13 @@ This example enables local collection, not remote sending by the shared-metrics 
 
 The former Hermes `observability/nemo_relay` plugin and the old `HERMES_NEMO_RELAY_ATOF_*` / `HERMES_NEMO_RELAY_ATIF_*` exporter variables are no longer the configuration path.
 
-`hermes update` migrates supported legacy exporter variables in Hermes's `.env`. To run the migration yourself:
+`pantheon update` migrates supported legacy exporter variables in Hermes's `.env`. To run the migration yourself:
 
 ```bash
-hermes migrate relay
+pantheon migrate relay
 ```
 
-Use `hermes migrate relay --all-profiles` for all agent homes. Unless an explicit override is already set, the migration validates the generated configuration, writes `<hermes home>/relay-plugins.toml`, sets the override in that agent's `.env`, and comments out the old variables. The generated file replaces the user file; system configuration still applies. Restart Hermes and check the output.
+Use `pantheon migrate relay --all-profiles` for all agent homes. Unless an explicit override is already set, the migration validates the generated configuration, writes `<hermes home>/relay-plugins.toml`, sets the override in that agent's `.env`, and comments out the old variables. The generated file replaces the user file; system configuration still applies. Restart Hermes and check the output.
 
 Remove the former Hermes plugin entry from `plugins.enabled` as well; the exporter migration does not do that for you. For manual migration, move exporter settings into `plugins.toml`. The [built-in plugin migration note](../user-guide/features/built-in-plugins.md#nemo-relay-native-integration-migration-note) includes a complete migrated configuration.
 
@@ -355,7 +355,7 @@ Remove the former Hermes plugin entry from `plugins.enabled` as well; the export
 
 | Symptom | Check |
 |---|---|
-| No trace file | Run `hermes doctor`, check Relay initialization warnings, and confirm the output directory is writable. If using the override, check that its file exists. |
+| No trace file | Run `pantheon doctor`, check Relay initialization warnings, and confirm the output directory is writable. If using the override, check that its file exists. |
 | File is in an unexpected directory | Relative output paths use Hermes's working directory. Use an absolute path for services. |
 | Duplicate records | A start/end pair sharing a UUID is normal. For duplicate starts or ends, check old append-mode output and whether multiple exporters target the same destination. |
 | Hermes works but a Relay plugin does not | Initialization can fail without stopping Hermes. Check validation, plugin compatibility, integrity, trust policy, and startup warnings. |

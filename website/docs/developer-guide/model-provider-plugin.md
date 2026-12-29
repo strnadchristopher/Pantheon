@@ -18,12 +18,12 @@ Model provider plugins are the third kind of **provider plugin**. The others are
 
 1. **Bundled plugins** — `<repo>/plugins/model-providers/<name>/` — ship with Hermes
 2. **User plugins** — `$HERMES_HOME/plugins/model-providers/<name>/` — drop in a directory; a running process picks it up on its next provider lookup (no restart)
-3. **Installed plugins** — `$HERMES_HOME/plugins/<name>/` (where `hermes plugins install owner/repo` clones) — imported only when `plugin.yaml` declares `kind: model-provider`; every other kind there belongs to the general PluginManager. `model-providers` is the folder from step 2, so `hermes plugins install` refuses a plugin whose own name is `model-providers` (in any letter case), except a re-install of an existing install of that name from its recorded source
+3. **Installed plugins** — `$HERMES_HOME/plugins/<name>/` (where `pantheon plugins install owner/repo` clones) — imported only when `plugin.yaml` declares `kind: model-provider`; every other kind there belongs to the general PluginManager. `model-providers` is the folder from step 2, so `pantheon plugins install` refuses a plugin whose own name is `model-providers` (in any letter case), except a re-install of an existing install of that name from its recorded source
 4. **Legacy single-file** — `<repo>/providers/<name>.py` — back-compat for out-of-tree editable installs
 
-Steps 2 and 3 are **per agent home**: one process that serves several agents (the multiplex gateway a local Desktop attaches to, a `hermes serve` backend) resolves the plugins of whichever agent's `$HERMES_HOME` is bound at lookup time, and a plugin installed in one agent is not visible from another. Install the plugin in every agent that should use it (`hermes -p <profile> plugins install ...`).
+Steps 2 and 3 are **per agent home**: one process that serves several agents (the multiplex gateway a local Desktop attaches to, a `pantheon serve` backend) resolves the plugins of whichever agent's `$HERMES_HOME` is bound at lookup time, and a plugin installed in one agent is not visible from another. Install the plugin in every agent that should use it (`pantheon -p <profile> plugins install ...`).
 
-Updates reach a running process too. `hermes plugins update`, the dashboard and Desktop update, and the gateway's auto-apply tick all end in a forced plugin sweep, which re-scans the agent's provider plugins. A plugin whose tree changed (its catalog pin in `.hermes-catalog.json`, else the mtimes of its Python files and manifest) is dropped whole, package and submodules, then imported again, so its profiles re-register from the new version. New requests use it; a client already built keeps its objects, and anything it imports afterwards comes from the new package, never a mix of the two versions.
+Updates reach a running process too. `pantheon plugins update`, the dashboard and Desktop update, and the gateway's auto-apply tick all end in a forced plugin sweep, which re-scans the agent's provider plugins. A plugin whose tree changed (its catalog pin in `.hermes-catalog.json`, else the mtimes of its Python files and manifest) is dropped whole, package and submodules, then imported again, so its profiles re-register from the new version. New requests use it; a client already built keeps its objects, and anything it imports afterwards comes from the new package, never a mix of the two versions.
 
 **User plugins override bundled plugins of the same name** because `register_provider()` is last-writer-wins. Drop a `$HERMES_HOME/plugins/model-providers/gmi/` directory to replace the built-in GMI profile without touching the repo.
 
@@ -36,7 +36,7 @@ plugins/model-providers/my-provider/
 └── README.md         # Setup instructions (optional)
 ```
 
-The only required file is `__init__.py`. `plugin.yaml` is used by `hermes plugins` for introspection and by the general PluginManager to route the plugin to the right loader; without it, the general loader falls back to a source-text heuristic.
+The only required file is `__init__.py`. `plugin.yaml` is used by `pantheon plugins` for introspection and by the general PluginManager to route the plugin to the right loader; without it, the general loader falls back to a source-text heuristic.
 
 ## Minimal example — a simple API-key provider
 
@@ -81,9 +81,9 @@ That's it. After dropping these two files, the following **auto-wire** with no o
 | Credential resolution | `hermes_cli/auth.py` | `PROVIDER_REGISTRY["acme-inference"]` populated from profile |
 | `--provider` CLI flag | `hermes_cli/main.py` | Accepts `acme-inference` |
 | `/model --provider`, model picker switch | `hermes_cli/providers.py::resolve_provider_full` | Resolves `acme-inference` and every alias to the profile (switch lands on `name`, so `acme` persists as `acme-inference`); user `providers:` / `custom_providers:` blocks keep precedence. A profile with an empty `base_url` (endpoint minted at runtime) resolves too, on the last rung |
-| `hermes model` picker | `hermes_cli/models.py` | Appears in `CANONICAL_PROVIDERS`, model list fetched from `{base_url}/models` |
-| `hermes doctor` | `hermes_cli/doctor.py` | Health check for `ACME_API_KEY` + `{base_url}/models` probe |
-| `hermes setup` | `hermes_cli/config.py` | `ACME_API_KEY` appears in `OPTIONAL_ENV_VARS` and the setup wizard |
+| `pantheon model` picker | `hermes_cli/models.py` | Appears in `CANONICAL_PROVIDERS`, model list fetched from `{base_url}/models` |
+| `pantheon doctor` | `hermes_cli/doctor.py` | Health check for `ACME_API_KEY` + `{base_url}/models` probe |
+| `pantheon setup` | `hermes_cli/config.py` | `ACME_API_KEY` appears in `OPTIONAL_ENV_VARS` and the setup wizard |
 | URL reverse-mapping | `agent/model_metadata.py` | Hostname → provider name for auto-detection |
 | Auxiliary model | `agent/auxiliary_client.py` | Uses `default_aux_model` for compression / summarization |
 | Runtime resolution | `hermes_cli/runtime_provider.py` | Returns correct `base_url`, `api_key`, `api_mode` |
@@ -98,19 +98,19 @@ Full definition in `providers/base.py`. The most useful ones:
 | `name` | str | Canonical id — matches `model.provider` in `config.yaml` and the `--provider` flag |
 | `aliases` | `tuple[str, ...]` | Alternative names resolved by `get_provider_profile()` (e.g. `grok` → `xai`) |
 | `api_mode` | str | `chat_completions` \| `codex_responses` \| `anthropic_messages` \| `bedrock_converse` |
-| `display_name` | str | Human label shown in `hermes model` picker |
+| `display_name` | str | Human label shown in `pantheon model` picker |
 | `description` | str | Picker subtitle |
 | `signup_url` | str | Shown during first-run setup ("get an API key here") |
-| `hidden` | bool | Pre-release: kept off every discovery surface (provider pickers, setup list, dashboard accounts tab) until `listed()` is true — by default once the user signs in by name (`hermes auth add <name>` writes a pool row). Resolution by name is never gated |
+| `hidden` | bool | Pre-release: kept off every discovery surface (provider pickers, setup list, dashboard accounts tab) until `listed()` is true — by default once the user signs in by name (`pantheon auth add <name>` writes a pool row). Resolution by name is never gated |
 | `env_vars` | `tuple[str, ...]` | API-key env vars in priority order; a final `*_BASE_URL` entry is used as the user base-URL override |
 | `base_url` | str | Default inference endpoint |
 | `models_url` | str | Explicit catalog URL (falls back to `{base_url}/models`) |
 | `supports_streaming` | `bool \| None` | `None` (default) preserves transport defaults; `True` opts streaming-capable `external_process` clients into host streaming; `False` disables provider streaming. ACP URLs and session-level streaming disables still take precedence. Only opt in when the client implements the selected API mode's streaming contract, including cancellation and cleanup. |
 | `auth_type` | str | `api_key` \| `oauth_device_code` \| `oauth_external` \| `aws_sdk` \| `external_process` \| any plugin-defined value (login is then provider-owned) |
-| `auth_handler` | `Callable \| None` | Provider-owned `hermes auth add/status/logout/refresh <name>` — see [Provider-owned auth](#provider-owned-auth-auth_handler-refresh_credential) |
+| `auth_handler` | `Callable \| None` | Provider-owned `pantheon auth add/status/logout/refresh <name>` — see [Provider-owned auth](#provider-owned-auth-auth_handler-refresh_credential) |
 | `refresh_credential` | `Callable \| None` | Provider-owned rotation of a pooled OAuth row — same section |
 | `classify_api_error` | `Callable \| None` | Provider-scoped error-classification override — see [Recovery and error classification](#recovery-and-error-classification) |
-| `fallback_models` | `tuple[str, ...]` | Curated list shown when live catalog fetch fails — in the `/model` picker AND the first-time `hermes setup` / `hermes model` API-key flow, which resolve the catalog the same way (`fetch_models()` merged curated-first with `fallback_models`; `fallback_models` alone when the fetch returns `None` or raises) |
+| `fallback_models` | `tuple[str, ...]` | Curated list shown when live catalog fetch fails — in the `/model` picker AND the first-time `pantheon setup` / `pantheon model` API-key flow, which resolve the catalog the same way (`fetch_models()` merged curated-first with `fallback_models`; `fallback_models` alone when the fetch returns `None` or raises) |
 | `supports_vision` | bool | Declares the provider's API accepts image content inside **tool-result** messages (a provider-wide wire capability). Per-model user-image routing comes from `model_capabilities` / models.dev, not from this flag |
 | `model_capabilities` | `dict[str, dict[str, Any]]` | Per-model capability declarations in the `model_overrides` schema — see [Declaring model capabilities](#declaring-model-capabilities) |
 | `default_headers` | `dict[str, str]` | Sent on every request (e.g. an `Editor-Version` header an IDE-subscription API requires); also forwarded by the default `fetch_models()` catalog request. A value that is costly to compute at import (a User-Agent carrying the release) can be deferred with `providers.base.LazyHeaders({"User-Agent": lambda: hermes_user_agent("MyAgent")})`, a `dict` whose callable values run on first read (`hermes_user_agent` is in `hermes_cli.version_info`) |
@@ -255,9 +255,9 @@ meaning says otherwise.
 | `models_url` | Explicit models endpoint (else `{base_url}/models`) | `""` |
 | `auth_type` | `api_key` \| `oauth_device_code` \| `oauth_external` \| `external_process` \| `aws_sdk` \| plugin-defined | `"api_key"` |
 | `supports_streaming` | `None` keeps transport defaults, `True` opts a process client into streaming, `False` disables it | `None` |
-| `supports_health_check` | `False`: `hermes doctor` skips the `/models` probe | `True` |
+| `supports_health_check` | `False`: `pantheon doctor` skips the `/models` probe | `True` |
 | `supports_model_listing` | `False`: `fetch_models()` returns `None` without a network call | `True` |
-| `auth_handler` | Provider-owned `hermes auth add\|status\|logout\|refresh <name>`; truthy return = handled | `None` |
+| `auth_handler` | Provider-owned `pantheon auth add\|status\|logout\|refresh <name>`; truthy return = handled | `None` |
 | `refresh_credential` | Rotates a pooled OAuth row and returns the rotated fields | `None` |
 | `classify_api_error` | Error classification for this provider's failures, before the built-in pipeline | `None` |
 | `supports_vision` | API accepts images inside tool-result messages | `False` |
@@ -284,7 +284,7 @@ meaning says otherwise.
 | `start_device_login` | In-app device-code sign-in: returns `{user_code, verification_url, expires_in, interval, state}` | `None` |
 | `poll_device_login` | One poll of that login: `{status, interval?, credential?, message?}` | `None` |
 | `save_device_login` | Persists the approved credential (core calls it in the session's agent scope) | `None` |
-| `model_setup_flow` | The provider's own `hermes model` step (credential prompt, catalog, persist) | `None` (generic flow for `auth_type`) |
+| `model_setup_flow` | The provider's own `pantheon model` step (credential prompt, catalog, persist) | `None` (generic flow for `auth_type`) |
 | `setup_reasoning_efforts` | Effort levels the setup picker offers for a model; `()` = no reasoning control | `None` (generic ladder) |
 | `fetch_account_usage()` | `/usage` snapshot when no built-in usage fetcher owns the provider | `None` |
 | `resolve_aux_model()` | Live cheap-model id for auxiliary tasks; cached, never raises | `""` (use `default_aux_model`) |
@@ -318,7 +318,7 @@ meaning says otherwise.
 | `runtime_base_url()` | Base URL derived from the credential | `None` (bundled profile, then env or default) |
 | `prepare_pool_entry()` | Turns the selected pool row's secret into the runtime key | the secret as-is |
 | `seed_pool_credentials(suppressed_sources, explicitly_configured)` | Pool rows `{source, access_token, base_url, label}` the provider seeds itself, skipping sources in `suppressed_sources` (plain values, so it works under `plugins.isolation: host`); overriding it replaces generic env seeding (return `[]` for none) | not overridden = generic env seeding |
-| `remove_credential_source()` | `hermes auth remove`: `(sources_to_suppress, hints)` | `None` (generic removal) |
+| `remove_credential_source()` | `pantheon auth remove`: `(sources_to_suppress, hints)` | `None` (generic removal) |
 | `refresh_runtime_credentials()` | Re-mints `(api_key, base_url)` on `unauthorized` \| `stale` \| `auxiliary_unauthorized`; error path only | `None` |
 | `is_stale_credential_error()` | A non-auth error really means the credential went stale (pure) | `False` |
 | `credential_refresh_notice()` | Status line after a successful runtime refresh | `""` (generic wording) |
@@ -355,7 +355,7 @@ meaning says otherwise.
 
 ### Public helpers for a `model_setup_flow`
 
-A provider's own `hermes model` step calls these instead of re-implementing core's config rules:
+A provider's own `pantheon model` step calls these instead of re-implementing core's config rules:
 
 | Helper | What it does |
 |---|---|
@@ -389,7 +389,7 @@ renders nothing for that turn rather than stalling `/usage`, so give your own HT
 timeout.
 
 The bundled `plugins/model-providers/opencode-zen/` profile implements this hook for the
-OpenCode Go plan windows; every `/usage` surface (CLI `hermes usage` and `/usage`, the messaging
+OpenCode Go plan windows; every `/usage` surface (CLI `pantheon usage` and `/usage`, the messaging
 gateway, the TUI/Desktop usage feed) renders the snapshot through the same core formatter.
 
 ```python
@@ -408,7 +408,7 @@ def fetch_account_usage(self, *, api_key=None, base_url=None):
 
 ## External-process (ACP) providers
 
-An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external_process"`, describe how to launch the binary, and supply the client with `create_client`. No core edits are needed — `hermes -m <name>`, `/model`, credential resolution, runtime resolution and the auxiliary client (compression, vision) all key on `auth_type`, not on the provider name. The `copilot-acp` provider in the [`github-copilot` labs plugin](https://github.com/NousResearch/hermes-labs-plugins/tree/main/github-copilot) is a worked out-of-tree example (its client subclasses the public `ACPClient` below).
+An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external_process"`, describe how to launch the binary, and supply the client with `create_client`. No core edits are needed — `pantheon -m <name>`, `/model`, credential resolution, runtime resolution and the auxiliary client (compression, vision) all key on `auth_type`, not on the provider name. The `copilot-acp` provider in the [`github-copilot` labs plugin](https://github.com/NousResearch/hermes-labs-plugins/tree/main/github-copilot) is a worked out-of-tree example (its client subclasses the public `ACPClient` below).
 
 | Field | Purpose |
 |---|---|
@@ -416,7 +416,7 @@ An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external
 | `process_args` | Default argv tail, e.g. `("--mode", "acp")` |
 | `process_command_env_vars` | Env vars that override the binary, checked in order |
 | `process_args_env_var` | Env var that overrides argv (shlex-split) |
-| `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these, also when the plugin ships an `auth_handler` (its `hermes auth add` fills a pool and does not renew the CLI's own login); empty keeps `hermes model`, or `hermes auth add` when an `auth_handler` exists. Read from the declaration only, never by running the CLI |
+| `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these, also when the plugin ships an `auth_handler` (its `pantheon auth add` fills a pool and does not renew the CLI's own login); empty keeps `pantheon model`, or `pantheon auth add` when an `auth_handler` exists. Read from the declaration only, never by running the CLI |
 
 The `process_command_env_vars` and `process_args_env_var` names are executable authority: Hermes' generic env writers (dashboard, MCP and connector installs, `save_env_value`) refuse them, so set them in `.env` or the shell.
 
@@ -460,24 +460,24 @@ An agent CLI keeps its login outside Hermes (a config directory, a keychain entr
 |---|---|
 | Every client | The main agent, its rebuild after a rotation, and the auxiliary client (titles, compression, vision) call `create_client(api_key=<row>, command=..., args=...)` with a pooled row: the runtime picks it through the pool's selection (so `credential_pool_strategies` applies), and the auxiliary client uses the main agent's row while it is in rotation (else the row the pool would serve, read without moving the pool). With an empty pool, `api_key` is the placeholder (the provider id) and your client keeps its default login; a pool whose every row is benched or signed out refuses the request instead (`AuthError`, code `model_rate_limited` naming the soonest reset, or a sign-in-again message), so the CLI never falls back to its default login, which is another account or none. An auxiliary task then moves on to its `fallback_chain` / the main fallback providers. `agent.credential_pool_plugin.external_process_pool_key(name)` returns that same row for spawns core does not make (setup probes, `/usage`), or `None`; a plugin can also import it to detect a Hermes that has this seam. |
 | Usage limit | An error with `status_code = 429` (a `body` with `resets_at` epoch seconds sets the bench until then) benches the row and the next request rotates to the next one, after one retry (at once when the error carries the rejected plan window's `anthropic-ratelimit-unified-*` headers as `response.headers`); `status_code = 402` rotates at once. The default `fill_first` strategy stays on the first row until it is benched, which keeps the prompt cache warm on one account; `round_robin` and `least_used` move on each runtime resolution (not each turn: a session keeps its row until it is benched; a one-shot run can resolve more than once), and each pick is saved under the auth-store lock, so concurrent processes advance it too. |
-| Signed out | An error with `status_code = 401` and `body = {"type": "invalid_token"}` (any reason in the pool's terminal set) takes the row out of rotation; `hermes auth list` shows it as signed out until `hermes auth reset <name> <row>`. |
+| Signed out | An error with `status_code = 401` and `body = {"type": "invalid_token"}` (any reason in the pool's terminal set) takes the row out of rotation; `pantheon auth list` shows it as signed out until `pantheon auth reset <name> <row>`. |
 
-`hermes auth list/remove/reset/priority` stay core's. Rows are per agent, and a named agent never reads an external agent CLI's rows through the root `auth.json` fallback that API-key pools use (`hermes_cli.auth_plugin_providers.pool_is_per_profile`). Rotation happens between requests (core builds a new client), so a client keeps one login for its whole life.
+`pantheon auth list/remove/reset/priority` stay core's. Rows are per agent, and a named agent never reads an external agent CLI's rows through the root `auth.json` fallback that API-key pools use (`hermes_cli.auth_plugin_providers.pool_is_per_profile`). Rotation happens between requests (core builds a new client), so a client keeps one login for its whole life.
 
 `agent.copilot_acp_client.CopilotACPClient` is a deprecated alias of `ACPClient` with the old GitHub Copilot launch defaults. The module keeps its whole former surface for listed catalog plugins pinned to it (`ACP_MARKER_BASE_URL`, its former private helpers, `subprocess` for `Popen` patching); the first access of any of its names warns once per process. Subclass `ACPClient` instead (set `placeholder_model` to your own placeholder id). The alias stays for at least two minor releases.
 
 ### Picker rows for non-api-key plugins
 
-Every registered profile joins `CANONICAL_PROVIDERS` by slug (a plugin re-declaring a built-in slug such as `bedrock` is deduped, never doubled), so external-process and OAuth plugins appear in `hermes model`, `/model` and the Desktop model selector alongside the built-in providers. Visibility is gated by credentials, not by `auth_type`:
+Every registered profile joins `CANONICAL_PROVIDERS` by slug (a plugin re-declaring a built-in slug such as `bedrock` is deduped, never doubled), so external-process and OAuth plugins appear in `pantheon model`, `/model` and the Desktop model selector alongside the built-in providers. Visibility is gated by credentials, not by `auth_type`:
 
 | `auth_type` | Row is listed / `authenticated` when | Model list |
 |---|---|---|
-| `external_process` | the binary resolves (`process_command` or one of `process_command_env_vars` is on `PATH`), or `base_url` is `acp+tcp://…` — the same structural gate `hermes auth status` reports. A resolving binary is also the sign-in evidence (`auth_verified`) the Desktop model selector's explicit-only filter uses, so the row shows there like any signed-in provider does | `fetch_models()` (your subprocess probe), else `fallback_models` |
-| `oauth_external` / `oauth_device_code` | the credential pool holds a row for the slug with a live (non-expired) token — `hermes auth status <name>` and `list_available_providers().authenticated` both read the pool; an expired row with `refresh_token` and a `refresh_credential` hook reports `needs_refresh` | `fetch_models()` with the pooled token, else `fallback_models` (declare at least one) |
+| `external_process` | the binary resolves (`process_command` or one of `process_command_env_vars` is on `PATH`), or `base_url` is `acp+tcp://…` — the same structural gate `pantheon auth status` reports. A resolving binary is also the sign-in evidence (`auth_verified`) the Desktop model selector's explicit-only filter uses, so the row shows there like any signed-in provider does | `fetch_models()` (your subprocess probe), else `fallback_models` |
+| `oauth_external` / `oauth_device_code` | the credential pool holds a row for the slug with a live (non-expired) token — `pantheon auth status <name>` and `list_available_providers().authenticated` both read the pool; an expired row with `refresh_token` and a `refresh_credential` hook reports `needs_refresh` | `fetch_models()` with the pooled token, else `fallback_models` (declare at least one) |
 
 The catalog cache is keyed on the profile's `process_command_env_vars` / `process_args_env_var` values, so pointing `HERMES_<X>_COMMAND` at a different binary re-discovers models. Executable discovery is not a login check: an unauthenticated CLI still lists, and the subprocess reports the failure at first use.
 
-Selecting the row in `hermes model` (and the setup wizard) runs one generic flow keyed by the profile's `auth_type`: external-process profiles are launch-checked (`resolve_external_process_provider_credentials`), OAuth profiles need a live pool row (otherwise the flow prints `hermes auth add <name>` and stops), then the merged catalog is offered and `config.model` is persisted with the profile's `base_url`/`api_mode`. No `_model_flow_*` entry in core is needed.
+Selecting the row in `pantheon model` (and the setup wizard) runs one generic flow keyed by the profile's `auth_type`: external-process profiles are launch-checked (`resolve_external_process_provider_credentials`), OAuth profiles need a live pool row (otherwise the flow prints `pantheon auth add <name>` and stops), then the merged catalog is offered and `config.model` is persisted with the profile's `base_url`/`api_mode`. No `_model_flow_*` entry in core is needed.
 
 #### Optional external-process hooks
 
@@ -581,17 +581,17 @@ Every `api_mode` gate (`determine_api_mode`, runtime resolution, agent construct
 | `aws_sdk` | AWS SDK credential chain (IAM role, profile, env) | `bedrock` plugin only |
 | `external_process` | Auth handled by a subprocess the agent spawns (see [External-process providers](#external-process-acp-providers)) | out-of-tree ACP plugins (e.g. `copilot-acp` in the `github-copilot` labs plugin) |
 
-Every profile is mirrored into Hermes' auth registry under the `auth_type` it declares (two exclusions: an `api_key` profile with empty `env_vars`, and the aggregator/user-supplied slugs `openrouter`/`custom` plus the bespoke-refresh built-ins `kimi-coding`/`kimi-coding-cn`/`zai`), so `hermes auth`,
+Every profile is mirrored into Hermes' auth registry under the `auth_type` it declares (two exclusions: an `api_key` profile with empty `env_vars`, and the aggregator/user-supplied slugs `openrouter`/`custom` plus the bespoke-refresh built-ins `kimi-coding`/`kimi-coding-cn`/`zai`), so `pantheon auth`,
 `--provider <name>` and runtime resolution accept it whatever its shape. What differs is who performs the
 login: `api_key` profiles get the built-in key prompt / env-var resolution; every other `auth_type` is
 **provider-owned** — the plugin ships the two hooks below, and a non-api-key profile without an
-`auth_handler` makes `hermes auth add <name>` fail with a clear "ships no auth_handler" error instead of
+`auth_handler` makes `pantheon auth add <name>` fail with a clear "ships no auth_handler" error instead of
 silently doing nothing.
 
 ## Provider-owned auth (`auth_handler`, `refresh_credential`)
 
 `auth_type` describes *what kind* of credential a provider needs; `auth_handler` is how the plugin
-**acquires** it — its own device-code / OIDC / IdC flow inside the existing `hermes auth` command family
+**acquires** it — its own device-code / OIDC / IdC flow inside the existing `pantheon auth` command family
 (model-provider manifests are skipped by the generic command-plugin loader, so `register(ctx)` is not the
 way to add commands). `refresh_credential` is how the credential pool **rotates** a pooled token the plugin
 stored.
@@ -634,13 +634,13 @@ register_provider(ProviderProfile(
 
 | Contract | |
 |---|---|
-| `auth_handler(action, args)` | `args` is the parsed `hermes auth` namespace for CLI actions; the interactive setup picker passes a minimal namespace carrying only `provider`, so read options with `getattr(args, name, None)`. Truthy = handled (Hermes prints nothing more, exit 0); falsy = fall back to the built-in path **for that action**. An exception becomes `SystemExit("<provider> auth handler failed for `&lt;action&gt;`: …")`. |
-| `refresh_credential(entry)` | Receives the `PooledCredential`; returns a mapping of rotated values or `None`. Keys that are `PooledCredential` fields (`access_token`, `refresh_token`, `expires_at_ms`, …) replace the row's fields; every other key (`expires_in`, `token_type`, `scope` — the raw token-endpoint shape) lands in `entry.extra` and round-trips through `auth.json`. Returning `None`/an empty mapping means the plugin could not rotate: the row is benched exactly like a failed refresh request (never reported as refreshed, so a dead bearer is not replayed). Its presence is what makes the provider *refreshable* — `hermes auth refresh <name>` and the main-loop 401 recovery call it through the pool with no core name list involved; the auxiliary client's 401 recovery reaches it only for pooled rows it already treats as recoverable (api-key rows and the built-in OAuth routes). |
-| Refresh failures | Raise `hermes_cli.auth_constants.AuthError(..., relogin_required=True)` (or with `code` `invalid_grant` / `invalid_token` / `refresh_token_reused`) when the grant is dead: the row goes **DEAD**, leaves rotation and Hermes logs a WARNING naming `hermes auth add <name>`. Any other exception (network, 429, 5xx) is transient — the row is benched for one cooldown and retried. |
+| `auth_handler(action, args)` | `args` is the parsed `pantheon auth` namespace for CLI actions; the interactive setup picker passes a minimal namespace carrying only `provider`, so read options with `getattr(args, name, None)`. Truthy = handled (Hermes prints nothing more, exit 0); falsy = fall back to the built-in path **for that action**. An exception becomes `SystemExit("<provider> auth handler failed for `&lt;action&gt;`: …")`. |
+| `refresh_credential(entry)` | Receives the `PooledCredential`; returns a mapping of rotated values or `None`. Keys that are `PooledCredential` fields (`access_token`, `refresh_token`, `expires_at_ms`, …) replace the row's fields; every other key (`expires_in`, `token_type`, `scope` — the raw token-endpoint shape) lands in `entry.extra` and round-trips through `auth.json`. Returning `None`/an empty mapping means the plugin could not rotate: the row is benched exactly like a failed refresh request (never reported as refreshed, so a dead bearer is not replayed). Its presence is what makes the provider *refreshable* — `pantheon auth refresh <name>` and the main-loop 401 recovery call it through the pool with no core name list involved; the auxiliary client's 401 recovery reaches it only for pooled rows it already treats as recoverable (api-key rows and the built-in OAuth routes). |
+| Refresh failures | Raise `hermes_cli.auth_constants.AuthError(..., relogin_required=True)` (or with `code` `invalid_grant` / `invalid_token` / `refresh_token_reused`) when the grant is dead: the row goes **DEAD**, leaves rotation and Hermes logs a WARNING naming `pantheon auth add <name>`. Any other exception (network, 429, 5xx) is transient — the row is benched for one cooldown and retried. |
 | Concurrency | The hook runs under the shared `auth.json` lock. Before calling it the pool re-reads the row; if another Hermes process (gateway + CLI, two agents) already rotated the pair, that pair is adopted and your hook is **not** called — safe for single-use refresh tokens. After the hook returns, the rotated row is written through to `auth.json`. |
-| No hooks | `api_key` profiles behave exactly as before. Any other `auth_type` without `auth_handler` fails loud on `hermes auth add`. |
+| No hooks | `api_key` profiles behave exactly as before. Any other `auth_type` without `auth_handler` fails loud on `pantheon auth add`. |
 
-`hermes auth add|status|logout|refresh <provider>` consults the handler **first** — before the built-in
+`pantheon auth add|status|logout|refresh <provider>` consults the handler **first** — before the built-in
 credential-pool flow. Registering the same name twice is last-writer-wins, so a user plugin can replace a
 bundled provider's flow.
 
@@ -671,7 +671,7 @@ register_provider(ProviderProfile(
     auth_handler=pkce_auth_handler(cfg), refresh_credential=pkce_refresh_credential(cfg)))
 ```
 
-Hermes then owns the whole lifecycle: `hermes auth add example-pkce [--no-browser]` opens the browser (or
+Hermes then owns the whole lifecycle: `pantheon auth add example-pkce [--no-browser]` opens the browser (or
 prints the URL, with the SSH-tunnel hint on a remote box), listens on `http://127.0.0.1:<port>/callback`,
 checks the CSRF `state`, exchanges the code with S256 PKCE and stores the grant as a pooled `oauth`
 credential (`source: manual:loopback_pkce`, `expires_at_ms`, `refresh_token`); `auth status` reports
@@ -715,7 +715,7 @@ register_provider(ProviderProfile(name="example-oauth", auth_type="oauth_externa
 | Contract | |
 |---|---|
 | `classify_api_error(error, *, status_code, error_code, message, body, model)` | Consulted by `agent.error_classifier.classify_api_error` for failures of **this provider only**, after any generic `transform_api_error_classification` hooks and before the built-in pipeline. `message` is the lower-cased error text, `body` the parsed JSON body (may be empty). Return `{"reason": <FailoverReason name>}` plus optional `retryable` / `should_compress` / `should_rotate_credential` / `should_fallback` / `error_context` to override (for terminal reasons — billing, auth, model_not_found … — `should_fallback: True` implies `retryable: False` unless you set it, because the fallback chain only runs for non-retryable verdicts; rate-limit reasons keep the built-in retry-then-fallback shape); `None` (or an unknown reason) leaves the built-in verdict. Exceptions are swallowed and logged at DEBUG. The verdict drives the same recovery as for built-ins — e.g. `billing` benches the credential for the billing TTL instead of the transient 403 cooldown. |
-| 401 on a plugin credential | Handled by the credential pool, no core edit: the failing pooled row is refreshed through `refresh_credential` once per attempt (capped at two refreshes per row per session), the client is rebuilt with the rotated token and the request retried. A `None`/empty return or an exception benches the row — the request then rotates or falls to the generic "sign in again: `hermes auth add <name>`" copy, never to a built-in provider's guidance. |
+| 401 on a plugin credential | Handled by the credential pool, no core edit: the failing pooled row is refreshed through `refresh_credential` once per attempt (capped at two refreshes per row per session), the client is rebuilt with the rotated token and the request retried. A `None`/empty return or an exception benches the row — the request then rotates or falls to the generic "sign in again: `pantheon auth add <name>`" copy, never to a built-in provider's guidance. |
 | Auxiliary calls | An `oauth_external` / `oauth_device_code` plugin that ships `create_client` serves auxiliary tasks on its pooled row (an expiring row is rotated first); auxiliary 401s take the same pool refresh (`try_refresh_current` → `refresh_credential`). |
 
 Recovery that remains name-keyed in core is behaviour with no safe generic shape (a provider-specific
@@ -727,7 +727,7 @@ that needs one of those owns it inside `refresh_credential` / `classify_api_erro
 Provider discovery is **lazy** — triggered by the first `get_provider_profile()` or `list_providers()` call in the process. In practice this happens early at startup (`auth.py` module load extends `PROVIDER_REGISTRY` eagerly). If you need to verify your plugin loaded, run:
 
 ```bash
-hermes doctor
+pantheon doctor
 ```
 
 — a successful `auth_type="api_key"` profile appears under the Provider Connectivity section with a `/models` probe.
@@ -769,12 +769,12 @@ register_provider(ProviderProfile(
 
 ```bash
 export MY_API_KEY=your-test-key
-hermes -z "hello" --provider my-provider -m some-model
+pantheon -z "hello" --provider my-provider -m some-model
 ```
 
 ## General PluginManager integration
 
-The general `PluginManager` (the thing `hermes plugins` operates on) **sees** model-provider plugins but does not import them — `providers/__init__.py` owns their lifecycle. The manager records the manifest for introspection and categorizes by `kind: model-provider`. When you drop an unlabeled user plugin into `$HERMES_HOME/plugins/` that happens to call `register_provider` with a `ProviderProfile`, the manager auto-coerces it to `kind: model-provider` via a source-text heuristic — so the plugin still routes correctly even without `plugin.yaml`.
+The general `PluginManager` (the thing `pantheon plugins` operates on) **sees** model-provider plugins but does not import them — `providers/__init__.py` owns their lifecycle. The manager records the manifest for introspection and categorizes by `kind: model-provider`. When you drop an unlabeled user plugin into `$HERMES_HOME/plugins/` that happens to call `register_provider` with a `ProviderProfile`, the manager auto-coerces it to `kind: model-provider` via a source-text heuristic — so the plugin still routes correctly even without `plugin.yaml`.
 
 ## Distribute via pip
 

@@ -213,7 +213,7 @@ def _download(httpx: Any, timeout: float = _DOWNLOAD_SECONDS) -> bytes:
 
 def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] = None) -> None:
     """Start a refresh when the saved copy is stale, and return at once. With no hub lock file in this
-    home or in a skill tree it shares (``hermes skills`` creates one) nothing can match by source, so it
+    home or in a skill tree it shares (``pantheon skills`` creates one) nothing can match by source, so it
     makes no request. *skill_md*, the skill being loaded, spares looking through every skill for one."""
     root = _home(home)
     if (_refresh_lock.locked() or time.monotonic() < _fetch_failed_until
@@ -465,7 +465,7 @@ class _Installed:
             return installed_notice(install.name, install.entry)
         owner = Path(tree)
         profile = profile_name_for_home(owner.parent) if owner.name == "skills" else None
-        remove = (f"Remove it with `hermes -p {profile} skills uninstall {install.name}`." if profile
+        remove = (f"Remove it with `pantheon -p {profile} skills uninstall {install.name}`." if profile
                   else f"Remove it by deleting {install.folder}.")
         return _notice(install.name, install.entry, remove)
 
@@ -539,7 +539,7 @@ def _notice(name: str, entry: Revocation, remove: str) -> str:
 
 def installed_notice(name: str, entry: Revocation) -> str:
     """What to tell the user about hub-installed skill *name*: why, what to do, then how to remove it."""
-    return _notice(name, entry, f"Remove it with `hermes skills uninstall {name}`.")
+    return _notice(name, entry, f"Remove it with `pantheon skills uninstall {name}`.")
 
 
 def installed_notices(home: Optional[Path] = None) -> dict[Path, str]:

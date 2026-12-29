@@ -17,15 +17,15 @@ For hands-free session start — saying "hey hermes" (or any phrase) to open a f
 Before using voice features, make sure you have:
 
 1. **Hermes Agent installed** — via the install script (see [Installation](../../getting-started/installation.md))
-2. **An LLM provider configured** — run `hermes model` or set your preferred provider credentials in `~/.hermes/.env`
-3. **A working base setup** — run `hermes` to verify the agent responds to text before enabling voice
+2. **An LLM provider configured** — run `pantheon model` or set your preferred provider credentials in `~/.hermes/.env`
+3. **A working base setup** — run `pantheon` to verify the agent responds to text before enabling voice
 
 :::tip
-The `~/.hermes/` directory and default `config.yaml` are created automatically the first time you run `hermes`. You only need to create `~/.hermes/.env` manually for API keys.
+The `~/.hermes/` directory and default `config.yaml` are created automatically the first time you run `pantheon`. You only need to create `~/.hermes/.env` manually for API keys.
 :::
 
 :::tip Nous Portal covers both
-Configure your model with `hermes model` and choose tool backends with `hermes tools`. Deployments with hosted tool access use `TOOL_GATEWAY_USER_TOKEN`.
+Configure your model with `pantheon model` and choose tool backends with `pantheon tools`. Deployments with hosted tool access use `TOOL_GATEWAY_USER_TOKEN`.
 :::
 
 ## Overview
@@ -40,7 +40,7 @@ Configure your model with `hermes model` and choose tool backends with `hermes t
 
 ### Python Packages
 
-Use `hermes tools` to configure voice providers. Missing built-in feature
+Use `pantheon tools` to configure voice providers. Missing built-in feature
 requirements go through PM, subject to `security.allow_lazy_installs` and the
 target's dependency support. Restart Hermes if the selected dependency
 environment changes.
@@ -120,14 +120,14 @@ Disabling Xet avoids authentication failures from Xet's separate CAS hosts when 
 
 ## CLI Voice Mode
 
-Voice mode is available in both the **classic CLI** (`hermes chat`) and the **TUI** (`hermes --tui`). Behavior is identical across both — same slash commands, same VAD silence detection, same streaming TTS, same hallucination filter. The TUI additionally forwards crash-forensic logs to `~/.hermes/logs/` so push-to-talk failures on exotic audio backends can be reported with a full stack trace rather than disappearing silently.
+Voice mode is available in both the **classic CLI** (`pantheon chat`) and the **TUI** (`pantheon --tui`). Behavior is identical across both — same slash commands, same VAD silence detection, same streaming TTS, same hallucination filter. The TUI additionally forwards crash-forensic logs to `~/.hermes/logs/` so push-to-talk failures on exotic audio backends can be reported with a full stack trace rather than disappearing silently.
 
 ### Quick Start
 
 Start the CLI and enable voice mode:
 
 ```bash
-hermes                # Start the interactive CLI
+pantheon                # Start the interactive CLI
 ```
 
 Then use these commands inside the CLI:
@@ -142,7 +142,7 @@ Then use these commands inside the CLI:
 
 ### How It Works
 
-1. Start the CLI with `hermes` and enable voice mode with `/voice on`
+1. Start the CLI with `pantheon` and enable voice mode with `/voice on`
 2. **Press Ctrl+B** — a beep plays (880Hz), recording starts
 3. **Speak** — a live audio level bar shows your input: `● [▁▂▃▅▇▇▅▂] ❯`
 4. **Stop speaking** — after 3 seconds of silence, recording auto-stops
@@ -269,11 +269,11 @@ voice:
     auth: auto
 ```
 
-`auto` uses the plan when the profile is signed in (`hermes auth add openai-codex`, `hermes auth add xai-oauth`), else the key. The native desktop names the account a call uses before it starts, and a call never moves to the other account on its own: a plan that refuses or runs out ends the call with a message instead of billing the key. Gemini and ElevenLabs always use the profile's API key.
+`auto` uses the plan when the profile is signed in (`pantheon auth add openai-codex`, `pantheon auth add xai-oauth`), else the key. The native desktop names the account a call uses before it starts, and a call never moves to the other account on its own: a plan that refuses or runs out ends the call with a message instead of billing the key. Gemini and ElevenLabs always use the profile's API key.
 
 ### Voice chat model
 
-Spoken turns can run on a different (usually faster) model than the one you type to. Set the `voice_chat` auxiliary slot, in Settings → Models → Auxiliary models on Desktop, in `hermes model` → Auxiliary models, or in config.yaml:
+Spoken turns can run on a different (usually faster) model than the one you type to. Set the `voice_chat` auxiliary slot, in Settings → Models → Auxiliary models on Desktop, in `pantheon model` → Auxiliary models, or in config.yaml:
 
 ```yaml
 auxiliary:
@@ -327,8 +327,8 @@ If you haven't set up your messaging bots yet, see the platform-specific guides:
 Start the gateway to connect to your messaging platforms:
 
 ```bash
-hermes gateway        # Start the gateway (connects to configured platforms)
-hermes gateway setup  # Interactive setup wizard for first-time configuration
+pantheon gateway        # Start the gateway (connects to configured platforms)
+pantheon gateway setup  # Interactive setup wizard for first-time configuration
 ```
 
 ### Discord: Channels vs DMs
@@ -473,7 +473,7 @@ DISCORD_ALLOWED_USERS=your-user-id
 ### Start the Gateway
 
 ```bash
-hermes gateway        # Start with existing configuration
+pantheon gateway        # Start with existing configuration
 ```
 
 The bot should come online in Discord within a few seconds.

@@ -156,7 +156,7 @@ def test_plugins_disabled_naming_the_bundled_adapter_is_not_use_and_still_disabl
     assert lcm.yuanbao_in_use(home) is False
     manifest = PluginManifest(name="yuanbao", source="user", path=str(home / "plugins" / "yuanbao"), key="yuanbao")
     assert gate_manifest(manifest, {name}, None).error == "disabled via config"
-    assert lcm.legacy_plugin_alias(name) == "yuanbao"  # `hermes plugins <verb> <name>` names the catalog plugin
+    assert lcm.legacy_plugin_alias(name) == "yuanbao"  # `pantheon plugins <verb> <name>` names the catalog plugin
     # Installed and enabled (before the update, or by hand): core's old disable still wins.
     assert gate_manifest(manifest, {name}, {"yuanbao"}).error == \
         "listed in both plugins.enabled and plugins.disabled — disabled wins"
@@ -170,7 +170,7 @@ def test_a_bare_yuanbao_in_plugins_disabled_is_still_use(tmp_path):
     home = _home(tmp_path, env="YUANBAO_APP_ID=a\nYUANBAO_APP_SECRET=s\n",
                  config="plugins:\n  disabled: [yuanbao]\n")
     assert lcm.yuanbao_in_use(home) is True
-    sentence = "so it is installed but off: run `hermes plugins enable yuanbao`"
+    sentence = "so it is installed but off: run `pantheon plugins enable yuanbao`"
     for kept_off in (True, False):
         said = []
 
@@ -258,7 +258,7 @@ def test_a_present_plugin_the_home_disables_is_said_off_once_and_stays_disabled(
     assert calls == []
     assert read_user_config_raw(home / "config.yaml")["plugins"]["disabled"] == ["yuanbao"]
     off = [line for line in said if "plugins.disabled lists 'yuanbao'" in line]
-    assert len(off) == 1 and "so it is installed but off: run `hermes plugins enable yuanbao`" in off[0], said
+    assert len(off) == 1 and "so it is installed but off: run `pantheon plugins enable yuanbao`" in off[0], said
 
 
 def test_a_failed_config_write_reports_one_outcome_once(tmp_path, monkeypatch):
@@ -286,4 +286,4 @@ def test_a_failed_config_write_reports_one_outcome_once(tmp_path, monkeypatch):
     said = []
     lcm.migrate_home(home, install=lambda name: {"ok": True}, say=said.append)
     told = [line for line in said if "could not be kept" in line]
-    assert len(told) == 1 and "`hermes plugins install yuanbao`" in told[0], said
+    assert len(told) == 1 and "`pantheon plugins install yuanbao`" in told[0], said

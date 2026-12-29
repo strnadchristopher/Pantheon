@@ -2,7 +2,7 @@
 
 Capture via sounddevice, WAV via stdlib wave, STT via speech.transcription.transcriber,
 playback via sounddevice or system players. Optional deps: the ``audio-io`` / ``stt-whisper``
-extras, installed through PM (``hermes tools`` configures speech-to-text).
+extras, installed through PM (``pantheon tools`` configures speech-to-text).
 """
 
 import logging
@@ -1643,7 +1643,7 @@ def check_voice_requirements(*, list_devices: bool = False) -> dict[str, Any]:
         else f"Audio capture: MISSING ({_audio_unavailable_reason()})",
         "STT provider: DISABLED in config (stt.enabled: false)" if not stt_enabled
         else f"STT provider: {stt_label}" if stt_label
-        else ("STT provider: MISSING (run `hermes tools` and configure "
+        else ("STT provider: MISSING (run `pantheon tools` and configure "
               "Speech-to-Text: Local Whisper or a cloud provider)"),
     ]
     details += [f"Environment: {w}" for w in env_check["warnings"]]

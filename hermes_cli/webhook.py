@@ -1,4 +1,4 @@
-"""hermes webhook — manage dynamic webhook subscriptions from the CLI."""
+"""pantheon webhook — manage dynamic webhook subscriptions from the CLI."""
 
 import hashlib
 import hmac
@@ -143,7 +143,7 @@ def _setup_hint() -> str:
   Webhook platform is not enabled. To set it up:
 
   1. Run the gateway setup wizard:
-     hermes gateway setup
+     pantheon gateway setup
 
   2. Or manually add to {_dhh}/config.yaml:
      platforms:
@@ -158,16 +158,16 @@ def _setup_hint() -> str:
      WEBHOOK_PORT=8644
      WEBHOOK_SECRET=your-global-secret
 
-  Then start the gateway: hermes gateway run
+  Then start the gateway: pantheon gateway run
 """
 
 
 def webhook_command(args):
-    """Entry point for 'hermes webhook' subcommand."""
+    """Entry point for 'pantheon webhook' subcommand."""
     sub = getattr(args, "webhook_action", None)
     if not sub:
-        print("Usage: hermes webhook {subscribe|list|remove|test|pending|flush}")
-        print("Run 'hermes webhook --help' for details.")
+        print("Usage: pantheon webhook {subscribe|list|remove|test|pending|flush}")
+        print("Run 'pantheon webhook --help' for details.")
         return
     if not _is_webhook_enabled():
         print(_setup_hint())
@@ -210,7 +210,7 @@ _REPAIR_FLAGS = (("prompt", "--prompt"), ("description", "--description"), ("scr
 def _repair_command(name: str, route: dict) -> str:
     """A ``subscribe`` line that fixes the target AND resupplies the route's other saved options: subscribe
     replaces the whole route (secret, signature and profile are kept on update by themselves)."""
-    parts = ["hermes", "webhook", "subscribe", name, "--deliver", "telegram", "--deliver-chat-id", "<CHAT_ID>"]
+    parts = ["pantheon", "webhook", "subscribe", name, "--deliver", "telegram", "--deliver-chat-id", "<CHAT_ID>"]
     for key, flag in _REPAIR_FLAGS:
         if isinstance(route.get(key), str) and route[key]:
             parts += [flag, shlex.quote(route[key])]
@@ -305,7 +305,7 @@ def _cmd_subscribe(args):
             print(f"Error: {e}")
             return 1
         if job is None:
-            print(f"Error: no cron job matches '{cron_job}'. List jobs with: hermes cron list")
+            print(f"Error: no cron job matches '{cron_job}'. List jobs with: pantheon cron list")
             return 1
         route["cron_job"] = job["id"]
     route.update(_route_batch(args)[0])  # validated with the other inputs above
@@ -343,7 +343,7 @@ def _cmd_subscribe(args):
         print(f"  Script: {route['script']}")
     print("\n  Configure your service to POST to the URL above.")
     print("  Use the route's stored secret for HMAC-SHA256 signature validation.")
-    print("  The gateway must be running to receive events (hermes gateway run).\n")
+    print("  The gateway must be running to receive events (pantheon gateway run).\n")
 
 
 def _resolve_route_cron_job(profile: str, reference: str):
@@ -377,7 +377,7 @@ def _cmd_list(args):
     subs = _load_subscriptions()
     if not subs:
         print("  No dynamic webhook subscriptions.")
-        print("  Create one with: hermes webhook subscribe <name>")
+        print("  Create one with: pantheon webhook subscribe <name>")
         return
 
     print(f"\n  {len(subs)} webhook subscription(s):\n")
@@ -438,7 +438,7 @@ def _cmd_test(args):
         return
     secret = subs[name].get("secret", "")
     url = _route_url(name, subs[name])
-    payload = args.payload or '{"test": true, "event_type": "test", "message": "Hello from hermes webhook test"}'
+    payload = args.payload or '{"test": true, "event_type": "test", "message": "Hello from pantheon webhook test"}'
     headers = {"Content-Type": "application/json",
                **_test_signature_headers(subs[name].get("signature"), secret, payload.encode())}
     print(f"  Sending test POST to {url}")
@@ -449,7 +449,7 @@ def _cmd_test(args):
             print(f"  Response ({resp.status}): {body}")
     except Exception as e:
         print(f"  Error: {e}")
-        print("  Is the gateway running? (hermes gateway run)")
+        print("  Is the gateway running? (pantheon gateway run)")
 
 
 def _cmd_batch(args, action: str):
@@ -471,7 +471,7 @@ def _cmd_batch(args, action: str):
             state = json.loads(resp.read().decode())
     except (OSError, ValueError) as e:  # URLError/HTTPError/timeouts are OSError; a bad body is ValueError
         print(f"  Error: {e}")
-        print("  Is the gateway running? (hermes gateway run)")
+        print("  Is the gateway running? (pantheon gateway run)")
         return 1
     running = " (a batched run is in progress)" if state.get("running") else ""
     if action == "flush":

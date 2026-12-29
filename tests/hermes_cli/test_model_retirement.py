@@ -1,4 +1,4 @@
-"""A retired configured Codex model is named at startup and in `hermes doctor`, with how to switch."""
+"""A retired configured Codex model is named at startup and in `pantheon doctor`, with how to switch."""
 from __future__ import annotations
 
 import pytest
@@ -23,11 +23,11 @@ def test_retired_codex_primary_warns_at_startup_and_in_doctor(provider, model, r
     startup = capsys.readouterr().err
     finding = _check_retired_primary_model(False)
 
-    assert ("hermes model" in startup) is retired
+    assert ("pantheon model" in startup) is retired
     assert len(finding.manual_issues) == (1 if retired else 0)
     if retired:
         assert model in startup and "HTTP 400" in startup
-        assert "hermes model" in finding.manual_issues[0]
+        assert "pantheon model" in finding.manual_issues[0]
     assert config_path.read_text(encoding="utf-8-sig") == before
 
 

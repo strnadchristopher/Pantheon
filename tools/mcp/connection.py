@@ -831,7 +831,7 @@ class MCPServerTask:
             if _errors._is_auth_error(root):
                 detail = (
                     f"authentication, parking until credentials change; re-authenticate with "
-                    f"`hermes mcp login {self.name}`"
+                    f"`pantheon mcp login {self.name}`"
                 )
             elif isinstance(root, _errors.McpCredentialsRejectedError):
                 detail = "connection: credentials rejected, parking until they change"
@@ -853,7 +853,7 @@ class MCPServerTask:
                 logger.warning(
                     "MCP server '%s' failed initial connection after %d attempts and is marked single_instance; "
                     "another process likely holds its resource, parking quietly "
-                    "(no self-probe; an explicit `hermes mcp` refresh or reconnect revives it): %s: %s",
+                    "(no self-probe; an explicit `pantheon mcp` refresh or reconnect revives it): %s: %s",
                     self.name,
                     _models._MAX_INITIAL_CONNECT_RETRIES,
                     type(root).__name__,
@@ -1433,11 +1433,11 @@ def _sdk_unavailable_error(server_name: str) -> ImportError:
         return ImportError(
             f"MCP server '{server_name}' requires the 'mcp' Python SDK, but importing it "
             f"failed ({_MCP_SDK_IMPORT_ERROR}). It is retried on the next connect; if this persists, "
-            "run `hermes pm repair`."
+            "run `pantheon pm repair`."
         )
     return ImportError(
         f"MCP server '{server_name}' requires the 'mcp' Python SDK, but it is not "
-        "installed. Run `hermes setup` to install MCP support, then retry."
+        "installed. Run `pantheon setup` to install MCP support, then retry."
     )
 
 

@@ -1,4 +1,4 @@
-"""``session.prune``: the owner runs `hermes sessions prune` for its own store.
+"""``session.prune``: the owner runs `pantheon sessions prune` for its own store.
 
 The CLI computes the filters and shows the preview from a read-only view; the delete itself is
 this owner's write, through the same ``prune_sessions`` / ``retire_prunable`` path housekeeping
@@ -109,7 +109,7 @@ async def _apply(authority, filters, never_active, ids=None, empty=False, empty_
                                sessions_dir=sessions_dir)
         return removed
 
-    def delete_empty_untitled():  # `hermes sessions prune-empty --yes`
+    def delete_empty_untitled():  # `pantheon sessions prune-empty --yes`
         outcome = store.maintenance.prune_empty_untitled_sessions(media_root=media_root)
         after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason='prune',
                                sessions_dir=sessions_dir)

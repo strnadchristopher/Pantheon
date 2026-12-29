@@ -12,7 +12,7 @@ Hermes 使用两类模型槽位：
 本页介绍如何通过仪表板配置上述两类模型。如需使用配置文件或 CLI，请跳至底部的[其他方法](#alternative-methods)。
 
 :::tip 最快路径：Nous Portal
-使用 `hermes model` 配置模型，使用 `hermes tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
+使用 `pantheon model` 配置模型，使用 `pantheon tools` 选择工具后端。使用托管工具的部署需配置 `TOOL_GATEWAY_USER_TOKEN`。
 :::
 
 ## Models 页面
@@ -125,8 +125,8 @@ auxiliary:
 
 ## 何时生效？
 
-- **CLI**（`hermes chat`）：下次执行 `hermes chat` 时生效。
-- **Gateway**（Telegram、Discord、Slack 等）：下一个*新*会话生效。现有会话保持原有模型。如需强制所有会话使用新配置，重启 gateway（`hermes gateway restart`）。
+- **CLI**（`pantheon chat`）：下次执行 `pantheon chat` 时生效。
+- **Gateway**（Telegram、Discord、Slack 等）：下一个*新*会话生效。现有会话保持原有模型。如需强制所有会话使用新配置，重启 gateway（`pantheon gateway restart`）。
 - **仪表板聊天标签页**（`/chat`）：下一个新 PTY 生效。当前打开的聊天保持原有模型 — 在聊天内使用 `/model` 进行热切换。
 
 更改不会使运行中会话的 prompt 缓存失效。这是有意为之：在会话内切换主模型需要重置缓存（系统 prompt 包含模型特定内容），该操作保留给聊天内的显式 `/model` 斜杠命令。
@@ -135,7 +135,7 @@ auxiliary:
 
 ### 选择器中显示"No authenticated providers"
 
-Hermes 仅列出具有有效凭据的提供商。检查侧边栏中的 **Keys** — 应存在以下之一：API key、成功的 OAuth 或自定义端点 URL。若所需提供商不在列表中，运行 `hermes setup` 进行配置，或前往 **Keys** 添加环境变量。
+Hermes 仅列出具有有效凭据的提供商。检查侧边栏中的 **Keys** — 应存在以下之一：API key、成功的 OAuth 或自定义端点 URL。若所需提供商不在列表中，运行 `pantheon setup` 进行配置，或前往 **Keys** 添加环境变量。
 
 ### 主模型在运行中的聊天里未发生变化
 
@@ -157,7 +157,7 @@ Hermes 仅列出具有有效凭据的提供商。检查侧边栏中的 **Keys** 
 
 ### CLI 斜杠命令
 
-在任意 `hermes chat` 会话内：
+在任意 `pantheon chat` 会话内：
 
 ```
 /model gpt-5.4 --provider openrouter             # 仅当前会话
@@ -184,23 +184,23 @@ model_aliases:
 或通过 shell 命令（简写形式，`provider/model`）：
 
 ```bash
-hermes config set model.aliases.fav anthropic/claude-opus-4.6
-hermes config set model.aliases.grok x-ai/grok-4
+pantheon config set model.aliases.fav anthropic/claude-opus-4.6
+pantheon config set model.aliases.grok x-ai/grok-4
 ```
 
 然后在聊天中使用 `/model fav` 或 `/model grok`。用户别名会覆盖内置短名称（`sonnet`、`kimi`、`opus` 等）。完整参考请见[自定义模型别名](../reference/slash-commands.md#custom-model-aliases)。
 
-### `hermes model` 子命令
+### `pantheon model` 子命令
 
 ```bash
-hermes model            # 交互式提供商 + 模型选择器（切换默认值的标准方式）
+pantheon model            # 交互式提供商 + 模型选择器（切换默认值的标准方式）
 ```
 
-`hermes model` 引导你选择提供商、完成认证（OAuth 流程会打开浏览器；API key 提供商会提示输入密钥），然后从该提供商的精选目录中选择具体模型。选择结果写入 `~/.hermes/config.yaml` 的 `model.provider` 和 `model.model` 字段。保存新模型后会紧接一步推理强度选择（`minimal` … `ultra`、**Disable reasoning**，或 **Skip** 保留当前值），写入 `agent.reasoning_effort`；目录标记为无推理控制的模型会跳过该步。提供商列表中还有 **Reasoning effort for the current model...** 一行，可只更改推理强度。
+`pantheon model` 引导你选择提供商、完成认证（OAuth 流程会打开浏览器；API key 提供商会提示输入密钥），然后从该提供商的精选目录中选择具体模型。选择结果写入 `~/.hermes/config.yaml` 的 `model.provider` 和 `model.model` 字段。保存新模型后会紧接一步推理强度选择（`minimal` … `ultra`、**Disable reasoning**，或 **Skip** 保留当前值），写入 `agent.reasoning_effort`；目录标记为无推理控制的模型会跳过该步。提供商列表中还有 **Reasoning effort for the current model...** 一行，可只更改推理强度。
 
 **Configure auxiliary models...** 打开各辅助任务（视觉、压缩、审批、委派等）的侧模型选择器。每个任务在选完提供商 → 模型后同样会进入推理强度步骤，存为 `auxiliary.<task>.reasoning_effort`（或 `delegation.reasoning_effort`），并多一行 **Provider default** 把强度交给提供商决定。设计上没有 `reasoning_effort` 键的任务（MoA 槽位、记忆查询改写）会跳过该步。
 
-如需在不启动选择器的情况下列出提供商/模型，请使用仪表板或下方的 REST 端点。查看 CLI 当前实际使用的配置：`hermes config get model` 和 `hermes status`。
+如需在不启动选择器的情况下列出提供商/模型，请使用仪表板或下方的 REST 端点。查看 CLI 当前实际使用的配置：`pantheon config get model` 和 `pantheon status`。
 
 ### 直接编辑配置文件
 

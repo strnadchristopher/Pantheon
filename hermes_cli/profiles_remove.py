@@ -20,8 +20,8 @@ def delete_incomplete_message(canon: str, profile_dir: Path | None) -> str | Non
     if profile_dir is None or not named_profile_delete_incomplete(profile_dir):
         return None
     return (f"Deletion of profile '{canon}' did not finish: {profile_dir} still holds its files. "
-            f"Finish it with `hermes profile delete {canon}`, or keep it with "
-            f"`hermes profile rename {canon} <new-name>`.")
+            f"Finish it with `pantheon profile delete {canon}`, or keep it with "
+            f"`pantheon profile rename {canon} <new-name>`.")
 
 
 def delete_failed_error(canon: str, profile_dir: Path, error: Exception) -> RuntimeError:
@@ -49,7 +49,7 @@ def record_delete_finished(profile_dir: Path) -> None:
     except OSError as e:
         print(f"⚠ Could not record the delete of {profile_dir} as finished: {e}. If "
               f"'{profile_dir.name}' later lists as delete incomplete, finish it with "
-              f"`hermes profile delete {profile_dir.name}`.")
+              f"`pantheon profile delete {profile_dir.name}`.")
 
 
 def wait_profile_unowned(profile_dir: Path, *, timeout: float | None = None) -> bool:

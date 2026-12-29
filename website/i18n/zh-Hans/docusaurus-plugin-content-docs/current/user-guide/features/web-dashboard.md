@@ -14,7 +14,7 @@ Web Dashboard 是一个基于浏览器的 UI，用于管理你的 Hermes Agent �
 ## 快速开始
 
 ```bash
-hermes dashboard
+pantheon dashboard
 ```
 
 这将启动一个本地 Web 服务器，并在浏览器中打开 `http://127.0.0.1:9119`。Dashboard 完全在你的机器上运行——数据不会离开 localhost。
@@ -31,24 +31,24 @@ hermes dashboard
 
 ```bash
 # 自定义端口
-hermes dashboard --port 8080
+pantheon dashboard --port 8080
 
 # 绑定到所有接口（在共享网络上请谨慎使用）
-hermes dashboard --host 0.0.0.0
+pantheon dashboard --host 0.0.0.0
 
 # 启动时不打开浏览器
-hermes dashboard --no-open
+pantheon dashboard --no-open
 ```
 
 ## 前置条件
 
 FastAPI、Uvicorn 和平台 PTY 辅助库是 Hermes 核心依赖。`web` extra 提供 HTTP 栈的精确约束，`pty` extra 为空。
 标准 PM 安装通过 `all` 选择 `web`；消息和语音功能仍需单独请求。
-如依赖损坏，请运行 `hermes pm repair` 并重启 Hermes。
+如依赖损坏，请运行 `pantheon pm repair` 并重启 Hermes。
 
-在没有依赖项的情况下运行 `hermes dashboard` 时，它会告诉你需要安装什么。如果前端尚未构建，首次启动时会使用 Hermes 提供的 Node 和 pnpm 自动构建。
+在没有依赖项的情况下运行 `pantheon dashboard` 时，它会告诉你需要安装什么。如果前端尚未构建，首次启动时会使用 Hermes 提供的 Node 和 pnpm 自动构建。
 
-Chat 标签页是每次 `hermes dashboard` 启动的一部分——内嵌的浏览器聊天面板（通过 PTY/WebSocket 运行 TUI）始终可用，无需任何额外参数。
+Chat 标签页是每次 `pantheon dashboard` 启动的一部分——内嵌的浏览器聊天面板（通过 PTY/WebSocket 运行 TUI）始终可用，无需任何额外参数。
 
 ## 页面
 
@@ -65,12 +65,12 @@ Chat 标签页是每次 `hermes dashboard` 启动的一部分——内嵌的浏�
 
 ### Chat（聊天）
 
-**Chat** 标签页将完整的 Hermes TUI（与 `hermes --tui` 相同的界面）直接嵌入浏览器。你在终端 TUI 中能做的一切——斜杠命令、模型选择器、工具调用卡片、Markdown 流式输出、clarify/sudo/approval 提示、皮肤主题——在这里都完全一致，因为 Dashboard 运行的是真实的 TUI 二进制文件，并通过 [xterm.js](https://xtermjs.org/) 的 WebGL 渲染器以像素级精度渲染其 ANSI 输出。
+**Chat** 标签页将完整的 Hermes TUI（与 `pantheon --tui` 相同的界面）直接嵌入浏览器。你在终端 TUI 中能做的一切——斜杠命令、模型选择器、工具调用卡片、Markdown 流式输出、clarify/sudo/approval 提示、皮肤主题——在这里都完全一致，因为 Dashboard 运行的是真实的 TUI 二进制文件，并通过 [xterm.js](https://xtermjs.org/) 的 WebGL 渲染器以像素级精度渲染其 ANSI 输出。
 
 **工作原理：**
 
 - `/api/pty` 打开一个经 Dashboard 会话 token 认证的 WebSocket
-- 服务器在 POSIX 伪终端后面启动 `hermes --tui`
+- 服务器在 POSIX 伪终端后面启动 `pantheon --tui`
 - 按键传输到 PTY；ANSI 输出流式返回浏览器
 - xterm.js 的 WebGL 渲染器将每个单元格绘制到整数像素网格；鼠标追踪（SGR 1006）、宽字符（Unicode 11）和方框绘制字形均原生渲染
 - 调整浏览器窗口大小会通过 `@xterm/addon-fit` 插件调整 TUI 大小
@@ -79,7 +79,7 @@ Chat 标签页是每次 `hermes dashboard` 启动的一部分——内嵌的浏�
 
 **前置条件：**
 
-- Node.js（与 `hermes --tui` 相同的要求；TUI 包在首次启动时构建）
+- Node.js（与 `pantheon --tui` 相同的要求；TUI 包在首次启动时构建）
 - `ptyprocess`——POSIX 上的核心依赖
 - POSIX 内核（Linux、macOS 或 WSL2）。`/chat` 终端面板特别需要 POSIX PTY——原生 Windows Python 没有等效实现，因此在原生 Windows 安装上，Dashboard 的其余部分（sessions、jobs、metrics、config editor）可以正常工作，但 `/chat` 标签页会显示提示，告知你需要使用 WSL2 才能使用该功能。
 
@@ -108,7 +108,7 @@ Chat 标签页是每次 `hermes dashboard` 启动的一部分——内嵌的浏�
 - **Import** — 上传 JSON 配置文件以替换当前值
 
 :::tip
-配置更改在下一次 agent 会话或 gateway 重启时生效。Web Dashboard 编辑的是 `hermes config set` 和 gateway 读取的同一个 `config.yaml` 文件。
+配置更改在下一次 agent 会话或 gateway 重启时生效。Web Dashboard 编辑的是 `pantheon config set` 和 gateway 读取的同一个 `config.yaml` 文件。
 :::
 
 ### API Keys（API 密钥）
@@ -308,7 +308,7 @@ Web 服务器将 CORS 限制为仅 localhost 来源：
 
 ```bash
 # 终端 1：启动后端 API
-hermes dashboard --no-open
+pantheon dashboard --no-open
 
 # 终端 2：启动带 HMR 的 Vite 开发服务器
 cd web/
@@ -322,7 +322,7 @@ pnpm run dev
 
 ## 更新时自动构建
 
-运行 `hermes update` 时，Web 前端会使用 Hermes 提供的 Node 和 pnpm 自动重新构建。这使 Dashboard 与代码更新保持同步。如果更新无法提供它们（例如禁用了延迟安装），更新会跳过前端构建，`hermes dashboard` 将在首次启动时构建。
+运行 `pantheon update` 时，Web 前端会使用 Hermes 提供的 Node 和 pnpm 自动重新构建。这使 Dashboard 与代码更新保持同步。如果更新无法提供它们（例如禁用了延迟安装），更新会跳过前端构建，`pantheon dashboard` 将在首次启动时构建。
 
 ## 主题与插件
 

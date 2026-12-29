@@ -25,7 +25,7 @@ target: `official/...` for optional skills and an
 explicit repository path for bundled skills rather than an ambiguous bare name.
 (`clawhub/...` targets are no longer accepted — Hermes refuses to source from
 ClawHub; use a GitHub `owner/repo/skill` identifier instead.)
-Use the same target with `hermes skills install <identifier>`:
+Use the same target with `pantheon skills install <identifier>`:
 
 ```text
 hermes://skill/install?identifier=official%2Fsecurity%2F1password
@@ -40,37 +40,37 @@ confirmation is open, reopen the link for the new destination; a link cannot byp
 scanning or pick a different agent. Open conversations are told about the new skill on their next message.
 
 The `skill/install` route needs an updated Desktop build. If the app is missing or
-does not recognize the link, run `hermes skills install <identifier>` with the
+does not recognize the link, run `pantheon skills install <identifier>` with the
 same source-qualified target.
 
 ## Starting with a blank slate
 
-By default every agent is seeded with the bundled skill catalog, and each `hermes update` adds any newly bundled skills. If you want an agent with **no bundled skills** — and that stays empty across updates — you have two paths:
+By default every agent is seeded with the bundled skill catalog, and each `pantheon update` adds any newly bundled skills. If you want an agent with **no bundled skills** — and that stays empty across updates — you have two paths:
 
 **At install time** (applies to the default `~/.hermes` agent): the
 installer has no `--no-skills` flag. Its setup stage asks whether to seed the
 bundled catalog when you pick the Blank Slate setup; answering no writes the
 opt-out marker described below. Non-interactive installs seed the catalog, so
-run `hermes skills opt-out` afterwards if you want the agent empty.
+run `pantheon skills opt-out` afterwards if you want the agent empty.
 
 **At agent creation time** (named agents):
 
 ```bash
-hermes profile create research --no-skills
+pantheon profile create research --no-skills
 ```
 
 **On an already-installed agent** (default or named), toggle it at runtime:
 
 ```bash
-hermes skills opt-out            # stop future seeding — nothing on disk is touched
-hermes skills opt-out --remove   # also delete UNMODIFIED bundled skills (confirms first)
-hermes skills opt-in --sync      # undo: remove the marker and re-seed now
+pantheon skills opt-out            # stop future seeding — nothing on disk is touched
+pantheon skills opt-out --remove   # also delete UNMODIFIED bundled skills (confirms first)
+pantheon skills opt-in --sync      # undo: remove the marker and re-seed now
 ```
 
-All of these paths write a `.no-bundled-skills` marker into the agent directory. While the marker is present, the installer, `hermes update`, and any skill sync all skip bundled-skill seeding for that agent. Delete the marker (or run `hermes skills opt-in`) to re-enable.
+All of these paths write a `.no-bundled-skills` marker into the agent directory. While the marker is present, the installer, `pantheon update`, and any skill sync all skip bundled-skill seeding for that agent. Delete the marker (or run `pantheon skills opt-in`) to re-enable.
 
 :::note Safe by default
-`hermes skills opt-out` only stops *future* seeding — it never deletes anything already on disk. The optional `--remove` flag deletes bundled skills **only** when they are unmodified (byte-identical to the version Hermes installed). Skills you have edited, skills installed from the hub, and skills you wrote yourself are always kept.
+`pantheon skills opt-out` only stops *future* seeding — it never deletes anything already on disk. The optional `--remove` flag deletes bundled skills **only** when they are unmodified (byte-identical to the version Hermes installed). Skills you have edited, skills installed from the hub, and skills you wrote yourself are always kept.
 :::
 
 ## Using Skills
@@ -113,8 +113,8 @@ same effect under one short command.
 You can also interact with skills through natural conversation:
 
 ```bash
-hermes chat --toolsets skills -q "What skills do you have?"
-hermes chat --toolsets skills -q "Show me the axolotl skill"
+pantheon chat --toolsets skills -q "What skills do you have?"
+pantheon chat --toolsets skills -q "Show me the axolotl skill"
 ```
 
 ## Learning a skill from sources (`/learn`)
@@ -188,7 +188,7 @@ The agent only loads the full skill content when it actually needs it.
 
 The list of skills the agent picks from is part of the conversation's system prompt, which stays
 fixed so the provider's prompt cache keeps working. When a skill is installed, created or removed
-while a conversation is open (from the Skills Hub, `hermes skills install` in another
+while a conversation is open (from the Skills Hub, `pantheon skills install` in another
 terminal, a plugin, the curator, or the agent itself), your next message to the agent carries a short
 note naming the new skills with their descriptions and the removed ones. The note is sent once per change;
 the system prompt itself picks up the change at the next compaction. `/reload skills` is not needed
@@ -313,7 +313,7 @@ required_environment_variables:
     required_for: full functionality
 ```
 
-When a missing value is encountered, Hermes asks for it securely only when the skill is actually loaded in the local CLI. You can skip setup and keep using the skill. Messaging surfaces never ask for secrets in chat — they tell you to use `hermes setup` or `~/.hermes/.env` locally instead.
+When a missing value is encountered, Hermes asks for it securely only when the skill is actually loaded in the local CLI. You can skip setup and keep using the skill. Messaging surfaces never ask for secrets in chat — they tell you to use `pantheon setup` or `~/.hermes/.env` locally instead.
 
 Once set, declared env vars are **automatically passed through** to `execute_code` and `terminal` sandboxes — the skill's scripts can use `$TENOR_API_KEY` directly. For non-skill env vars, use the `terminal.env_passthrough` config option. See [Environment Variable Passthrough](../security.md#environment-variable-passthrough) for details.
 
@@ -331,7 +331,7 @@ metadata:
         prompt: Plugin data directory path
 ```
 
-Settings are stored under `skills.config` in your config.yaml. `hermes config migrate` prompts for unconfigured settings, and `hermes config show` displays them. When a skill loads, its resolved config values are injected into the context so the agent knows the configured values automatically.
+Settings are stored under `skills.config` in your config.yaml. `pantheon config migrate` prompts for unconfigured settings, and `pantheon config show` displays them. When a skill loads, its resolved config values are injected into the context so the agent knows the configured values automatically.
 
 See [Skill Settings](../configuration.md#skill-settings) and [Creating Skills — Config Settings](../../developer-guide/creating-skills.md#config-settings-configyaml) for details.
 
@@ -426,7 +426,7 @@ Paths support `~` expansion and `${VAR}` environment variable substitution.
 
 - **Create locally, update in place**: New agent-created skills are written to `~/.hermes/skills/` (or `skills.create_dir` when configured — see below). Existing skills are modified where they are found, including skills under `external_dirs`, when the agent uses `skill_manage` actions such as `patch` (targeted or full rewrite), `write_file`, `remove_file`, or `delete`.
 - **External dirs are not a write-protection boundary**: If an external skill directory is writable by the Hermes process, agent-managed skill updates can change files in that directory. Use filesystem permissions or a separate agent/toolset setup if shared external skills must stay read-only.
-- **Precedence**: If the same skill name exists in more than one directory, the higher-precedence directory wins everywhere — skill index, `skills_list`, `hermes skills list`, `skill_view`, slash commands, `-s` preload and cron: `project → local (~/.hermes/skills/) → skills.create_dir → external_dirs`. The hidden copy is logged as shadowed. See [Duplicate skill names](#duplicate-skill-names).
+- **Precedence**: If the same skill name exists in more than one directory, the higher-precedence directory wins everywhere — skill index, `skills_list`, `pantheon skills list`, `skill_view`, slash commands, `-s` preload and cron: `project → local (~/.hermes/skills/) → skills.create_dir → external_dirs`. The hidden copy is logged as shadowed. See [Duplicate skill names](#duplicate-skill-names).
 - **Full integration**: External skills appear in the system prompt index, `skills_list`, `skill_view`, and as `/skill-name` slash commands — no different from local skills.
 - **Non-existent paths are silently skipped**: If a configured directory doesn't exist, Hermes ignores it without errors. Useful for optional shared directories that may not be present on every machine.
 
@@ -483,15 +483,15 @@ The project root is the nearest ancestor directory containing `.git` (worktrees 
 Skills are procedure documents the agent follows, so Hermes does **not** auto-load them from arbitrary cloned repos. The first time you run Hermes in a repo with project skills, the banner shows a notice:
 
 ```text
-◆ 3 project skill(s) found in /home/you/myproject but not loaded — run `hermes skills trust` to enable them.
+◆ 3 project skill(s) found in /home/you/myproject but not loaded — run `pantheon skills trust` to enable them.
 ```
 
 Trust the repo once (from inside it, or by passing the path):
 
 ```bash
-hermes skills trust             # trust the current repo
-hermes skills trust ~/myproject # or explicitly
-hermes skills untrust           # revoke
+pantheon skills trust             # trust the current repo
+pantheon skills trust ~/myproject # or explicitly
+pantheon skills untrust           # revoke
 ```
 
 Trusted roots are stored in `skills.trusted_project_dirs` in `~/.hermes/config.yaml`. Set `skills.project_discovery: false` to turn the feature off entirely (no scanning, no notices).
@@ -507,7 +507,7 @@ Like external dirs, project skill directories are treated as repo-owned: autonom
 Every surface resolves a skill name the same way:
 
 - **Across directories**, the higher-precedence directory wins (`project → local → skills.create_dir → external_dirs`), including for the same relative path (`productivity/xdup` local and external loads the local copy). The shadowed copy is hidden and a warning is logged.
-- **Inside one directory**, two *different* skills that share a name are never guessed between. Both are listed under their exact relative path (for example `a/one` and `b/two`), and loading the bare name fails with `Ambiguous skill name dup-demo: use one of a/one, b/two`. That message is also what `hermes -s dup-demo` and cron jobs report. Identical copies of one skill (a symlink view or byte-identical copy) resolve to the shallowest path.
+- **Inside one directory**, two *different* skills that share a name are never guessed between. Both are listed under their exact relative path (for example `a/one` and `b/two`), and loading the bare name fails with `Ambiguous skill name dup-demo: use one of a/one, b/two`. That message is also what `pantheon -s dup-demo` and cron jobs report. Identical copies of one skill (a symlink view or byte-identical copy) resolve to the shallowest path.
 
 Plugin skills use their own `plugin:skill` names and never collide with these.
 
@@ -519,7 +519,7 @@ Trust is a repo-level decision, but a repo's skill content changes with every `g
 
 Cron jobs and other non-interactive surfaces inherit your interactive trust decision — they never prompt and never auto-trust. The project root resolves from the surface's working directory (a cron job's `workdir`, via the same mechanism the terminal tool uses). A cron job whose `workdir` is inside a repo you previously trusted loads that repo's project skills; a job in an untrusted or undecided repo loads none.
 
-In the TUI and Desktop the project root follows each **session's workspace** (the directory shown in the sidebar / set with the workspace picker), so starting `hermes --tui` inside a trusted repo registers its project skills as slash commands even when `terminal.cwd` is left at the default placeholder `.`; two sessions open in two repos each see their own.
+In the TUI and Desktop the project root follows each **session's workspace** (the directory shown in the sidebar / set with the workspace picker), so starting `pantheon --tui` inside a trusted repo registers its project skills as slash commands even when `terminal.cwd` is left at the default placeholder `.`; two sessions open in two repos each see their own.
 
 ## Skill Bundles
 
@@ -529,7 +529,7 @@ Skill bundles are tiny YAML files that group several skills under a single slash
 
 ```bash
 # Create a bundle for backend feature work
-hermes bundles create backend-dev \
+pantheon bundles create backend-dev \
   --skill github-code-review \
   --skill test-driven-development \
   --skill github-pr-workflow \
@@ -562,7 +562,7 @@ instruction: |
 
 Fields:
 - `name` (optional — defaults to the filename stem) — the bundle's display name. Normalized to a hyphen slug for the slash command (`Backend Dev` → `/backend-dev`).
-- `description` (optional) — short text shown in `/bundles` and `hermes bundles list`.
+- `description` (optional) — short text shown in `/bundles` and `pantheon bundles list`.
 - `skills` (required, non-empty list) — skill names or paths relative to your skills directory. Use the same identifier you'd pass to `/<skill-name>`.
 - `instruction` (optional) — extra guidance prepended to the loaded skill content. Useful for codifying "how we always use these together."
 
@@ -570,22 +570,22 @@ Fields:
 
 ```bash
 # List all installed bundles
-hermes bundles list
+pantheon bundles list
 
 # Inspect one bundle
-hermes bundles show backend-dev
+pantheon bundles show backend-dev
 
 # Create a bundle interactively (omit --skill flags to enter them one per line)
-hermes bundles create research
+pantheon bundles create research
 
 # Overwrite an existing bundle
-hermes bundles create backend-dev --skill ... --force
+pantheon bundles create backend-dev --skill ... --force
 
 # Delete a bundle
-hermes bundles delete backend-dev
+pantheon bundles delete backend-dev
 
 # Re-scan ~/.hermes/skill-bundles/ and report changes
-hermes bundles reload
+pantheon bundles reload
 ```
 
 From inside a chat session, `/bundles` lists every installed bundle and its skills.
@@ -704,7 +704,7 @@ in the pending JSON file). Memory writes have the same gate under
 `memory.write_approval` — see [Controlling memory writes](./memory.md#controlling-memory-writes-write_approval).
 
 To stop the agent from changing one *specific* skill at all, lock it:
-`hermes curator lock <skill>` (or the lock switch in Desktop). A locked skill stays
+`pantheon curator lock <skill>` (or the lock switch in Desktop). A locked skill stays
 readable and auto-loadable, but `skill_manage`, `write_file`, `patch` and `terminal`
 all refuse to change it, in every kind of session; your own edits still work. See
 [Locking a skill](./curator.md#locking-a-skill).
@@ -726,28 +726,28 @@ Unfiltered searches (CLI, TUI, and the dashboard) are answered from a cached cen
 The `skills.sh` directory and ClawHub are excluded: Hermes refuses to search, browse, install, inspect, or update from them. To install a skill that used to live there, find its GitHub repository and install the plain GitHub identifier instead (for example, a skills.sh skill from `vercel-labs/agent-skills` installs as `github`-style `vercel-labs/agent-skills/<skill>`). Skills installed from those registries before the exclusion keep working — `list`, `audit`, `uninstall`, and `diff` still see them; only new sourcing and update checks against them are refused.
 
 ```bash
-hermes skills browse                              # Browse all hub skills (official first)
-hermes skills browse --source official            # Browse only official optional skills
-hermes skills search kubernetes                   # Search default sources
-hermes skills search react                        # Default search (skills.sh and ClawHub are refused)
-hermes skills search https://mintlify.com/docs --source well-known
-hermes skills inspect openai/skills/k8s           # Preview before installing
-hermes skills install openai/skills/k8s           # Install with security scan
-hermes skills install official/security/1password
-hermes skills install vercel-labs/json-render/json-render-react --force
-hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
-hermes skills install https://sharethis.chat/SKILL.md              # Direct URL (+ referenced support files)
-hermes skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
-hermes skills list --source hub                   # List hub-installed skills
-hermes skills check                               # Check installed hub skills for upstream updates
-hermes skills update                              # Reinstall hub skills with upstream changes when needed
-hermes skills audit                               # Re-scan all hub skills for security
-hermes skills uninstall k8s                       # Remove a hub skill
-hermes skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
-hermes skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
-hermes skills publish skills/my-skill --to github --repo owner/repo
-hermes skills snapshot export setup.json          # Export skill config
-hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
+pantheon skills browse                              # Browse all hub skills (official first)
+pantheon skills browse --source official            # Browse only official optional skills
+pantheon skills search kubernetes                   # Search default sources
+pantheon skills search react                        # Default search (skills.sh and ClawHub are refused)
+pantheon skills search https://mintlify.com/docs --source well-known
+pantheon skills inspect openai/skills/k8s           # Preview before installing
+pantheon skills install openai/skills/k8s           # Install with security scan
+pantheon skills install official/security/1password
+pantheon skills install vercel-labs/json-render/json-render-react --force
+pantheon skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
+pantheon skills install https://sharethis.chat/SKILL.md              # Direct URL (+ referenced support files)
+pantheon skills install https://example.com/SKILL.md --name my-skill # Override name when frontmatter has none
+pantheon skills list --source hub                   # List hub-installed skills
+pantheon skills check                               # Check installed hub skills for upstream updates
+pantheon skills update                              # Reinstall hub skills with upstream changes when needed
+pantheon skills audit                               # Re-scan all hub skills for security
+pantheon skills uninstall k8s                       # Remove a hub skill
+pantheon skills reset google-workspace              # Un-stick a bundled skill from "user-modified" (see below)
+pantheon skills reset google-workspace --restore    # Also restore the bundled version, deleting your local edits
+pantheon skills publish skills/my-skill --to github --repo owner/repo
+pantheon skills snapshot export setup.json          # Export skill config
+pantheon skills tap add myorg/skills-repo           # Add a custom GitHub source
 ```
 
 ### Supported hub sources
@@ -774,8 +774,8 @@ These are maintained in the Hermes repository itself and install with built-in t
 - Example:
 
 ```bash
-hermes skills browse --source official
-hermes skills install official/security/1password
+pantheon skills browse --source official
+pantheon skills install official/security/1password
 ```
 
 #### 2. skills.sh (`skills-sh`) — excluded
@@ -783,8 +783,8 @@ hermes skills install official/security/1password
 Hermes no longer sources skills from Vercel's public skills directory. Searching it, browsing it, and installing `skills-sh/...` identifiers (including full `@owner/slug` forms) are refused with a notice. To install one of its skills, use the underlying GitHub repository with a plain `owner/repo/skill` identifier:
 
 ```bash
-hermes skills search react                        # default sources only
-hermes skills install vercel-labs/json-render/json-render-react --force
+pantheon skills search react                        # default sources only
+pantheon skills install vercel-labs/json-render/json-render-react --force
 ```
 
 Skills installed from skills.sh before the exclusion remain installed and usable; they simply no longer receive update checks against the directory.
@@ -798,9 +798,9 @@ This is URL-based discovery from sites that publish `/.well-known/skills/index.j
 - Example:
 
 ```bash
-hermes skills search https://mintlify.com/docs --source well-known
-hermes skills inspect well-known:https://mintlify.com/docs/.well-known/skills/mintlify
-hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
+pantheon skills search https://mintlify.com/docs --source well-known
+pantheon skills inspect well-known:https://mintlify.com/docs/.well-known/skills/mintlify
+pantheon skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
 ```
 
 #### 4. Direct GitHub skills (`github`)
@@ -819,8 +819,8 @@ Default taps (browsable without any setup):
 - Example:
 
 ```bash
-hermes skills install openai/skills/k8s
-hermes skills tap add myorg/skills-repo
+pantheon skills install openai/skills/k8s
+pantheon skills tap add myorg/skills-repo
 ```
 
 **Category groupings (`skills.sh.json`).** A GitHub tap may ship a
@@ -865,9 +865,9 @@ Hermes integrates with [browse.sh](https://browse.sh), Browserbase's catalog of 
 - Trust level: `community`
 
 ```bash
-hermes skills search airbnb --source browse-sh
-hermes skills inspect browse-sh/airbnb.com/search-listings-ddgioa
-hermes skills install browse-sh/airbnb.com/search-listings-ddgioa
+pantheon skills search airbnb --source browse-sh
+pantheon skills inspect browse-sh/airbnb.com/search-listings-ddgioa
+pantheon skills install browse-sh/airbnb.com/search-listings-ddgioa
 ```
 
 Identifiers use the form `browse-sh/<hostname>/<task-id>` and match the slug exposed by the browse.sh catalog. Content is resolved through the per-skill detail endpoint (`/api/skills/<slug>` → `skillMdUrl`), not through the catalog's GitHub `sourceUrl`.
@@ -881,8 +881,8 @@ Install `SKILL.md` directly from any HTTP(S) URL — useful when an author hosts
 - Scope: `SKILL.md` plus exact referenced support files in the allowlisted directories. Hermes does not enumerate or copy unrelated files from the host.
 
 ```bash
-hermes skills install https://sharethis.chat/SKILL.md
-hermes skills install https://example.com/my-skill/SKILL.md --category productivity
+pantheon skills install https://sharethis.chat/SKILL.md
+pantheon skills install https://example.com/my-skill/SKILL.md --category productivity
 ```
 
 Name resolution, in order:
@@ -893,19 +893,19 @@ Name resolution, in order:
 
 ```bash
 # Frontmatter has no name and the URL slug is unhelpful — supply one:
-hermes skills install https://example.com/SKILL.md --name sharethis-chat
+pantheon skills install https://example.com/SKILL.md --name sharethis-chat
 
 # Or inside a chat session:
 /skills install https://example.com/SKILL.md --name sharethis-chat
 ```
 
-Trust level is always `community` — the same security scan runs as for every other source. The URL is stored as the install identifier, so `hermes skills update` re-fetches from the same URL automatically when you want to refresh.
+Trust level is always `community` — the same security scan runs as for every other source. The URL is stored as the install identifier, so `pantheon skills update` re-fetches from the same URL automatically when you want to refresh.
 
 ### Security scanning and `--force`
 
 All hub-installed skills go through a **security scanner** that checks for data exfiltration, prompt injection, destructive commands, supply-chain signals, and other threats.
 
-`hermes skills inspect ...` now also surfaces upstream metadata when available:
+`pantheon skills inspect ...` now also surfaces upstream metadata when available:
 - repo URL
 - GitHub detail page URL
 - install command
@@ -916,7 +916,7 @@ All hub-installed skills go through a **security scanner** that checks for data 
 Use `--force` when you have reviewed a third-party skill and want to override a non-dangerous policy block:
 
 ```bash
-hermes skills install anthropics/skills/pdf --force
+pantheon skills install anthropics/skills/pdf --force
 ```
 
 Important behavior:
@@ -933,18 +933,18 @@ name still works.
 
 - **Installing or updating** a listed skill fails with the reason. `--force` and `--yes` do not override it.
 - **A listed skill you already have** is disabled, not deleted. The agent cannot load it, even if you edited
-  its files. New sessions show a notice with the reason and what to do, and so do `hermes skills list`, `check`,
+  its files. New sessions show a notice with the reason and what to do, and so do `pantheon skills list`, `check`,
   `update` and `audit` and the Skills page.
 - **An open conversation** keeps its prompt. Loading the skill is refused from then on.
 
 Remove a revoked skill with:
 
 ```bash
-hermes skills uninstall <name>
+pantheon skills uninstall <name>
 ```
 
 The list ships with Hermes and is also published online, so a new entry reaches you without an update.
-Installs and update checks fetch it first, unless the saved copy is under five minutes old. Once you have used `hermes skills`, new sessions and skill loads also
+Installs and update checks fetch it first, unless the saved copy is under five minutes old. Once you have used `pantheon skills`, new sessions and skill loads also
 refresh it in the background when the saved copy is over an hour old; they never wait for it. Offline, the shipped list
 and the last saved copy (`~/.hermes/cache/revoked-skills.json`) both apply. After a failed fetch Hermes waits a minute
 before it tries again, and an install in that minute uses the saved list.
@@ -976,19 +976,19 @@ records, which the notice depends on.
 The hub now tracks enough provenance to re-check upstream copies of installed skills:
 
 ```bash
-hermes skills check          # Report which installed hub skills changed upstream
-hermes skills update         # Reinstall only the skills with updates available
-hermes skills update react   # Update one specific installed hub skill
-hermes skills update react --force   # Overwrite a skill you've edited locally
+pantheon skills check          # Report which installed hub skills changed upstream
+pantheon skills update         # Reinstall only the skills with updates available
+pantheon skills update react   # Update one specific installed hub skill
+pantheon skills update react --force   # Overwrite a skill you've edited locally
 ```
 
 This uses the stored source identifier plus the current upstream bundle content hash to detect drift.
 
-Checks skip network requests for missing or non-directory installs (`orphaned`) and unsafe or unresolvable recorded paths (`invalid_install`). Missing-directory entries can be removed with `hermes skills uninstall <name>`; invalid paths require inspecting and repairing the active agent's `skills/.hub/lock.json` before retrying. No entries are removed automatically.
+Checks skip network requests for missing or non-directory installs (`orphaned`) and unsafe or unresolvable recorded paths (`invalid_install`). Missing-directory entries can be removed with `pantheon skills uninstall <name>`; invalid paths require inspecting and repairing the active agent's `skills/.hub/lock.json` before retrying. No entries are removed automatically.
 
 Valid installs continue to use their source adapter’s existing synchronous fetch and transport timeouts. There is no strict total deadline for an update check: an unreachable or slow source for an existing install can still delay later entries.
 
-Skills you have edited locally (the on-disk content no longer matches the hash recorded at install time) are **skipped** by `hermes skills update` so your changes are never silently overwritten. Pass `--force` to replace them with the upstream version anyway.
+Skills you have edited locally (the on-disk content no longer matches the hash recorded at install time) are **skipped** by `pantheon skills update` so your changes are never silently overwritten. Pass `--force` to replace them with the upstream version anyway.
 
 :::tip GitHub rate limits
 Skills hub operations use the GitHub API, which has a rate limit of 60 requests/hour for unauthenticated users. An install costs about two API calls (the repo and its file tree); the skill's files themselves download from `raw.githubusercontent.com`, which the limit does not count. If you see rate-limit errors during install or search, set `GITHUB_TOKEN` in your `.env` file to increase the limit to 5,000 requests/hour. The error message includes an actionable hint when this happens.
@@ -996,7 +996,7 @@ Skills hub operations use the GitHub API, which has a rate limit of 60 requests/
 
 ### Publishing a custom skill tap
 
-If you want to share a curated set of skills — for your team, your org, or publicly — you can publish them as a **tap**: a GitHub repository other Hermes users add with `hermes skills tap add <owner/repo>`. No server, no registry sign-up, no release pipeline. Just a directory of `SKILL.md` files.
+If you want to share a curated set of skills — for your team, your org, or publicly — you can publish them as a **tap**: a GitHub repository other Hermes users add with `pantheon skills tap add <owner/repo>`. No server, no registry sign-up, no release pipeline. Just a directory of `SKILL.md` files.
 
 #### Repo layout
 
@@ -1056,9 +1056,9 @@ Step 1: ...
 After pushing that to GitHub, any Hermes user can subscribe and install:
 
 ```bash
-hermes skills tap add my-org/hermes-skills
-hermes skills search deploy
-hermes skills install my-org/hermes-skills/deploy-runbook
+pantheon skills tap add my-org/hermes-skills
+pantheon skills search deploy
+pantheon skills install my-org/hermes-skills/deploy-runbook
 ```
 
 #### Non-default paths
@@ -1073,14 +1073,14 @@ If your skills don't live under `skills/` (common when you're adding a `skills/`
 }
 ```
 
-The `hermes skills tap add` CLI defaults new taps to `path: "skills/"`; edit the file directly if you need a different path. `hermes skills tap list` shows the effective path per tap.
+The `pantheon skills tap add` CLI defaults new taps to `path: "skills/"`; edit the file directly if you need a different path. `pantheon skills tap list` shows the effective path per tap.
 
 #### Installing individual skills directly (without adding a tap)
 
 Users can also install a single skill from any public GitHub repo without adding the whole repo as a tap:
 
 ```bash
-hermes skills install owner/repo/skills/my-workflow
+pantheon skills install owner/repo/skills/my-workflow
 ```
 
 Useful when you want to share one skill without asking the user to subscribe to your whole registry.
@@ -1092,9 +1092,9 @@ New taps are assigned `community` trust by default. Skills installed from them r
 #### Tap management
 
 ```bash
-hermes skills tap list                                # show all configured taps
-hermes skills tap add myorg/skills-repo               # add (default path: skills/)
-hermes skills tap remove myorg/skills-repo            # remove
+pantheon skills tap list                                # show all configured taps
+pantheon skills tap add myorg/skills-repo               # add (default path: skills/)
+pantheon skills tap remove myorg/skills-repo            # remove
 ```
 
 Inside a running session:
@@ -1107,32 +1107,32 @@ Inside a running session:
 
 Taps are stored in `~/.hermes/skills/.hub/taps.json` (created on demand).
 
-## Bundled skill updates (`hermes skills reset`)
+## Bundled skill updates (`pantheon skills reset`)
 
-Hermes ships with a set of bundled skills in `skills/` inside the repo. On install and on every `hermes update`, a sync pass copies those into `~/.hermes/skills/` and records a manifest at `~/.hermes/skills/.bundled_manifest` mapping each skill name to the content hash at the time it was synced (the **origin hash**).
+Hermes ships with a set of bundled skills in `skills/` inside the repo. On install and on every `pantheon update`, a sync pass copies those into `~/.hermes/skills/` and records a manifest at `~/.hermes/skills/.bundled_manifest` mapping each skill name to the content hash at the time it was synced (the **origin hash**).
 
 On each sync, Hermes recomputes the hash of your local copy and compares it to the origin hash:
 
 - **Unchanged** → safe to pull upstream changes, copy the new bundled version in, record the new origin hash.
 - **Changed** → treated as **user-modified** and skipped forever, so your edits never get stomped.
 
-Generated runtime caches inside a skill (`__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, and a `.pyc` sitting next to its `.py`) are not part of the hash, so running a skill's helper script never marks it user-modified or hides it from `hermes skills list-modified` / `diff`.
+Generated runtime caches inside a skill (`__pycache__/`, `.pytest_cache/`, `.mypy_cache/`, `.ruff_cache/`, and a `.pyc` sitting next to its `.py`) are not part of the hash, so running a skill's helper script never marks it user-modified or hides it from `pantheon skills list-modified` / `diff`.
 
 The protection is good, but it has one sharp edge. If you edit a bundled skill and then later want to abandon your changes and go back to the bundled version by just copy-pasting from `~/.hermes/hermes-agent/skills/`, the manifest still holds the *old* origin hash from whenever the last successful sync ran. Your fresh copy-paste contents (current bundled hash) won't match that stale origin hash, so sync keeps flagging it as user-modified.
 
-`hermes skills reset` is the escape hatch:
+`pantheon skills reset` is the escape hatch:
 
 ```bash
 # Safe: clears the manifest entry for this skill. Your current copy is preserved,
 # but the next sync re-baselines against it so future updates work normally.
-hermes skills reset google-workspace
+pantheon skills reset google-workspace
 
 # Full restore: also deletes your local copy and re-copies the current bundled
 # version. Use this when you want the pristine upstream skill back.
-hermes skills reset google-workspace --restore
+pantheon skills reset google-workspace --restore
 
 # Non-interactive (e.g. in scripts or TUI mode) — skip the --restore confirmation.
-hermes skills reset google-workspace --restore --yes
+pantheon skills reset google-workspace --restore --yes
 ```
 
 The same command works in chat as a slash command:
@@ -1143,7 +1143,7 @@ The same command works in chat as a slash command:
 ```
 
 :::note Agents
-Each agent has its own `.bundled_manifest` under its own `HERMES_HOME`, so `hermes -p coder skills reset <name>` only affects that agent.
+Each agent has its own `.bundled_manifest` under its own `HERMES_HOME`, so `pantheon -p coder skills reset <name>` only affects that agent.
 :::
 
 ### Slash commands (inside chat)

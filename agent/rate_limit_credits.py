@@ -113,7 +113,7 @@ class RateLimitCreditsMixin:
             state = dataclasses.replace(state, unmetered=True)  # admitted but not metered: no limit stop from it
         _adopt_credits_state(self, state)
         if dev:
-            # HERMES_DEV_CREDITS streams each capture to agent.log (`hermes logs -f`, grep 'credits ▸').
+            # HERMES_DEV_CREDITS streams each capture to agent.log (`pantheon logs -f`, grep 'credits ▸').
             spent = self.get_credits_spent_micros()
             logger.info(
                 "credits ▸ remaining=%d (%s) · paid=%s · denom=%s · used=%s · Δspent=%s · age=%s%s",

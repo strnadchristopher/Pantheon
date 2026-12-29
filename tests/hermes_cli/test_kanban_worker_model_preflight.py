@@ -50,10 +50,10 @@ def test_unresolved_model_refused_before_spawn_with_task_log(dispatch_profile):
         profile, "model:\n  provider: custom\n  base_url: https://llm.example.test/v1\n")
     assert not spawned and not result.spawned
     assert task.status == "ready" and task.worker_pid is None
-    assert "No model configured for profile worker; pin one on this card with `hermes kanban set-model`" in task.last_failure_error
-    assert any(e.kind == "spawn_failed" and "hermes -p worker model" in e.payload["error"] for e in events)
+    assert "No model configured for profile worker; pin one on this card with `pantheon kanban set-model`" in task.last_failure_error
+    assert any(e.kind == "spawn_failed" and "pantheon -p worker model" in e.payload["error"] for e in events)
     assert len(runs) == 1 and runs[0].outcome == "spawn_failed"
-    assert "hermes -p worker model" in cli.run_slash(f"--board work log {task_id}")
+    assert "pantheon -p worker model" in cli.run_slash(f"--board work log {task_id}")
 
 
 @pytest.mark.parametrize("config_yaml, task", [
@@ -470,7 +470,7 @@ def test_a_refusal_names_the_unblock_that_re_runs_a_blocked_card(dispatch_profil
     """Refusals spend the retry budget and block the card at the limit; set-model alone then does nothing."""
     profile, _ = dispatch_profile
     task_id, _, task, _, _ = _dispatch(profile, "model:\n  provider: custom\n  base_url: https://llm.example.test/v1\n")
-    assert f"`hermes kanban --board work unblock {task_id}`" in task.last_failure_error
+    assert f"`pantheon kanban --board work unblock {task_id}`" in task.last_failure_error
 
 
 def test_a_provider_alias_takes_the_catalog_of_the_provider_the_turn_runs(monkeypatch):

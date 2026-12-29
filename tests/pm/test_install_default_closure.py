@@ -125,7 +125,7 @@ def test_a_failed_default_download_does_not_fail_the_install(install_spy, capsys
     install_spy["fail"] = {"chromium"}
     assert "chromium" in _bare_install(install_spy)
     assert install_spy["sync_extras"] == ["all"]
-    assert "hermes pm install chromium" in capsys.readouterr().out
+    assert "pantheon pm install chromium" in capsys.readouterr().out
 
 
 def test_termux_has_no_pm_browser_default():

@@ -96,7 +96,7 @@ def test_clear_removes_all_stale_lock_kinds(repo: Path, no_git_running: None) ->
 def test_graph_refresh_clears_object_store_debris_and_leaves_the_index_lock(
         repo: Path, no_git_running: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A killed graph/midx writer's lock fails every later write of that file (git: "File exists"). The
-    refresh also runs in whatever repo ``hermes -w`` started in, where index.lock is the user's git's.
+    refresh also runs in whatever repo ``pantheon -w`` started in, where index.lock is the user's git's.
 
     An old lock is no proof its writer is dead (a stopped writer's lock ages too): while a git of any
     form runs (git-core's dashed executables included), or when no process list can be read, every
@@ -334,7 +334,7 @@ def test_maintenance_keys_leave_gits_own_fold_running(tmp_path: Path) -> None:
     """Between updates, git's post-lazy-fetch auto maintenance is what folds packs (git <= 2.53).
 
     The keys stop the commit-graph write without switching that fold off: ``maintenance.auto=false``
-    let the packs pile up until the next ``hermes update``. Compared against a stock-config clone
+    let the packs pile up until the next ``pantheon update``. Compared against a stock-config clone
     because newer git (2.55) does not fold lazy-fetch packs on its own at all.
     """
     def lazy_packs(name: str, keys: bool) -> int:
@@ -538,7 +538,7 @@ def test_a_git_elsewhere_exiting_mid_scan_is_gone_not_a_hidden_holder(repo: Path
     """A git in ANOTHER repository that exits between the scan reading its argv and its cwd/environ
     (unreadable once it has released its memory) is gone: it holds nothing and takes no lock. Read
     as a hidden git that may work here, any busy machine's git churn postponed the launch repair
-    ("a running git holds the index after an interrupted `hermes update`")."""
+    ("a running git holds the index after an interrupted `pantheon update`")."""
     from hermes_cli import _early_recovery as er
     from tests.waiting import wait_until
 

@@ -1,4 +1,4 @@
-"""hermes memory setup|status — configure memory provider plugins."""
+"""pantheon memory setup|status — configure memory provider plugins."""
 
 from __future__ import annotations
 
@@ -185,7 +185,7 @@ def cmd_setup_provider(provider_name: str) -> None:
         if install:
             print(f"  It is a catalog plugin that is not installed. Install it with: {install}\n")
         else:
-            print("  Run 'hermes memory setup' to see available providers.\n")
+            print("  Run 'pantheon memory setup' to see available providers.\n")
         return
     name, _, provider = match
 
@@ -277,8 +277,8 @@ def cmd_setup(args) -> None:
     providers = _get_available_providers()
     if not providers:
         print("\n  No memory provider plugins detected.")
-        print("  Install one from the plugin catalog (e.g. `hermes plugins install honcho`; "
-              "`hermes plugins browse` lists them) and try again.\n")
+        print("  Install one from the plugin catalog (e.g. `pantheon plugins install honcho`; "
+              "`pantheon plugins browse` lists them) and try again.\n")
         return
 
     items = [(name, f"— {desc}") for name, desc, _ in providers]

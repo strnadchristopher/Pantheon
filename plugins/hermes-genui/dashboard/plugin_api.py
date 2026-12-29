@@ -122,7 +122,7 @@ async def put_dashboard_state(request: Request):
 
 def job_command(job_id: str, root: Path) -> list[str]:
     """The Hermes command that runs a job now, in the profile this store belongs to:
-    <home>/profiles/genui-test/plugin-data/hermes-genui/blocks → hermes -p genui-test cron run <job>; the root
+    <home>/profiles/genui-test/plugin-data/hermes-genui/blocks → pantheon -p genui-test cron run <job>; the root
     profile has no -p."""
     home = root.parents[2] if len(root.parents) > 2 else root
     hermes = shutil.which("hermes") or str(Path.home() / ".local" / "bin" / "hermes")
@@ -134,7 +134,7 @@ QUICK_FAIL_SECONDS = 3
 
 
 def run_job(job_id: str, root: Path, done=None) -> None:
-    """Start a page's refresh job. `hermes cron run` runs the whole job before it returns (minutes for a dashboard),
+    """Start a page's refresh job. `pantheon cron run` runs the whole job before it returns (minutes for a dashboard),
     so a thread waits for it and calls `done(exit code, output)` when it ends (which also reaps the process). A
     failure within the first seconds (no such job, Hermes missing) is raised instead."""
     home = root.parents[2] if len(root.parents) > 2 else root

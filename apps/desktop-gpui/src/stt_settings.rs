@@ -2,7 +2,7 @@
 //! reports for this profile (`GET /api/tools/toolsets/stt/config`, built-in
 //! and plugin rows alike), each with its readiness. Nothing here lists
 //! providers itself; a pick writes through `PUT .../stt/provider`, the same
-//! path `hermes tools` uses.
+//! path `pantheon tools` uses.
 use crate::wire::Method;
 use serde::{Deserialize, Serialize};
 

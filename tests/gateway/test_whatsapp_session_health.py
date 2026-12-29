@@ -51,11 +51,11 @@ async def test_decrypt_failure_event_degrades_the_platform_until_a_decrypt_succe
 
     failing = {"event": "session_health", "state": "failing", "failedMessages": 5, "threshold": 5,
                "lastError": "Bad MAC", "lastFailureAt": 1764700000000, "lastSuccessAt": None,
-               "hint": "Re-pair from the dashboard or run `hermes whatsapp`."}
+               "hint": "Re-pair from the dashboard or run `pantheon whatsapp`."}
     degraded = await _poll_once(adapter, [failing])
     assert degraded["state"] == "retrying"
     assert degraded["error_code"] == "whatsapp_session_desync"
-    assert "Bad MAC" in degraded["error_message"] and "hermes whatsapp" in degraded["error_message"]
+    assert "Bad MAC" in degraded["error_message"] and "pantheon whatsapp" in degraded["error_message"]
 
     recovered = await _poll_once(adapter, [{**failing, "state": "ok", "failedMessages": 0, "hint": ""}])
     assert recovered["state"] == "connected"
@@ -117,4 +117,4 @@ async def test_adopted_desynced_bridge_stays_degraded_through_the_gateways_conne
     published = status.read_runtime_status()["platforms"]["whatsapp"]
     assert published["state"] == "retrying"
     assert published["error_code"] == "whatsapp_session_desync"
-    assert "7 failed" in published["error_message"] and "hermes whatsapp" in published["error_message"]
+    assert "7 failed" in published["error_message"] and "pantheon whatsapp" in published["error_message"]

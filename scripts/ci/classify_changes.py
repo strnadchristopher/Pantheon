@@ -228,7 +228,7 @@ _PY_TEST_HARNESS = (
     "scripts/run_tests/",
     "scripts/run_tests_pooled.py",
 )
-# What `hermes update` runs outside the update_* module family: the steps of the
+# What `pantheon update` runs outside the update_* module family: the steps of the
 # pipeline (entry, lock, early recovery, completion tail, launchers, fleet
 # restart/verify, Windows pause/resume) and the lock / marker / recovery state
 # the update_* modules import. Editing any of these changes what a real update
@@ -277,7 +277,7 @@ _UPDATE_PIPELINE = (
     "tools/process_registry.py",  # update --force: sweeps a killed gateway's background processes
 )
 # Selectors are owned by the import graph, not remembered. The update
-# transaction's own modules (what `hermes update` and the launch-time completion
+# transaction's own modules (what `pantheon update` and the launch-time completion
 # run between the lock and the receipt) are the entry points;
 # tests/ci/test_update_ci_routing.py reads every repo module they import (AST,
 # module level and lazy) and every build script they run, and fails until each

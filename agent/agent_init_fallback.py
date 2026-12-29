@@ -147,8 +147,8 @@ def raise_init_provider_unresolved(agent, refused) -> NoReturn:
         raise ProviderNotConfiguredError(missing_provider_credentials_message(_explicit))
     from agent.auxiliary_unavailable import ProviderNotConfiguredError, no_provider_message_for_profile
     raise ProviderNotConfiguredError(no_provider_message_for_profile() or (
-        "No LLM provider configured. Run `hermes model` to "
-        "select a provider, or run `hermes setup` for first-time "
+        "No LLM provider configured. Run `pantheon model` to "
+        "select a provider, or run `pantheon setup` for first-time "
         "configuration."))
 
 

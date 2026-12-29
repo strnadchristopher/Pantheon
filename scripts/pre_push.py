@@ -78,6 +78,7 @@ _COVERED_CHECK_NAMES = frozenset(
         "config-readers",
         "profile-create-entry",
         "tool-discovery",
+        "cli-name",
         "packaged-imports",
         "os-marker-fakes",
         "agents-md",
@@ -381,6 +382,8 @@ def _select_fast_guards(
     has_py = any(p.endswith(".py") for p in changed)
     has_ts = any(Path(p).suffix in _JS_EXTS for p in changed)
     tools_prefix = current_path("tools") + "/"
+    if changed:
+        guards.append("cli-name")
     if has_py or has_ts:
         guards.append("health")
     if has_py or any(p in {".gitattributes", "pyproject.toml", "scripts/move/generate_shims.py"} for p in changed):

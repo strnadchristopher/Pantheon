@@ -72,7 +72,7 @@ def test_opt_in_that_leaves_login_start_off_says_so_without_failing(tmp_path, he
                                hermes_exit=hermes_exit, enabled=enabled)
     assert result.returncode == 0, result.stderr
     assert calls == ([INSTALL] if hermes_exit else [INSTALL, STATUS])
-    assert "hermes gateway install" in result.stdout
+    assert "pantheon gateway install" in result.stdout
     assert _frame(result) == {"ok": True, "stage": "gateway", "skipped": False,
                               "reason": "gateway service not enabled"}
 
@@ -88,7 +88,7 @@ def test_opt_out_records_decline(tmp_path, flag):
 @pytest.mark.platforms("posix")
 def test_opt_out_is_saved_before_interactive_setup_runs(tmp_path):
     """Setup asks the service question unless a choice is saved, so the opt-out must be saved by
-    the setup stage, before ``hermes setup`` (here skipped: the test has no terminal)."""
+    the setup stage, before ``pantheon setup`` (here skipped: the test has no terminal)."""
     result, calls = _run_stage(tmp_path, "setup", "--no-gateway-service")
     assert result.returncode == 0, result.stderr
     assert calls == ["gateway install --decline"]

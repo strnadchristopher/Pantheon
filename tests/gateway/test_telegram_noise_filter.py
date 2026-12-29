@@ -206,7 +206,7 @@ def test_chat_gateways_redact_secret_in_provider_error(platform):
     assert "sk-ABCDEF" not in sanitized
     assert "HTTP 401" not in sanitized
     assert "sign-in" in sanitized.lower()
-    assert "hermes doctor" in sanitized
+    assert "pantheon doctor" in sanitized
     assert "/login" not in sanitized
 
 
@@ -394,7 +394,7 @@ def test_telegram_final_response_redacts_auth_secrets():
     sanitized = _sanitize_gateway_final_response(Platform.TELEGRAM, raw)
 
     assert "sign-in" in sanitized.lower()
-    assert "hermes doctor" in sanitized
+    assert "pantheon doctor" in sanitized
     assert "/login" not in sanitized
     assert "Incorrect API key provided" not in sanitized
     assert "sk-live_abcdefghijklmnopqrstuvwxyz1234567890" not in sanitized

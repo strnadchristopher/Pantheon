@@ -1,4 +1,4 @@
-"""Notes `hermes gateway status` prints beside the running/not-running verdict."""
+"""Notes `pantheon gateway status` prints beside the running/not-running verdict."""
 from __future__ import annotations
 
 import sys
@@ -29,7 +29,7 @@ def report_incompatible_owner(pids) -> bool:
     print(f"✗ {running} but cannot serve this Hermes ({stale})")
     print("  It was started by another Hermes version; TUI, Desktop and chat cannot attach to it.")
     print("  Replace it with this version:")
-    print("    hermes gateway restart")
+    print("    pantheon gateway restart")
     return True
 
 

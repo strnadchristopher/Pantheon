@@ -7,8 +7,8 @@ import pytest
 from hermes_cli import gateway_migrate_backends_plan as plan_mod
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost
 
-_LAUNCH = "run `hermes -p default webapp` on this computer"
-_RESTORE = "`hermes -p default gateway migrate --backends --restore` puts the old backend back on its address."
+_LAUNCH = "run `pantheon -p default webapp` on this computer"
+_RESTORE = "`pantheon -p default gateway migrate --backends --restore` puts the old backend back on its address."
 
 
 def _text(host) -> str:
@@ -36,7 +36,7 @@ def test_a_backend_that_asks_for_sign_in_gets_no_webapp_command(home):
     assert "  sign-in:       required (interactive providers: basic)" in text
     assert "0.0.0.0:9119 serves the Webapp (the browser version of Hermes Desktop); the Web Dashboard's pages (" in text
     assert "    • Each browser signs in once more (new cookies)." in text
-    assert "hermes -p default webapp" not in text and "one-use link" not in text
+    assert "pantheon -p default webapp" not in text and "one-use link" not in text
     assert "    • Old-protocol WebSocket clients and loopback page-token clients stop working." in text
     assert "To keep the Web Dashboard at this address, do not move it." in text and _RESTORE in text
 

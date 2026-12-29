@@ -1,4 +1,4 @@
-"""``hermes dashboard --status`` probes the address it names only when this machine itself can be listening
+"""``pantheon dashboard --status`` probes the address it names only when this machine itself can be listening
 there without a name lookup: ``localhost``, a loopback or wildcard IP literal, or an address one of its
 interfaces holds. Any other ``--host`` (a DNS name, another machine's address, something that does not
 parse) behaves as on main: no resolver call, no connection attempt, no exception, exit 0.
@@ -13,7 +13,7 @@ import pytest
 from hermes_cli import dashboard_procs, web_server_port_holder
 from hermes_cli.main_dashboard import _report_dashboard_status
 
-NONE_RUNNING = "No hermes dashboard or serve processes running.\n"
+NONE_RUNNING = "No pantheon dashboard or serve processes running.\n"
 
 
 @pytest.fixture(autouse=True)

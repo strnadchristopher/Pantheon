@@ -420,7 +420,7 @@ def test_ensure_refuses_a_marked_profile_whose_directory_is_a_link_out_of_the_ro
 
 def test_a_gateway_client_refuses_a_marked_profile_whose_directory_is_a_link_out_of_the_root(root, tmp_path,
                                                                                              monkeypatch):
-    """``connect_gateway`` resolves this process's home before it ensures a gateway for it. ``hermes
+    """``connect_gateway`` resolves this process's home before it ensures a gateway for it. ``pantheon
     sessions discard`` and ``adopt`` and the cron and Kanban clients call it, and none of them passes
     the command line's own refusal first."""
     import asyncio

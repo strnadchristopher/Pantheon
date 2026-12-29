@@ -6,7 +6,7 @@ description: "How the ACP adapter works: lifecycle, sessions, event bridge, appr
 
 # ACP Internals
 
-`hermes acp` is an async JSON-RPC stdio server that shows an editor the sessions of the profile's gateway daemon. The daemon runs the agent, its tools and its MCP servers; the ACP process never builds an `AIAgent`.
+`pantheon acp` is an async JSON-RPC stdio server that shows an editor the sessions of the profile's gateway daemon. The daemon runs the agent, its tools and its MCP servers; the ACP process never builds an `AIAgent`.
 
 Key implementation files:
 
@@ -24,7 +24,7 @@ Key implementation files:
 ## Boot flow
 
 ```text
-hermes acp / hermes-acp / python -m acp_adapter
+pantheon acp / hermes-acp / python -m acp_adapter
   -> acp_adapter.entry.main()
   -> parse --version / --check / --setup before server startup
   -> load ~/.hermes/.env
@@ -157,5 +157,5 @@ The gateway keeps that cwd on the session, so file and terminal tools operate re
 
 - `tests/acp_adapter/` — ACP test suite
 - `tools/toolsets.py` — `hermes-acp` toolset definition
-- `hermes_cli/main.py` — `hermes acp` CLI subcommand
+- `hermes_cli/main.py` — `pantheon acp` CLI subcommand
 - `pyproject.toml` — `[acp]` optional dependency + `hermes-acp` script

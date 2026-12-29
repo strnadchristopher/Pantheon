@@ -2,7 +2,7 @@
 
 The harness names a daemon by ``BU_NAME`` alone and reuses any live one in its runtime dir, which
 defaults to one dir per OS user. Every profile (a multiplexed gateway's served profiles, and each
-``hermes -p`` CLI, cron or one-shot process) therefore gets its own runtime dir (daemon sockets) and
+``pantheon -p`` CLI, cron or one-shot process) therefore gets its own runtime dir (daemon sockets) and
 tmp dir (screenshots, debug overlays, logs), so no profile drives a daemon attached to another's
 browser. A runtime dir too long for a 64-character session's AF_UNIX socket moves to a private short
 dir under ``$XDG_RUNTIME_DIR`` or the socket temp root.

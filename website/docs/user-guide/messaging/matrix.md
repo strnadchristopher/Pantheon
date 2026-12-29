@@ -253,7 +253,7 @@ Matrix User IDs always start with `@` and contain a `:` followed by the server n
 Run the guided setup command:
 
 ```bash
-hermes gateway setup
+pantheon gateway setup
 ```
 
 Select **Matrix** when prompted, then provide your homeserver URL, access token (or user ID + password), and allowed user IDs when asked.
@@ -344,7 +344,7 @@ platforms:
 
 On restart, a saved per-agent sync cursor makes the newest 20 old messages per room within the window eligible, up to 100 overall; normal room, ignore-pattern, and mention rules still apply. The first start has no saved cursor and does not replay history. Catch-up excludes your account's own messages, events older than the saved checkpoint (with a 5-second tolerance), and rooms whose state or timeline contains your account's join or rejoin at or after that bound. Display-name or avatar changes with a previous membership of `join` do not count; without previous membership, a join is treated as real and the room is skipped (lossy, safe direction).
 
-Limited timelines after long downtime are logged; their gaps are not recovered. The cursor is saved before dispatch: a crash mid-batch loses messages rather than duplicating them. Only the gateway reads or advances the cursor: a cron delivery or `hermes send` while the gateway is stopped leaves the offline messages for the gateway's next start. If the homeserver rate-limits the catch-up sync, Hermes backs off and retries; when the limit outlasts that, the connect fails with the cursor kept and the gateway's reconnect retries it. See also Telegram's [drop_pending_on_cold_boot](./telegram.md) and Discord's [missed_message_backfill](./discord.md).
+Limited timelines after long downtime are logged; their gaps are not recovered. The cursor is saved before dispatch: a crash mid-batch loses messages rather than duplicating them. Only the gateway reads or advances the cursor: a cron delivery or `pantheon send` while the gateway is stopped leaves the offline messages for the gateway's next start. If the homeserver rate-limits the catch-up sync, Hermes backs off and retries; when the limit outlasts that, the connect fails with the cursor kept and the gateway's reconnect retries it. See also Telegram's [drop_pending_on_cold_boot](./telegram.md) and Discord's [missed_message_backfill](./discord.md).
 
 Outbound whole-room notifications are disabled by default. Keep
 `MATRIX_ALLOW_ROOM_MENTIONS=false` unless the bot is explicitly allowed to wake
@@ -370,13 +370,13 @@ group_sessions_per_user: true
 Once configured, start the Matrix gateway:
 
 ```bash
-hermes gateway
+pantheon gateway
 ```
 
 The bot should connect to your homeserver and start syncing within a few seconds. Send it a message — either a DM or in a room it has joined — to test.
 
 :::tip
-You can run `hermes gateway` in the background or as a systemd service for persistent operation. See the deployment docs for details.
+You can run `pantheon gateway` in the background or as a systemd service for persistent operation. See the deployment docs for details.
 :::
 
 ## End-to-End Encryption (E2EE)
@@ -389,10 +389,10 @@ E2EE requires the `mautrix` library with encryption extras (the `[matrix-e2ee]` 
 
 ```bash
 # Request the E2EE closure (mautrix[encryption] → python-olm; Linux only)
-hermes pm install --extra matrix-e2ee
+pantheon pm install --extra matrix-e2ee
 ```
 
-With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
+With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `pantheon update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
 
 You also need `libolm` installed on your system:
 
@@ -718,7 +718,7 @@ changed identity keys for the same device as suspicious.
 5. **Restart the gateway**:
 
    ```bash
-   hermes gateway run
+   pantheon gateway run
    ```
 
    If `MATRIX_RECOVERY_KEY` is set, you should see `Matrix: cross-signing verified via recovery key` in the logs.
@@ -753,14 +753,14 @@ applies to Windows with the corresponding host address and authentication.
 
 ```
 macOS (Host):
-  └─ hermes gateway
+  └─ pantheon gateway
        ├─ api_server adapter ← listens on 0.0.0.0:8642
        ├─ AIAgent ← single source of truth
        ├─ Sessions, memory, skills
        └─ Local file access (Obsidian, projects, etc.)
 
 Linux VM (Docker):
-  └─ hermes gateway (proxy mode)
+  └─ pantheon gateway (proxy mode)
        ├─ Matrix adapter ← E2EE decryption/encryption
        └─ HTTP forward → macOS:8642/v1/chat/completions
            (no LLM API keys, no agent, no inference)
@@ -787,7 +787,7 @@ API_SERVER_HOST=0.0.0.0
 Start the gateway:
 
 ```bash
-hermes gateway
+pantheon gateway
 ```
 
 You should see the API server start alongside any other platforms you have configured. Verify it's reachable from the VM:
@@ -831,7 +831,7 @@ needs Matrix credentials and proxy access, not inference-provider API keys.
 
 1. Start the host gateway first:
    ```bash
-   hermes gateway
+   pantheon gateway
    ```
 
 2. Start the Docker container:
@@ -897,7 +897,7 @@ the first sync and check logs for `sync event dispatch error`.
 
 **Cause**: The Hermes gateway isn't running, or it failed to connect.
 
-**Fix**: Check that `hermes gateway` is running. Look at the terminal output for error messages. Common issues: wrong homeserver URL, expired access token, homeserver unreachable.
+**Fix**: Check that `pantheon gateway` is running. Look at the terminal output for error messages. Common issues: wrong homeserver URL, expired access token, homeserver unreachable.
 
 ### "User not allowed" / Bot ignores you
 

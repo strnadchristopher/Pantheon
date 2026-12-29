@@ -256,7 +256,7 @@ def cutover_problem():
 
     if sys.platform != "linux" or not locate_command("systemd-run").command:
         return ("One-click backend updates need the Linux systemd user services. Restart the backend "
-                "with hermes fork-runtime run -- gateway run instead.")
+                "with pantheon fork-runtime run -- gateway run instead.")
     try:
         units = [services._snapshot(name) for name in services.UNITS]
     except _FAILURES as exc:

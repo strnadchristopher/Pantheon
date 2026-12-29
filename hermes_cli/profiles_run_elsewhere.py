@@ -11,16 +11,16 @@ whether or not the plugin's own process is running:
   ``CronScheduler.claim_fire()`` claims nothing, so no in-process cron ticker and no provider's
   inbound fire runs its jobs;
 - CLI commands that run a turn (chat, ``acp``, ``cron run``/``tick``, ...) exit 1 and
-  ``hermes serve``/``dashboard`` exit 78 before they start, and the gateway process exits 78;
+  ``pantheon serve``/``dashboard`` exit 78 before they start, and the gateway process exits 78;
 - ``profiles_to_serve()`` leaves it out, so the host gateway (platforms, cron, Kanban watchers,
   ``/p/<profile>/`` routes), the Desktop cron ticker and the Kanban dispatcher skip it;
-- ``hermes gateway ensure`` refuses it (``profile_runs_elsewhere``), the dashboard's cron,
+- ``pantheon gateway ensure`` refuses it (``profile_runs_elsewhere``), the dashboard's cron,
   session, file and Webapp requests for it answer 409, and a dashboard session's deferred agent
   build refuses before the profile's MCP servers are started.
 
 While a profile is marked, its home is written by the backend the plugin runs, so host processes
 load no env file and no secret source from it: ``load_hermes_dotenv`` (run at the import of every
-``hermes`` start, before any command can refuse) reads no ``.env`` or ``.op.env`` there, takes no
+``pantheon`` start, before any command can refuse) reads no ``.env`` or ``.op.env`` there, takes no
 config-backend selector from them and resolves none of its ``secrets:`` sources, and a host that
 serves the profile resolves none of them either (``hydrate_profile_secret_sources``). Code that
 asks for one value later gets none from the home either: the ``.env`` tokenizer
@@ -32,18 +32,18 @@ plugin supplies what its own host process needs.
 
 Nor does a host process start a command the profile's own files name: the host features that do
 (``tools.context.RUNS_PROFILE_COMMANDS``: shell hooks, MCP stdio servers, cron scripts,
-inline skill shell) are off for a marked home, so ``hermes hooks test`` runs no hook, and the MCP
-probe behind ``hermes mcp test`` / ``mcp add`` refuses before it starts or calls a server. A
+inline skill shell) are off for a marked home, so ``pantheon hooks test`` runs no hook, and the MCP
+probe behind ``pantheon mcp test`` / ``mcp add`` refuses before it starts or calls a server. A
 ``quick_commands`` entry of ``type: exec`` is such a command too: the classic CLI, the gateway and
 the TUI / dashboard backend ask :func:`run_elsewhere_refusal` before they start one, because a
 process that was already running when the profile was marked still answers slash commands, and a
 backend on another profile's home takes the profile with the request.
-``config.yaml`` itself is still read (``hermes status`` and ``hermes config`` show it).
+``config.yaml`` itself is still read (``pantheon status`` and ``pantheon config`` show it).
 
 Nor does a host process maintain the home. The maintenance a start runs once per installed
 revision (``hermes_cli.boot_bootstrap``: the config migration, which first copies ``config.yaml``
 and ``.env`` beside themselves, among other steps) runs before any command can refuse, for every
-``hermes`` command and the gateway process. For a marked home it runs no step and records nothing,
+``pantheon`` command and the gateway process. For a marked home it runs no step and records nothing,
 so it stays owed and the first start after the marker is gone does it.
 
 The marker is the file ``<hermes root>/profiles_run_elsewhere/<profile>.json``. It lives under the
@@ -55,7 +55,7 @@ Every refusal above asks by home (:func:`run_elsewhere_for_home`, or :func:`home
 where it is asked at every value read), and a marker covers the directory its profile's home is,
 whatever path or name leads there: a link to the home from anywhere, a second name among the
 profiles that is a link to it, and the directory's own name when the marked name is itself the
-link. A marker does not follow a home that a profile command renames or copies (``hermes profile
+link. A marker does not follow a home that a profile command renames or copies (``pantheon profile
 rename``, ``create --clone-from``), nor a link that leads out of the Hermes root to a directory a
 process is then started in by hand: that process's root is the directory itself.
 
@@ -116,7 +116,7 @@ class RunElsewhere:
                 "on this host again; do not delete it while the plugin still runs the profile.")
 
     def keys_note(self) -> str:
-        """One line for the commands that list keys (``hermes status``, ``hermes config``): values
+        """One line for the commands that list keys (``pantheon status``, ``pantheon config``): values
         in this home's ``.env`` are not read on this host, so they show as not set."""
         if self.folder_error is not None:
             return (f"Hermes cannot read {self.path.parent}, so it reads no profile's .env keys on this "
@@ -126,7 +126,7 @@ class RunElsewhere:
                 "its .env keys on this host, so they show as not set here.")
 
     def backend_note(self) -> str:
-        """One line for the lists of ``hermes serve`` / ``hermes dashboard`` backends (the backend
+        """One line for the lists of ``pantheon serve`` / ``pantheon dashboard`` backends (the backend
         migration's report, the dashboard's rows): a backend of this home is not one to move."""
         if self.folder_error is not None:
             return (f"Hermes cannot read {self.path.parent}, so it cannot tell whether a plugin runs "

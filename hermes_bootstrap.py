@@ -262,7 +262,7 @@ def enable_windows_vt(streams=None) -> bool:
     """Opt the console behind stdout/stderr in to ANSI escape processing.
 
     ``hermes_cli.colors`` and the skins emit raw SGR codes whenever stdout is a TTY. A
-    conhost console (PowerShell 5.1, cmd.exe, the installer's ``hermes setup``) prints
+    conhost console (PowerShell 5.1, cmd.exe, the installer's ``pantheon setup``) prints
     them as ``←[35m`` until the output handle has ENABLE_VIRTUAL_TERMINAL_PROCESSING, and
     shells hand native children a console with it off. The mode belongs to the console
     buffer, so setting it here also covers the relaunched child. Handles that are not a
@@ -440,7 +440,7 @@ def _drop_zipapp_launcher_from_sys_path() -> None:
     distlib's ``t64.exe`` runs ``python.exe -I <path>\\hermes.exe``, so
     CPython adds ``hermes.exe`` to ``sys.path`` as a zip archive. The first
     ``importlib.metadata`` scan (e.g. ``load_post_move_modules`` during
-    ``hermes update``) then opens ``hermes.exe`` as a ``ZipFile`` inside
+    ``pantheon update``) then opens ``hermes.exe`` as a ``ZipFile`` inside
     ``FastPath.__new__``'s unbounded LRU cache — holding a handle without
     ``FILE_SHARE_DELETE`` until the process exits and blocking every in-place
     launcher replacement (``WinError 32``), even ``.deleteme`` renames. The
@@ -554,7 +554,7 @@ harden_import_path(str(_root))
 
 
 def _settle_interrupted_update() -> None:
-    """Put back the tree a killed ``hermes update`` left half-moved, before PM, launch preparation or
+    """Put back the tree a killed ``pantheon update`` left half-moved, before PM, launch preparation or
     any Hermes package imports from it (``hermes_cli._early_recovery``; ``hermes_cli.main`` repeats the
     call for entries that never reach this module). A killed ZIP swap can leave ``hermes_cli/`` itself
     moved aside: the journal-driven restore then runs from that moved-aside copy, the code that wrote
@@ -660,7 +660,7 @@ if not _pm_repair:
         # usable Hermes plus a warning. Activation below is the real gate — a tree whose
         # dependencies cannot load still exits with the repair remedy.
         print(f"hermes: source-update completion failed: {exc}; "
-              "running with the previous dependencies — run `hermes update` to finish it",
+              "running with the previous dependencies — run `pantheon update` to finish it",
               file=sys.stderr)
     try:
         recover_if_needed(_root)
@@ -672,7 +672,7 @@ if not _pm_repair:
         if command_argv(sys.argv[1:])[:1] != ["pm"]:
             from hermes_cli.venv_sync import unbootable_launch_exit_code
 
-            print(f"hermes: {exc}; run `hermes pm repair`", file=sys.stderr)
+            print(f"hermes: {exc}; run `pantheon pm repair`", file=sys.stderr)
             raise SystemExit(unbootable_launch_exit_code(_root)) from None
 install_happy_eyeballs_socket_connect()
 export_scratch_tmp_env()

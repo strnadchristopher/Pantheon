@@ -158,7 +158,7 @@ let
   # strings instead of raw i18n keys (#23943 / #27632 / #35374).
   bundledLocales = lib.cleanSource ../locales;
 
-  # Tools come from pm/lock.json, the same builds `hermes pm install`
+  # Tools come from pm/lock.json, the same builds `pantheon pm install`
   # provisions elsewhere. git and openssh are nixpkgs': the lock pins them for
   # win32 only. hermesNpmLib.nodejs is the pinned node with the pinned npm.
   runtimeDeps = [

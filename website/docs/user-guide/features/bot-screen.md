@@ -44,7 +44,7 @@ the ticket.
 - The machine runs Linux. macOS and Windows hosts already have a real
   display; the pane is not offered there.
 - TigerVNC's `Xvnc` and the Xfce core components are installed on the host.
-  Nothing installs them silently: `hermes update` and fresh installs leave every
+  Nothing installs them silently: `pantheon update` and fresh installs leave every
   machine as it is. When they are missing the Screen pane in Hermes Desktop shows
   **Install on host** — one click runs the package manager on the machine
   (it asks for that host's sudo password in a masked card; the password goes to
@@ -59,8 +59,8 @@ the ticket.
   root in the container (`docker exec -u 0 <container> apt-get install -y …`).
   Add `chromium` to that line if you want the dock's Browser icon; see
   [Browser sessions](#browser-sessions-that-survive-the-handoff) below. From a shell,
-  `hermes computer-use screen status` prints the exact line and
-  `hermes computer-use screen install` runs it:
+  `pantheon computer-use screen status` prints the exact line and
+  `pantheon computer-use screen install` runs it:
 
   | Distro | Packages |
   |---|---|
@@ -84,7 +84,7 @@ the ticket.
   cgroup, whichever is tighter — has `bot_desktop.min_free_memory_mb` free
   (default 1536; `0` disables the check). Below that the pane shows why in place
   of **Start screen** and
-  `hermes computer-use screen start` refuses; a screen already running is never
+  `pantheon computer-use screen start` refuses; a screen already running is never
   taken down by this check. A screen nobody uses is stopped after
   `bot_desktop.idle_stop_minutes` (default 30) and comes back on the next use, so
   an instance pays for a desktop only while something is on it. The screen
@@ -145,7 +145,7 @@ Every agent's computer is one click away in three places of Hermes Desktop:
 
 1. Open the Screen with any of the entries above.
    The screen is **off by default** and nothing starts it for you: click
-   **Start screen** in the pane, run `hermes computer-use screen start` on the
+   **Start screen** in the pane, run `pantheon computer-use screen start` on the
    host, or set `bot_desktop.auto_start: true` if you want a headless host to
    start the screen by itself on the agent's first `computer_use` call or first
    headed browser use (`browser.headed: true`) — off so that installing
@@ -232,12 +232,12 @@ and the same.
 ## CLI
 
 ```bash
-hermes computer-use screen status          # installed? running? who holds control?
-hermes computer-use screen start           # start this profile's screen
-hermes computer-use screen stop            # stop it; refuses while a human holds control
-hermes computer-use screen stop --force    # ...unless you say so (also frees a stuck lease)
-hermes computer-use screen install [-y]    # apt/dnf/pacman the packages
-hermes -p research computer-use screen start   # another bot's screen
+pantheon computer-use screen status          # installed? running? who holds control?
+pantheon computer-use screen start           # start this profile's screen
+pantheon computer-use screen stop            # stop it; refuses while a human holds control
+pantheon computer-use screen stop --force    # ...unless you say so (also frees a stuck lease)
+pantheon computer-use screen install [-y]    # apt/dnf/pacman the packages
+pantheon -p research computer-use screen start   # another bot's screen
 ```
 
 ## Where the screen runs
@@ -311,7 +311,7 @@ kept, not replaced: when `docker_image` is unset and a persisted container runs
 another image (the old default, `nikolaik/python-nodejs:python3.11-nodejs20`),
 the terminal keeps using that container and you decide the switch. The
 interactive CLI asks once at startup; the Screen pane shows the same choice
-with **Switch image** / **Keep current image**; `hermes config set
+with **Switch image** / **Keep current image**; `pantheon config set
 terminal.docker_image nousresearch/hermes-sandbox:desktop` is the same answer
 from any shell. Either answer writes `terminal.docker_image`, and a written
 image is a decision: the container is recreated on the next terminal call only
@@ -360,7 +360,7 @@ sets the source resolution. The viewer fits it to the pane at its original
 aspect ratio.
 
 `auto_start` is off by default. Start the screen from the Desktop's Screen
-pane (**Start screen**), from `hermes computer-use screen start`, or set the
+pane (**Start screen**), from `pantheon computer-use screen start`, or set the
 flag to `true` for a headless host that should bring its screen up the first
 time the agent calls `computer_use` or opens a headed browser (`browser.headed:
 true`) and no display is available.
@@ -413,9 +413,9 @@ Xauthority, launcher log, per-agent xfconf).
   with `setxkbmap` on that `DISPLAY`.
 - **Agent says `human_has_control` after you left** — click **Hand back** in the
   pane (or **Hand back (force)** after a reload). From a shell,
-  `hermes computer-use screen stop --force` releases the lease and stops the
+  `pantheon computer-use screen stop --force` releases the lease and stops the
   screen (without `--force` the command refuses while a human holds control, so a
-  runbook can never yank a live takeover); `hermes computer-use screen start`
+  runbook can never yank a live takeover); `pantheon computer-use screen start`
   brings it back with the agent in control.
 
 ### Testing under WSL

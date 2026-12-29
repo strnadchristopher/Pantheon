@@ -91,7 +91,7 @@ def _first_seat_note(provider, runtime, model) -> bool:
 
 
 def _default_model_if_unset(model, runtime_kwargs: dict):
-    """Provider resolved but no model.default (`hermes auth add` without `hermes model`): use the
+    """Provider resolved but no model.default (`pantheon auth add` without `pantheon model`): use the
     provider's first catalog model. Returns *model* unchanged when set or when no default resolves."""
     provider = runtime_kwargs.get("provider")
     if model or not provider:

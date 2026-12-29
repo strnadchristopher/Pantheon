@@ -14,7 +14,7 @@ HeartMuLa: Suno-like song generation from lyrics + tags.
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/creative/heartmula` |
+| Source | Optional — install with `pantheon skills install official/creative/heartmula` |
 | Path | `optional-skills/creative/heartmula` |
 | Version | `1.0.0` |
 | Author | Teknium (teknium1), Hermes Agent |

@@ -1,10 +1,10 @@
 """Gateway startup and Webapp listener ignore inherited HERMES_SERVE_HEADLESS (#158262).
 
-``hermes serve`` exports ``HERMES_SERVE_HEADLESS=1`` in its own process so ``mount_spa()``
+``pantheon serve`` exports ``HERMES_SERVE_HEADLESS=1`` in its own process so ``mount_spa()``
 disables the browser SPA. A gateway started from any descendant shell must never inherit that
 mode: ``start_gateway`` drops the flag before config/listener/dashboard load, ``GatewayDashboardMount``
 never imports the dashboard in headless mode, and ``mount_spa()`` never disables a Webapp surface,
-while standalone ``hermes serve`` stays headless.
+while standalone ``pantheon serve`` stays headless.
 """
 from __future__ import annotations
 
@@ -133,7 +133,7 @@ def test_mount_spa_never_disables_webapp_surface_but_keeps_standalone_serve_head
     assert resp.status_code == 200
     assert "WebappSPA" in resp.text
 
-    # Standalone `hermes serve` (non-webapp) must remain headless.
+    # Standalone `pantheon serve` (non-webapp) must remain headless.
     serve_app = FastAPI()
     serve_app.state.auth_required = True
     web_server_dashboard.mount_spa(serve_app)
@@ -141,4 +141,4 @@ def test_mount_spa_never_disables_webapp_surface_but_keeps_standalone_serve_head
     for route in ("/", "/sessions"):
         headless_resp = serve_client.get(route)
         assert headless_resp.status_code == 404
-        assert "Headless backend (hermes serve)" in headless_resp.json()["error"]
+        assert "Headless backend (pantheon serve)" in headless_resp.json()["error"]

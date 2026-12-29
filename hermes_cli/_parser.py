@@ -32,7 +32,7 @@ def _cfg_path() -> str:
 
     ``main._apply_profile_override`` builds this parser (via ``top_level_value_flag_sets``) BEFORE
     it re-homes the process to the sticky ``active_profile``; ``get_hermes_home()`` would emit the
-    "[HERMES_HOME fallback] ... wrong profile" warning on every ``hermes`` command for that
+    "[HERMES_HOME fallback] ... wrong profile" warning on every ``pantheon`` command for that
     throwaway help string. Read the process home directly: after the override it IS the profile home.
     """
     from hermes_constants import display_hermes_home, get_process_hermes_home
@@ -46,7 +46,7 @@ def top_level_value_flag_sets() -> tuple[frozenset[str], frozenset[str]]:
 
     Introspects ``build_top_level_parser()`` (every option with nargs != 0) so the argv scanners in
     ``main.py`` (``_first_positional_argv``, ``_apply_profile_override``) can never drift from the
-    argparse surface — the drift that made ``hermes --reasoning high chat …`` misread ``high`` as
+    argparse surface — the drift that made ``pantheon --reasoning high chat …`` misread ``high`` as
     the subcommand and forced eager plugin discovery.
 
     Mirrors the ``update_cmd._holder_value_flags`` precedent, including the handwritten-snapshot fallback
@@ -90,56 +90,56 @@ def _inherited_flag(parser, *args, **kwargs):
 
 _EPILOGUE = """
 Examples:
-    hermes                        Start interactive chat
-    hermes chat -q "Hello"        Single query mode
-    hermes --tui                  Launch the modern TUI (or set display.interface: tui)
-    hermes --cli                  Force the classic REPL (overrides display.interface: tui)
-    hermes -c                     Resume the most recent session
-    hermes -c "my project"        Resume a session by name (latest in lineage)
-    hermes --resume <session_id>  Resume a specific session by ID
-    hermes --resume latest        Resume the most recent session (same as -c)
-    hermes --tui --resume latest --in ./dir   Resume ./dir's latest session in the TUI
-    hermes setup                  Run setup wizard
-    hermes logout                 Clear stored authentication
-    hermes auth add <provider>    Add a pooled credential
-    hermes auth list              List pooled credentials
-    hermes auth remove <p> <t>    Remove pooled credential by index, id, or label
-    hermes auth reset <p> [t]     Clear exhaustion status for a provider, or one credential
-    hermes auth priority <p> <t> <n>  Move a pooled credential to priority n (0 = tried first)
-    hermes auth refresh <p> [t]   Refresh a pooled OAuth credential and clear its cooldown
-    hermes model                  Select default model
-    hermes fallback [list]        Show fallback provider chain
-    hermes fallback add           Add a fallback provider (same picker as `hermes model`)
-    hermes fallback remove        Remove a fallback provider from the chain
-    hermes fallback check [--live]  Check each fallback entry can be used (exit 1 if not)
-    hermes config                 View configuration
-    hermes config edit            Edit config in $EDITOR
-    hermes config set model gpt-4 Set a config value
-    hermes gateway                Run messaging gateway
-    hermes gateway install        Install gateway background service
-    hermes gateway start          Start the installed gateway service
-    hermes gateway stop           Stop the gateway service
-    hermes gateway status         Show gateway status
-    hermes -p <profile> <cmd>     Run any command against a named profile's
-                                  home (also --profile) — e.g. hermes -p coder gateway stop
-    hermes -s hermes-agent-dev,github-auth
-    hermes -w                     Start in isolated git worktree
-    hermes sessions list          List past sessions
-    hermes sessions browse        Interactive session picker
-    hermes sessions rename ID T   Rename/title a session
-    hermes logs                   View agent.log (last 50 lines)
-    hermes logs -f                Follow agent.log in real time
-    hermes logs errors            View errors.log
-    hermes logs --since 1h        Lines from the last hour
-    hermes debug share             Upload debug report for support
-    hermes console                Open the safe Hermes command console
-    hermes update                 Update to latest version
-    hermes dashboard              Start web UI dashboard (port 9119)
-    hermes dashboard --stop       Stop running dashboard processes
-    hermes dashboard --status     List running dashboard processes
+    pantheon                        Start interactive chat
+    pantheon chat -q "Hello"        Single query mode
+    pantheon --tui                  Launch the modern TUI (or set display.interface: tui)
+    pantheon --cli                  Force the classic REPL (overrides display.interface: tui)
+    pantheon -c                     Resume the most recent session
+    pantheon -c "my project"        Resume a session by name (latest in lineage)
+    pantheon --resume <session_id>  Resume a specific session by ID
+    pantheon --resume latest        Resume the most recent session (same as -c)
+    pantheon --tui --resume latest --in ./dir   Resume ./dir's latest session in the TUI
+    pantheon setup                  Run setup wizard
+    pantheon logout                 Clear stored authentication
+    pantheon auth add <provider>    Add a pooled credential
+    pantheon auth list              List pooled credentials
+    pantheon auth remove <p> <t>    Remove pooled credential by index, id, or label
+    pantheon auth reset <p> [t]     Clear exhaustion status for a provider, or one credential
+    pantheon auth priority <p> <t> <n>  Move a pooled credential to priority n (0 = tried first)
+    pantheon auth refresh <p> [t]   Refresh a pooled OAuth credential and clear its cooldown
+    pantheon model                  Select default model
+    pantheon fallback [list]        Show fallback provider chain
+    pantheon fallback add           Add a fallback provider (same picker as `pantheon model`)
+    pantheon fallback remove        Remove a fallback provider from the chain
+    pantheon fallback check [--live]  Check each fallback entry can be used (exit 1 if not)
+    pantheon config                 View configuration
+    pantheon config edit            Edit config in $EDITOR
+    pantheon config set model gpt-4 Set a config value
+    pantheon gateway                Run messaging gateway
+    pantheon gateway install        Install gateway background service
+    pantheon gateway start          Start the installed gateway service
+    pantheon gateway stop           Stop the gateway service
+    pantheon gateway status         Show gateway status
+    pantheon -p <profile> <cmd>     Run any command against a named profile's
+                                  home (also --profile) — e.g. pantheon -p coder gateway stop
+    pantheon -s hermes-agent-dev,github-auth
+    pantheon -w                     Start in isolated git worktree
+    pantheon sessions list          List past sessions
+    pantheon sessions browse        Interactive session picker
+    pantheon sessions rename ID T   Rename/title a session
+    pantheon logs                   View agent.log (last 50 lines)
+    pantheon logs -f                Follow agent.log in real time
+    pantheon logs errors            View errors.log
+    pantheon logs --since 1h        Lines from the last hour
+    pantheon debug share             Upload debug report for support
+    pantheon console                Open the safe Hermes command console
+    pantheon update                 Update to latest version
+    pantheon dashboard              Start web UI dashboard (port 9119)
+    pantheon dashboard --stop       Stop running dashboard processes
+    pantheon dashboard --status     List running dashboard processes
 
 For more help on a command:
-    hermes <command> --help
+    pantheon <command> --help
 """
 
 
@@ -170,7 +170,7 @@ def _add_top_level_flags(parser: argparse.ArgumentParser) -> None:
     inherited(parser, "--provider", default=None, help=(
         "Provider override for this invocation (e.g. openrouter, anthropic). "
         "Applies to -z/--oneshot and --tui. The persistent provider lives in config.yaml "
-        "under model.provider — use `hermes setup` or edit the file to change it."))
+        "under model.provider — use `pantheon setup` or edit the file to change it."))
     inherited(parser, "--reasoning", default=None, metavar="LEVEL", help=(
         "Reasoning effort for this invocation: none, minimal, low, medium, "
         "high, xhigh, max, or ultra. Overrides agent.reasoning_effort in "
@@ -225,7 +225,7 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
     """The ``chat`` subparser (also the implicit default command).
 
     Flags ALSO declared on the top-level parser use ``default=argparse.SUPPRESS``: for
-    ``hermes -m foo chat`` argparse first sets ``args.model`` from the top-level parser, then
+    ``pantheon -m foo chat`` argparse first sets ``args.model`` from the top-level parser, then
     dispatches to the chat subparser, which shares the namespace and ``dest`` — a plain ``None``
     default would silently clobber the top-level value. SUPPRESS keeps the subparser action a no-op
     unless the flag is actually passed after the subcommand (tests/hermes_cli/
@@ -334,8 +334,8 @@ def _build_chat_parser(subparsers) -> argparse.ArgumentParser:
 
 def _plugin_command_install_hint(prog: str, value: str):
     """Install command when *value* names a catalog memory plugin that resolves nowhere: its
-    ``hermes <name>`` command exists only once the plugin is installed. Top level only; never raises."""
-    if prog != "hermes" or not re.fullmatch(r"[a-z0-9_-]{1,64}", value):
+    ``pantheon <name>`` command exists only once the plugin is installed. Top level only; never raises."""
+    if prog != "pantheon" or not re.fullmatch(r"[a-z0-9_-]{1,64}", value):
         return None
     try:
         from plugins.memory import find_provider_dir
@@ -348,7 +348,7 @@ def _plugin_command_install_hint(prog: str, value: str):
 
 
 def _moved_command_hint(prog: str, value: str) -> str:
-    """Where a command that left core went (``hermes auth spotify``, ``hermes mcp serve``, ...)."""
+    """Where a command that left core went (``pantheon auth spotify``, ``pantheon mcp serve``, ...)."""
     from hermes_cli.left_core_migration import moved_command_hint
     return moved_command_hint(prog, value)
 
@@ -364,14 +364,14 @@ class HermesArgumentParser(argparse.ArgumentParser):
 
     def _check_value(self, action, value):
         if isinstance(action, argparse._SubParsersAction) and value not in action.choices:
-            # ``self.prog`` is "hermes" at the top level and "hermes gateway" for a nested group
+            # ``self.prog`` is "pantheon" at the top level and "pantheon gateway" for a nested group
             # (argparse hands add_parser() the parent's class), so the copy stays correct for both.
             lines = [f"{self.prog}: '{value}' is not a `{self.prog}` command."]
             close = difflib.get_close_matches(str(value), list(action.choices), n=3, cutoff=0.6)
             install = _plugin_command_install_hint(self.prog, str(value))
             moved = "" if install else _moved_command_hint(self.prog, str(value))
             if install:
-                # A provider that left core (``hermes honcho``) registers its command only once installed.
+                # A provider that left core (``pantheon honcho``) registers its command only once installed.
                 lines.append(f"The '{value}' memory plugin is not installed. Install it with: {install}")
             elif moved:
                 lines.append(moved)
@@ -390,17 +390,17 @@ def build_top_level_parser():
     ``subparsers.add_parser(...)``.
     """
     parser = HermesArgumentParser(
-        prog="hermes", description="Hermes Agent - AI assistant with tool-calling capabilities",
+        prog="pantheon", description="Hermes Agent - AI assistant with tool-calling capabilities",
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=_EPILOGUE)
     _add_top_level_flags(parser)
     # metavar keeps the usage line to ``hermes [...] <command>`` instead of the brace list of
-    # every subcommand name; ``hermes --help`` still lists each command with its help row.
+    # every subcommand name; ``pantheon --help`` still lists each command with its help row.
     subparsers = parser.add_subparsers(dest="command", help="Command to run", metavar="<command>")
     return parser, subparsers, _build_chat_parser(subparsers)
 
 
 def _inside_mcp_add_args(argv: list, index: int) -> bool:
-    """True once argv reaches `hermes mcp add ... --args <command argv>`.
+    """True once argv reaches `pantheon mcp add ... --args <command argv>`.
 
     ``mcp add --args`` is command-argv passthrough. Flags after that point
     belong to the child MCP command (for example Docker MCP Toolkit's
@@ -415,10 +415,10 @@ def _inside_mcp_add_args(argv: list, index: int) -> bool:
 
 
 def _looks_like_hermes_invocation() -> bool:
-    """False when ``sys.argv`` belongs to a test runner rather than a ``hermes`` run.
+    """False when ``sys.argv`` belongs to a test runner rather than a ``pantheon`` run.
 
     pytest's own ``-p no:xdist`` reaches ``scan_profile_flag`` through ``sys.argv`` at import
-    time; it must stay a silent skip, while a real ``hermes -p 'Work Bot'`` must fail loudly.
+    time; it must stay a silent skip, while a real ``pantheon -p 'Work Bot'`` must fail loudly.
     """
     return "pytest" not in (sys.argv[0] or "")
 
@@ -427,7 +427,7 @@ def _exit_invalid_profile_name(value: str) -> None:
     from hermes_cli.profiles import _invalid_profile_name_error
 
     print(f"Error: {_invalid_profile_name_error(value)}", file=sys.stderr)
-    print("Run `hermes profile list` to see your profiles.", file=sys.stderr)
+    print("Run `pantheon profile list` to see your profiles.", file=sys.stderr)
     sys.exit(2)
 
 
@@ -440,15 +440,15 @@ def _looks_like_option_value(value: str) -> bool:
 def scan_profile_flag(argv: list) -> tuple:
     """Find -p/--profile/--profile= in argv -> (name, tokens_consumed, index).
 
-    Historically the flag worked even after the subcommand (`hermes chat -p
+    Historically the flag worked even after the subcommand (`pantheon chat -p
     coder`), so scan broadly; stop at ``--`` and at the `mcp add --args`
     passthrough region. The value is normalised (strip + casefold, matching
     ``profiles.normalize_profile_name``) before validation so ``-p Work`` selects
     ``work``. A value that cannot be a profile name is rejected so
     resolve_profile_env never sys.exits on it; the rejection is explained (exit 2)
     only when the flag comes BEFORE the first subcommand token under a real
-    ``hermes`` run — after a subcommand, ``-p`` may belong to that subcommand or a
-    plugin (`hermes kanban ... -p 8080`), and option-looking values (``no:xdist``,
+    ``pantheon`` run — after a subcommand, ``-p`` may belong to that subcommand or a
+    plugin (`pantheon kanban ... -p 8080`), and option-looking values (``no:xdist``,
     ``--flag``) are always a silent skip.
     """
     from hermes_constants import PROFILE_ID_RE

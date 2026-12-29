@@ -10,7 +10,7 @@ from tests.gateway.test_display_config import assert_keeps_platform_display_defa
 
 
 def _config_edit(tmp_path, monkeypatch, cfg, *, template):
-    """`hermes config edit` on a home with no config.yaml (seeds via seed_config_file, like `doctor --fix`)."""
+    """`pantheon config edit` on a home with no config.yaml (seeds via seed_config_file, like `doctor --fix`)."""
     monkeypatch.setenv("EDITOR", "true")
     monkeypatch.setattr(cfg.subprocess, "run", lambda *a, **k: None)
     if not template:
@@ -19,7 +19,7 @@ def _config_edit(tmp_path, monkeypatch, cfg, *, template):
 
 
 def _setup_agent_enter(tmp_path, monkeypatch, cfg):
-    """`hermes setup agent` on a fresh home, pressing Enter (the offered default) on every prompt."""
+    """`pantheon setup agent` on a fresh home, pressing Enter (the offered default) on every prompt."""
     from hermes_cli import setup
 
     monkeypatch.setattr(setup, "prompt", lambda question, default=None, *a, **k: default or "")
@@ -43,7 +43,7 @@ def _blank_slate(tmp_path, monkeypatch, cfg):
 
 
 def _doctor_fix(tmp_path, monkeypatch, cfg):
-    """`hermes doctor --fix` on a home with no config.yaml: the real config-file check, fix enabled."""
+    """`pantheon doctor --fix` on a home with no config.yaml: the real config-file check, fix enabled."""
     from hermes_cli import doctor
     from hermes_cli.doctor_config import _check_config_file
 
@@ -96,7 +96,7 @@ def test_config_edit_refusal_without_a_config_file_exits_nonzero(tmp_path, monke
     with pytest.raises(SystemExit) as exc:
         cfg.edit_config()
     assert exc.value.code == 1
-    assert "hermes config set" in capsys.readouterr().err
+    assert "pantheon config set" in capsys.readouterr().err
     assert not (tmp_path / "config.yaml").exists()
 
 

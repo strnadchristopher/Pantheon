@@ -49,7 +49,7 @@ class _FakeSessions:
 
 
 class _FakeDB:
-    """The storage interface handle ``hermes sessions`` opens."""
+    """The storage interface handle ``pantheon sessions`` opens."""
 
     def __init__(self, rows=None, known=("20260315_092437_c9a6ff",)):
         self.sessions = _FakeSessions(rows or [], known)
@@ -112,7 +112,7 @@ def test_pin_multiple_ids_one_missing(monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, ["pin", "aaa", "nope", "bbb"], db)
     assert ("aaa111", True) in db.pin_calls
     assert ("bbb222", True) in db.pin_calls
-    assert "No session 'nope'" in out and "hermes sessions list" in out
+    assert "No session 'nope'" in out and "pantheon sessions list" in out
     assert code == 1
 
 def test_pinned_lists_only_pinned_rows(monkeypatch, capsys):

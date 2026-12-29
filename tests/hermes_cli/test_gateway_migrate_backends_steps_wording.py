@@ -1,10 +1,10 @@
-"""The printed by-hand steps match what ``hermes gateway status`` and ``hermes webapp --status`` print.
+"""The printed by-hand steps match what ``pantheon gateway status`` and ``pantheon webapp --status`` print.
 
 The branch step reads "# then by what it prints: 'A' or 'B' -> install; ... -> start; ... -> restart".
 Each case runs the real status function with controlled inputs on the host it belongs to (systemd on
 Linux, launchd on macOS, the Windows service on Windows), captures its output, and checks that the
 first group of the step whose quoted line appears there names the right command. The functions are the
-systemd and launchd service status, the no-service and by-hand paths of ``hermes gateway status``, and
+systemd and launchd service status, the no-service and by-hand paths of ``pantheon gateway status``, and
 the Windows service status. The closing ``webapp --status`` runs while a just-started gateway may still
 be binding, so the step before it quotes what ``webapp --status`` prints then (captured the same way)
 and says to wait and run it again.
@@ -24,11 +24,11 @@ from hermes_cli import gateway_migrate_backends_windows as win
 
 @pytest.fixture(autouse=True)
 def _standard_root(monkeypatch):
-    """The homes here stand for the user's standard Hermes root, so steps say `hermes -p NAME`; the root
+    """The homes here stand for the user's standard Hermes root, so steps say `pantheon -p NAME`; the root
     pin for any other root is tested in test_gateway_migrate_backends_root_pin.py."""
     monkeypatch.setattr("hermes_cli.gateway_migrate_backends_plan._is_standard_root", lambda root: True)
 
-_H = "hermes -p work"
+_H = "pantheon -p work"
 
 
 def _groups(steps: list[str]) -> list[tuple[list[str], str]]:
@@ -36,7 +36,7 @@ def _groups(steps: list[str]) -> list[tuple[list[str], str]]:
     (line,) = [s for s in steps if s.startswith("# then by what it prints")]
     groups = []
     # Each alternative starts with a quoted status line, so "; '" separates them even when a command pins
-    # HERMES_HOME for PowerShell ("$env:HERMES_HOME='…'; hermes -p NAME …").
+    # HERMES_HOME for PowerShell ("$env:HERMES_HOME='…'; pantheon -p NAME …").
     for part in re.split(r";\s*(?=')", line.split(":", 1)[1]):
         quoted, _, command = part.partition(" -> ")
         groups.append((re.findall(r"'([^']+)'", quoted), command.strip()))
@@ -107,7 +107,7 @@ def _no_service(monkeypatch, pids: list[int]):
 
 
 def _windows(monkeypatch, tmp_path, installed: str | None, pids: list[int]):
-    """The whole of `hermes gateway status` on Windows: the service ladder in ``_cmd_status`` picks
+    """The whole of `pantheon gateway status` on Windows: the service ladder in ``_cmd_status`` picks
     ``gateway_windows.status()`` only when a Scheduled Task or Startup entry exists. Only the machine's
     state is set here (task, Startup entry, gateway pids); the host checks are the real ones."""
     from hermes_cli import gateway as gw
@@ -135,7 +135,7 @@ def _windows(monkeypatch, tmp_path, installed: str | None, pids: list[int]):
 def _assert_posix_branch(capsys, call, verb: str) -> None:
     printed = _printed(capsys, call)
     steps = _system_unit_steps()
-    assert "not installed ->" not in "\n".join(steps)  # `hermes gateway status` never prints that there
+    assert "not installed ->" not in "\n".join(steps)  # `pantheon gateway status` never prints that there
     assert _command_for(steps, printed) == f"{_H} gateway {verb}", printed
 
 

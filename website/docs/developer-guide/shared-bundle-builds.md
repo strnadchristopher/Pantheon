@@ -60,7 +60,7 @@ explicit input/output contracts in the builder README.
 a temporary snapshot of that same revision. Explicit frontend products must
 come from the selected revision.
 
-`hermes pm bundle --out /work/agent-payload --ref HEAD` stages native tools,
+`pantheon pm bundle --out /work/agent-payload --ref HEAD` stages native tools,
 the application environment, and the agent. That PM command does not build
 frontends; `scripts.bundles.stage` is the driver that includes them. Neither
 command creates an installer.
@@ -85,7 +85,7 @@ separate; preparation claims a previously absent work directory. Without
 or path arguments and validates the native receipt before assembly; it never
 bootstraps or repairs dependencies. The receipt and lock are output siblings
 (`agent-payload.prepared.json`, `agent-payload.prepare.lock`), not shipped files.
-Assembly deliberately supplies no frontend products, as with `hermes pm bundle`.
+Assembly deliberately supplies no frontend products, as with `pantheon pm bundle`.
 
 Native wheel caches use compact 128-bit partitions under `python/runtime`, keyed
 by the target and observed compiler/SDK inputs. Missing identities still get a
@@ -170,7 +170,7 @@ admission, generation selection, and transaction state. Both paths use
 
 | Distribution | Selected products | Current output layout |
 |---|---|---|
-| Native agent payload | TUI, web, agent | `--out` of `scripts.bundles.stage`, `scripts/bundles/native_build.py` or `hermes pm bundle` (the latter two without frontends) |
+| Native agent payload | TUI, web, agent | `--out` of `scripts.bundles.stage`, `scripts/bundles/native_build.py` or `pantheon pm bundle` (the latter two without frontends) |
 | Docker | Icons, TUI, web, agent | Agent at `/opt/hermes`, dependencies at `.venv`, PM at `pm-runtime`, generated commands at `libexec` |
 | Nix TUI | TUI | `$out/lib/hermes-tui/{dist/entry.js,package.json}` |
 | Nix web | Web | `$out/index.html` and assets |
@@ -181,7 +181,7 @@ Native payloads contain `hermes-agent`, `tools`, `venv`, `pm-runtime`, `bin`,
 `uv-cache`, and their manifests/facts. Copied frontend assets live at
 `hermes-agent/hermes_cli/tui_dist/` and `hermes-agent/hermes_cli/web_dist/`;
 upstream's desktop bundles also carry the Webapp at `hermes-agent/apps/desktop/dist-webapp/`,
-which `hermes webapp` serves as shipped and never rebuilds.
+which `pantheon webapp` serves as shipped and never rebuilds.
 The TUI asset directory contains `entry.js` and module-mode package metadata.
 The `tools` store ships a user install's pinned PM tools, except Chromium:
 native payloads leave Chromium out so the browser tool installs it into the

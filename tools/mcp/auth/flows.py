@@ -297,13 +297,13 @@ def _is_interactive() -> bool:
 def _raise_if_non_interactive(lead: str) -> None:
     """Raise ``OAuthNonInteractiveError`` unless interactive; *lead* is the boundary-specific first sentence.
 
-    ``lead`` is the boundary-specific first sentence; this helper appends the shared, actionable ``hermes
+    ``lead`` is the boundary-specific first sentence; this helper appends the shared, actionable ``pantheon
     mcp login`` next-step so the guidance wording lives in one place across every non-interactive OAuth
     boundary (#57836).
     """
     if not _is_interactive():
         raise OAuthNonInteractiveError(
-            f"{lead} Run `hermes mcp login <server>` interactively to (re)authorize, then restart or reload the gateway."
+            f"{lead} Run `pantheon mcp login <server>` interactively to (re)authorize, then restart or reload the gateway."
         )
 
 
@@ -423,7 +423,7 @@ def _paste_callback_reader(result: dict, lock: threading.Lock | None = None) -> 
         if not _claim_result(result, lock, error=_USER_SKIPPED_SENTINEL):
             return
         print(
-            "  OAuth skipped. Run `hermes mcp login <server>` later to authenticate, "
+            "  OAuth skipped. Run `pantheon mcp login <server>` later to authenticate, "
             "or set ``enabled: false`` on that server in config.yaml to disable persistently.",
             file=sys.stderr)
         return
@@ -714,7 +714,7 @@ def token_request_user_agent(cfg: dict) -> str | None:
 
 
 def login_connect_timeout(config: dict) -> float:
-    """Connect bound for an interactive OAuth login probe (CLI ``hermes mcp login``, dashboard and
+    """Connect bound for an interactive OAuth login probe (CLI ``pantheon mcp login``, dashboard and
     Desktop re-auth): the server's ``connect_timeout`` or its ``oauth.timeout`` callback window
     (default 300 s) plus 15 s headroom for the token exchange, whichever is longer. A fixed 315 s
     floor here made raising ``oauth.timeout`` alone a no-op — the probe timed out first (#116278)."""
@@ -852,7 +852,7 @@ def _invalidate_tokens_on_client_change(
     if removed:
         logger.warning(
             "MCP OAuth '%s': configured OAuth client changed (client_id %r -> %r); discarded tokens minted under "
-            "the previous client. Re-authorize with: hermes mcp login %s",
+            "the previous client. Re-authorize with: pantheon mcp login %s",
             storage._server_name, old_client_id, new_client_id, storage._server_name)
 
 
@@ -892,7 +892,7 @@ def humanize_oauth_registration_error(
             f"'{server_name}' does not support automatic client registration — the registration request returned "
             "404 (typical for Google's hosted Gmail/Drive MCP servers and other providers without RFC 7591 dynamic "
             "client registration). Create an OAuth client for this provider and add it under config.yaml as "
-            f"`oauth: {{client_id: ..., client_secret: ...}}`, then re-run:\n  hermes mcp login {server_name}")
+            f"`oauth: {{client_id: ..., client_secret: ...}}`, then re-run:\n  pantheon mcp login {server_name}")
     looks_like_registration = ("403" in msg or "forbidden" in lowered) and (
         any(k in lowered for k in ("regist", "dcr", "dynamic client"))
         or lowered.strip() in {"forbidden", "403 forbidden", "http 403: forbidden"}
@@ -904,7 +904,7 @@ def humanize_oauth_registration_error(
             f"'{server_name}' is Figma's remote MCP — DCR is allowlisted by exact client_name "
             f"(\"{_FIGMA_DCR_CLIENT_NAME}\" and \"Codex\" work; most other names 403). Hermes defaults to "
             f"client_name: {_FIGMA_DCR_CLIENT_NAME!r} automatically. If you set oauth.client_name yourself, "
-            f"change it to one of those, or clear it and re-run:\n  hermes mcp login {server_name}")
+            f"change it to one of those, or clear it and re-run:\n  pantheon mcp login {server_name}")
     return (
         f"'{server_name}' only allows pre-approved OAuth clients — it rejected client registration (403), so no "
         "browser flow can start. Options: set oauth.client_name to a name the provider allowlists, add a "

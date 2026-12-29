@@ -1,6 +1,6 @@
 """Tool calls of one outgoing request, projected onto the route that will read them.
 
-A module of its own: a process left open across ``hermes update`` keeps ``agent.reasoning_params`` in memory, and
+A module of its own: a process left open across ``pantheon update`` keeps ``agent.reasoning_params`` in memory, and
 files it imports later must not ask that for a name or keyword it does not have.
 """
 

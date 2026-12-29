@@ -2,7 +2,7 @@
 
 Desktop setup uses this to recognize a first install. The probe looks at
 every Hermes root the machine names (default roots, channel and package roots, the roots gateway
-services and the ``hermes`` launcher point at) and at a marker file no Hermes setting can move.
+services and the ``pantheon`` launcher point at) and at a marker file no Hermes setting can move.
 
 The probe reads only known files and treats ambiguous evidence as "used".
 """

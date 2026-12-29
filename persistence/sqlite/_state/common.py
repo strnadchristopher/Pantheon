@@ -120,7 +120,7 @@ FTS_REBUILD_DEFERRAL_KEY = "fts_rebuild_deferral"
 # `<db>.repair.lock` (offline schema surgery, minutes in VACUUM).
 
 # ── Cross-process full-FTS-rebuild admission (single authority) ────────────── Several independent Hermes
-# processes routinely share one state.db (gateway service, the Desktop app's `hermes serve` backend,
+# processes routinely share one state.db (gateway service, the Desktop app's `pantheon serve` backend,
 # interactive CLI sessions, the TUI slash worker). A full structural FTS rebuild — the FTS5 'rebuild'
 # command or the drop/recreate script in `_recover_stale_fts` — must only ever run in ONE of them at a time:
 # two concurrent rebuilds collide on write and have structurally corrupted state.db in production (PR

@@ -2160,12 +2160,12 @@ mod tests {
     #[test]
     fn a_checkout_backend_names_its_command_instead_of_offering_a_download() {
         let reply = Ok(serde_json::from_value::<ForkRuntimeStatus>(
-            serde_json::json!({"running_commit": COMMIT, "terminal_command": "hermes update"}),
+            serde_json::json!({"running_commit": COMMIT, "terminal_command": "pantheon update"}),
         )
         .unwrap());
         let shown = backend_view(&State::default(), Some(&reply));
-        assert_eq!(shown, View::Terminal("hermes update".into()));
-        assert!(shown.line("Backend").ends_with("run: hermes update"));
+        assert_eq!(shown, View::Terminal("pantheon update".into()));
+        assert!(shown.line("Backend").ends_with("run: pantheon update"));
         assert_eq!(backend_button(&shown), ("Check for updates", true));
     }
 

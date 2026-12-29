@@ -2,7 +2,7 @@
 import json
 from urllib.parse import quote, urlencode
 
-# Settings → Voice: the profile's speech-to-text rows, and a pick written the way `hermes tools` writes it.
+# Settings → Voice: the profile's speech-to-text rows, and a pick written the way `pantheon tools` writes it.
 STT_CONFIG = "/api/tools/toolsets/stt/config"
 STT_PICK = "/api/tools/toolsets/stt/provider"
 # Settings → Credentials: the profile's API keys. Each request carries exactly these string fields.

@@ -1,4 +1,4 @@
-"""#151375: before the commit point and the drain, a non-root ``hermes update`` leaves running its own
+"""#151375: before the commit point and the drain, a non-root ``pantheon update`` leaves running its own
 system unit whose ``ExecStart`` differs from the generated one."""
 import getpass
 from types import SimpleNamespace
@@ -54,7 +54,7 @@ def test_stale_exec_start_is_left_running_and_reported(tmp_path, monkeypatch, ca
         tmp_path, monkeypatch, lambda line: LEGACY_EXEC if line.startswith("ExecStart=") else line)
 
     assert (out.restarted_services, out.failed_or_stale_units, mutating, drained) == ([], [svc], [], [])
-    assert f"sudo env HERMES_HOME={tmp_path / 'hermes-home'} hermes gateway restart --system" in capsys.readouterr().out
+    assert f"sudo env HERMES_HOME={tmp_path / 'hermes-home'} pantheon gateway restart --system" in capsys.readouterr().out
     assert out.left_running_units == {svc}
 
 

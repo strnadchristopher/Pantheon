@@ -276,7 +276,7 @@ def _messaging_platform_payload(
     elif gateway_running and not state:
         state = "pending_restart"
     elif not gateway_running and not state:
-        # Same verdict /api/status gives: ``hermes gateway stop`` keeps the last failure on disk,
+        # Same verdict /api/status gives: ``pantheon gateway stop`` keeps the last failure on disk,
         # and a profile the operator stopped must not wear a "Start failed" badge for it.
         state = "startup_failed" if retained_gateway_state(rt) == "startup_failed" else "gateway_stopped"
 
@@ -320,7 +320,7 @@ def _platform_payloads(scoped_dir: Optional[Path], entries) -> list[dict[str, An
     # profile's standalone days outranks nothing: only a record proving a live own gateway does —
     # the same rung order ``resolve_gateway_liveness`` uses (own runtime PID before the multiplexer),
     # so the two surfaces cannot disagree. Unscoped, the profile is the process's own home (a pooled
-    # ``hermes --profile X serve``).
+    # ``pantheon --profile X serve``).
     own_home = scoped_dir if scoped_dir is not None else get_process_hermes_home()
     runtime = served_profile_runtime(own_home, runtime) or runtime
     # Credentials a secret manager supplies have no .env line; only values the profile's enabled
@@ -512,7 +512,7 @@ def _fail_whatsapp_pairing(pairing_id: str, error: str, *, proc=None, unless=_WH
 # Readable text for bridge pairing error codes the dashboard displays; other codes show as the bridge sent them.
 _WHATSAPP_PAIRING_ERROR_TEXT = {
     "passkey_required": "This WhatsApp account requires passkey verification, which dashboard setup cannot do. "
-                        "In a local terminal, run hermes whatsapp --passkey-browser followed by the path to your "
+                        "In a local terminal, run pantheon whatsapp --passkey-browser followed by the path to your "
                         "Chrome or Edge executable.",
 }
 
@@ -1011,7 +1011,7 @@ async def get_messaging_platforms(profile: Optional[str] = None):
             return {
                 "signature": signature,
                 "env_path": str(get_env_path()),
-                "gateway_start_command": " ".join(["hermes", *_gateway_subcommand(profile, "start")]),
+                "gateway_start_command": " ".join(["pantheon", *_gateway_subcommand(profile, "start")]),
                 "platforms": _platform_payloads(scoped_dir, _messaging_platform_catalog()),
                 # Catalog platforms this profile can add: picking one installs it (POST below).
                 "available": [row.to_dict() for row in available_catalog_platforms()],
@@ -1210,7 +1210,7 @@ def _missing_credentials(profile: Optional[str], platform_id: str) -> list[str]:
 def _notify_multiplexer_hot_serve(profile: Optional[str]) -> bool:
     """True when a live multiplexer serves the written profile and was told to rebuild its adapters.
     Unscoped (no ``?profile=``) means THIS process's profile: Desktop routes a pooled
-    ``hermes --profile X serve`` without the query (#109088), so X must resolve here too."""
+    ``pantheon --profile X serve`` without the query (#109088), so X must resolve here too."""
     from hermes_cli.gateway import _current_profile_name, named_profile_served_by_running_multiplexer
     from hermes_cli.gateway_multiplex_served import notify_multiplexer_profiles_changed
     name = (profile or "").strip() or _current_profile_name()

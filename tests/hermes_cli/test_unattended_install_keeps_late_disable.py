@@ -29,7 +29,7 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def _write_disabled(home: Path, names: list[str]) -> None:
-    """What ``hermes config set plugins.disabled`` leaves in config.yaml."""
+    """What ``pantheon config set plugins.disabled`` leaves in config.yaml."""
     from hermes_cli.config import atomic_config_write, read_user_config_raw
     config = read_user_config_raw(home / "config.yaml")
     config.setdefault("plugins", {})["disabled"] = names
@@ -83,12 +83,12 @@ def test_a_disable_written_during_an_automatic_install_keeps_the_plugin_off(worl
     plugins = _plugins(home)
     assert plugins.get("disabled") == ["demo"], f"the operator's disable was lifted: {plugins}"
     assert "demo" not in (plugins.get("enabled") or []), plugins
-    assert any("is installed but off" in line and "`hermes plugins enable demo`" in line for line in said), said
+    assert any("is installed but off" in line and "`pantheon plugins enable demo`" in line for line in said), said
     assert default_plugins.install_defaults(home, say=said.append, entries=[entry]) == {"installed": [], "owed": []}
 
 
 def test_a_users_own_install_with_enable_still_lifts_the_disable(world):
-    """``hermes plugins install --enable`` (and the dashboard's Install) is the user's explicit request."""
+    """``pantheon plugins install --enable`` (and the dashboard's Install) is the user's explicit request."""
     from hermes_cli.plugins_cmd_install import dashboard_install_plugin
     home, _entry, during_download = world
     during_download.append(lambda: _write_disabled(home, ["demo"]))

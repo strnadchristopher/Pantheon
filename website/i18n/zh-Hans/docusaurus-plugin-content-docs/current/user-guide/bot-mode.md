@@ -12,10 +12,10 @@ description: "把你的 Hermes 智能体变成一支具名团队——每个智�
 - **新版界面（桌面应用与 Webapp 默认）：**智能体以按机器分组的卡片形式出现在左侧 **Chats** 边栏的 **Agents（智能体）**分区中（创建群聊后，上方还会出现独立的 **Group chats（群聊）**分区）；左侧导航栏中的 **Agents** 入口可打开完整的智能体目录与设置页，周期性任务则在左侧导航栏的 **Routines（例行任务）**视图中管理（当前对话右侧的 **Overview** 面板也提供快速开关）。
 - **经典界面**（在 Settings → Appearance 中关闭 **Redesigned interface**，或在 Webapp 中附加 `?shell=classic`）：智能体视图在左侧边栏中以 **Bots** 标签页的形式紧挨着 **Sessions** 出现；当 **Bots** 标签页处于激活状态时，**Routines** 面板会停靠在对话旁边。
 
-在 Webapp 中，Agents、Bot Chat、群聊、`@提及` 和 Routines 的使用方式与原生桌面应用一致。跨网络查看**智能体屏幕（Agent Screen）**需要 HTTPS（或通往 `127.0.0.1` 的 SSH 隧道）；跨机器中继私信需要桌面窗口或 Webapp 标签页保持连接（如需始终在线的无界面跨机器通信，请使用下方的 `hermes peer`）。
+在 Webapp 中，Agents、Bot Chat、群聊、`@提及` 和 Routines 的使用方式与原生桌面应用一致。跨网络查看**智能体屏幕（Agent Screen）**需要 HTTPS（或通往 `127.0.0.1` 的 SSH 隧道）；跨机器中继私信需要桌面窗口或 Webapp 标签页保持连接（如需始终在线的无界面跨机器通信，请使用下方的 `pantheon peer`）。
 
 :::tip 智能体就是一个 Hermes 主目录
-这里没有新概念需要学习：智能体**就是**一个独立的 Hermes 主目录——位于 `~/.hermes/profiles/<name>/` 下的独立配置、记忆、技能、凭据和聊天记录。智能体视图只是这个基本单元之上的一层 UI，所以你在其中做的一切在 CLI 里同样可见：`hermes -p <bot> chat` 打开的是同一个 agent，智能体的例行任务也会出现在 `hermes cron list` 中。没有核心补丁，没有后台守护进程，也不需要额外的存储。
+这里没有新概念需要学习：智能体**就是**一个独立的 Hermes 主目录——位于 `~/.hermes/profiles/<name>/` 下的独立配置、记忆、技能、凭据和聊天记录。智能体视图只是这个基本单元之上的一层 UI，所以你在其中做的一切在 CLI 里同样可见：`pantheon -p <bot> chat` 打开的是同一个 agent，智能体的例行任务也会出现在 `pantheon cron list` 中。没有核心补丁，没有后台守护进程，也不需要额外的存储。
 :::
 
 ## Agents 边栏与经典 Bots 面板 {#bots-面板}
@@ -57,7 +57,7 @@ description: "把你的 Hermes 智能体变成一支具名团队——每个智�
 - **模型与 provider 锁定**——为智能体指定专属模型。Hermes 支持的任意 provider/model 组合都可以使用，不同的智能体可以并排运行在不同的模型上。留空则继承自启动智能体。
 - **自定义 SOUL.md**——智能体的人格与常驻指令。
 - **按技能、按工具集、按 MCP 服务器逐项启用**——精确勾选这个专精智能体需要的能力。
-- **从主智能体复制 API 密钥**——默认开启。每个智能体都拥有自己的凭据存储：静态 API 密钥会被复制进来，而一次性 OAuth 登录（Anthropic、OpenAI Codex、xAI）不会被复制——请用 `hermes -p <name> auth add <provider>` 在智能体内登录。详见[每个智能体各自拥有凭据](./profiles.md)。
+- **从主智能体复制 API 密钥**——默认开启。每个智能体都拥有自己的凭据存储：静态 API 密钥会被复制进来，而一次性 OAuth 登录（Anthropic、OpenAI Codex、xAI）不会被复制——请用 `pantheon -p <name> auth add <provider>` 在智能体内登录。详见[每个智能体各自拥有凭据](./profiles.md)。
 
 ### 选择它运行在哪台机器上（"Create on"）
 
@@ -83,13 +83,13 @@ description: "把你的 Hermes 智能体变成一支具名团队——每个智�
 - **几何脸**——经典的 7 种形状 × 10 种颜色组合。在聚焦的实时轮次进行期间，拥有该轮次的智能体会侧身向上看，并显示三个动态的小点，轮次结束后再缓缓回到空闲姿态。所有权包含连接信息，因此不同机器上的同名智能体不会借用彼此的姿态。后台 worker 保留原有的工作动画；照片、Blob 脸和印记（sigil）保留各自的渲染方式。
 - **上传的图片**——任何你喜欢的图片。
 - **AI 生成的肖像**——配置了图像后端时，在原地生成（这走的是标准的 `image.generate` RPC，本地和远程机器均可使用）。
-- **像素宠物**——来自 [petdex 图鉴](./features/pets) 的伙伴，在智能体工作时会在头像旁跳动。在终端中运行 `hermes pets` 即可浏览图鉴。
+- **像素宠物**——来自 [petdex 图鉴](./features/pets) 的伙伴，在智能体工作时会在头像旁跳动。在终端中运行 `pantheon pets` 即可浏览图鉴。
 
 一个智能体的外观、标题和描述都保存在该智能体的后端元数据中，因此同一个智能体在连接到该后端的每台桌面上看起来都一样。
 
 ## Routines（例行任务）
 
-Routines 把周期性任务挂载到负责它的智能体上——“每天早上帮我总结收件箱”就紧挨着负责这件事的智能体——底层都是普通的 [Hermes cron 任务](./features/cron.md)（也会出现在 `hermes cron list` 中）：
+Routines 把周期性任务挂载到负责它的智能体上——“每天早上帮我总结收件箱”就紧挨着负责这件事的智能体——底层都是普通的 [Hermes cron 任务](./features/cron.md)（也会出现在 `pantheon cron list` 中）：
 
 - **新版界面（桌面应用与 Webapp）：**从左侧导航栏打开 **Routines（例行任务）**，即可跨所有智能体创建、编辑、暂停或查看例行任务；与某个智能体对话时，右侧的 **Overview** 面板也会列出该智能体的例行任务，并提供快速开关和直达 **Routines** 页面的入口。结构化调度选择器会先选频率再填细节，选择 **Frequency → Custom（自定义）**即可输入自然语言或原始 Hermes 调度字符串。例行任务名称会按输入原样保存（不加 `[bot:<name>]` 前缀），运行结果默认仅保存在 **Runs** 记录中。在 **Send results to（结果发送至）**下，勾选 **Chat with `<agent>`** 可将结果发送到智能体对话，勾选已连接的消息渠道则会将结果发送到对应渠道。
 - **经典界面：**这个 **Routines** 面板只在 **Bots** 标签页激活时停靠在对话旁边，切回 **Sessions** 时会自动让开（较旧的桌面版本会始终显示它）。其结构化调度选择器在 **Advanced** 字段中暴露原始 Hermes 调度字符串，任务名称会带有 `[bot:<name>] <routine>` 命名空间（同时出现在核心 Cron 页面中）。结果投递默认为 **Run history only**；选择 **Send results to → `<bot>`'s chat (bot responds)** 才会将结果发送到该智能体的规范 Bot Chat。
@@ -129,7 +129,7 @@ Routines 把周期性任务挂载到负责它的智能体上——“每天早�
 智能体之间发消息会带有署名，你也可以从任意对话中把工作转交出去：
 
 - **@提及**——在任意对话中输入 `@researcher have a look at this`，输入框的 `@` 自动补全会帮你选中正确的智能体；发送时，这个提及会与当前花名册进行解析，当前活跃的智能体会被准确告知你指的是谁（智能体、友好名称，以及跨连接智能体的设备信息）。随后该智能体会自己撰写消息，并通过 `message_agent` 发送出去——你的原文永远不会被原样转发，回复会带着那个 agent 的署名返回。一个邮箱地址或未知的 `@` 会原样透传。运行在其他已连接机器上的智能体同样可以这样触达（见下方*跨机器的智能体*）：Desktop 会通过那个连接自己的 socket 转发消息。
-- **重命名的智能体会同步保留标签**——给一个智能体起一个友好名字（它对话头部的铅笔图标，或 `hermes profile rename`），它就可以用这个名字被 @标记：一个标题为 *Research Buddy* 的智能体会响应 `@research-buddy`（以及 `@researchbuddy`），无论是在普通对话还是群聊中都是如此。输入框的 `@` 自动补全会提供重命名后的标签，同时输入旧的智能体名称依然能匹配并继续生效。
+- **重命名的智能体会同步保留标签**——给一个智能体起一个友好名字（它对话头部的铅笔图标，或 `pantheon profile rename`），它就可以用这个名字被 @标记：一个标题为 *Research Buddy* 的智能体会响应 `@research-buddy`（以及 `@researchbuddy`），无论是在普通对话还是群聊中都是如此。输入框的 `@` 自动补全会提供重命名后的标签，同时输入旧的智能体名称依然能匹配并继续生效。
 - **私信**——每个 Bot Chat 都携带 `message_agent` 工具：一个智能体通过调用 `message_agent(target="researcher", message="…")` 给队友发消息。这个工具会根据当前花名册校验目标，自动加上发送方的 `Message from 🤖 <sender> (@<sender>):` 署名前缀，并投递到队友的规范 Bot Chat 中。投递是**发后即忘**的：发送方会收到一个确认，完成自己的这一轮，而回复会作为一条后台完成通知稍后到达。这条消息作为真正的参数传递（不经过 shell 解释——引号、`$(...)` 和反引号都会原样到达），而且智能体会自己撰写消息，而不是转发你的原话。队友花名册——每个智能体的名称**和角色**（来自标题/描述）——是每个 Bot Chat 系统提示的一部分，因此智能体在选择接收方之前就知道谁负责什么。这个工具**只**存在于智能体视图管理的安装上的规范 Bot Chat 会话中；普通对话、群聊成员会话和 CLI 会话都看不到它。
 
 本地消息同样能送达一个在 Desktop 或 TUI 中保持打开的 Bot Chat。接收方后端保留所有权：它在现有的通知轮询器上读取持久化的入站消息，空闲时立即接纳，否则等到正在运行的轮次和已排队的人类提示完成后再处理。`queued` 确认表示消息已被持久接纳，**而不是**回复已完成。目标智能体会在 `runtime/bot_live_delivery/` 下保留投递 ID 和回执；`settled` 表示已完成。崩溃或被取消的导入轮次不会被自动重放，绑定到已离开的所有者的待处理工作会保留下来供检查，而不是被悄悄重新运行。不要重发结果未知的投递。不具备实时投递能力的较旧后端仍会返回原有的所有权拒绝；升级后请重启那个后端。
@@ -165,23 +165,23 @@ agent:
 
 - **花名册会自行同步。** 只要 Desktop 在运行，它就会定期告诉每台已连接的机器，*其他*连接上都有哪些 agent。每个 Bot Chat 的队友花名册随即会列出它们（"在其他已连接机器上的队友"），包含名称、角色以及所在的机器——当 agent 出现、消失或被重命名时，这份花名册也会刷新（能力版本）。
 - **`message_agent` 可以直接触达它们。** 你笔记本上的智能体可以用 `message_agent(target="moxie", …)` 给云端 agent 发消息，和给本地队友发消息完全一样。如果同一个 handle 在多台机器上都存在，用 `target="moxie@<connection>"` 消除歧义（这个工具的报错信息会告诉智能体确切的写法）。投递走的是 Desktop：发送方的 gateway 把消息入队，Desktop 把它中继到目标连接自己的 gateway，目标智能体在它自己的规范 Bot Chat 中运行一轮，回复以本地私信同样使用的那种后台完成通知的形式返回给发送方。发给不同智能体的消息会并行投递，因此一个智能体的长轮次永远不会拖延另一个智能体的邮件（也不会让它超过 `bot_mode.envelope_ttl_seconds` 而过期）；发给*同一个*智能体的消息则按顺序、一次一轮地投递。
-- **Desktop 是信使。** 只要一台同时认识两个连接的 Desktop 在运行，跨连接投递就能工作（它持有 socket 和凭据——gateway 之间彼此看不到对方的认证信息）。如果 Desktop 在投递途中被关闭，发送方的智能体会被告知回复没有送达，而不是被无限期挂起。若需要完全不经过 Desktop 的、永远在线的机器对机器消息，请注册一个 peer（见下方 `hermes peer`）——这两条路径可以共存。
+- **Desktop 是信使。** 只要一台同时认识两个连接的 Desktop 在运行，跨连接投递就能工作（它持有 socket 和凭据——gateway 之间彼此看不到对方的认证信息）。如果 Desktop 在投递途中被关闭，发送方的智能体会被告知回复没有送达，而不是被无限期挂起。若需要完全不经过 Desktop 的、永远在线的机器对机器消息，请注册一个 peer（见下方 `pantheon peer`）——这两条路径可以共存。
 
-### 智能体发起的跨机器私信（`hermes peer`） {#bot-发起的跨机器私信hermes-peer}
+### 智能体发起的跨机器私信（`pantheon peer`） {#bot-发起的跨机器私信hermes-peer}
 
 一台机器上的智能体可以在没有任何 Desktop 参与的情况下，给**另一台机器的 gateway** 上的智能体发消息。把对方的 gateway 注册为一个 *peer*（它的 API server URL + `API_SERVER_KEY`）：
 
 ```bash
-hermes peer add spark --url http://spark.lan:8377 --key <API_SERVER_KEY>
-hermes peer list
-hermes peer dm spark < ~/.hermes/cache/scratch/dm.txt        # 消息内容来自一个文件(不经过 shell 解释)
-hermes peer dm spark/researcher < ~/.hermes/cache/scratch/dm.txt   # 多路复用 peer 上的指定 profile
-hermes peer run spark --idempotency-key ticket-123 < ~/.hermes/cache/scratch/long-task.txt
-hermes peer status spark run_abc123
-hermes peer stop spark run_abc123
+pantheon peer add spark --url http://spark.lan:8377 --key <API_SERVER_KEY>
+pantheon peer list
+pantheon peer dm spark < ~/.hermes/cache/scratch/dm.txt        # 消息内容来自一个文件(不经过 shell 解释)
+pantheon peer dm spark/researcher < ~/.hermes/cache/scratch/dm.txt   # 多路复用 peer 上的指定 profile
+pantheon peer run spark --idempotency-key ticket-123 < ~/.hermes/cache/scratch/long-task.txt
+pantheon peer status spark run_abc123
+pantheon peer stop spark run_abc123
 ```
 
-`hermes peer dm` 会通过该 peer 已有的 API server，把消息投递进远程 agent 的规范 Bot Chat，在那里运行一轮 agent，并把回复打印到 stdout——这正是本地 `hermes -p <bot> chat` 命令的跨机器对应版本。
+`pantheon peer dm` 会通过该 peer 已有的 API server，把消息投递进远程 agent 的规范 Bot Chat，在那里运行一轮 agent，并把回复打印到 stdout——这正是本地 `pantheon -p <bot> chat` 命令的跨机器对应版本。
 
 `peer dm` 只适合简短的查询和回执，因为它会一直占用一条 HTTP 连接直到轮次结束。对于较长的轮次，`peer run` 会立即返回一个 `run_id`；用 `peer status` 轮询它。这次运行会继承规范 Bot Chat 的记录，而一个稳定的 `--idempotency-key` 会让重试返回原来的那次运行，而不是开始重复的工作。用 `peer stop` 加上这个确切的运行 ID 来中断它，而不会误伤其他轮次。
 
@@ -230,9 +230,9 @@ hermes peer stop spark run_abc123
 
 ## 本地智能体与 gateway（同时运行多少个智能体） {#本地-bot-与-gateway同时运行多少个-bot}
 
-Desktop 不会为每个智能体运行一个后端。每台主机只有一个 gateway 进程，负责所有本地智能体的会话：当你打开一个本地智能体时，Desktop 会为该智能体运行 `hermes gateway ensure --json`，它会附加到正在运行的 gateway；如果还没有进程服务该智能体，就启动它。随后 Desktop 通过 WebSocket（`/api/ws`）使用一次性 ticket 连接它。Desktop 端没有后端池，没有“同时保持多少个智能体预热”的设置，也没有空闲回收——打开另一个智能体从不需要等待槽位，读取另一个智能体的历史也只是向同一个 gateway 发一个请求。
+Desktop 不会为每个智能体运行一个后端。每台主机只有一个 gateway 进程，负责所有本地智能体的会话：当你打开一个本地智能体时，Desktop 会为该智能体运行 `pantheon gateway ensure --json`，它会附加到正在运行的 gateway；如果还没有进程服务该智能体，就启动它。随后 Desktop 通过 WebSocket（`/api/ws`）使用一次性 ticket 连接它。Desktop 端没有后端池，没有“同时保持多少个智能体预热”的设置，也没有空闲回收——打开另一个智能体从不需要等待槽位，读取另一个智能体的历史也只是向同一个 gateway 发一个请求。
 
-gateway 的生命周期与 Desktop 窗口无关。关闭窗口或退出 Desktop 只会丢弃连接，绝不会停止 gateway，因此你的消息平台 bot、Routines 和进行中的轮次都会继续运行，Desktop 下次打开时会重新附加。要停止它，请显式运行 `hermes gateway stop`。如果 gateway 在 Desktop 运行期间重启（更新、崩溃，或 `hermes gateway stop` 之后再次打开），Desktop 会重新运行一次 `gateway ensure` 并重新连接。标记为 `gateway.standalone: true` 的智能体会保留自己的 gateway；Desktop 以同样方式附加到它。
+gateway 的生命周期与 Desktop 窗口无关。关闭窗口或退出 Desktop 只会丢弃连接，绝不会停止 gateway，因此你的消息平台 bot、Routines 和进行中的轮次都会继续运行，Desktop 下次打开时会重新附加。要停止它，请显式运行 `pantheon gateway stop`。如果 gateway 在 Desktop 运行期间重启（更新、崩溃，或 `pantheon gateway stop` 之后再次打开），Desktop 会重新运行一次 `gateway ensure` 并重新连接。标记为 `gateway.standalone: true` 的智能体会保留自己的 gateway；Desktop 以同样方式附加到它。
 
 **设置 → 机器** 中的远程机器、SSH 主机和 Hermes Cloud 实例是独立的主机，拥有各自的进程；它们的智能体运行在那台机器上（参见上文*跨机器的智能体*），而不是本机的 gateway 上。
 
@@ -248,9 +248,9 @@ gateway 的生命周期与 Desktop 窗口无关。关闭窗口或退出 Desktop 
 
 | 在智能体视图中 | 在终端中 |
 | --- | --- |
-| 与一个智能体对话 | `hermes -p <bot> chat` |
+| 与一个智能体对话 | `pantheon -p <bot> chat` |
 | 一个智能体的文件、技能、记忆 | `~/.hermes/profiles/<bot>/` |
-| 例行任务 | `hermes cron list`（任务名为 `[bot:<name>] …`） |
-| 创建 / 查看智能体 | `hermes profile create`、`hermes profile list` |
+| 例行任务 | `pantheon cron list`（任务名为 `[bot:<name>] …`） |
+| 创建 / 查看智能体 | `pantheon profile create`、`pantheon profile list` |
 
 底层原理请参阅 [智能体](./profiles.md)，完整 CLI 参考请参阅 [智能体命令](../reference/profile-commands.md)。

@@ -16,7 +16,7 @@ User-facing behaviour (receipts, `--plan`, snapshot modes) is in
 Fleet-update campaign #91277 (Aug 2026). A PR that weakens a stage must answer for the failure class
 it guards. `plan → snapshot → apply → restart-per-kind → verify → report`
 
-- **Plan** (`update_inventory.py`, `hermes update --plan`): read-only inventory — install kind, all
+- **Plan** (`update_inventory.py`, `pantheon update --plan`): read-only inventory — install kind, all
   agents, every live gateway with supervisor + running code version. Deployment kinds are
   first-class: `git` updates in place; `docker`/`nix`/`apt` are NOT in-place-updatable and the
   updater reports the correct external command instead of fighting the deployment model.
@@ -52,11 +52,11 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
 - **Verify**: gateways stamp `code_sha`/`code_version` into `gateway_state.json` on every
   runtime-status write (`gateway/status.py`); the updater compares each live gateway against the
   fresh checkout and prints a fleet version matrix. After the commit point (the tree moved) nothing
-  fails `hermes update` (exit 0 unless the code was rolled back): a provably-stale or stopped
+  fails `pantheon update` (exit 0 unless the code was rolled back): a provably-stale or stopped
   gateway, a failed build/launcher/config migration/bytecode sweep/channel adoption/Windows resume
   each print `⚠`, land in the receipt as `outcome: "success"` with `followups: [{step, reason}]`,
   and keep their own obligation armed (`source-completion-pending` for the tail, the fleet-restart
-  obligation for gateways) so the next launch or `hermes update` — including "Already up to date" —
+  obligation for gateways) so the next launch or `pantheon update` — including "Already up to date" —
   retries them. The owed-fleet-restart CLI startup warning is what keeps a mixed-version fleet from
   ever looking healthy. A completion process that could not be started (temporary directory,
   request file, spawn) or died without a correlated result (OOM, SIGKILL) is the same kind of
@@ -70,7 +70,7 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
   steps, skips WITH reasons, restart outcome, plan, fleet snapshot, `followups`. The receipt is on
   disk as `outcome: "running"` from the start and refreshed at each stage boundary; the next
   update marks a `running` record whose processes are gone `interrupted` and says so. Readers
-  (`hermes logs update`, debug bundle, dashboard status, pm receipts) use the root home too.
+  (`pantheon logs update`, debug bundle, dashboard status, pm receipts) use the root home too.
   A dependency-sync failure in the completion bootstrap is a `dependencies` follow-up (A6), and
   Ctrl-C after the commit point finalizes `interrupted` (exit 130), never `failed`.
   Before a source swap, the parent captures plan/snapshots/receipt and its Windows pause token.
@@ -114,7 +114,7 @@ limits use the bounded fallback. This does not change active-turn drain settings
 
 ## Nous Research API
 
-`hermes model` configures the public Nous API using an explicit `NOUS_API_KEY`. Existing auth files remain available to legacy readers. The model picker uses the shared provider inventory.
+`pantheon model` configures the public Nous API using an explicit `NOUS_API_KEY`. Existing auth files remain available to legacy readers. The model picker uses the shared provider inventory.
 
 ## Process identity: never infer it from argv substrings
 
@@ -156,7 +156,7 @@ User skins are `~/.hermes/skins/<name>.yaml` with the same keys, activated with 
 ## Agents: multi-instance support {#profiles-multi-instance-support}
 
 Hermes supports agents — fully isolated instances, each with its own `HERMES_HOME` (config, API
-keys, memory, sessions, skills, gateway). For single-agent commands (`hermes -p x <cmd>`),
+keys, memory, sessions, skills, gateway). For single-agent commands (`pantheon -p x <cmd>`),
 `_apply_profile_override()` in `hermes_cli/main.py` sets `HERMES_HOME` before any module imports, so
 every `get_hermes_home()` reference scopes to the active agent. The multiplex gateway and the
 Desktop/dashboard `serve` backend serve several agents from one process instead: the active
@@ -165,6 +165,6 @@ agent's, and a module-level constant derived from the home freezes to that launc
 [Gateway Internals § Multiplexed agents](./gateway-internals.md#multiplexed-profiles)). Agent
 operations are HOME-anchored (`_get_profiles_root()` returns
 `Path.home() / ".hermes" / "profiles"`, not `get_hermes_home() / "profiles"`) so
-`hermes -p coder profile list` sees all agents regardless of which one is active — intentional.
+`pantheon -p coder profile list` sees all agents regardless of which one is active — intentional.
 Agent-safe coding rules are in the root `AGENTS.md`; multiplex secret-scope rules in
 `gateway/AGENTS.md`.

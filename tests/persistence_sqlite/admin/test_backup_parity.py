@@ -468,7 +468,7 @@ def test_restore_from_refuses_an_unreadable_destination_epoch(tmp_path, caplog):
     assert results == {"legacy": False, "admin": False}
     assert logs["admin"] == logs["legacy"]
     assert logs["admin"] == [
-        "Cannot read the canonical runtime epoch at <dst>; refusing in-place restore. Use `hermes sessions recover "
+        "Cannot read the canonical runtime epoch at <dst>; refusing in-place restore. Use `pantheon sessions recover "
         "--source <snapshot> --output <separate-path>` to salvage transcripts into a separate output."
     ]
 

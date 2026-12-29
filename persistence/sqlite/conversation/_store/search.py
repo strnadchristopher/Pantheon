@@ -548,7 +548,7 @@ def _detach_fts_for_search(holder: StoreHolder, exc: sqlite3.DatabaseError) -> b
     if not holder._fts_enabled or not is_fts_scoped_corruption_error(exc):
         return False
     logger.warning("FTS search on a read-only handle hit index damage (%s); this handle answers from canonical "
-                   "rows. A writable handle that hits it detaches the index for repair, or run `hermes sessions optimize-storage`.",
+                   "rows. A writable handle that hits it detaches the index for repair, or run `pantheon sessions optimize-storage`.",
                    exc)
     _mark_fts_detached(holder)
     return True
@@ -979,7 +979,7 @@ def rebuild_fts(holder: StoreHolder) -> int:
                     if is_malformed_db_error(exc):
                         logger.error(
                             "FTS rebuild failed with a corruption-class error for %s: %s; "
-                            "run 'hermes sessions repair' (or 'hermes doctor --fix') to rebuild the index offline",
+                            "run 'pantheon sessions repair' (or 'pantheon doctor --fix') to rebuild the index offline",
                             tbl, exc)
                     else:
                         logger.warning("FTS rebuild failed for %s: %s", tbl, exc)

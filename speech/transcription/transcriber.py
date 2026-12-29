@@ -206,7 +206,7 @@ _has_deepinfra_key = _has_key("DEEPINFRA_API_KEY", "deepinfra", needs_openai=Tru
 
 # Where a user fixes an unready selection. Reasons stay one short sentence pair: Desktop shows a
 # transcription failure's reason whole only when it fits a toast (store/notifications.ts).
-_SETUP_HINT = "Set it up in this agent's Voice settings or with `hermes tools`."
+_SETUP_HINT = "Set it up in this agent's Voice settings or with `pantheon tools`."
 LOCAL_STT_NOT_INSTALLED = f"Local Whisper can't run: faster-whisper not installed. {_SETUP_HINT}"
 
 
@@ -591,7 +591,7 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
         return _unregistered_stt_provider_error(provider_key)
     explicit = _explicit_stt_selection(stt_config) if provider_key == "none" else None
     # An explicit openai selection flattened to "none" has a specific reason (e.g. managed gateway down).
-    # Surface it — with its `hermes tools` remediation — instead of the all-provider setup hint (#93045).
+    # Surface it — with its `pantheon tools` remediation — instead of the all-provider setup hint (#93045).
     if explicit == "openai" and _HAS_OPENAI:
         reason = _openai_audio_unavailable_reason()
         if reason is not None:

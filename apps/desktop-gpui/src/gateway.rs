@@ -742,7 +742,7 @@ fn decode_frame(
                                 "Hermes isn't installed on this computer yet. Open the install guide to add it.".into()
                             }
                             "absent" => {
-                                "The Hermes gateway service is stopped. Run `hermes gateway start` in a terminal.".into()
+                                "The Hermes gateway service is stopped. Run `pantheon gateway start` in a terminal.".into()
                             }
                             _ => reason.replace('_', " "),
                         },

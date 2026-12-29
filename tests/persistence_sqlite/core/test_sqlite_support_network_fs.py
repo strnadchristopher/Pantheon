@@ -127,7 +127,7 @@ def test_existing_wal_store_on_network_fs_keeps_wal_and_names_the_offline_remedy
     lines = [r for r in caplog.records if "network filesystem" in r.getMessage()]
     assert len(lines) == 1 and lines[0].levelno == logging.WARNING
     text = lines[0].getMessage()
-    assert "hermes sessions set-journal-mode delete" in text
+    assert "pantheon sessions set-journal-mode delete" in text
     assert "database.journal_mode: delete" in text
 
 

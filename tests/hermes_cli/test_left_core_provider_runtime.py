@@ -123,7 +123,7 @@ def test_a_route_configured_outside_the_main_model_installs_when_resolved(tmp_pa
 
 
 def test_doctor_installs_nothing_and_names_the_install(tmp_path, monkeypatch, installs, capsys):
-    """`hermes doctor` is read-only: its auxiliary routing check resolves through the runtime resolver,
+    """`pantheon doctor` is read-only: its auxiliary routing check resolves through the runtime resolver,
     which must not fetch the plugin there; the failed check names the install command instead."""
     from types import SimpleNamespace
     from hermes_cli import doctor
@@ -135,7 +135,7 @@ def test_doctor_installs_nothing_and_names_the_install(tmp_path, monkeypatch, in
     doctor.run_doctor(SimpleNamespace(fix=False, ack=None, live=False))
     assert installs == []
     assert not (home / "plugins" / "github-copilot").exists()
-    assert "hermes plugins install github-copilot" in capsys.readouterr().out
+    assert "pantheon plugins install github-copilot" in capsys.readouterr().out
 
 
 def test_an_append_racing_a_claim_is_delivered_not_lost(tmp_path, monkeypatch):
@@ -235,26 +235,26 @@ def test_a_resolution_outcome_reaches_the_first_agent_of_any_process_once(tmp_pa
     assert capsys.readouterr().err == ""
     first, second = _agent_start_in_another_process(), _agent_start_in_another_process()
     assert first.count("GitHub Copilot moved out of core") == 1
-    assert "run `hermes auth add copilot`" in first  # no token the plugin reads: the gh-only hint rides along
+    assert "run `pantheon auth add copilot`" in first  # no token the plugin reads: the gh-only hint rides along
     assert "moved out of core" not in second
 
 
 def test_a_tty_without_a_declared_front_end_keeps_the_outcome_for_the_chat_agent(tmp_path, monkeypatch, installs_ok,
                                                                                  capsys):
-    """A foreground `hermes gateway run` has a TTY, but its resolutions serve the chat user: the outcome (and
-    its "run `hermes auth add copilot`" instruction) stays kept for the chat agent, not the gateway terminal."""
+    """A foreground `pantheon gateway run` has a TTY, but its resolutions serve the chat user: the outcome (and
+    its "run `pantheon auth add copilot`" instruction) stays kept for the chat agent, not the gateway terminal."""
     _copilot_home(tmp_path, monkeypatch)
     monkeypatch.setattr(lcm_migrate, "_interactive", lambda: True)
     lcm.recover_for_provider("copilot")
     assert installs_ok == ["github-copilot"]
     assert capsys.readouterr().err == ""
     chat = _agent_start_in_another_process()
-    assert chat.count("GitHub Copilot moved out of core") == 1 and "hermes auth add copilot" in chat
+    assert chat.count("GitHub Copilot moved out of core") == 1 and "pantheon auth add copilot" in chat
 
 
 def test_a_piped_cli_front_end_prints_the_outcome_and_what_another_process_kept(tmp_path, monkeypatch,
                                                                                installs_ok, capsys):
-    """``hermes chat -q`` with output piped: its turn runs in the gateway, and a resolution that fails
+    """``pantheon chat -q`` with output piped: its turn runs in the gateway, and a resolution that fails
     before any agent exists (no credentials) leaves none to deliver what the migration kept. The classic
     CLI is a terminal front end: it prints outcomes on stderr, also one its gateway kept, exactly once."""
     home = _copilot_home(tmp_path, monkeypatch)
@@ -280,7 +280,7 @@ register_provider(ProviderProfile(name="copilot", display_name="Stand-in", auth_
 
 def test_a_provider_installed_during_resolution_resolves_in_that_same_call(tmp_path, monkeypatch):
     """A fast (cached) install lands inside the plugin-dir stamp TTL: the resolution that triggered it must
-    see the new profile, not answer "installed but not loaded: run hermes plugins enable"."""
+    see the new profile, not answer "installed but not loaded: run pantheon plugins enable"."""
     import sys
 
     import providers

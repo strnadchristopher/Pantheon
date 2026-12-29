@@ -91,7 +91,7 @@ async def test_check_only_reports_and_the_click_downloads_once(client, backend, 
 
 
 @pytest.mark.parametrize("behind, command, failed", [
-    (2, "hermes update", False), (0, None, False), (None, None, True),
+    (2, "pantheon update", False), (0, None, False), (None, None, True),
 ])
 @pytest.mark.anyio
 async def test_a_checkout_without_services_is_never_offered_a_release_it_cannot_start(

@@ -47,7 +47,7 @@ WS_URL = (
     "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
 )
 
-# The Gemini keys the Desktop Keys page and ``hermes setup`` manage (OPTIONAL_ENV_VARS).
+# The Gemini keys the Desktop Keys page and ``pantheon setup`` manage (OPTIONAL_ENV_VARS).
 KEY_ENV_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
 # Read last and never advertised: it was never settable from the Desktop, and a voice-only copy of
 # the Gemini key only diverges from the one Gemini chat/TTS use. Kept so a hand-written .env works.

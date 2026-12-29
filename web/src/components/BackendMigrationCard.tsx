@@ -47,8 +47,8 @@ function initialView(r: BackendMigrationPlanResponse | null | undefined): PollVi
 }
 
 /**
- * System page card for `hermes gateway migrate --backends`: shown only when an older Hermes server
- * (hermes dashboard / serve) serves the managed profile's home, or the last move needs reporting.
+ * System page card for `pantheon gateway migrate --backends`: shown only when an older Hermes server
+ * (pantheon dashboard / serve) serves the managed profile's home, or the last move needs reporting.
  * Hidden otherwise. One plan read per page load (the server answers repeated loads from one scan).
  */
 export function BackendMigrationCard({ initial }: { initial?: BackendMigrationPlanResponse | null }) {
@@ -440,7 +440,7 @@ function Progress({ view, plan, profile, commands, onCheckAgain, onTryAgain }: {
 }
 
 /** The address restarted and refused this page: how to get back in, which on a loopback address with no
- *  sign-in is `hermes webapp`, never a sign-in that does not exist there. */
+ *  sign-in is `pantheon webapp`, never a sign-in that does not exist there. */
 function SignInAgain({ plan, webapp }: { plan: BackendMigrationPlan | null | undefined; webapp: string }) {
   const access = accessAfterMove(plan);
   const launch = access === "launch";
@@ -478,7 +478,7 @@ function SignInAgain({ plan, webapp }: { plan: BackendMigrationPlan | null | und
 
 /** Engine steps to follow by hand: the save-both-files warning first when a step replaces or removes
  *  config.yaml or .env, then the steps in order (prose as words, commands as code). *profile*: qualify the
- *  `hermes` commands (null: shown as the server gave them). */
+ *  `pantheon` commands (null: shown as the server gave them). */
 function EngineSteps({ steps, profile }: { steps: string[]; profile: string | null }) {
   if (steps.length === 0) return null;
   return (

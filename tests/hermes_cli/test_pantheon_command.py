@@ -35,6 +35,14 @@ def test_update_adds_pantheon_beside_our_hermes_only(tmp_path):
     assert not (foreign / "pantheon").exists()
 
 
+def test_a_stored_release_never_publishes_itself_as_the_command(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    root = tmp_path / "hermes-fork-runtime" / "releases" / ("a" * 40) / "source"
+    root.mkdir(parents=True)
+    assert _launchers.expose_cli(root) == {"ok": True, "skipped": "release-store"}
+    assert not (tmp_path / "home").exists()
+
+
 @pytest.mark.parametrize("name", ["pantheon", "hermes"])
 def test_lifecycle_guards_refuse_both_names(name):
     from approval.detection.patterns import detect_dangerous_command
@@ -43,6 +51,7 @@ def test_lifecycle_guards_refuse_both_names(name):
     for command in (f"{name} gateway restart", f"{name} -p work gateway stop"):
         assert detect_dangerous_command(command)[0], command
     assert contains_gateway_lifecycle_command(f"{name} gateway restart")
+    assert contains_gateway_lifecycle_command(f"{name} -p default gateway restart")
     assert detect_dangerous_command(f"{name} update")[0]
     assert detect_dangerous_command(f"{name} config set approvals.mode off")[0]
 

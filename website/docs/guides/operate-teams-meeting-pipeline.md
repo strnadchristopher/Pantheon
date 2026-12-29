@@ -5,7 +5,7 @@ description: "Runbook, go-live checklist, and operator worksheet for the Microso
 
 # Operate the Teams Meeting Pipeline
 
-Use this guide after you have already installed the `teams-pipeline` catalog plugin (`hermes plugins install teams-pipeline --enable`) and enabled the feature from [Teams Meetings](../user-guide/messaging/teams-meetings.md).
+Use this guide after you have already installed the `teams-pipeline` catalog plugin (`pantheon plugins install teams-pipeline --enable`) and enabled the feature from [Teams Meetings](../user-guide/messaging/teams-meetings.md).
 
 This page covers:
 - operator CLI flows
@@ -19,7 +19,7 @@ This page covers:
 ### Validate the config snapshot
 
 ```bash
-hermes teams-pipeline validate
+pantheon teams-pipeline validate
 ```
 
 Use this first after any config change.
@@ -27,8 +27,8 @@ Use this first after any config change.
 ### Inspect token health
 
 ```bash
-hermes teams-pipeline token-health
-hermes teams-pipeline token-health --force-refresh
+pantheon teams-pipeline token-health
+pantheon teams-pipeline token-health --force-refresh
 ```
 
 Use `--force-refresh` when you suspect stale auth state.
@@ -36,14 +36,14 @@ Use `--force-refresh` when you suspect stale auth state.
 ### Inspect subscriptions
 
 ```bash
-hermes teams-pipeline subscriptions
+pantheon teams-pipeline subscriptions
 ```
 
 ### Renew near-expiry subscriptions
 
 ```bash
-hermes teams-pipeline maintain-subscriptions
-hermes teams-pipeline maintain-subscriptions --dry-run
+pantheon teams-pipeline maintain-subscriptions
+pantheon teams-pipeline maintain-subscriptions --dry-run
 ```
 
 ### Automating subscription renewal (REQUIRED for production)
@@ -60,7 +60,7 @@ Hermes ships a built-in cron scheduler. The `--no-agent` mode runs a script as t
 mkdir -p ~/.hermes/scripts
 cat > ~/.hermes/scripts/maintain-teams-subscriptions.sh <<'EOF'
 #!/usr/bin/env bash
-exec hermes teams-pipeline maintain-subscriptions
+exec pantheon teams-pipeline maintain-subscriptions
 EOF
 chmod +x ~/.hermes/scripts/maintain-teams-subscriptions.sh
 ```
@@ -68,7 +68,7 @@ chmod +x ~/.hermes/scripts/maintain-teams-subscriptions.sh
 Then register a script-only cron job that runs every 12 hours (gives 6x headroom against the 72h expiry window):
 
 ```bash
-hermes cron create "0 */12 * * *" \
+pantheon cron create "0 */12 * * *" \
   --name "teams-pipeline-maintain-subscriptions" \
   --no-agent \
   --script maintain-teams-subscriptions.sh \
@@ -78,8 +78,8 @@ hermes cron create "0 */12 * * *" \
 Verify it was registered and inspect the next run time:
 
 ```bash
-hermes cron list
-hermes cron status        # scheduler status
+pantheon cron list
+pantheon cron status        # scheduler status
 ```
 
 #### Option 2: systemd timer (recommended for Linux production deployments)
@@ -134,8 +134,8 @@ Make sure the cron environment has the `MSGRAPH_*` credentials. Simplest fix: so
 After you've set up the schedule, check renewal activity after the first scheduled run:
 
 ```bash
-hermes teams-pipeline subscriptions   # should show expirationDateTime advanced
-hermes teams-pipeline maintain-subscriptions --dry-run   # should show "0 expiring soon" most of the time
+pantheon teams-pipeline subscriptions   # should show expirationDateTime advanced
+pantheon teams-pipeline maintain-subscriptions --dry-run   # should show "0 expiring soon" most of the time
 ```
 
 If you ever see your Graph webhook mysteriously "stop working" after exactly ~72 hours, this is the first thing to check: did the renewal job actually run?
@@ -143,15 +143,15 @@ If you ever see your Graph webhook mysteriously "stop working" after exactly ~72
 ### Inspect recent jobs
 
 ```bash
-hermes teams-pipeline list
-hermes teams-pipeline list --status failed
-hermes teams-pipeline show <job-id>
+pantheon teams-pipeline list
+pantheon teams-pipeline list --status failed
+pantheon teams-pipeline show <job-id>
 ```
 
 ### Replay a stored job
 
 ```bash
-hermes teams-pipeline run <job-id>
+pantheon teams-pipeline run <job-id>
 ```
 
 `run` re-fetches the meeting artifacts and re-summarizes the stored job into
@@ -162,9 +162,9 @@ real tenant.
 ### Dry-run meeting artifact fetches
 
 ```bash
-hermes teams-pipeline fetch --meeting-id <meeting-id>
-hermes teams-pipeline fetch --join-web-url "<join-url>"
-hermes teams-pipeline fetch --join-web-url "<join-url>" --organizer-user-id <entra-user-id>
+pantheon teams-pipeline fetch --meeting-id <meeting-id>
+pantheon teams-pipeline fetch --join-web-url "<join-url>"
+pantheon teams-pipeline fetch --join-web-url "<join-url>" --organizer-user-id <entra-user-id>
 ```
 
 Pass `--organizer-user-id` (the organizer's Microsoft Entra user ID) to resolve
@@ -180,28 +180,28 @@ organizer automatically from the notification's `@odata.id`.
 Run these in order:
 
 ```bash
-hermes teams-pipeline validate
-hermes teams-pipeline token-health --force-refresh
-hermes teams-pipeline subscriptions
+pantheon teams-pipeline validate
+pantheon teams-pipeline token-health --force-refresh
+pantheon teams-pipeline subscriptions
 ```
 
 Then trigger or wait for a real meeting event and confirm:
 
 ```bash
-hermes teams-pipeline list
-hermes teams-pipeline show <job-id>
+pantheon teams-pipeline list
+pantheon teams-pipeline show <job-id>
 ```
 
 ### Daily or periodic checks
 
-- run `hermes teams-pipeline maintain-subscriptions --dry-run`
-- inspect `hermes teams-pipeline list --status failed`
+- run `pantheon teams-pipeline maintain-subscriptions --dry-run`
+- inspect `pantheon teams-pipeline list --status failed`
 - verify the Teams delivery target is still the correct chat or channel
 
 ### Before changing webhook URLs or delivery targets
 
 - update the public notification URL or Teams target config
-- run `hermes teams-pipeline validate`
+- run `pantheon teams-pipeline validate`
 - renew or recreate affected subscriptions
 - confirm new events land in the expected sink
 
@@ -235,7 +235,7 @@ Check:
 ### Duplicate or unexpected replays
 
 Check:
-- whether you manually replayed a job with `hermes teams-pipeline run`
+- whether you manually replayed a job with `pantheon teams-pipeline run`
 - whether the sink record already exists for that meeting
 - whether you intentionally enabled a resend path in your local config
 
@@ -249,8 +249,8 @@ Check:
 - [ ] `ffmpeg` is installed if recording fallback is enabled
 - [ ] Teams outbound delivery target is configured and verified
 - [ ] Notion and Linear sinks are configured only if actually needed
-- [ ] `hermes teams-pipeline validate` returns an OK snapshot
-- [ ] `hermes teams-pipeline token-health --force-refresh` succeeds
+- [ ] `pantheon teams-pipeline validate` returns an OK snapshot
+- [ ] `pantheon teams-pipeline token-health --force-refresh` succeeds
 - [ ] **`maintain-subscriptions` is scheduled** (Hermes cron, systemd timer, or crontab — see [Automating subscription renewal](#automating-subscription-renewal-required-for-production)). Without this, Graph subscriptions silently expire within 72 hours.
 - [ ] a real end-to-end meeting event has produced a stored job
 - [ ] at least one summary has reached the intended delivery sink

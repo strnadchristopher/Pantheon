@@ -558,7 +558,7 @@ def _init_prompt_cache_config(agent):
         logger.warning(
             "Agent configuration for prompt_caching.cache_ttl could not be loaded (%s); "
             "using default prompt caching settings. Check the active Hermes Python "
-            "environment and dependencies; run 'hermes config check' after "
+            "environment and dependencies; run 'pantheon config check' after "
             "configuration imports work again.",
             type(exc).__name__,
         )
@@ -968,7 +968,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
         "reasoning_config": reasoning_config,
         "max_tokens": max_tokens,
     }
-    # Process-scoped --yolo is persisted so `hermes --resume` restores the bypass
+    # Process-scoped --yolo is persisted so `pantheon --resume` restores the bypass
     # (SessionDB.session_yolo_enabled); session-scoped /yolo toggles persist separately.
     with suppress(Exception):
         from approval.gate import _YOLO_MODE_FROZEN
@@ -2038,7 +2038,7 @@ def init_agent(
         logger.warning(
             "Agent configuration could not be loaded (%s); using defaults for "
             "memory, skills, compression and related settings. Check the active "
-            "Hermes Python environment and dependencies; run 'hermes config check' "
+            "Hermes Python environment and dependencies; run 'pantheon config check' "
             "after configuration imports work again.",
             type(exc).__name__,
         )

@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals; 
 
 # Every child (and its children) locks a private file for THIS repo's checkout, like the
 # conftest fixture does in-process: the real one lives in the git common dir that parallel test
-# files and, from a linked worktree, the live install's `hermes update` share. A held one reads
+# files and, from a linked worktree, the live install's `pantheon update` share. A held one reads
 # as "another update is live" and recovery correctly defers to it.
 _PRIVATE_CHECKOUT_LOCK = """
 import os
@@ -198,7 +198,7 @@ def test_an_adopted_baseline_never_replaces_this_runs_own(tmp_path, monkeypatch)
 
 
 def _orphan(tmp_path: Path, profiles: dict) -> None:
-    """A record whose owner — a real ``hermes update`` stand-in — was SIGKILLed after writing it."""
+    """A record whose owner — a real ``pantheon update`` stand-in — was SIGKILLed after writing it."""
     owner = _child(f"""
         import time
         from hermes_cli import update_pause_record as r
@@ -310,7 +310,7 @@ _HOLDER = """
     host.wait()
 """
 # A stand-in for the host the update relaunched: its argv names the host command, and the
-# ``hermes update`` its agent starts is its child.
+# ``pantheon update`` its agent starts is its child.
 _HOST = """
 import subprocess, sys
 probe = "from hermes_cli.update_lock import UpdateLock; l = UpdateLock(); print(l.acquire(), l.holder is not None)"
@@ -883,7 +883,7 @@ def _fail_launch_dependency_sync(root: Path) -> None:
 def test_a_failed_dependency_sync_does_not_keep_paused_gateways_stopped(tmp_path, monkeypatch, capsys, fail_sync):
     """#145470: the update's dependency step failed after the code swap (a timed-out download, a
     misdetected libc). The update exits 0 (C3) and the hold left the paused gateways stopped until
-    another `hermes` command; on a cron/messaging host none comes. Every launch whose sync fails
+    another `pantheon` command; on a cron/messaging host none comes. Every launch whose sync fails
     runs on the previous dependency generation (a failed sync commits nothing), so the paused set
     resumes on it too instead of waiting for a retry that may fail the same way."""
     import pm
@@ -918,7 +918,7 @@ def test_a_failed_dependency_sync_does_not_keep_paused_gateways_stopped(tmp_path
     update_cmd_windows._resume_unless_torn(dict(token))
     out = capsys.readouterr().out
     assert "left stopped" not in out
-    assert "run on the previous dependencies" in out and "`hermes gateway restart`" in out
+    assert "run on the previous dependencies" in out and "`pantheon gateway restart`" in out
 
     def partial(token):  # one gateway restarted, another did not
         print("  ▶ Restarted paused gateway(s): hermes-gateway.service")

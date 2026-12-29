@@ -134,7 +134,7 @@ async def test_debug_nous_upload_never_publishes_to_the_public_paste(platform, t
             patch.object(socket.socket, 'connect', guard):
         out = await _runner()._handle_debug_command(_event(platform, text))
     assert guard.calls == []
-    assert 'hermes debug share --nous' in out and 'http' not in out.lower()
+    assert 'pantheon debug share --nous' in out and 'http' not in out.lower()
 
 
 @pytest.mark.asyncio
@@ -149,4 +149,4 @@ async def test_local_debug_local_real_collector_opens_no_socket(tmp_path, monkey
             patch('socket.create_connection', guard):
         out = await _runner()._handle_debug_command(_event(Platform.LOCAL, '/debug local'))
     assert guard.calls == []
-    assert 'hermes dump' in out
+    assert 'pantheon dump' in out

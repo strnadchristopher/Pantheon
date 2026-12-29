@@ -38,7 +38,7 @@ cp -r "$SKILL_DIR/examples/dial-indicator" "$WORK/figures/"
 cd "$WORK/figures/dial-indicator" && node build.mjs && node build.mjs --light
 ```
 
-Start a new figure by copying the closest example into `$WORK/figures/<name>/` and renaming it. Leaving the installed skill untouched keeps `hermes skills update` from flagging it as locally modified.
+Start a new figure by copying the closest example into `$WORK/figures/<name>/` and renaming it. Leaving the installed skill untouched keeps `pantheon skills update` from flagging it as locally modified.
 
 **The examples ship as source only.** Upstream's built pages are 9 MB of generated HTML. Build an example (as above) to open or capture it, since it takes a few seconds.
 

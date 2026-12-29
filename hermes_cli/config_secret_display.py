@@ -1,4 +1,4 @@
-"""Masking of credential-shaped config values before ``hermes config`` prints them (moved out of
+"""Masking of credential-shaped config values before ``pantheon config`` prints them (moved out of
 ``hermes_cli.config``, which re-exports ``redact_config_value`` for its callers)."""
 
 from __future__ import annotations

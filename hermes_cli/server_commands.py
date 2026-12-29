@@ -20,13 +20,13 @@ from hermes_cli.update_cmd_windows import _hermes_holder_subcommand
 logger = logging.getLogger(__name__)
 
 _SERVER_SUBCOMMANDS = frozenset({"gateway", "update", "serve", "dashboard", "webapp", "proxy"})
-# They run a quoted operand as a command (`tmux new -s hermes 'hermes gateway run'`, our own hint).
+# They run a quoted operand as a command (`tmux new -s hermes 'pantheon gateway run'`, our own hint).
 _MULTIPLEXERS = frozenset({"tmux", "screen"})
 
 
 def starts_hermes_server(command: str) -> bool:
     """True when *command* itself runs a Hermes server command, by any name Hermes gives it. Text
-    that only mentions one (``rg 'hermes gateway'``) does not count, and scripts are not opened.
+    that only mentions one (``rg 'pantheon gateway'``) does not count, and scripts are not opened.
     Never raises: a command this cannot read is an ordinary command."""
     try:
         return lifecycle_scan_root_within_budget(command) and _runs_server(command, 0)
@@ -58,7 +58,7 @@ def _runs_server(command: str, depth: int) -> bool:
 
 def _argv_is_server(name: str, argv: list[str]) -> bool:
     if name in cli_launcher_names() or _find_our_wrapper(name) is not None:
-        argv = ["hermes", *argv[1:]]  # a profile alias is `exec hermes -p <profile> "$@"`
+        argv = ["hermes", *argv[1:]]  # a profile alias is `exec pantheon -p <profile> "$@"`
     elif name == "cli.py" or (_INTERPRETER_IMAGE_RE.match(name) and [_executable_name(a) for a in argv[1:2]] == ["cli.py"]):
         return "--gateway" in argv
     elif not _INTERPRETER_IMAGE_RE.match(name):

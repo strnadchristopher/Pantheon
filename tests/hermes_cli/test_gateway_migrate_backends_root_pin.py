@@ -1,6 +1,6 @@
 """Every printed step targets the dry run's own home, also under a Hermes root other than ~/.hermes.
 
-``hermes -p NAME`` resolves NAME against the root the shell's own HERMES_HOME names
+``pantheon -p NAME`` resolves NAME against the root the shell's own HERMES_HOME names
 (``profiles.resolve_profile_env``), so a home under ``HERMES_HOME=/srv/team-hermes`` must pin that root, or the
 steps would act on the user's ordinary ~/.hermes. The printed line runs through ``/bin/sh`` here, with a fake
 ``hermes`` that resolves its ``-p`` the way the real CLI does and prints the home it lands in.
@@ -48,7 +48,7 @@ def team_root(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(root))
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    fake = bin_dir / "hermes"
+    fake = bin_dir / "pantheon"
     fake.write_text(_FAKE.format(python=sys.executable, repo=str(_REPO)), encoding="utf-8")
     fake.chmod(0o755)
     return SimpleNamespace(user=user, root=root, bin=bin_dir)
@@ -81,7 +81,7 @@ def test_every_by_hand_hermes_step_runs_against_that_home(team_root):
     item = SimpleNamespace(supervisor="systemd", scope="user", unit="hermes-dashboard.service", pid=None)
 
     steps = [s for s in plan.manual_steps("127.0.0.1", 9119, item, env_keys=(), home=str(home))
-             if not s.startswith("#") and "hermes -p" in s]
+             if not s.startswith("#") and "pantheon -p" in s]
 
     assert steps, steps
     for step in steps:
@@ -95,8 +95,8 @@ def test_the_standard_root_needs_no_pin(team_root, monkeypatch):
     (work / "config.yaml").write_text("model:\n  default: fake\n", encoding="utf-8")
     monkeypatch.delenv("HERMES_HOME")
 
-    assert plan.hermes_command(str(work)) == "hermes -p work"
-    assert plan.hermes_command(str(team_root.user / ".hermes")) == "hermes -p default"
+    assert plan.hermes_command(str(work)) == "pantheon -p work"
+    assert plan.hermes_command(str(team_root.user / ".hermes")) == "pantheon -p default"
 
 
 def _ps_unquote(literal: str) -> str:
@@ -114,10 +114,10 @@ def _ps_unquote(literal: str) -> str:
 
 @pytest.mark.parametrize("root", ["C:\\Teams\\team's hermes root", "C:\\Teams\\o\u2019brien $x $(Get-Date)"])
 def test_the_windows_pin_is_one_powershell_single_quoted_string(root):
-    line = plan.pin_hermes_home(root, "hermes -p work", powershell=True)
+    line = plan.pin_hermes_home(root, "pantheon -p work", powershell=True)
 
-    assert line.startswith("$env:HERMES_HOME=") and line.endswith("'; hermes -p work")
-    assert _ps_unquote(line[len("$env:HERMES_HOME="):-len("; hermes -p work")]) == root
+    assert line.startswith("$env:HERMES_HOME=") and line.endswith("'; pantheon -p work")
+    assert _ps_unquote(line[len("$env:HERMES_HOME="):-len("; pantheon -p work")]) == root
 
 
 @_POSIX  # the team root is a POSIX path here; the pin's quoting is tested above on any host
@@ -127,8 +127,8 @@ def test_the_windows_recipe_pins_the_root_on_every_hermes_line(team_root):
 
     steps = win.manual_steps("127.0.0.1", 9119, item, home=home)
 
-    pin = plan.pin_hermes_home(team_root.root, "hermes -p work", powershell=True)
-    commands = [s for s in steps if not s.startswith("#") and "hermes" in s]
+    pin = plan.pin_hermes_home(team_root.root, "pantheon -p work", powershell=True)
+    commands = [s for s in steps if not s.startswith("#") and "pantheon" in s]
     assert commands and all(s.startswith(pin + " ") for s in commands), steps
     assert steps[0].startswith("# ") and "PowerShell" in steps[0]
 
@@ -141,7 +141,7 @@ def test_the_windows_status_branch_still_reads_as_three_pinned_commands(team_roo
 
     groups = _groups(win.manual_steps("127.0.0.1", 9119, item, home=home))
 
-    pin = plan.pin_hermes_home(team_root.root, "hermes -p work", powershell=True)
+    pin = plan.pin_hermes_home(team_root.root, "pantheon -p work", powershell=True)
     assert [command for _quoted, command in groups] == [f"{pin} gateway {verb}"
                                                         for verb in ("install", "start", "restart")]
 
@@ -156,7 +156,7 @@ def _make_homes(root: Path) -> Path:
 @_POSIX
 @pytest.mark.parametrize("profile", ["default", "work"])
 def test_a_root_nested_inside_the_standard_root_is_pinned(team_root, monkeypatch, profile):
-    """~/.hermes/team/profiles/work: `hermes -p work` alone would select ~/.hermes/profiles/work."""
+    """~/.hermes/team/profiles/work: `pantheon -p work` alone would select ~/.hermes/profiles/work."""
     nested = team_root.user / ".hermes" / "team"
     work = _make_homes(nested)
     _make_homes(team_root.user / ".hermes")  # the profile a bare `-p work` would wrongly pick
@@ -191,7 +191,7 @@ def test_a_path_that_resolves_to_the_standard_root_is_not_pinned(team_root, tmp_
     alias.symlink_to(team_root.user / ".hermes")
     monkeypatch.setenv("HERMES_HOME", str(alias))
 
-    assert plan.hermes_command(str(alias)) == "hermes -p default"
+    assert plan.hermes_command(str(alias)) == "pantheon -p default"
 
 
 def test_the_windows_owner_blocker_prints_the_powershell_pin(team_root):
@@ -200,7 +200,7 @@ def test_the_windows_owner_blocker_prints_the_powershell_pin(team_root):
 
     problem = plan._owner_problem(host)
 
-    pin = plan.pin_hermes_home(team_root.root, "hermes -p work", powershell=True)
+    pin = plan.pin_hermes_home(team_root.root, "pantheon -p work", powershell=True)
     assert f"({pin} gateway status)" in problem, problem
     assert "HERMES_HOME=" not in problem.replace("$env:HERMES_HOME=", ""), problem
 
@@ -210,7 +210,7 @@ def test_every_message_naming_a_hermes_command_follows_the_host_shell(team_root,
     """The plan's own messages (outside the printed recipes) pin the root in the host's shell: the
     stray-gateway blocker, the gateway line for systemd and launchd, and the owner blocker."""
     home = team_root.root / "profiles" / "work"
-    pin = plan.pin_hermes_home(team_root.root, "hermes -p work", powershell=powershell)
+    pin = plan.pin_hermes_home(team_root.root, "pantheon -p work", powershell=powershell)
     texts = {}
     for kind in ("systemd", "launchd"):
         p = plan.BackendPlan(home=str(home), powershell=powershell)

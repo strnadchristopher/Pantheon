@@ -1,5 +1,5 @@
-"""Dashboard routes for ``hermes gateway migrate --backends``: move this home from the old backend
-(``hermes dashboard`` / ``hermes serve``) to the gateway's Webapp on the same address.
+"""Dashboard routes for ``pantheon gateway migrate --backends``: move this home from the old backend
+(``pantheon dashboard`` / ``pantheon serve``) to the gateway's Webapp on the same address.
 
 * ``GET  /api/gateway/migrate/backends/plan``    the ``--apply --dry-run --json`` plan, the read-only
   ``--backends`` report and the last run's status. Changes nothing.
@@ -108,7 +108,7 @@ class UnknownProfile(Exception):
 
 @dataclass(frozen=True)
 class Target:
-    """The Hermes home a request acts on. ``profile`` is the name a ``hermes -p`` command takes (None when
+    """The Hermes home a request acts on. ``profile`` is the name a ``pantheon -p`` command takes (None when
     this home is no profile home, e.g. a custom ``HERMES_HOME``); ``requested`` is the query's own value."""
 
     home: Path
@@ -121,13 +121,13 @@ class Target:
             return fn()
 
     def _hermes(self) -> str:
-        """The engine's own spelling of ``hermes`` for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT``
+        """The engine's own spelling of ``hermes`` for this home (``pantheon -p NAME``, with ``HERMES_HOME=ROOT``
         pinned for a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
         from hermes_cli.gateway_migrate_backends_plan import hermes_command
         return hermes_command(str(self.home), powershell=os.name == 'nt')
 
     def command(self, flags: str) -> str:
-        """``hermes … gateway migrate --backends FLAGS``, spelled for this home."""
+        """``pantheon … gateway migrate --backends FLAGS``, spelled for this home."""
         return f"{self._hermes()} gateway migrate --backends {flags}"
 
     def commands(self) -> dict:
@@ -215,19 +215,19 @@ def _strip_userinfo(url: Optional[str]) -> Optional[str]:
 # --------------------------------------------------------------------------- views
 
 
-# ``hermes <verb>`` at the start of a command (not ``-p``/``--profile`` already, not a path or unit name).
-_BARE_HERMES = re.compile(r"(?<![\w./-])hermes (?!-p |--profile)")
+# ``pantheon <verb>`` at the start of a command (not ``-p``/``--profile`` already, not a path or unit name).
+_BARE_HERMES = re.compile(r"(?<![\w./-])(?:pantheon|hermes) (?!-p |--profile)")
 
 
 def qualify(text: Any, profile: Optional[str]) -> Any:
-    """*text* (a string or a list of them) with every ``hermes`` command naming ``-p <profile>``: a step
-    the engine prints for this home must not act on another one (a sticky ``hermes profile use`` choice,
+    """*text* (a string or a list of them) with every ``pantheon`` command naming ``-p <profile>``: a step
+    the engine prints for this home must not act on another one (a sticky ``pantheon profile use`` choice,
     or the default home for a named profile)."""
     if not profile:
         return text
     if isinstance(text, list):
         return [qualify(t, profile) for t in text]
-    return _BARE_HERMES.sub(f"hermes -p {profile} ", text) if isinstance(text, str) else text
+    return _BARE_HERMES.sub(f"pantheon -p {profile} ", text) if isinstance(text, str) else text
 
 
 def _plan_view(plan, profile: Optional[str]) -> dict:
@@ -473,8 +473,8 @@ def _launcher_busy(home: Path) -> bool:
 
 
 def _spawn(argv: list[str], target: Target, output):
-    """``hermes [-p <profile>] <argv>`` for the target's home: ``-p`` pins the child's home even where a sticky
-    ``hermes profile use`` choice would re-home a bare ``HERMES_HOME`` (the default home), and gives a named
+    """``pantheon [-p <profile>] <argv>`` for the target's home: ``-p`` pins the child's home even where a sticky
+    ``pantheon profile use`` choice would re-home a bare ``HERMES_HOME`` (the default home), and gives a named
     profile the scrubbed environment every other profile action gets."""
     from hermes_cli.web_server_gateway import _spawn_hermes_action
     selector = ["-p", target.profile] if target.profile else []
@@ -593,7 +593,7 @@ async def backend_migration_plan(address: Optional[str] = None, keep_webapp_addr
 
 @router.post("/api/gateway/migrate/backends/apply")
 async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Optional[str] = None):
-    """Start ``hermes [-p <profile>] gateway migrate --backends --apply --yes --detach --json``; refused
+    """Start ``pantheon [-p <profile>] gateway migrate --backends --apply --yes --detach --json``; refused
     (nothing started) when the plan is blocked, unsupported or empty, differs from the confirmed one
     (``expect``), or a run is live or unfinished."""
     body = body or ApplyBody()
@@ -645,7 +645,7 @@ RESTORE_ARGV = ["gateway", "migrate", "--backends", "--restore", "--yes", "--det
 
 @router.post("/api/gateway/migrate/backends/restore")
 async def backend_migration_restore(profile: Optional[str] = None):
-    """Start ``hermes [-p <profile>] gateway migrate --backends --restore --yes --detach --json`` (undo a
+    """Start ``pantheon [-p <profile>] gateway migrate --backends --restore --yes --detach --json`` (undo a
     finished move).
 
     The restore stops the gateway, which on the Webapp's listener is the process answering this request:

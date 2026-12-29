@@ -165,7 +165,7 @@ def test_manual_rollback_steps_for_pre_stop_failure_still_include_close_guidance
     assert not any("systemctl" in s for s in steps)
     closing = steps[-1]
     assert closing.startswith("# ")
-    assert "hermes -p default gateway migrate --backends --restore" in closing
+    assert "pantheon -p default gateway migrate --backends --restore" in closing
     assert str(engine.manifest_path(home)) in closing
 
 

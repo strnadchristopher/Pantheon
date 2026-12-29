@@ -60,7 +60,7 @@ def act(view, action):
     return [save('count', view['local']['count'])]
 ```
 
-Enable it with the usual `hermes plugins enable counter`; open **Open Counter**
+Enable it with the usual `pantheon plugins enable counter`; open **Open Counter**
 from the command palette. `plugins/native-ui-example` is the complete Observatory
 example: page, pane, settings, status, directive, commands, stateful actions and
 optional polling. `plugins/native-session-appearance` ports the compiled

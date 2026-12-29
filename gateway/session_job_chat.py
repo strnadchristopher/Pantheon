@@ -41,10 +41,10 @@ to talk about, fix or improve it, so "it" means this job unless they say otherwi
 _CRON = """Read what you need with this_job before answering: setup (schedule, prompt, model, delivery), runs (recent
 outcomes and errors) and output (what one run wrote). Read again when it matters; earlier reads go stale.
 Change it with cronjob_manage and this job_id. Change its model only when the user asks, with
-`hermes cron edit {id} --model`. Run, pause or remove it only when the user asks. Say briefly what changed."""
+`pantheon cron edit {id} --model`. Run, pause or remove it only when the user asks. Say briefly what changed."""
 _WEBHOOK = """It runs when its webhook is called, not on a schedule. Read its recent outcomes with this_job runs. Change
-it through `hermes webhook` (the webhook-subscriptions skill explains how). Say briefly what changed."""
-_NO_TOOL = 'this_job is unavailable in this turn; read the job with cronjob_manage or `hermes cron` instead.'
+it through `pantheon webhook` (the webhook-subscriptions skill explains how). Say briefly what changed."""
+_NO_TOOL = 'this_job is unavailable in this turn; read the job with cronjob_manage or `pantheon cron` instead.'
 _GONE = 'This conversation was about a job that no longer exists. Say so before doing anything else with it.'
 
 

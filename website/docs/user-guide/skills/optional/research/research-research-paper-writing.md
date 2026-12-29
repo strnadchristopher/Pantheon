@@ -14,7 +14,7 @@ Write ML papers for NeurIPS/ICML/ICLR: design→submit.
 
 | | |
 |---|---|
-| Source | Optional — install with `hermes skills install official/research/research-paper-writing` |
+| Source | Optional — install with `pantheon skills install official/research/research-paper-writing` |
 | Path | `optional-skills/research/research-paper-writing` |
 | Version | `1.1.0` |
 | Author | Orchestra Research |
@@ -1415,7 +1415,7 @@ Compose this skill with other Hermes skills for specific phases:
 | **`memory`** | Persist key decisions across sessions: contribution framing, venue choice, reviewer feedback. |
 | **`cronjob`** | Schedule experiment monitoring, deadline countdowns, automated arXiv checks. |
 | **`clarify`** | Ask the user targeted questions when blocked (venue choice, contribution framing). |
-| **cron `deliver:`** | Notify the user when experiments complete or drafts are ready even if they're not in chat — schedule the check as a cron job with a messaging `deliver:` target (the agent no longer has a `send_message` tool; outbound delivery is handled by cron/`hermes send`). |
+| **cron `deliver:`** | Notify the user when experiments complete or drafts are ready even if they're not in chat — schedule the check as a cron job with a messaging `deliver:` target (the agent no longer has a `send_message` tool; outbound delivery is handled by cron/`pantheon send`). |
 
 ### Tool Usage Patterns
 

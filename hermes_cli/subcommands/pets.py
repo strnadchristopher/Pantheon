@@ -1,4 +1,4 @@
-"""``hermes pets`` subcommand parser."""
+"""``pantheon pets`` subcommand parser."""
 
 from __future__ import annotations
 

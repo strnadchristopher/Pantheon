@@ -196,7 +196,7 @@ def test_old_false_is_preserved_and_offered_auto_once_per_profile(tmp_path, monk
     agent.platform = platform
     deliver_kept_startup_notices(agent)
     deliver_kept_startup_notices(agent)
-    offers = [text for text in messages if "hermes config set compression.codex_responses_native auto" in text]
+    offers = [text for text in messages if "pantheon config set compression.codex_responses_native auto" in text]
     assert len(offers) == 1
     assert ("gateway host" in offers[0]) is (platform != "cli")
     assert config.read_user_config_raw()["compression"]["codex_responses_native"] is False

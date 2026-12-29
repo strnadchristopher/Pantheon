@@ -28,17 +28,17 @@ description: "使用 Microsoft Graph webhook 配置 Microsoft Teams 会议摘要
 该流水线作为官方目录插件 [`teams-pipeline`](https://github.com/NousResearch/hermes-official-plugins/tree/main/teams-pipeline) 提供（需手动选择安装，默认不安装）。请先安装它；它会注册 `teams-pipeline` CLI，并将自身绑定到核心的 `msgraph_webhook` 适配器：
 
 ```bash
-hermes plugins install teams-pipeline --enable
+pantheon plugins install teams-pipeline --enable
 ```
 
-已启用原内置 `teams_pipeline` 插件的智能体会在 `hermes update`（或下一次 agent / gateway 启动）时自动安装并启用该目录插件；`teams_pipeline` 在 `plugins.enabled` / `plugins.disabled` 中继续作为别名生效。
+已启用原内置 `teams_pipeline` 插件的智能体会在 `pantheon update`（或下一次 agent / gateway 启动）时自动安装并启用该目录插件；`teams_pipeline` 在 `plugins.enabled` / `plugins.disabled` 中继续作为别名生效。
 
 运维操作通过 CLI 完成：
 
 ```bash
-hermes teams-pipeline validate
-hermes teams-pipeline list
-hermes teams-pipeline maintain-subscriptions
+pantheon teams-pipeline validate
+pantheon teams-pipeline list
+pantheon teams-pipeline maintain-subscriptions
 ```
 
 ## 前提条件
@@ -173,7 +173,7 @@ platforms:
 更新配置后正常启动 Hermes：
 
 ```bash
-hermes gateway run
+pantheon gateway run
 ```
 
 若你在 Docker 中运行 Hermes，按现有部署方式启动 gateway 即可。
@@ -191,12 +191,12 @@ curl http://localhost:8646/health
 示例：
 
 ```bash
-hermes teams-pipeline subscribe \
+pantheon teams-pipeline subscribe \
   --resource communications/onlineMeetings/getAllTranscripts \
   --notification-url https://ops.example.com/msgraph/webhook \
   --client-state "$MSGRAPH_WEBHOOK_CLIENT_STATE"
 
-hermes teams-pipeline subscribe \
+pantheon teams-pipeline subscribe \
   --resource communications/onlineMeetings/getAllRecordings \
   --notification-url https://ops.example.com/msgraph/webhook \
   --client-state "$MSGRAPH_WEBHOOK_CLIENT_STATE"
@@ -204,7 +204,7 @@ hermes teams-pipeline subscribe \
 
 :::warning Graph 订阅在 72 小时后过期
 
-Microsoft Graph 将 webhook 订阅上限设为 72 小时，且不会自动续期。你**必须**在上线前调度 `hermes teams-pipeline maintain-subscriptions`，否则通知将在手动创建订阅三天后静默停止。请参阅运维手册中的[自动化订阅续期](../../guides/operate-teams-meeting-pipeline.md#automating-subscription-renewal-required-for-production)——提供三种方案（Hermes cron、systemd timer、普通 crontab）。
+Microsoft Graph 将 webhook 订阅上限设为 72 小时，且不会自动续期。你**必须**在上线前调度 `pantheon teams-pipeline maintain-subscriptions`，否则通知将在手动创建订阅三天后静默停止。请参阅运维手册中的[自动化订阅续期](../../guides/operate-teams-meeting-pipeline.md#automating-subscription-renewal-required-for-production)——提供三种方案（Hermes cron、systemd timer、普通 crontab）。
 
 :::
 
@@ -215,14 +215,14 @@ Microsoft Graph 将 webhook 订阅上限设为 72 小时，且不会自动续期
 运行内置验证快照：
 
 ```bash
-hermes teams-pipeline validate
+pantheon teams-pipeline validate
 ```
 
 常用辅助检查：
 
 ```bash
-hermes teams-pipeline token-health
-hermes teams-pipeline subscriptions
+pantheon teams-pipeline token-health
+pantheon teams-pipeline subscriptions
 ```
 
 ## 故障排查
@@ -230,7 +230,7 @@ hermes teams-pipeline subscriptions
 | 问题 | 检查项 |
 |---------|---------------|
 | Graph webhook 验证失败 | 确认公网 URL 正确且可访问，并确认 Graph 调用的路径为 `/msgraph/webhook` |
-| `hermes teams-pipeline list` 中未出现任务 | 确认 `msgraph_webhook` 已启用，且订阅指向正确的通知 URL |
+| `pantheon teams-pipeline list` 中未出现任务 | 确认 `msgraph_webhook` 已启用，且订阅指向正确的通知 URL |
 | 转录优先从未成功 | 检查转录资源的 Graph 权限，以及该会议是否存在转录文件 |
 | 录音回退失败 | 确认已安装 `ffmpeg`，且 Graph 应用可访问录音文件 |
 | Teams 摘要投递失败 | 重新检查 `delivery_mode`、目标 ID 及 Teams 认证配置 |

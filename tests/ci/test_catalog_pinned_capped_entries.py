@@ -1,6 +1,6 @@
 """The pinned-source gate on an entry whose own ``requires_hermes`` excludes the core it validates against.
 
-Linux-only like its plugin-catalog-ci.yml job: the gate runs git and ``hermes plugins validate`` under GNU ``timeout``.
+Linux-only like its plugin-catalog-ci.yml job: the gate runs git and ``pantheon plugins validate`` under GNU ``timeout``.
 """
 
 import json
@@ -95,7 +95,7 @@ def test_a_capped_entry_shows_the_validate_report_reviewers_read(tmp_path, pinne
 def test_a_capped_entry_still_fails_every_admission_check_that_does_not_load_it(tmp_path, pinned, static):
     origin, _ = pinned
     _hermes_reports(tmp_path, (static, False), ("capability probe", False))
-    with pytest.raises(gate.EntryRejected, match=f"hermes plugins validate failed: {static}$"):
+    with pytest.raises(gate.EntryRejected, match=f"pantheon plugins validate failed: {static}$"):
         gate.validate_entry(_entry(tmp_path, origin, "<0.23.5"), str(tmp_path / "work"), core_version="0.23.5")
 
 
@@ -108,7 +108,7 @@ def test_a_capped_entry_without_a_readable_report_fails(tmp_path, pinned):
 
 def test_an_entry_that_admits_this_core_must_load_on_it(tmp_path, pinned):
     origin, calls = pinned
-    with pytest.raises(gate.EntryRejected, match="hermes plugins validate failed$"):
+    with pytest.raises(gate.EntryRejected, match="pantheon plugins validate failed$"):
         gate.validate_entry(_entry(tmp_path, origin, ">=0.22.5,<0.23.6"), str(tmp_path / "work"),
                             core_version="0.23.5")
     assert calls.read_text(encoding="utf-8").startswith("plugins validate --install-deps ")

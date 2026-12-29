@@ -1,6 +1,6 @@
 """A platform whose plugin is not installed yet never holds a gateway back, and arrives without a restart.
 
-Live: a real ``hermes gateway run`` on a disposable root. Another installer (the detached default-plugin
+Live: a real ``pantheon gateway run`` on a disposable root. Another installer (the detached default-plugin
 pass) is played by a process holding the unattended-installer lock; Home Assistant (a platform that
 left core) is the platform owed a plugin, configured by ``HASS_TOKEN``. Outbound HTTPS goes to a closed
 port, so an install attempt fails at once and reports why.
@@ -85,7 +85,7 @@ def _serves_while_the_install_waits(root: Path, mux: dict, port: int, tmp_path: 
 @pytest.mark.platforms("linux")
 @pytest.mark.spawns_gateway_lookalike
 def test_credentials_set_on_a_running_gateway_for_a_missing_plugin_say_how_it_arrives(tmp_path):
-    """``hermes config set`` of a credential whose platform's plugin is missing, gateway running: the CLI
+    """``pantheon config set`` of a credential whose platform's plugin is missing, gateway running: the CLI
     printed only "✓ Set" while nothing served the platform. It now says what the running gateway did
     about it (installing, the install outcome) or, when it did not install it, the command that does."""
     port = _free_port()
@@ -99,7 +99,7 @@ def test_credentials_set_on_a_running_gateway_for_a_missing_plugin_say_how_it_ar
         lines = [line for line in done.stdout.splitlines() if line.strip()]
         assert lines[0].startswith("✓ Set HASS_TOKEN"), done.stdout
         said = "\n".join(lines[1:])
-        assert "installing the plugin" in said or "hermes plugins install homeassistant" in said, (done.stdout, tail(mux))
+        assert "installing the plugin" in said or "pantheon plugins install homeassistant" in said, (done.stdout, tail(mux))
         assert _accepts(port) and proc.poll() is None, tail(mux)  # nothing else went down meanwhile
     finally:
         stop(proc, expect=None)

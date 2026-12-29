@@ -1,6 +1,6 @@
-"""OAuth-shaped model-provider plugins are first-class in `hermes auth` (#116408).
+"""OAuth-shaped model-provider plugins are first-class in `pantheon auth` (#116408).
 
-The seam: ``ProviderProfile.auth_handler``. These tests drive the real ``hermes auth`` argparse
+The seam: ``ProviderProfile.auth_handler``. These tests drive the real ``pantheon auth`` argparse
 surface against a plugin discovered from an isolated HERMES_HOME, so they fail if the dispatch is
 dropped, reordered after the built-in paths, or the registry stops admitting non-api-key profiles.
 """
@@ -102,7 +102,7 @@ def install_provider(tmp_path, monkeypatch):
 
 
 def _parse_auth_args(argv: list[str]) -> argparse.Namespace:
-    """Parse `hermes auth <argv>` through the real subcommand parser."""
+    """Parse `pantheon auth <argv>` through the real subcommand parser."""
     from hermes_cli.subcommands.auth import build_auth_parser
 
     parser = argparse.ArgumentParser()
@@ -132,7 +132,7 @@ def _log(tmp_path: Path) -> list[dict]:
     ],
 )
 def test_oauth_plugin_owns_every_auth_action(tmp_path, install_provider, capsys, argv, expected):
-    """An oauth_external plugin registers and `hermes auth <action>` reaches its handler, args included,
+    """An oauth_external plugin registers and `pantheon auth <action>` reaches its handler, args included,
     before any built-in path (nothing printed, nothing written to the pool)."""
     install_provider()
 
@@ -168,8 +168,8 @@ def test_oauth_plugin_without_handler_fails_loud_and_builtins_are_untouched(tmp_
 
 def test_external_process_plugin_relogin_hint_never_names_a_failing_auth_add(install_provider, monkeypatch):
     """An ``external_process`` plugin with no ``auth_handler`` (its vendor CLI owns sign-in) must not be
-    told to run ``hermes auth add <slug> --type oauth``: that exact command fails loud with "ships no
-    auth_handler". The hint points at ``hermes model``, whose external-process flow runs the CLI login."""
+    told to run ``pantheon auth add <slug> --type oauth``: that exact command fails loud with "ships no
+    auth_handler". The hint points at ``pantheon model``, whose external-process flow runs the CLI login."""
     plugin_dir = install_provider("cli-owned", with_handler=False)
     init = plugin_dir / "__init__.py"
     init.write_text(init.read_text(encoding="utf-8").replace(
@@ -185,12 +185,12 @@ def test_external_process_plugin_relogin_hint_never_names_a_failing_auth_add(ins
         auth_command(_parse_auth_args(["add", "cli-owned", "--type", "oauth"]))
     assert "ships no auth_handler" in str(excinfo.value)
 
-    assert oauth_relogin_command("cli-owned") == "hermes model"
+    assert oauth_relogin_command("cli-owned") == "pantheon model"
     assert "auth add" not in relogin_command_hint("cli-owned")
-    # Handler-shipping plugins and built-ins keep their `hermes auth add` command.
+    # Handler-shipping plugins and built-ins keep their `pantheon auth add` command.
     install_provider("fake-auth")
-    assert oauth_relogin_command("fake-auth") == "hermes auth add fake-auth --type oauth"
-    assert oauth_relogin_command("nous") == "hermes model"
+    assert oauth_relogin_command("fake-auth") == "pantheon auth add fake-auth --type oauth"
+    assert oauth_relogin_command("nous") == "pantheon model"
 
 
 def _declares_login(monkeypatch, tmp_path, *, cli="vendor cli/vendor", login_args=("auth", "login")):
@@ -221,7 +221,7 @@ def _declares_login(monkeypatch, tmp_path, *, cli="vendor cli/vendor", login_arg
 @pytest.mark.platforms("posix")
 def test_external_process_plugin_relogin_is_its_declared_login_command(monkeypatch, tmp_path):
     """A plugin that declares its CLI's login (``login_args``) gets exactly that command on every
-    re-login surface: ``hermes model`` also runs that login, but then saves the provider as the
+    re-login surface: ``pantheon model`` also runs that login, but then saves the provider as the
     default, which a sign-in hint must not do. The command comes from the declaration, not a probe."""
     exe = _declares_login(monkeypatch, tmp_path)
     from agent.turn_failure_copy import oauth_relogin_command, relogin_command_hint
@@ -235,7 +235,7 @@ def test_external_process_plugin_relogin_is_its_declared_login_command(monkeypat
 def test_declared_login_wins_over_a_pool_auth_handler_on_every_relogin_surface(install_provider, monkeypatch, tmp_path):
     """An external-process plugin that ships an ``auth_handler`` (a credential pool of logins) AND
     declares its CLI login must get that login on the chat copy, the cron/gateway hint and the
-    Desktop "Sign in again" card: ``hermes auth add`` only adds a pool row, which never renews the
+    Desktop "Sign in again" card: ``pantheon auth add`` only adds a pool row, which never renews the
     CLI's own expired login (hermes-official-plugins#686)."""
     exe = tmp_path / "vendor cli" / "vendor"
     exe.parent.mkdir()
@@ -256,15 +256,15 @@ def test_declared_login_wins_over_a_pool_auth_handler_on_every_relogin_surface(i
     expected = f"'{exe}' auth login"
     assert oauth_relogin_command("cli-pool") == expected
     assert relogin_command_hint("cli-pool") == expected
-    assert _external_process_cli_command("cli-pool", "hermes auth add cli-pool") == expected
+    assert _external_process_cli_command("cli-pool", "pantheon auth add cli-pool") == expected
 
 
 def test_external_process_plugin_without_declared_login_keeps_hermes_model(monkeypatch, tmp_path):
-    """No ``login_args``: the hint stays ``hermes model`` and still never runs the status probe."""
+    """No ``login_args``: the hint stays ``pantheon model`` and still never runs the status probe."""
     _declares_login(monkeypatch, tmp_path, login_args=())
     from agent.turn_failure_copy import oauth_relogin_command
 
-    assert oauth_relogin_command("cli-declares") == "hermes model"
+    assert oauth_relogin_command("cli-declares") == "pantheon model"
 
 
 @pytest.mark.platforms("windows")
