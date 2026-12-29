@@ -20,7 +20,9 @@ from gateway.session_authority import SessionAuthority
 from gateway.session_cli_turn import cli_turn
 from gateway.session_contract import SessionRef
 from gateway.session_cron import _admit_local_delivery
+from gateway.session_display import worker_display_kwargs
 from gateway.session_local import create_local_session
+from gateway.session_managed_worker import worker_turn_scope
 from gateway.session_operator import is_viewer_input
 from gateway.run_turn_progress import _tool_complete_payload
 from gateway.session_results import execution_result
@@ -294,6 +296,9 @@ async def test_a_subagent_messages_signed_as_itself_and_reads_the_reply(tmp_path
         signed = seen[1][2]['agent_message']
         assert (signed['agent_name'], signed['role'], signed['session_id'], signed['subagent_id'], signed['subagent_task']) == (
             f"{ada}'s subagent", 'subagent', first, 'sa-0-x', 'Count the ports')
+        turn = {'finite': False, 'unattended': False, 'yolo': False, 'display_v1': admissions(env, second)[0].payload['display_v1']}
+        with worker_turn_scope({'policy': {'request_json': json.dumps({'turn_v1': turn})}, 'route': 'r', 'scope': {'execution_id': 'e'}}):
+            assert worker_display_kwargs()['persist_user_display_metadata'] == {'agent_message': signed}, 'a managed worker takes it'
         assert steered and 'Nine' not in steered[0], 'an agent\'s words never ride the user\'s steer marker'
         read = await asyncio.to_thread(partial(child, action='read'))
         assert [(item['from'], item['text'], item['reply_to']) for item in read['messages']] == [(bo, 'Nine', second)]

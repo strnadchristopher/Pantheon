@@ -45,7 +45,7 @@ from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef, Submission
 from gateway.session_coordinator_tools import assignment_digest, check_claim
 from gateway.session_cron import _admit_local_delivery, frozen_job, owner_for_home
-from gateway.session_display import AGENT_MESSAGE
+from gateway.session_display import AGENT_MESSAGE, SENDER_FIELDS
 from gateway.session_home import is_home
 from gateway.session_persistence import authority_persistence
 from gateway.session_project_manager import is_project_manager, managers, resolve as resolve_manager, short_line
@@ -88,9 +88,6 @@ def submission_text(sender, text):
     """What the transcript stores. The preface keeps a client that ignores the sender from showing the
     words as the person's own."""
     return f'From {sender["agent_name"]}, another project agent:\n\n{text}'
-
-
-SENDER_FIELDS = ('agent_name', 'session_id', 'role', 'project', 'subagent_id', 'subagent_task')
 
 
 def _address(session_id, subagent_id=None):
