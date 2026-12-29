@@ -6,6 +6,7 @@ asks in more words than an ask may hold, is returned unworded: an agent has to s
 import re
 
 from gateway.asks import TEXT_MAX
+from hermes_cli import agent_names
 
 UNWORDED = ('This thread says it still needs something from the user. Read its last reply and say exactly what: '
             'one question, or one task no agent can do.')
@@ -24,7 +25,9 @@ _REQUEST = re.compile(
 _CLAIM = re.compile(
     r"\bneeds? (?:from|by) you\b|\bin needs you\b|\b(?:i|we)(?: still)? need you to\b|\bonly you can\b|"
     r"\bwaiting (?:on|for) you to\b|\b(?:tell me|let me know) (?:when|once)\b|\bonce you approve\b|"
-    r"\bplease (?:approve|accept)\b|\b(?:say|reply) [\"“'](?:go|yes)\b|\b(?:just )?say go\b", re.IGNORECASE)
+    r"\bplease (?:approve|accept)\b|\b(?:say|reply|send me a) [\"“']\w|\bsay go\b|\bonce you(?:'ve| have)? (?:tell|told|done|unlocked|signed)\b|"
+    r"\btell me (?:how it went|which|whether)\b", re.IGNORECASE)
+_ADDRESSED = re.compile(r'^(\w+), (?:can|could|would|will) you\b')
 _NEGATED = re.compile(r"\b(?:no|not|nothing|never|none|without|isn't|don't|doesn't|won't)\b", re.IGNORECASE)
 
 
@@ -34,6 +37,12 @@ def _paragraphs(reply):
     for block in re.split(r'\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s)', '\n'.join(lines)):
         if flat := ' '.join(_LINK.sub(r'\1', _MARKS.sub('', block)).split()):
             yield _SENTENCE.split(flat)
+
+
+def _to_an_agent(text):
+    """"Flora, can you ...?" is one agent asking another: it reaches the person only once an agent rewords it."""
+    addressed = _ADDRESSED.match(text)
+    return bool(addressed) and addressed[1] in agent_names.names()
 
 
 def closing_ask(reply):
@@ -51,7 +60,7 @@ def closing_ask(reply):
                 if len(why) + len(sentence) >= TEXT_MAX:
                     break
                 why = f'{why} {sentence}'.strip()
-            return 'question', text, why, True
+            return 'question', text, why, not _to_an_agent(text)
     if any(_CLAIM.search(sentence) and not _NEGATED.search(sentence)
            for sentences in paragraphs for sentence in sentences):
         return 'task', UNWORDED, '', False

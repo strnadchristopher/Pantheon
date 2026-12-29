@@ -493,10 +493,11 @@ def test_regular_admission_retires_terminal_pr_and_exposes_failure(env, monkeypa
         with projects_db.connect_closing(path) as db:
             assert json.loads(project_board.get(db, pid, sid)['pr']) == link
         replayed, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
-        assert replayed['status'] == 'needs_you' and replayed['detail'] != state and replayed['pr'] == link
+        # A turn that broke is its Project Manager's to pick up, so the person is not flagged.
+        assert replayed['status'] == 'running' and replayed['detail'] != state and replayed['pr'] == link
         await submit(env, sid, 'Next task', 'second')
         card, = (await rpc(env, 'projects.board.list', project_id=pid))['cards']
-        assert card['status'] == 'needs_you' and card['detail'] != state and card['pr'] is None, card
+        assert card['status'] == 'running' and card['detail'] != state and card['pr'] is None, card
         next_pr = dict(link, number=8, url='https://github.com/example/test/pull/8', detail='open, clean')
         monkeypatch.setattr(project_pull_request, 'inspect', lambda *args: (next_pr.copy(), 'OPEN'))
         with projects_db.connect_closing(path) as db:
@@ -734,7 +735,7 @@ def test_board_lists_coalesce_slow_inspections_and_back_off_after_error(env, mon
         assert (await card())['pr']['mergeable'] and len(calls) == 1
         clock += 1
         unavailable = await async_wait_until(lambda: shows('GitHub status unavailable'), what='inspection error visible')
-        assert unavailable['status'] == 'needs_you' and not unavailable['pr']['mergeable']
+        assert unavailable['status'] == 'pr_open' and not unavailable['pr']['mergeable']
         clock += project_board_inspections.ERROR_BACKOFF - 1
         assert await card() == unavailable and len(calls) == 2
         clock += 1

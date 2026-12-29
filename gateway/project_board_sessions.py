@@ -507,12 +507,12 @@ _UNFINISHED = {
 }
 
 
-def _held(store, row, sid, seq, found, why):
+def _held(store, row, sid, seq, found, why, *, old):
     """The projection of a turn that ended needing something: Needs You once its ask reached the person,
-    In Progress while an agent holds it, None when it is settled. A card already Done raises nothing."""
+    In Progress while an agent holds it, None when it is settled. An *old* turn raises nothing new."""
     ask = asks.open_for(store, sid)
     # A turn that stated its ask through the tool is not read for a second one, even once that is settled.
-    if ask is None and found and row['status'] != 'done' and not asks.raised_since(store, sid, seq):
+    if ask is None and found and not old and not asks.raised_since(store, sid, seq):
         kind, text, said, worded = found
         ask = asks.create(store, session_id=sid, seq=seq, project_id=row['project_id'], kind=kind,
                           text=text, why=said or why, worded=worded, level='manager')
@@ -583,19 +583,25 @@ def session_projection(authority, row, link=None):
         admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])
     # A declaration covers the turn it was made on, however that turn ended: a person who marks a
     # failed, interrupted or restart-stopped turn done has read it. A later turn decides afresh.
-    if declared and (successful or admission.seq <= (row['completed_seq'] or 0)):
-        if asks.open_for(store, sid):
-            asks.clear(store, session_id=sid, reason='the work was finished')
+    # A card found already Done raises nothing for the turn it rests on; a later turn, whoever started it, does.
+    read = authority.__dict__.setdefault('_asks_read', {})  # the newest turn read for an ask, per chat
+    old = row['status'] == 'done' and admission.seq <= read.setdefault(sid, admission.seq)
+    read[sid] = admission.seq
+    if declared and asks.open_for(store, sid):
+        asks.clear(store, session_id=sid, before_seq=(row['completed_seq'] or 0) + 1, reason='the work was finished')
+    if declared and admission.seq <= (row['completed_seq'] or 0):
+        if successful and not finished and will_wake(authority, sid):
+            return dict(status='running', detail=None)  # it lands its own pull request next
         return dict(status='done', detail=summary)
     if successful:
         held = _held(store, row, sid, admission.seq, _waiting_ask(authority, sid, admission.seq),
-                     'The thread ended its turn waiting on this.')
+                     'The thread ended its turn waiting on this.', old=old)
     else:
         # A stop someone asked for is not a blocker. A crash or a restart is, for the manager to pick up.
         # He hears of one only in an agent's words: an error is not something he can act on.
         broke = None if admission.outcome == 'interrupted' else (
             'task', f'Get this thread going again: {summary}', '', False)
-        held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.')
+        held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
         return dict(held, **cleared)
     if successful and not finished and will_wake(authority, sid):

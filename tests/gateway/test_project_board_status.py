@@ -229,7 +229,7 @@ def withdraw(env, sid, text, automation=False):
 @pytest.mark.parametrize('automation', [True, False])
 def test_an_input_cancelled_before_it_ran_does_not_decide_the_card(env, automation):
     """A notification folded into a later batch (or a message withdrawn) settles ``cancelled``; the
-    turn before it decides, and so does a merged pull request linked to the card."""
+    turn before it decides, and a merged pull request does not hide the question it left."""
     async def go():
         pid, sid = await board_chat(env)
         turn(env, sid, 'Review the change', 'Review findings: two issues. Approve the fix?')
@@ -239,7 +239,8 @@ def test_an_input_cancelled_before_it_ran_does_not_decide_the_card(env, automati
         assert (after['status'], after['detail']) == ('needs_you', before['detail']), after
         with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
             project_board.update(db, project_board.get(db, pid, 'task'), pr=json.dumps(pull_request(40, 'merged')))
-        assert (await listed(env, pid))['status'] == 'done'
+        merged = await listed(env, pid)
+        assert (merged['status'], merged['detail']) == ('needs_you', 'Approve the fix?'), merged
     run(go(), env)
 
 
@@ -421,8 +422,7 @@ def test_a_timed_out_approval_waits_for_the_user(env):
         turn(env, sid, 'Clean the build', 'Waiting for approval to delete the build folder.',
              call('rm', 'terminal', command='rm -rf build'),
              result('rm', 'terminal', 'BLOCKED: Command timed out without user response. Silence is not consent.'))
-        card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'Approval needed: rm -rf build')
+        await needs(env, pid, sid, 'Approval needed: rm -rf build')
     run(go(), env)
 
 
@@ -530,6 +530,26 @@ def test_done_work_moves_to_the_archive_after_its_turn_and_its_card_stays(env):
     run(go(), env)
 
 
+def test_an_agents_follow_up_on_done_work_can_still_ask(env):
+    """A manager's message does not reopen the card, but a question its answer ends on is not lost."""
+    async def go():
+        pid, sid = await finished(env)
+        assert (await listed(env, pid))['status'] == 'done'
+        turn(env, sid, 'Also publish it', 'Built.\n\nShould I publish to beta or main?', automation=True)
+        await needs(env, pid, sid, 'Should I publish to beta or main?')
+    run(go(), env)
+
+
+def test_a_plain_reply_is_done_without_archiving_its_chat(env):
+    async def go():
+        pid, sid = await board_chat(env, repo='')
+        turn(env, sid, 'How long is it?', 'About 90 minutes.')
+        assert (await listed(env, pid))['status'] == 'done'
+        await listed(env, pid)
+        assert not archived(env, sid)
+    run(go(), env)
+
+
 def test_a_new_message_brings_a_done_chat_back(env):
     async def go():
         pid, sid = await finished(env)
@@ -539,7 +559,7 @@ def test_a_new_message_brings_a_done_chat_back(env):
         assert archived(env, sid), 'a notification is not new work'
         await submit(env, sid, 'Also rename the test', 'again')
         assert not archived(env, sid)
-        assert (await listed(env, pid))['status'] == 'done'
+        assert (await listed(env, pid))['status'] == 'running'
         assert not archived(env, sid)
     run(go(), env)
 
@@ -561,7 +581,7 @@ def test_work_done_before_this_is_archived_once_and_pinned_or_busy_chats_are_not
         for kind in ('plain', 'dismissed', 'pinned', 'running'):
             pid, sid = await board_chat(env, repo='')
             with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
-                project_board.update(db, project_board.get(db, pid, 'task'), status='done')
+                project_board.update(db, project_board.get(db, pid, 'task'), status='done', completed_by='agent')
                 if kind == 'dismissed':
                     project_board.update(db, project_board.get(db, pid, 'task'), dismissed_at=1)
             chats[kind] = sid
@@ -588,7 +608,7 @@ def test_a_notice_held_behind_a_cut_off_turn_does_not_keep_done_work_listed(env)
         assert project_board_archive._finished_chat(authority, sid) is None, 'the turn is running'
         ledger.mark_unknown(epoch=authority.epoch, admission_id=claimed.admission_id, generation=claimed.generation)
         with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
-            project_board.update(db, project_board.get(db, pid, 'task'), status='done')
+            project_board.update(db, project_board.get(db, pid, 'task'), status='done', completed_by='agent')
         await project_board_archive.follow(authority, pid, 'task')
         assert archived(env, sid)
         queue('Also rename the test')
@@ -775,7 +795,7 @@ def test_a_card_waits_in_progress_for_its_compute_job(env):
         turn(env, sid, 'Train the model', 'It is queued for tonight.')
         assert (await listed(env, pid))['status'] == 'running'
         env['authority'].compute_owners = frozenset()
-        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert (await listed(env, pid))['status'] == 'done'
     run(go(), env)
 
 

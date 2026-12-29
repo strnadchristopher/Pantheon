@@ -33,6 +33,13 @@ def test_a_report_or_a_word_to_another_agent_asks_nothing(reply):
     assert closing_ask(reply) is None
 
 
+def test_a_question_put_to_another_agent_is_not_worded_for_the_person():
+    text = "Flora, can you get Griffin's yes for 6:20 to 6:40?"
+    assert closing_ask(LONG + '\n\n' + text) == ('question', text, '', False)
+    text = 'Christopher, can you unlock the Mac?'
+    assert closing_ask(LONG + '\n\n' + text) == ('question', text, '', True)
+
+
 @pytest.mark.parametrize('reply', [
     LONG + '\n\n**One thing I still need from you:** sign in to the mail account in Chrome.',
     "The emails are sent, so I'm leaving the card in Needs You for the password.",
