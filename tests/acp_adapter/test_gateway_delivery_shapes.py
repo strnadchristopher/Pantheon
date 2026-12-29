@@ -115,7 +115,8 @@ async def test_midstream_steer_starts_a_new_editor_reply(monkeypatch, tmp_path, 
     owner.epoch, owner.profile_id = 1, "p"
     owner.sessions, owner.executing, owner._api_observers = {"s": live}, {}, {}
     # Pantheon: the turn asks the owner's storage for project guidance; an empty profile dir has none.
-    owner.persistence = SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path))
+    owner.persistence = SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path),
+                                        state_meta=SimpleNamespace(get=lambda key: None, list_prefix=lambda prefix: []))
     owner.adopt_agent = lambda *args: None
     owner._publish_pending = lambda ref: None
     owner._stamp_claim(SimpleNamespace(session_id="s"), live, {"generation": 1, "admission_id": "a"})

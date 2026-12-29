@@ -31,6 +31,7 @@ def fixture_catalog(monkeypatch):
     monkeypatch.setattr(plugin_catalog, "load_catalog_live", lambda: list(entries))
     monkeypatch.setattr(plugin_catalog, "load_catalog", lambda *a, **k: list(entries))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)  # the suite's opt-out; config decides here
+    (get_hermes_home() / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
 
 
 def test_only_supported_catalog_platforms_are_offered_not_labs_or_community(fixture_catalog):

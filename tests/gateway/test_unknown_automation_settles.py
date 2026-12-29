@@ -126,6 +126,8 @@ async def test_unknown_automation_settles_interrupted_and_fifo_moves_on(tmp_path
 
 @pytest.mark.asyncio
 async def test_a_persons_unknown_turn_still_pauses_the_fifo(tmp_path, monkeypatch):
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     executed = []
     store, authority, head_id, follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
     try:
@@ -181,6 +183,8 @@ async def test_messaging_pause_notice_names_discard_and_discard_resumes_the_fifo
     resolves the person's lost turn through the same ``resolve_unknown`` and the follower runs."""
     from gateway.session_ingress import pause_notice
     from gateway.slash_commands_session import discard_lost_turns
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     executed = []
     store, authority, head_id, _follower_id = await _lost_head_then_restart(tmp_path, monkeypatch, executed, _person_head)
     try:

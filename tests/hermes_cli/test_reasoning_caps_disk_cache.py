@@ -71,6 +71,7 @@ def cold_process(monkeypatch):
         ):
             monkeypatch.setattr(models_mod, name, False)
 
+    monkeypatch.setenv("NOUS_API_KEY", "test-key")
     _reset()
     return _reset
 

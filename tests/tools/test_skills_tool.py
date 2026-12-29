@@ -22,6 +22,11 @@ from tools.skills_tool import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_plugin_skills(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.PluginManager.list_plugin_skill_metadata", lambda self, *a, **k: [])
+
+
 def _make_skill(
     skills_dir, name, frontmatter_extra="", body="Step 1: Do the thing.", category=None
 ):

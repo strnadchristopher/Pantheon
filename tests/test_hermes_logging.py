@@ -101,7 +101,7 @@ def test_repeated_setup_routes_records_once(hermes_home, mode, component, config
                 accepted = {
                     "agent.log": level >= minimum,
                     "errors.log": level >= logging.WARNING,
-                    "gateway.log": index in (2, 3) and level >= max(logging.INFO, minimum),
+                    "gateway.log": index in (2, 3, 5) and level >= max(logging.INFO, minimum),
                     "gui.log": index in (4, 5) and level >= max(logging.INFO, minimum),
                 }[filename]
                 witness = f"routing-witness-{index}-{level}"

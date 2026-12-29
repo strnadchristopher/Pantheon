@@ -30,6 +30,8 @@ class Peer:
 async def _restarted_owner_with_unknown_head(tmp_path, monkeypatch, executed):
     """Real authority + SQLite: a started turn interrupted by an owner epoch change plus a queued follower."""
     monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     store = SessionStore(tmp_path / 'sessions', GatewayConfig())
     db = store.persistence
 

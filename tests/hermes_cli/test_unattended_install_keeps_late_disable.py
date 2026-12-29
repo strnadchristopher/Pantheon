@@ -47,6 +47,8 @@ def world(plugin_world, tmp_path, monkeypatch):
     from hermes_cli import plugins_cmd, plugins_cmd_catalog
     from hermes_cli.plugin_catalog import PluginCatalogEntry
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    (plugin_world.home / "config.yaml").write_text(
+        "plugins:\n  enabled: []\n  disabled: []\nsecurity:\n  allow_lazy_installs: true\n", encoding="utf-8")
     repo = tmp_path / "demo"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")

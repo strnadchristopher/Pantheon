@@ -42,6 +42,7 @@ def test_null_membership_is_inferred_from_cwd_and_worktrees(tmp_path, monkeypatc
                 'UPDATE sessions SET project_id = ? WHERE id = ?', (p, s)))
         monkeypatch.setattr(session_assist, 'authority_persistence', lambda authority: store)
         monkeypatch.setattr(session_assist, '_home', lambda authority: home)
+        monkeypatch.setattr('gateway.agent_identity.authority_persistence', lambda authority: store)
         rows = session_assist.decorate_rows(SimpleNamespace(), [{'session_id': sid} for sid in cases])
         got = {r['session_id']: (r['project'] or {}).get('id') for r in rows}
         assert got == {

@@ -407,7 +407,7 @@ def test_a_qqbot_tree_the_default_installer_left_unfinished_is_installed_by_the_
     from hermes_cli import default_plugins
     from hermes_cli.plugin_catalog import entry_from_mapping
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
-    home = _home(tmp_path, env=_CREDS)
+    home = _home(tmp_path, env=_CREDS, config="security:\n  allow_lazy_installs: true\n")
 
     def default_install(h, consent=None):
         def install(name, discard=None):

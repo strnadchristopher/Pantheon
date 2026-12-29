@@ -39,10 +39,6 @@ _CATALOG = json.dumps({
 }).encode()
 
 STAGING = "https://staging-portal.example.test"
-# The same model id, served text-only by another Portal endpoint.
-_TEXT_ONLY_CATALOG = json.dumps({
-    "data": [{"id": SEES, "supported_parameters": ["tools"], "architecture": {"input_modalities": ["text"]}}]
-}).encode()
 
 
 class _Portal:
@@ -63,7 +59,7 @@ class _Portal:
         self.release.wait(10)
         if not self.online:
             raise OSError("portal unreachable")
-        body = _TEXT_ONLY_CATALOG if req.full_url.startswith(STAGING) else self.body
+        body = self.body
 
         class _Resp:
             def __enter__(self):
@@ -95,6 +91,7 @@ def cold_process(monkeypatch):
 
 @pytest.fixture
 def portal(cold_process, monkeypatch):
+    monkeypatch.setenv("NOUS_API_KEY", "test-public-key")
     return _Portal(monkeypatch)
 
 
@@ -110,10 +107,11 @@ def test_portal_catalog_decides_auto_image_routing(portal, monkeypatch):
     assert portal.fetches == 1
     assert decide_image_input_mode("nous", SEES, {"model": {"supports_vision": False}}) == "text"
 
-    # Same process and profile, Portal A -> B -> A, one model id B serves text-only: each
-    # endpoint's own catalog decides, never the one cached for the other.
+    # Same process and profile, public API -> another endpoint -> public API. The other endpoint is
+    # refused, so the model is unknown there: neither read from it nor answered from the public cache.
     monkeypatch.setenv("NOUS_INFERENCE_BASE_URL", f"{STAGING}/v1")
     assert decide_image_input_mode("nous", SEES, {}) == "text"
+    assert portal.fetches == 1
     monkeypatch.delenv("NOUS_INFERENCE_BASE_URL")
     assert decide_image_input_mode("nous", SEES, {}) == "native"
 

@@ -23,8 +23,8 @@ from tests.waiting import async_wait_until
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 
-CATALOG = {'claude-max': ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-           'claude-1': ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
+CATALOG = {'claude-max': ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
+           'claude-1': ['claude-opus-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
            'fork-openai': ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna']}
 
 
@@ -133,7 +133,7 @@ async def info(env, sid):
 def test_first_prompt_routes_and_pins_and_later_prompts_never_reroute(env):
     async def go():
         sid = await create(env)
-        assert (await info(env, sid))['model'] == 'claude-opus-5-5'  # the creation pin opens instantly
+        assert (await info(env, sid))['model'] == 'claude-opus-5-6'  # the creation pin opens instantly
         env['fake'].route = {'tier': 'quick', 'reason': 'Quick factual question', 'project': {'match': 'none', 'name': ''}}
         await submit(env, sid, 'what is the capital of Australia?', 'i1')
         first = await info(env, sid)
@@ -156,11 +156,11 @@ def test_a_manual_pick_wins_over_auto(env):
         snap = await rpc(env, 'session.resume', session_id=sid)
         await rpc(env, 'session.mutate', session_id=sid, request_id='pick', operation='model',
                   expected_revision=snap['revision'], expected_generation=snap['execution_generation'],
-                  payload={'model': 'claude-opus-5-5', 'provider': 'claude-1', 'reasoning': 'high'})
+                  payload={'model': 'claude-opus-5-6', 'provider': 'claude-1', 'reasoning': 'high'})
         env['fake'].route = {'tier': 'quick', 'reason': 'Chat', 'project': {'match': 'none', 'name': ''}}
         await submit(env, sid, 'hello there, how are you today?', 'i1')
         after = await info(env, sid)
-        assert (after['model'], after['auto_routed']) == ('claude-opus-5-5', False)
+        assert (after['model'], after['auto_routed']) == ('claude-opus-5-6', False)
         assert assist.get(env['home'], sid)['auto_state'] == 'manual'
     run(go(), env)
 
@@ -177,7 +177,7 @@ def test_a_slow_helper_falls_back_to_the_creation_pin_without_holding_the_turn(e
         assert time.monotonic() - started < 2.0
         assert sent == 'please summarise the attached report for me'
         after = await info(env, sid)
-        assert (after['model'], after['auto_routed']) == ('claude-opus-5-5', False)
+        assert (after['model'], after['auto_routed']) == ('claude-opus-5-6', False)
         assert assist.get(env['home'], sid)['auto_state'] == 'fallback'
     run(go(), env)
 

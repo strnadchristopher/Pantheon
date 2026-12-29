@@ -58,6 +58,8 @@ async def test_two_home_restart_and_hot_reserve_keep_recovery_contract(tmp_path,
 
     root, homes = _reserve_homes(tmp_path, monkeypatch, names=('beta',))
     monkeypatch.setattr('gateway.run._load_gateway_config', lambda: {'platform_toolsets': {'cli': []}})
+    # A crash-lost turn resumes when its tail is safe; an unanswered side-effecting call keeps it unknown.
+    monkeypatch.setattr('gateway.session_restart_resume.unanswered_effects', lambda store, sid: ('terminal',))
     process_ownership.reserve([home for _, home in homes])
     runner, saved = _runner(root, homes), {}
     viewers = []

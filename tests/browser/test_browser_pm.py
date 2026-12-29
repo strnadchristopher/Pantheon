@@ -29,6 +29,7 @@ def _no_chromium_download(monkeypatch):
 def browser_store(tmp_path, monkeypatch):
     home = tmp_path / "home with spaces"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     store = home / "tools"
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HERMES_HOME", str(home))
@@ -334,6 +335,8 @@ def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_pa
         monkeypatch.setattr(Path, "home", lambda: home)
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+        (home / ".hermes").mkdir(exist_ok=True)
+        (home / ".hermes" / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
         monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0" if allow_lazy else "1")
         monkeypatch.setenv("PATH", "")

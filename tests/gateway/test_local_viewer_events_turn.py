@@ -326,7 +326,8 @@ def test_completion_payload_forwards_billing_failure_and_response_flags(tmp_path
     runner = _gateway_runner()
     live = SimpleNamespace(tool_progress_mode=None)
     authority = SimpleNamespace(sessions={'sid': live}, profile_id='p', adopt_agent=lambda *a: None,
-                                persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path), state_meta={}))
+                                persistence=SimpleNamespace(scope=SimpleNamespace(profile_dir=tmp_path), state_meta=SimpleNamespace(
+                                    list_prefix=lambda p: [], get=lambda k: None)))
     ctx = TurnContext(
         source=SessionSource(platform=Platform.LOCAL, chat_id='sid', user_id='u'),
         message='hi', history=[], session_id='sid', session_key='key', user_config={},

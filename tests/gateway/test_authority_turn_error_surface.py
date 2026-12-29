@@ -210,7 +210,7 @@ def _resolution_failed_turn(platform, resolve_fn, *, monkeypatch=None, policy=No
 def _stub_policy(provider: str, model: str):
     return SimpleNamespace(
         yolo=False, platform='cli', skills_prompt='', ignore_user_config=True,
-        max_turns=10, model=model, terminal_json='{}',
+        max_turns=10, model=model, terminal_json='{}', safe_mode=False, editor_mcp_json=None,
         effective=lambda _auth=None: ({'model': {'provider': provider, 'default': model}}, model),
     )
 

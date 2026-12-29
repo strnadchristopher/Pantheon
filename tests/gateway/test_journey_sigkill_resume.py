@@ -107,7 +107,7 @@ def test_sigkill_then_unhealthy_backend_resumes_safe_work_and_asks_about_the_res
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.daemon_threads, peer.block_on_close = True, False
     peer.requests, peer.streaming, peer.current, peer.release = [], [], '', threading.Event()
-    peer.command = f'echo started >> {ran}; sleep 900 # {marker}; echo finished >> {ran}'
+    peer.command = f'echo started >> {ran}; python3 -c "import time; time.sleep(900)" # {marker}; echo finished >> {ran}'
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
     thread.start()
     url = f'http://127.0.0.1:{peer.server_port}/v1'

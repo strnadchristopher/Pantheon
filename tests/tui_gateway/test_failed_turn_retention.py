@@ -203,6 +203,8 @@ def test_returned_error_result_carries_error_surface(emits, turn_env):
         "model": "test/model",
         # Every layer names the provider by its display label for the card copy.
         "provider_label": "OpenRouter",
+        "kind": "rate_limited",
+        "sentence": "OpenRouter is rate limited right now. Wait a minute or try another subscription.",
     }
 
     snapshot = server._inflight_snapshot(session)

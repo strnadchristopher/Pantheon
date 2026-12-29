@@ -177,7 +177,7 @@ class _FakeSDK:
 
 def _cwd_result(body: str = "", *, cwd: str = "/vercel/sandbox", exit_code: int = 0):
     def _result(_cmd: str, args: list[str], _kwargs: dict):
-        script = args[1] if len(args) > 1 else ""
+        script = (args[1] if len(args) > 1 else "").replace("''", "")
         match = re.search(r"__HERMES_CWD_[A-Za-z0-9]+__", script)
         marker = match.group(0) if match else "__HERMES_CWD_MISSING__"
         prefix = f"{body}\n\n" if body else "\n"

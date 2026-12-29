@@ -386,7 +386,8 @@ class TestHttpSessionProjectMembership:
 
         response = self.auth_client.post("/api/sessions/import", json={
             "request_id": "http-import", "expected_revision": 0,
-            "sessions": [{"id": sid, "source": "gui", "project_id": value} for sid, value in filed.items()],
+            "sessions": [{"id": sid, "source": "gui", "project_id": value,
+                          "messages": [{"role": "user", "content": "hi"}]} for sid, value in filed.items()],
         })
         assert response.status_code == 200, response.text
         assert response.json()["imported"] == len(filed)

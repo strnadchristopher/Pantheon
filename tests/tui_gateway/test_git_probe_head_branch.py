@@ -44,7 +44,7 @@ def test_detached_head_and_no_repository_ask_git(tmp_path):
     plain.mkdir()
     assert git_probe._head_branch(str(repo)) is None
     assert git_probe.branch(str(repo)) == _git(repo, 'rev-parse', '--short', 'HEAD')
-    assert git_probe._head_branch(str(plain)) is None or (tmp_path / '.git').exists()
+    assert git_probe._head_branch(str(plain)) == "" or (tmp_path / '.git').exists()
 
 
 def test_git_environment_overrides_ask_git(tmp_path, monkeypatch):

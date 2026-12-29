@@ -63,6 +63,12 @@ async def test_replay_matches_subscription_watermark_or_requires_snapshot(tmp_pa
         def write(self, frame):
             self.frames.put(frame)
             return True
+    async def next_frame(peer):
+        # session.latest / active_chats.changed are profile-wide pushes, not this session's stream.
+        while True:
+            frame = await asyncio.to_thread(peer.frames.get, True, 5)
+            if frame['params']['type'] not in ('session.latest', 'active_chats.changed'):
+                return frame
     peers = [Peer(), Peer()]
     a, b = [AuthorityConnection(authority, peer, {'user_id': 'viewer'}) for peer in peers]
     async def since(epoch, seq, sid='shared'):
@@ -80,9 +86,9 @@ async def test_replay_matches_subscription_watermark_or_requires_snapshot(tmp_pa
         for peer in peers:
             observed = []
             while not observed or observed[-1]['params']['type'] != 'message.complete':
-                observed.append(await asyncio.to_thread(peer.frames.get, True, 5))
+                observed.append(await next_frame(peer))
             # The idle snapshot follows the completion, never precedes it.
-            observed.append(await asyncio.to_thread(peer.frames.get, True, 5))
+            observed.append(await next_frame(peer))
             assert (observed[-1]['params']['type'], observed[-1]['params']['payload']['running']) == (
                 'session.info', False)
             frames.append(observed)

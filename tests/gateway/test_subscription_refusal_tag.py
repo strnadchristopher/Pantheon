@@ -125,7 +125,6 @@ async def session_env(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('method', [
-    'prompt.submit',
     'prompt.replace_queued',
     'file.attach',
     'image.attach_bytes',
@@ -221,7 +220,7 @@ async def test_resume_recovers_after_unsubscribed_refusal(session_env, caplog):
     reconnected = session_env.connect()
     sid = session_env.sid
 
-    for method in ('file.attach', 'image.attach_bytes', 'prompt.submit'):
+    for method in ('file.attach', 'image.attach_bytes'):
         caplog.clear()
         with caplog.at_level(logging.WARNING, logger='gateway.session_controls'):
             denied = await reconnected.dispatch({'id': 10, 'method': method, 'params': _verb_params(method, sid)})

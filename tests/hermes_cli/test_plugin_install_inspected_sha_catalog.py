@@ -27,7 +27,7 @@ URL = "https://example.invalid/acme/demo.git"
 
 @pytest.fixture(autouse=True)
 def _offline_pm(plugin_world):
-    (plugin_world.home / "config.yaml").unlink()
+    (plugin_world.home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
 
 
 def _git(repo: Path, *args: str) -> str:

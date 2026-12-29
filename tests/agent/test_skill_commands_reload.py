@@ -18,6 +18,11 @@ from pathlib import Path
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_plugin_skills(monkeypatch):
+    monkeypatch.setattr("hermes_cli.plugins.PluginManager.list_plugin_skill_metadata", lambda self, *a, **k: [])
+
+
 def _write_skill(skills_dir: Path, name: str, description: str = "") -> Path:
     skill_dir = skills_dir / name
     skill_dir.mkdir(parents=True, exist_ok=True)

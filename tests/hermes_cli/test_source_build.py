@@ -98,6 +98,7 @@ def source_checkout(tmp_path, monkeypatch):
     assert node and pnpm, "source-build integration requires node and pnpm"
     home = tmp_path / "home"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_RUNTIME_DIR", str(tmp_path / "tools"))
     monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
@@ -304,7 +305,7 @@ def test_update_recompiles_only_products_whose_inputs_changed(source_products):
     build_update_products(root, desktop=True)
     assert products() == []
 
-    (root / "events.jsonl").unlink()
+    (root / "events.jsonl").unlink(missing_ok=True)
     (root / "web/src").mkdir(parents=True, exist_ok=True)
     (root / "web/src/changed.ts").write_text("export {}\n", encoding="utf-8")
     build_update_products(root, desktop=False)

@@ -25,6 +25,7 @@ def frame(kind, **payload):
 
 
 async def client(path, url):
+    sys.path.insert(0, str(Path(path).parent))  # the bridge imports its sibling modules
     spec = importlib.util.spec_from_file_location("bridge_under_test", path)
     bridge = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bridge)

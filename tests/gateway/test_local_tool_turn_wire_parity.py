@@ -20,6 +20,7 @@ from gateway.session_local import LocalSessionAdapter
 from gateway.session_results import execution_result
 from gateway.session_settlement_recovery import completion_payload
 from gateway.turn_context import TurnContext
+from hermes_constants import get_hermes_home
 from tests.gateway.test_local_viewer_events_submit import _gateway_runner, _RecordingAgent
 from tui_gateway.contracts.registry import EVENTS
 
@@ -90,6 +91,9 @@ def _run_local_tool_turn(
     authority.adopt_agent = lambda *a, **k: None
     authority._publish_pending = lambda ref: None
     authority._api_observers = {}
+    authority.persistence = SimpleNamespace(
+        scope=SimpleNamespace(profile_dir=get_hermes_home()),
+        state_meta=SimpleNamespace(get=lambda k: None, list_prefix=lambda p: []))
 
     row = {"admission_id": "adm-1", "request_id": "req-1", "generation": 1, "payload": {"text": "check notes"}}
     authority._stamp_claim(SimpleNamespace(session_id="sid"), live, row)

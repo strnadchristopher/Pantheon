@@ -56,7 +56,8 @@ async def test_typed_turn_in_cron_session_settles_with_read_only_surface(owner, 
     assert settled_outcome == 'failed'
     complete = completion_payload(row, {'outcome': settled_outcome}, response, captured)
     assert complete['status'] == 'error'
-    assert complete['error_surface'] == _SURFACE
+    assert complete['error_surface'] == {**_SURFACE, 'kind': 'internal', 'sentence': (
+        'Something went wrong on this computer while running the turn. Try again.')}
     assert 'scheduled job' in complete['text'] and 'Start a new chat' in complete['text']
 
 

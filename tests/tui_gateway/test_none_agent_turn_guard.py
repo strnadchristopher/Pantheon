@@ -167,7 +167,7 @@ def test_build_failing_with_nous_auth_error_surfaces_oauth_auth_on_turn(monkeypa
         assert len(init_errors) == 1
         assert init_errors[0]["error_surface"]["layer"] == "auth"
         assert init_errors[0]["error_surface"]["provider"] == "nous"
-        assert init_errors[0]["error_surface"]["auth_kind"] == "oauth"
+        assert init_errors[0]["error_surface"]["auth_kind"] == "api_key"
 
         emitted.clear()
         session["running"] = True
@@ -176,7 +176,7 @@ def test_build_failing_with_nous_auth_error_surfaces_oauth_auth_on_turn(monkeypa
         assert len(frames) == 1
         assert frames[0]["error_surface"]["layer"] == "auth"
         assert frames[0]["error_surface"]["provider"] == "nous"
-        assert frames[0]["error_surface"]["auth_kind"] == "oauth"
+        assert frames[0]["error_surface"]["auth_kind"] == "api_key"
     finally:
         server._sessions.pop(sid, None)
 

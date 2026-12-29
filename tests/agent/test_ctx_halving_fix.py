@@ -151,6 +151,8 @@ class TestEphemeralMaxOutputTokens:
         # Minimal attributes used by _build_api_kwargs
         agent.api_mode = "anthropic_messages"
         agent.model = "claude-opus-4-6"
+        agent.provider = "anthropic"
+        agent.base_url = ""
         agent.tools = []
         agent.max_tokens = None
         agent.reasoning_config = None
