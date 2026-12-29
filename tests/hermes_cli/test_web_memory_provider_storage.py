@@ -318,7 +318,7 @@ def run_enable_command_case(tmp_path, monkeypatch, inspected, launch, shell, sti
     told = re.search(r"with HERMES_HOME set to (.+)\.$", notice)
     if told:
         env["HERMES_HOME"] = told.group(1)
-    command = re.search(r"`hermes (.+?)`", notice).group(1).split()
+    command = re.search(r"`pantheon (.+?)`", notice).group(1).split()
     run = subprocess.run([sys.executable, "-m", "hermes_cli.main", *command], cwd=repo, env=env,
                          capture_output=True, text=True, timeout=120, check=False)
 
