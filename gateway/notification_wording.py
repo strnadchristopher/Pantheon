@@ -108,11 +108,12 @@ def question(prompt):
     elif choices:
         values = _choice_values(choices)
     else:
-        values = {'yes': 'Yes', 'no': 'No'} if _is_yes_no(text) else None
+        values = {'yes': 'Yes', 'no': 'No'} if is_yes_no(text) else None
     return Ask(body=text if text[-1] in '.!?' else text + '?', values=values)
 
 
-def _is_yes_no(text):
+def is_yes_no(text):
+    """Whether a bare Yes or No answers *text*, by its last sentence."""
     last = _SENTENCE.split(text)[-1]
     return last.endswith('?') and bool(_YES_NO_QUESTION.match(last)) and not re.search(r'\bor\b', last, re.IGNORECASE)
 
@@ -197,7 +198,7 @@ def _closing_question(reply):
     if not last.endswith('?'):
         return None
     return Ask(body=last if len(last) <= ASK_MAX else _OPEN_CHAT,
-               values={'yes': 'Yes', 'no': 'No'} if len(last) <= ASK_MAX and _is_yes_no(last) else None)
+               values={'yes': 'Yes', 'no': 'No'} if len(last) <= ASK_MAX and is_yes_no(last) else None)
 
 
 def asked(text):

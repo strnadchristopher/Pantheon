@@ -10,8 +10,10 @@ found the task already done (a person may run the installer without ever replyin
 """
 import hashlib
 import json
+import re
 import time
 
+from gateway.notification_wording import is_yes_no
 from persistence.core.errors import AuthorityRefusal
 
 KEY = 'asks.v1'
@@ -23,6 +25,7 @@ HOLD = 20 * 60
 NEW_INPUT = 'the thread was given new input'  # the one reason a Stop takes back (``reopen``)
 KEEP = 7 * 24 * 3600  # settled asks stay this long, so a late answer reads as already answered
 YES_NO = ({'id': 'yes', 'label': 'Yes'}, {'id': 'no', 'label': 'No'})
+_OPEN = re.compile(r'\b(?:which|what|when|where|who|whom|whose|why|how|or)\b', re.IGNORECASE)
 
 
 def _refuse(detail):
@@ -34,6 +37,12 @@ def _line(text, limit=TEXT_MAX):
     if len(text) > limit:
         _refuse(f'Keep it under {limit} characters.')
     return text
+
+
+def _offered(kind, text):
+    """The answers offered when the asker named none. "Which branch?" gets none: he writes that one."""
+    fits = kind == 'question' and text.endswith('?') and (is_yes_no(text) or not _OPEN.search(text))
+    return [dict(item) for item in YES_NO] if fits else []
 
 
 def _load(raw):
@@ -114,7 +123,7 @@ def create(store, *, session_id, seq, kind, text, why, level, project_id=None, c
         asks[ask_id] = {
             'id': ask_id, 'session_id': session_id, 'project_id': project_id, 'seq': seq, 'kind': kind,
             'text': text, 'why': why, 'worded': worded, 'message': '', 'level': level, 'level_at': now, 'created_at': now,
-            'choices': options or ([dict(item) for item in YES_NO] if kind == 'question' else []),
+            'choices': options or _offered(kind, text),
             'state': 'open', 'settled_at': 0, 'answer': '', 'reason': ''}
         return dict(asks[ask_id])
 
@@ -137,6 +146,8 @@ def climb(store, ask_id, level, message='', now=None):
             return None
         if message:
             ask['message'] = message
+            if not ask['choices'] or ask['choices'] == list(YES_NO):  # the asker named none: fit the new words
+                ask['choices'] = _offered(ask['kind'], message)
         if LEVELS.index(level) > LEVELS.index(ask['level']) and (
                 level != 'person' or ask['message'] or ask['worded']):
             ask.update(level=level, level_at=now)
