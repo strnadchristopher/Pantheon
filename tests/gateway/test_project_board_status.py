@@ -847,9 +847,7 @@ def test_a_silent_notification_puts_a_waiting_card_back_and_tells_home_once(env,
         def report(card):
             project = SimpleNamespace(id=pid)
             with projects_db.connect_closing() as db:
-                quiet = {'task'} if project_board_sessions.restated(env['authority'], sid) else set()
-                session_home_projects.record_board(db, project, [card], home_started=0, viewing_manager=False,
-                                                   quiet=quiet)
+                session_home_projects.record_board(db, project, [card], home_started=0, viewing_manager=False)
                 return db.execute("SELECT COUNT(*) FROM project_manager_notices WHERE home_kind='needs_you'").fetchone()[0]
         def turns(card):
             return [turn for _, _, turn in supervisor._card_transitions(env['authority'], stored(env, pid), card)]

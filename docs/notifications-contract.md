@@ -144,7 +144,9 @@ to the front.
 | Event | Result |
 |---|---|
 | A turn ends, a message arrives, a worker or subagent reports | Nothing |
-| An assignment he gave (a board task or an Oracle assignment) is finished | One Done |
+| Everything he asked for in one project request is finished (every thread its manager started for it) | One Done, in the main agent's words, or nothing when it says it is not worth telling |
+| One thread of a request finishes while others still work | Nothing |
+| A board task he started himself, or an Oracle assignment, is finished | One Done |
 | A chat waits on an approval or a question | One Needs You |
 | A finished turn leaves something only he can decide | One Needs You |
 | A routine fails and is being investigated or repaired | Nothing |

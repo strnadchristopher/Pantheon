@@ -9,7 +9,8 @@ What opens one:
 - a prompt parked on a running turn (approval, clarify, password): the ask is the prompt itself;
 - a finished turn that leaves something only the person can decide: a short model call reads that turn's
   last reply only (``notification_wording.judge``) and writes the ask;
-- an assignment that reached Done (a board card, an Oracle dispatch) unless the person marked it himself;
+- a project request whose every thread is Done (``project_requests``), once, in the main agent's words, or not
+  at all when it says there is nothing to tell; an Oracle dispatch that reached Done;
 - a routine that needs the person (``routine_attention.look`` calls :func:`open_routine`).
 
 Every event has a stable key; a key is spent once, in ``state_meta`` (``notifications.v1``), so neither a
@@ -26,9 +27,10 @@ import json
 import logging
 import time
 
-from gateway import notification_wording as wording, phone_push
+from gateway import notification_wording as wording, phone_push, project_requests
 from gateway.agent_identity import agent_name
 from gateway.session_persistence import authority_persistence
+from hermes_cli import project_pull_request
 from persistence.core.errors import AuthorityRefusal
 from tui_gateway.transport import send_to_all
 
@@ -42,6 +44,8 @@ _REMEMBER = 30 * 24 * 3600
 _CLEARED_MAX = 300
 #: How long a turn that stopped executing may take to store its result.
 _SETTLE = 60
+#: How long a finished request waits for the main agent's words before it is told plainly.
+_WORDS = 600
 _YES_NO = [{'id': 'yes', 'label': 'Yes'}, {'id': 'no', 'label': 'No'}]
 _NOT_WAITING = 'That question is no longer waiting, so nothing was done.'
 _ANSWERED = 'That was already answered, so nothing was done.'
@@ -80,6 +84,8 @@ class _Gate:
         # A restart may have come between such a turn and its Done: read those chats again.
         for sid in self.assigned:
             turn_ended(authority, sid)
+        # Finished requests the main agent is being told about: ``{key: facts}``, so a restart finishes the job.
+        self.telling = held.get('telling') or {}
         self.seen = held.get('seen') or {}
         self.records = {record['wire']['id']: record for record in held.get('records') or []}
 
@@ -90,6 +96,7 @@ class _Gate:
         for key in cleared[:-_CLEARED_MAX]:
             del self.records[key]
         return json.dumps({'since': self.since, 'seen': self.seen, 'assigned': self.assigned,
+                           'telling': self.telling,
                            'records': list(self.records.values())},
                           separators=(',', ':'))
 
@@ -348,11 +355,18 @@ async def _judge(authority, sid, key, turn):
 
 # --- finished assignments ---------------------------------------------------------------------------
 
-def cards_seen(authority, project_id, cards, rows):
+def _vouched(row):
+    """Whether more than its last turn says the card's work is finished: a declaration, or a merged pull request."""
+    return bool(row['completed_by'] or (row['pr'] and project_pull_request.stored_state(json.loads(row['pr'])) == 'MERGED'))
+
+
+def cards_seen(authority, project, cards, rows):
     """The board observer's current cards of one project (``rows``: their stored rows)."""
-    by_user = {row['id'] for row in rows if row['completed_by'] == 'user'}
-    authority.__dict__.setdefault('_notification_cards', {})[project_id] = [
-        dict(card, by_user=card['id'] in by_user) for card in cards]
+    saved = {row['id']: row for row in rows}
+    authority.__dict__.setdefault('_notification_cards', {})[project.id] = [
+        dict(card, by_user=saved[card['id']]['completed_by'] == 'user', finished=_vouched(saved[card['id']]),
+             project_name=project.name,
+             request=project_requests.key(saved[card['id']])) for card in cards]
 
 
 def _cards(authority):
@@ -398,21 +412,133 @@ def _card_result(authority, card):
     return _assignment(authority, sid), reply or detail
 
 
+def _stopped(authority, card):
+    """Whether a Done card only came to rest: its last turn was stopped or broke, and nothing else finished it."""
+    if card['finished'] or not card['session_id']:
+        return False
+    _, reported = _standing(authority, card['session_id'])
+    return reported is not None and reported.status == 'terminal' and reported.outcome != 'completed'
+
+
 async def _look_at_cards(authority, held):
     for card in _cards(authority):
         moved = card.get('moved_at') or card.get('created_at') or 0
-        if card['status'] not in {'done', 'needs_you'} or moved < max(int(held.since), time.time() - KEEP['done']):
+        if card['status'] != 'needs_you' or moved < max(int(held.since), time.time() - KEEP['done']):
             continue
         looked = (card['status'], moved, card.get('revision'))
         if held.looked.get(card['id']) == looked:
             continue
         held.looked[card['id']] = looked  # one look per card state; the spent keys are the durable guard
-        if card['status'] == 'needs_you':
-            if card['session_id']:
-                _spawn(authority, _turn_settled(authority, card['session_id'], True))
-        elif not card['by_user']:
-            key, reply = await asyncio.to_thread(_card_result, authority, card)
-            _spawn(authority, _open_done(authority, key, card.get('title') or 'Task', reply, card['session_id']))
+        if card['session_id']:
+            _spawn(authority, _turn_settled(authority, card['session_id'], True))
+
+
+# --- finished requests ------------------------------------------------------------------------------
+
+def _finished_requests(authority, held):
+    """``({key: facts}, turns)``: the requests that newly came to rest with every thread done, and the turns
+    of those the person finished himself."""
+    from gateway.session_project_manager import managers
+    by_project = {pid: sid for sid, pid in managers(authority_persistence(authority)).items()}
+    told = set(held.seen).union(*(facts['turns'] for facts in held.telling.values()))
+    found, his = {}, []
+    for pid, cards in list(authority.__dict__.get('_notification_cards', {}).items()):
+        manager = by_project.get(pid)
+        if manager in authority.executing:
+            continue  # it may still be starting threads for this request
+        for group in project_requests.finished(cards):
+            last = max(group, key=lambda card: card.get('moved_at') or card.get('created_at') or 0)
+            moved = last.get('moved_at') or last.get('created_at') or 0
+            if moved < max(int(held.since), time.time() - KEEP['done']):
+                continue
+            looked = tuple((card['id'], card.get('moved_at'), card.get('revision')) for card in group)
+            if held.looked.get(group[0]['request']) == looked:
+                continue
+            held.looked[group[0]['request']] = looked
+            results = [(card, *_card_result(authority, card)) for card in group if not _stopped(authority, card)]
+            if last['by_user']:
+                his += [turn for _, turn, _ in results]
+                continue
+            # News is a turn he has not heard about. A card that leaves the group (dismissed, or sent
+            # follow-up work) makes the rest look like a new request, and they are not.
+            results = [result for result in results if result[1] not in told]
+            if not results:
+                continue
+            turns = sorted(turn for _, turn, _ in results)
+            key = turns[0] if len(turns) == 1 else 'request:' + hashlib.sha256(json.dumps(turns).encode()).hexdigest()
+            one = group[0] if len(group) == 1 else None
+            found[key] = {
+                'project': last['project_name'], 'name': (one['title'] if one else last['project_name']) or 'Task',
+                'session_id': one['session_id'] if one else manager or last['session_id'],
+                'turns': turns,
+                'results': [{'title': card['title'], 'result': wording.tail(reply, 6000 // len(results))}
+                            for card, _, reply in results]}
+    return found, his
+
+
+async def _look_at_requests(authority, held):
+    found, his = await asyncio.to_thread(_finished_requests, authority, held)
+    if found or his:
+        async with held.lock:
+            held.telling.update(found)
+            held.seen.update(dict.fromkeys(his, time.time()))
+            await _save(authority, held)
+    for key, facts in list(held.telling.items()):
+        if key not in held.judging:
+            held.judging[key] = None
+            _spawn(authority, _tell_request(authority, key, facts))
+
+
+async def _tell_request(authority, key, facts):
+    """The main agent decides whether the person hears about this request, and in what words."""
+    held = gate(authority)
+    try:
+        said = await _main_agent_words(authority, key, facts)
+        if said is None:  # no main agent, or its turn failed: a finished request is never dropped
+            results = facts['results']
+            said = results[0]['result'] if len(results) == 1 else '\n'.join(
+                f"{item['title']}: {item['result']}" for item in results)
+        if said:
+            await open_notification(authority, key, 'done', facts['name'],
+                                    await asyncio.to_thread(wording.done, facts['name'], said),
+                                    session_id=facts['session_id'])
+        async with held.lock:
+            held.seen.update(dict.fromkeys([key, *facts['turns']], time.time()))
+            held.telling.pop(key, None)
+            await _save(authority, held)
+    finally:
+        held.judging.pop(key, None)
+
+
+async def _main_agent_words(authority, key, facts):
+    """The main agent's reply to the finished request; '' when it chose silence, None when it has none."""
+    from gateway.agent_identity import main_agent_name
+    from gateway.project_board_sessions import _settled
+    from gateway.response_filters import is_intentional_silence_response
+    from gateway.session_home import admit_completion, completion_admission
+    from persistence.authority.vocabulary import HOME_SESSION_KEY
+    store, deadline = authority_persistence(authority), time.monotonic() + _WORDS
+    if not await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY):
+        return None
+    text = wording.request_prompt(await asyncio.to_thread(main_agent_name, store), facts)
+    admitted = False
+    while time.monotonic() < deadline and not getattr(authority, 'retiring', False):
+        try:
+            admitted = admitted or await admit_completion(authority, key, text)
+            row = await completion_admission(authority, key) if admitted else None
+        except AuthorityRefusal:
+            logger.warning('a finished request could not reach the main agent', exc_info=True)
+            return None
+        if row is not None and row.status not in {'queued', 'started'}:
+            result = await asyncio.to_thread(_settled, store, row)
+            reply = (result.get('final_response') or '').strip()
+            if row.outcome != 'completed' or result.get('failed') or not reply:
+                return None
+            return '' if is_intentional_silence_response(reply) else reply
+        await asyncio.sleep(EVERY)
+    if getattr(authority, 'retiring', False):
+        raise asyncio.CancelledError  # still in ``telling``: the next owner finishes it
+    return None
 
 
 # --- routines ---------------------------------------------------------------------------------------
@@ -495,6 +621,7 @@ async def look(authority):
             del ended[sid]
         _spawn(authority, _turn_settled(authority, sid, sid in assigned))
     await _look_at_cards(authority, held)
+    await _look_at_requests(authority, held)
 
 
 def _spawn(authority, work):

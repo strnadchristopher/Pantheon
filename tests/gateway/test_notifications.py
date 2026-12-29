@@ -2,6 +2,7 @@
 authority. The model that reads a finished reply and Apple are the only stand-ins."""
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 import uuid
 
@@ -136,7 +137,71 @@ def test_a_finished_assignment_says_done_once(world):
 async def observe(world, pid):
     """What the board observer hands the gate for one project."""
     card = await board.listed(world.env, pid)
-    notifications.cards_seen(world.authority, pid, [card], [board.stored(world.env, pid)])
+    notifications.cards_seen(world.authority, SimpleNamespace(id=pid, name='Sample'), [card],
+                             [board.stored(world.env, pid)])
+
+
+def request_cards(world, *statuses):
+    """One manager request with a card per status, as the board observer hands it over."""
+    now = world.at = getattr(world, 'at', int(time.time()) + 1)
+    cards = [{'id': f'c{i}', 'title': f'Part {i}', 'status': status, 'session_id': None, 'detail': f'Result {i}.',
+              'moved_at': now} for i, status in enumerate(statuses)]
+    notifications.cards_seen(world.authority, SimpleNamespace(id='p', name='Sample'), cards,
+                             [{'id': card['id'], 'completed_by': 'agent', 'request': 'turn-1', 'pr': None}
+                              for card in cards])
+
+
+@pytest.mark.parametrize('words, bodies', [
+    ('All three fixes are in.', ['All three fixes are in.']),  # the main agent's own text
+    ('', []),                                                  # it chose silence
+    (None, ['The work is finished.']),                         # no main agent: told plainly, never dropped
+])
+def test_a_request_is_told_once_when_its_last_thread_is_done(world, monkeypatch, words, bodies):
+    asked = []
+
+    async def main_agent(authority, key, facts):
+        asked.append(facts)
+        return words
+    monkeypatch.setattr(notifications, '_main_agent_words', main_agent)
+    monkeypatch.setattr(wording, 'BODY_MAX', 30)
+
+    async def go():
+        await notifications.look(world.authority)
+        for unfinished in ('running', 'needs_you', 'pr_open'):
+            request_cards(world, 'done', 'done', unfinished)
+            await look(world)
+            assert asked == [] and opened(world) == []
+        request_cards(world, 'done', 'done', 'done')
+        await look(world)
+        world.authority.__dict__.pop('_notifications')  # a restarted gateway
+        await look(world)
+        request_cards(world, 'done', 'done')  # one card dismissed, or moved on to follow-up work
+        await look(world)
+        facts, = asked
+        assert [item['result'] for item in facts['results']] == ['Result 0.', 'Result 1.', 'Result 2.']
+        assert [(wire['kind'], wire['body']) for wire in opened(world)] == [('done', body) for body in bodies]
+        assert len(world.pushed) == len(bodies)
+    run(go(), world.env)
+
+
+@pytest.mark.parametrize('outcome, declared, pr, told', [
+    ('completed', None, None, True),
+    ('interrupted', None, None, False),
+    ('failed', None, None, False),
+    ('interrupted', 'agent', None, True),
+    ('interrupted', None, 'merged', True),
+    ('interrupted', None, 'closed', False),
+])
+def test_a_stopped_thread_is_not_announced_as_done(world, monkeypatch, outcome, declared, pr, told):
+    turn = SimpleNamespace(admission_id='a1', status='terminal', outcome=outcome)
+    monkeypatch.setattr(notifications, '_standing', lambda authority, sid: (turn, turn))
+    monkeypatch.setattr(notifications, '_card_result', lambda authority, card: ('done:s:a1', 'Result.'))
+    card = {'id': 'c', 'title': 'Part', 'status': 'done', 'session_id': 's', 'moved_at': int(time.time()) + 1}
+    row = {'id': 'c', 'completed_by': declared, 'request': 'turn-1', 'pr': pr and json.dumps({'detail': pr})}
+    held = notifications.gate(world.authority)
+    notifications.cards_seen(world.authority, SimpleNamespace(id='p', name='Sample'), [card], [row])
+    found, _ = notifications._finished_requests(world.authority, held)
+    assert bool(found) is told
 
 
 def test_a_card_he_marks_done_himself_is_silent(world):

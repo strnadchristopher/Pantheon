@@ -213,9 +213,10 @@ PALETTE = ("#4f9dff", "#34c38f", "#f5a524", "#f25f7a", "#a78bfa", "#2dd4bf", "#f
 _CARD_TIME_COLUMNS = ("created_at", "moved_at", "dismissed_at")
 # Declared completion ('agent' or 'user', and the admission seq it covers), how far the card's chat
 # was scanned for pull requests it opened (a messages row id), and whether its move to Done archived
-# the chat (gateway/project_board_archive.py). Legacy rows keep NULL: none yet.
+# the chat (gateway/project_board_archive.py). ``request`` is the manager turn that asked for the work
+# (gateway/project_requests.py). Legacy rows keep NULL: none yet.
 _CARD_STATE_COLUMNS = (("completed_by", "TEXT"), ("completed_seq", "INTEGER"), ("scan_mark", "INTEGER"),
-                       ("attachments", "TEXT"), ("chat_archived", "INTEGER"))
+                       ("attachments", "TEXT"), ("chat_archived", "INTEGER"), ("request", "TEXT"))
 _ACTIVE_META_KEY = "active_id"
 # Bumped when the board learns to recognise more ways a chat opens a pull request (``gh -R … pr
 # create``): cards with no link are rescanned once from their first message.
