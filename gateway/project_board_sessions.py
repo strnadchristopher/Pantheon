@@ -15,7 +15,7 @@ from gateway.ask_reading import UNWORDED, closing_ask
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
-from gateway.session_restart_resume import dropped, input_seq, is_waiting, latest_attempt, marker
+from gateway.session_restart_resume import dropped, input_seq, is_waiting, marker
 from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
@@ -541,8 +541,9 @@ def _broke(store, sid, admission, summary):
     one, for the manager to pick up: he hears of it only in an agent's words, as he cannot act on an error."""
     if admission.outcome != 'interrupted' or dropped(store, admission):
         return 'task', f'Get this thread going again: {summary}', '', False
-    lost = asks.cleared_for(store, sid, input_seq(admission))
-    if lost and latest_attempt(store, admission) == (admission, False):  # no continuation dealt with it
+    lost = asks.cleared_by_input(store, sid)
+    if lost and all(a.outcome in {'interrupted', 'cancelled'} for a in store.admissions.list(session_id=sid, pending_only=False)
+                    if a.seq >= lost['cleared_for'] and 'text' in a.payload):
         asks.reopen(store, lost['id'], input_seq(admission))
     return None
 

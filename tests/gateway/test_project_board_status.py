@@ -85,14 +85,25 @@ def start(env, sid, text, automation=False):
     return claimed
 
 
-def finish(env, claimed, reply, outcome='completed'):
+def steered(env, sid, text, more):
+    """A running turn and the message handed to it: ``(claim, the message's admission id)``."""
+    claimed, authority = start(env, sid, text), env['authority']
+    ledger = authority_persistence(authority).admissions
+    ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid,
+                 request_id=f'steer-{uuid.uuid4().hex}', payload={'text': more})
+    joined = ledger.latest_admission(session_id=sid, payload_marker='text').admission_id
+    ledger.steer(epoch=authority.epoch, admission_id=joined, generation=claimed.generation)
+    return claimed, joined
+
+
+def finish(env, claimed, reply, outcome='completed', transfers=None):
     authority = env['authority']
     result = {'final_response': reply, 'messages': []}
     if outcome == 'failed':
         result.update(failed=True, error=reply)
     authority_persistence(authority).admissions.settle(
         epoch=authority.epoch, admission_id=claimed.admission_id, generation=claimed.generation,
-        outcome=outcome, result={'result': result, 'usage': {}})
+        outcome=outcome, result={'result': result, 'usage': {}}, transfers=transfers)
 
 
 def write(env, sid, *messages):
@@ -483,6 +494,12 @@ def test_a_stopped_turn_gives_back_the_ask_its_input_cleared(env):
             card = await listed(env, pid)
             assert (card['status'], card['detail']) == ('needs_you', 'Should I order it?'), card
         assert asks.open_for(authority_persistence(env['authority']), sid)['id'] == first, 'the same ask, no new alert'
+        # The same when a message was steered into the turn he stopped.
+        claimed = steered(env, sid, 'What about C', 'And D')
+        assert (await listed(env, pid))['status'] == 'running'
+        finish(env, claimed[0], '', outcome='interrupted', transfers={claimed[1]: True})
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Should I order it?'), card
         # A turn that does deal with it ends it, and a later Stop does not bring it back.
         turn(env, sid, 'Skip it', 'Skipped.')
         assert (await listed(env, pid))['status'] == 'done'
@@ -494,14 +511,10 @@ def test_a_stopped_turn_gives_back_the_ask_its_input_cleared(env):
 def test_a_steered_message_leaves_the_reply_it_joined_in_charge(env):
     async def go():
         pid, sid = await board_chat(env, repo='')
-        claimed = start(env, sid, 'Research the options')
-        ledger, authority = authority_persistence(env['authority']).admissions, env['authority']
-        ledger.admit(epoch=authority.epoch, principal_id='human', session_id=sid, request_id='steer',
-                     payload={'text': 'Include option C'})
+        claimed, joined = steered(env, sid, 'Research the options', 'Include option C')
         write(env, sid, {'role': 'user', 'content': 'Research the options'},
               {'role': 'assistant', 'content': 'C is cheapest. Should I order it?'})
-        finish(env, claimed, 'C is cheapest. Should I order it?')
-        finish(env, ledger.claim(epoch=authority.epoch, session_id=sid), '', outcome='steered')
+        finish(env, claimed, 'C is cheapest. Should I order it?', transfers={joined: True})
         await needs(env, pid, sid, 'Should I order it?')
     run(go(), env)
 
