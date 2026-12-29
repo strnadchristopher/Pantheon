@@ -721,6 +721,12 @@ def test_a_card_detail_never_shows_a_silence_marker(text, shown):
     assert project_board_sessions.card_detail(text) == shown
 
 
+def test_a_card_detail_never_ends_mid_word():
+    first = 'The build passed on every machine, the release notes are written and the installer is signed.'
+    assert project_board_sessions.card_detail(f'{first} {"Then more happened " * 20}.') == first
+    assert project_board_sessions.card_detail('word ' * 100).endswith('word…')
+
+
 def test_an_in_progress_step_reads_as_one_short_line():
     step = project_board_sessions._step
     assert step('terminal', json.dumps({'command': 'pytest  -q\ntests/x'})) == 'terminal · pytest -q tests/x'
@@ -902,7 +908,7 @@ def test_a_silent_notification_puts_a_waiting_card_back_and_tells_home_once(env,
         def report(card):
             project = SimpleNamespace(id=pid)
             with projects_db.connect_closing() as db:
-                session_home_projects.record_board(db, project, [card], home_started=0, viewing_manager=False)
+                session_home_projects.record_board(db, project, [card], home_started=0)
                 return db.execute("SELECT COUNT(*) FROM project_manager_notices WHERE home_kind='needs_you'").fetchone()[0]
         def turns(card):
             return [turn for _, _, turn in supervisor._card_transitions(env['authority'], stored(env, pid), card)]

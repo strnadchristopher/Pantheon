@@ -29,6 +29,7 @@ from tests.gateway.test_home_dispatch import _tool, rpc
 from tests.gateway.test_project_manager import project_gateway, resolve, tool_call
 from tests.gateway.test_shared_home import _resume, _viewer, synthetic_owner
 from tests.waiting import async_wait_until
+from tui_gateway.contracts.project_board import HomeProjectNote
 from tools.registry import registry
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
@@ -120,7 +121,8 @@ async def test_oracle_handoff_is_authorized_idempotent_and_gets_one_reply(tmp_pa
         await async_wait_until(lambda: not env.store.admissions.list(session_id=parent), what='Oracle update settled')
         await supervisor._observe(env.authority)
         assert _home_notes(env, parent) == [{'project': env.pid, 'name': 'Sample project', 'manager_session': sid,
-                                             'kind': 'reply', 'line': answer[:280]}]
+                                             'kind': 'reply',
+                                             'line': 'The sample passed.' + ' Verified a detail.' * 13}]
         assert len(updates) == 1 and updates[0]['session_ref'] == f'@session:{sid}'
         assert len(env.store.admissions.list(session_id=sid, pending_only=False)) == 1
 
@@ -193,7 +195,7 @@ async def test_a_started_thread_is_the_answer_and_a_later_one_is_announced(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, monkeypatch):
+async def test_what_needs_the_person_is_noted_in_its_own_words_without_a_model_turn(tmp_path, monkeypatch):
     async with project_gateway(tmp_path, monkeypatch) as env:
         home = (await _resume(env.viewer))['session_id']
         viewing = (await resolve(env))['session_id']
@@ -215,39 +217,31 @@ async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, 
         assert env.store.admissions.list(session_id=home) == []
         monkeypatch.setattr(reports, 'WINDOW', 0)
         await supervisor._observe(env.authority)
-        update, = _updates(env, home)
-        facts = json.loads(update.payload['text'].partition('\n\n')[2])
-        assert {fact['name'] for fact in facts} == {'Other', 'Another'}
-        assert all(fact['kind'] == 'needs_you' for fact in facts)
-        assert len(env.store.admissions.list(session_id=home)) == 4  # three notes, one model turn
+        assert _updates(env, home) == []
+        assert len(env.store.admissions.list(session_id=home)) == 3  # one note per project
 
         with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
             _card(db, env, other, 'New decision', 'needs_you')
         await supervisor._observe(env.authority)
-        assert len(_updates(env, home)) == 1
+        assert _updates(env, home) == []
 
         ran = []
 
         async def model(event):
-            assert event.turn_origin() == 'home_completion'
-            await asyncio.to_thread(_tool, env.authority, env.runner, event)
             ran.append(event.text)
             return 'The projects need a decision.'
 
         env.runner._handle_message = model
         ref = SessionRef(env.authority.profile_id, home)
         await asyncio.wait_for(env.authority._drain(ref), 10)
-        assert len(ran) == 1
+        assert ran == []
         notes = _home_notes(env, home)
         assert sorted((n['name'], n['kind']) for n in notes) == [
             ('Another', 'needs_you'), ('Other', 'needs_you'), ('Other', 'needs_you'), ('Sample project', 'needs_you'),
         ]
-        assert sum('(+1 more)' in n['line'] for n in notes) == 1
+        assert any(n['line'].startswith('New decision') for n in notes)
         await supervisor._observe(env.authority)
-        second, = _updates(env, home)
-        assert 'New decision' in second.payload['text']
-        await asyncio.wait_for(env.authority._drain(ref), 10)
-        assert len(ran) == 2 and _home_notes(env, home) == notes
+        assert _updates(env, home) == [] and _home_notes(env, home) == notes
 
 
 @pytest.mark.asyncio
@@ -431,7 +425,7 @@ async def test_ten_managers_answering_together_queue_one_oracle_update(tmp_path,
         assert all(note['kind'] == 'reply' and len(note['line']) <= 280 for note in notes)
         *facts, more = updates[0]
         assert facts and len(facts) + more['additional_project_updates'] == 10
-        assert len(json.dumps(updates[0], ensure_ascii=False, separators=(',', ':'))) <= 3000
+        assert len(json.dumps(updates[0], ensure_ascii=False, separators=(',', ':'))) <= 24000
 
 
 @pytest.mark.asyncio
@@ -555,3 +549,42 @@ async def test_a_whole_request_reaches_the_person_once_in_the_main_agents_words(
         assert (record['wire']['kind'], record['wire']['body'], record['wire']['session_id']) == (
             'done', 'Both fixes are in and tested.', manager_sid)
         assert len(asked) == 1 and 'one' in asked[0] and 'two' in asked[0]
+
+
+@pytest.mark.parametrize('detail, line', [
+    ('The build passed. ' + 'word ' * 60, 'The build passed. ' + 'word ' * 60),
+    ('Drew the chart. ::blocks{id="ab12"}', 'Drew the chart.'),
+    ('Saved it. MEDIA:/tmp/sample/report.pdf', 'Saved it.'),
+    ('Drew the chart. ::blocks{id', 'Drew the chart.'),
+    ('::blocks{id="ab12"}', ''),
+])
+def test_a_card_line_has_no_chat_tags_and_never_ends_mid_word(detail, line):
+    shown = project_board.whole_line(detail, 240)
+    if len(detail) <= 240:
+        assert shown == line
+    else:
+        assert shown.endswith('…') and set(shown.rstrip('…').split()) <= set(detail.split())
+
+
+def test_a_long_reply_keeps_its_whole_sentences():
+    text = 'The first part is finished and checked. The second part needs the sample file. ' + 'More detail ' * 30
+    assert project_board.whole_line(text, 160) == (
+        'The first part is finished and checked. The second part needs the sample file.')
+
+
+@pytest.mark.asyncio
+async def test_a_needs_you_notice_is_not_cut_mid_word(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        project = SimpleNamespace(id=env.pid)
+        detail = 'Alphabet ' * 400
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db:
+            with write_txn(db):
+                _card(db, env, env.pid, 'long', 'needs_you')
+                db.execute("UPDATE project_cards SET title='Sample',detail=? WHERE id='long'", (detail,))
+            card = project_board.card(project_board.get(db, env.pid, 'long'))
+            reports.record_board(db, project, [card], home_started=0)
+            facts, = db.execute("SELECT facts FROM project_manager_notices WHERE home_kind='needs_you'").fetchone()
+        line = json.loads(facts)['line']
+        HomeProjectNote(project=env.pid, name='n' * 80, manager_session='s', kind='needs_you', line=line)
+        words = line.removeprefix('Sample: ').rstrip('…').split()
+        assert words and set(words) == {'Alphabet'}

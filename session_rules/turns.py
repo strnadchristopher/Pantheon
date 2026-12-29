@@ -1422,6 +1422,11 @@ def _is_codex_interim(m: dict) -> bool:
     )
 
 
+def _is_completion_note(message: dict) -> bool:
+    metadata = message.get("display_metadata")
+    return isinstance(metadata, dict) and bool(metadata.get("completion_note"))
+
+
 def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     """Fold consecutive assistant *msg* into *prev* (union tool_calls, concat text). Returns whether *msg*'s
     text survives: multimodal (list) content is never joined."""
@@ -1460,7 +1465,9 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     text_kept = not new_content  # nothing to lose
     if isinstance(prev_content, str) and isinstance(new_content, str):
         text_kept = True
-        joined = "\n".join(p for p in (prev_content.strip(), new_content.strip()) if p)
+        # A result note Home wrote beside a reply is its own update, never the reply's last line.
+        gap = "\n\n" if _is_completion_note(prev) or _is_completion_note(msg) else "\n"
+        joined = gap.join(p for p in (prev_content.strip(), new_content.strip()) if p)
         prev["content"] = joined
         # A falsy new_content leaves ``joined`` == prev_content; that is not a rewrite.
         # "") strips to nothing and ``joined`` collapses back to ``prev_content`` unchanged -- that must NOT

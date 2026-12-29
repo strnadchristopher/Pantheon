@@ -149,6 +149,26 @@ def name_todo(db, pid, cid, body, name):
                           (name[:120], pid, cid, body)).rowcount == 1
 
 
+_TAG = re.compile(r'::[a-z][\w-]*(?:\{[^}]*\}?)?|MEDIA:\S*')
+_ENDS = ('.', '!', '?')
+
+
+def whole_line(text, limit=None):
+    """*text* on one line, without the tags only a chat can draw, never ending mid-word. Text past *limit*
+    keeps the whole sentences that fit, or ends on an ellipsis when those say little. An ask for the person
+    is given no limit: he reads all of it."""
+    line = ' '.join(_TAG.sub(' ', text or '').split())
+    if limit is None or len(line) <= limit:
+        return line
+    kept = ''
+    for sentence in re.split(r'(?<=[.!?])\s+', line):
+        longer = f'{kept} {sentence}'.strip()
+        if len(longer) > limit or not sentence.endswith(_ENDS):
+            break
+        kept = longer
+    return kept if len(kept) > limit // 3 else line[:limit - 1].rsplit(' ', 1)[0].rstrip(' ,:;-') + '…'
+
+
 def card(row):
     values = dict(row)
     for key in ('owner', 'attempt', 'prior_seq', 'create_key', 'completed_by', 'completed_seq', 'scan_mark',
@@ -156,7 +176,7 @@ def card(row):
         values.pop(key, None)
     values['pr'] = json.loads(values['pr']) if values['pr'] else None
     if values['status'] == 'needs_you' and values['detail']:
-        values['detail'] = ' '.join(values['detail'].split())[:160]
+        values['detail'] = whole_line(values['detail'])
     # The stored file name stays on the gateway.
     values['attachments'] = [{key: item[key] for key in ('id', 'name', 'kind', 'size')} for item in attachments(row)]
     return values
