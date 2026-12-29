@@ -87,11 +87,21 @@ def definition_belongs_to_home(definition_path: Path, home: Path, action: str) -
     return False
 
 
+def release_pinned(unit_path: Path) -> bool:
+    """A release drop-in decides what this unit runs. ``pantheon-switch`` owns that choice, so no CLI
+    command may rewrite the base unit underneath it as a side effect."""
+    from hermes_cli.fork_runtime_services import DROPIN
+
+    return (unit_path.parent / f"{unit_path.name}.d" / DROPIN).is_file()
+
+
 def unit_belongs_to_caller(unit_path: Path, system: bool, action: str, run_as_user: str | None = None) -> bool:
     """``definition_belongs_to_home`` for the systemd unit at *unit_path*, judged against the home this
     process would pin there (``run_as_user``'s for an explicit ``--system --run-as-user`` install)."""
     from hermes_cli import gateway as gw
 
+    if release_pinned(unit_path):
+        return False
     home = service_home_for_unit(unit_path, system)
     if system and run_as_user:
         try:

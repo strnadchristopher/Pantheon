@@ -125,12 +125,13 @@ def publishes_service_launcher(repo_root: Path) -> bool:
 
 #: Launcher command names — keep in lockstep with scripts/install.ps1
 #: Publish-UserCommand and hermes_cli/_install_repair.py.
-WINDOWS_BIN_LAUNCHERS = ("hermes", "hermes-acp")
+WINDOWS_BIN_LAUNCHERS = ("pantheon", "hermes", "hermes-acp")
 
 #: command name -> (entry module, callable) — mirrors pyproject.toml
 #: [project.scripts].
 ENTRY_POINTS = {
-    "hermes": ("hermes_cli.main", "main"),
+    "pantheon": ("hermes_cli.main", "main"),
+    "hermes": ("hermes_cli.main", "main"),  # compatibility alias
     "hermes-acp": ("acp_adapter.entry", "main"),
 }
 
@@ -686,7 +687,7 @@ def _owns_launcher(target: Path, root: Path) -> bool:
     paths = {str(root / p) for p in (
         "hermes", "run_agent.py", "venv/bin/python", "venv/bin/python3",
         "venv/bin/hermes",
-        ".hermes/bin/hermes", ".hermes/bin/hermes-acp",
+        ".hermes/bin/pantheon", ".hermes/bin/hermes", ".hermes/bin/hermes-acp",
     )}
     # Current store launchers pass this Python bootstrap as one shell argument.
     bootstrap = f"sys.path.insert(0, {str(root)!r})"
@@ -710,7 +711,10 @@ def _publish_conveniences(root: Path, out_dir: Path, names, *, create: bool = Tr
     published = {}
     for name in names:
         target = out_dir / name
-        if (not create or target.exists() or target.is_symlink()) and not _owns_launcher(target, root):
+        # A directory that already carries our `hermes` gains `pantheon` on the next update.
+        adopts = (name == "pantheon" and not (target.exists() or target.is_symlink())
+                  and _owns_launcher(out_dir / "hermes", root))
+        if (not create or target.exists() or target.is_symlink()) and not adopts and not _owns_launcher(target, root):
             continue
         before = target.lstat().st_mtime_ns if target.exists() or target.is_symlink() else None
         command = ([str(root / ".hermes/bin/hermes"), "--run-module", "run_agent"]
@@ -1281,7 +1285,7 @@ def _is_bundled_payload(root: Path) -> bool:
 
 
 def _symlink_sealed_launchers(payload_bin) -> dict:
-    """Link ~/.local/bin/{hermes,hermes-agent,hermes-acp} at a sealed
+    """Link ~/.local/bin/{pantheon,hermes,hermes-agent,hermes-acp} at a sealed
     bundle's own prebuilt shims (macOS only).
 
     Symlinks, not copies: the shims are signed as part of the app bundle,
@@ -1299,7 +1303,7 @@ def _symlink_sealed_launchers(payload_bin) -> dict:
     written: list[str] = []
     try:
         link_dir.mkdir(parents=True, exist_ok=True)
-        for name in ("hermes", "hermes-agent", "hermes-acp"):
+        for name in ("pantheon", "hermes", "hermes-agent", "hermes-acp"):
             source = payload_bin / name
             if not source.is_file():
                 continue

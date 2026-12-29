@@ -273,11 +273,11 @@ def own_cli_command_name() -> str:
 
 @functools.cache
 def cli_launcher_names() -> frozenset[str]:
-    """Lowercased file names that start THIS install's CLI: ``hermes``/``hermes.exe``, and a desktop
+    """Lowercased file names that start THIS install's CLI: ``pantheon``, its ``hermes`` alias, and a desktop
     channel build's qualified launcher (``hermes-canary.exe``), which a Microsoft Store install's
     sign-in launcher runs through its app execution alias (#154335). Read once per process."""
     name = own_cli_command_name().lower()
-    return frozenset({"hermes", "hermes.exe", name, f"{name}.exe"})
+    return frozenset({"pantheon", "pantheon.exe", "hermes", "hermes.exe", name, f"{name}.exe"})
 
 
 def base_venv(project_root: Path) -> Path:

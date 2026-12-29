@@ -86,7 +86,7 @@ def _entry_index(argv: list[str]) -> Optional[int]:
     """Index of the ``hermes`` / ``hermes.exe`` / ``hermes_cli.main`` entry token, or None."""
     for i, token in enumerate(argv):
         low = token.strip("\"'").replace("\\", "/").lower()
-        if low.rsplit("/", 1)[-1] in ("hermes", "hermes.exe") or low.endswith("hermes_cli.main") \
+        if low.rsplit("/", 1)[-1] in ("pantheon", "pantheon.exe", "hermes", "hermes.exe") or low.endswith("hermes_cli.main") \
                 or low.endswith("hermes_cli/main.py"):
             return i
     return None
