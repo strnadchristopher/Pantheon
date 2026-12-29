@@ -1,0 +1,67 @@
+"""What a finished reply still asks for, read from its prose when the thread did not call ``desktop_project ask``.
+
+Nothing here cuts a sentence. A question is returned whole. A reply that only says it needs the person, or
+asks in more words than an ask may hold, is returned unworded: an agent has to state it before he sees it.
+"""
+import re
+
+from gateway.asks import TEXT_MAX
+from hermes_cli import agent_names
+
+UNWORDED = ('This thread says it still needs something from the user. Read its last reply and say exactly what: '
+            'one question, or one task no agent can do.')
+
+_NOT_PROSE = re.compile(r'```.*?(?:```|\Z)|::[a-z][\w-]*(?:\{[^}\n]*\}?)?|MEDIA:\S+', re.DOTALL)
+_SKIPPED = re.compile(r'\s*(?:>|\||#{1,6}\s)')
+_MARKS = re.compile(r'\*\*|__|`|^\s*(?:[-*+]|\d+[.)])\s+', re.MULTILINE)
+_LINK = re.compile(r'\[([^\]]+)\]\([^)]+\)')
+_SENTENCE = re.compile(r'(?<=[.!?])["”’)]*\s+')
+# A question that asks leave or a decision, or is addressed to him, counts wherever it sits. Any other
+# question counts only in the closing paragraph: earlier in a reply it is usually rhetorical.
+_REQUEST = re.compile(
+    r'(?:^|[:,]\s+)(?:(?:do|would) you (?:want|like|prefer|mind)|want me to|(?:should|shall|may|can|could) (?:i|we)|'
+    r'ok(?:ay)? (?:to|if)|is it ok(?:ay)?|which (?:one |option )?(?:do|would|should) )|^(?:one |my )?question for\b',
+    re.IGNORECASE)
+_CLAIM = re.compile(
+    r"\bneeds? (?:from|by) you\b|\bin needs you\b|\b(?:i|we)(?: still)? need you to\b|\bonly you can\b|"
+    r"\bwaiting (?:on|for) you to\b|\b(?:tell me|let me know) (?:when|once)\b|\bonce you approve\b|"
+    r"\bplease (?:approve|accept)\b|\b(?:say|reply|send me a) [\"“']\w|\bsay go\b|\bonce you(?:'ve| have)? (?:tell|told|done|unlocked|signed)\b|"
+    r"\btell me (?:how it went|which|whether)\b", re.IGNORECASE)
+_ADDRESSED = re.compile(r'^(\w+), (?:can|could|would|will) you\b')
+_NEGATED = re.compile(r"\b(?:no|not|nothing|never|none|without|isn't|don't|doesn't|won't)\b", re.IGNORECASE)
+
+
+def _paragraphs(reply):
+    text = _NOT_PROSE.sub('\n\n', reply or '')
+    lines = ['' if _SKIPPED.match(line) else line for line in text.splitlines()]
+    for block in re.split(r'\n\s*\n|\n(?=\s*(?:[-*+]|\d+[.)])\s)', '\n'.join(lines)):
+        if flat := ' '.join(_LINK.sub(r'\1', _MARKS.sub('', block)).split()):
+            yield _SENTENCE.split(flat)
+
+
+def _to_an_agent(text):
+    """"Flora, can you ...?" is one agent asking another: it reaches the person only once an agent rewords it."""
+    addressed = _ADDRESSED.match(text)
+    return bool(addressed) and addressed[1] in agent_names.names()
+
+
+def closing_ask(reply):
+    """``(kind, text, why, worded)`` for what *reply* leaves open, or None when it asks for nothing."""
+    paragraphs = list(_paragraphs(reply))
+    for back, sentences in enumerate(reversed(paragraphs)):
+        asked = [index for index, sentence in enumerate(sentences)
+                 if sentence.endswith('?') and (back == 0 or _REQUEST.search(sentence))]
+        if asked:
+            text = ' '.join(sentences[asked[0]:asked[-1] + 1])
+            if len(text) > TEXT_MAX:
+                return 'task', UNWORDED, '', False
+            why = ''
+            for sentence in sentences[asked[-1] + 1:]:
+                if len(why) + len(sentence) >= TEXT_MAX:
+                    break
+                why = f'{why} {sentence}'.strip()
+            return 'question', text, why, not _to_an_agent(text)
+    if any(_CLAIM.search(sentence) and not _NEGATED.search(sentence)
+           for sentences in paragraphs for sentence in sentences):
+        return 'task', UNWORDED, '', False
+    return None

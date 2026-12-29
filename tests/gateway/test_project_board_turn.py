@@ -194,11 +194,11 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
             await unprivileged.close()
         if external:
             state['state'] = 'CLOSED'
-            closed = await observed(lambda c: c['status'] == 'needs_you', 'external close')
+            closed = await observed(lambda c: c['status'] == 'done', 'external close')
             assert 'closed' in closed['detail']
             state['state'] = 'MERGED'
-            done = await observed(lambda c: c['status'] == 'done', 'external merge')
-            assert done['pr']['detail'].startswith('merged') and not writes
+            done = await observed(lambda c: c['pr']['detail'].startswith('merged'), 'external merge')
+            assert done['status'] == 'done' and not writes
         else:
             done = (await rpc('projects.board.act', **confirmed))['card']
             assert done['status'] == 'done' and writes == [{'sha': 'a' * 40}]
@@ -216,13 +216,13 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
         if external:
             assert continued['status'] == 'pr_open' and continued['pr']['number'] == 8
         else:
-            # A clean finish with no pull request and no declared completion waits for the person.
+            # A clean finish with nothing to ask is Done; it never waits for the person.
             assert (continued['status'], continued['pr'], continued['detail']) == (
-                'needs_you', None, 'Synthetic work complete'), continued
+                'done', None, 'Synthetic work complete'), continued
         snapshot = await rpc('session.resume', session_id=sid, include_inventory=False)
         assert any('Synthetic work complete' in str(row.get('content')) for row in snapshot['messages'])
         if not external:
-            await rpc('projects.board.act', **args, revision=continued['revision'], action='retry')
+            await rpc('projects.board.act', **args, revision=continued['revision'], action='reopen')
             ledger = authority.persistence.admissions
             await async_wait_until(lambda: not authority._board_jobs and not ledger.list(session_id=sid),
                                    timeout=25, what='retried turn settled')
@@ -235,7 +235,7 @@ async def test_real_chat_links_checks_confirms_and_observes_merge(tmp_path, monk
             await async_wait_until(lambda: not authority._board_jobs and not ledger.list(session_id=sid),
                                    timeout=25, what='reopened turn settled')
             reopened, = (await rpc('projects.board.list', project_id=pid))['cards']
-            assert (reopened['status'], reopened['detail']) == ('needs_you', 'Synthetic work complete'), reopened
+            assert (reopened['status'], reopened['detail']) == ('done', 'Synthetic work complete'), reopened
             await rpc('prompt.submit', session_id=sid, input_id='hold', text='Hold this synthetic turn')
             await async_wait_until(stop_entered.is_set, timeout=15, what='active turn ready to stop')
             await rpc('prompt.submit', session_id=sid, input_id='queued', text='Preserve this follow-up', queued=True)

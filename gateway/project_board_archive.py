@@ -4,6 +4,7 @@
 ``1``: archived here, so new work restores the chat. ``0``: the person had archived it already, so it
 stays theirs. A chat they restore from the Archive keeps its marker and is not archived again."""
 import asyncio
+import json
 import logging
 
 from gateway import project_board_sessions as sessions
@@ -11,6 +12,7 @@ from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor, SessionRef
 from gateway.session_persistence import authority_persistence
 from gateway.session_runtime_workers import track_mutation
+from hermes_cli import project_pull_request
 from hermes_cli.sqlite_util import write_txn
 
 logger = logging.getLogger(__name__)
@@ -76,9 +78,20 @@ async def _restore(authority, row):
     await asyncio.to_thread(_mark, authority, row, None)
 
 
+def _closed(card, row):
+    """Whether the work was called finished: declared by the agent or the person, or its pull request merged.
+    A turn that merely ended with nothing to ask is Done on the board, and its chat stays where it is."""
+    link = card['pr']
+    link = json.loads(link) if isinstance(link, str) else link
+    return card['status'] == 'done' and bool(
+        row['completed_by'] or (link and project_pull_request.stored_state(link) == 'MERGED'))
+
+
 def due(card, row):
-    """Whether the card moved to or from Done since its chat was last handled."""
-    return bool(row['session_id']) and (card['status'] == 'done') == (row['chat_archived'] is None)
+    """Whether the card moved to or from finished since its chat was last handled."""
+    if not row['session_id']:
+        return False
+    return _closed(card, row) if row['chat_archived'] is None else card['status'] != 'done'
 
 
 async def follow(authority, pid, cid):

@@ -11,6 +11,8 @@ pub(crate) mod approval_settings;
 pub(crate) mod approval_ui;
 #[path = "artifacts_ui.rs"]
 mod artifacts_ui;
+#[path = "ask_card_ui.rs"]
+mod ask_card_ui;
 #[path = "workspace_attachments.rs"]
 mod attachments;
 #[path = "oracle_attention_state.rs"]
@@ -2541,6 +2543,9 @@ The quick brown fox jumps over the lazy dog.
             && self.search.read(cx).focus.is_focused(window)
         {
             self.search_history(false, cx);
+            return;
+        }
+        if self.send_ask_answer(window, cx) {
             return;
         }
         // Enter in a job's own fields is theirs, though its chat is on the page too.

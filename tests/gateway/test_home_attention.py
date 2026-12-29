@@ -103,11 +103,10 @@ async def test_attention_groups_every_kind_of_session_by_state_then_project(tmp_
         assert 'home_attention' in FEATURES
         result = await rpc(env.viewer, 'home.attention')
         assert [group['label'] for group in result['groups']] == ['Needs You', 'In Progress', 'Done']
-        assert _rows(result, 'needs_you') == [('Atlas', ['Add dark theme tokens']), ('Sample project', ['review']),
-                                              ('No project', ['Untitled chat'])]
+        assert _rows(result, 'needs_you') == [('Sample project', ['review']), ('No project', ['Untitled chat'])]
         assert _rows(result, 'running')[-1][0] == 'No project'
         assert {name for name, _ in _rows(result, 'running')} == {'Sample project', 'No project'}
-        assert _rows(result, 'done') == [('Atlas', ['shipped'])], 'old, dismissed and To Do cards stay out'
+        assert _rows(result, 'done') == [('Atlas', ['shipped', 'Add dark theme tokens'])], 'old, dismissed and To Do cards stay out'
         assert all(_row(result, sid)[0] != 'done' for sid in (home,)) and _row(result, home) == (None, None)
 
         group, question = _row(result, loose)
@@ -119,13 +118,13 @@ async def test_attention_groups_every_kind_of_session_by_state_then_project(tmp_
         group, pr = _row(result, 'card:pr')
         assert pr['line'] == 'PR #41 is ready to merge' and pr['ask']['pr']['checks'] == 'passing'
         assert pr['review'] == {'kind': 'pr', 'target': PR['url'], 'label': 'PR #41'}
-        assert pr['card']['revision'] >= 1 and not pr['dismissible']
+        assert pr['card']['revision'] >= 1 and pr['dismissible']  # clears the feed row, never the pull request
         group, review = _row(result, review_task)
         assert review['ask']['kind'] == 'review' and review['line'].startswith('Report ready')
         group, done = _row(result, 'card:shipped')
         assert done['line'] == 'Added the export button. · Merged PR #41' and done['dismissible']
         counts = {group['key']: group['count'] for group in result['groups']}
-        assert counts == {'needs_you': 3, 'running': 2, 'done': 1}
+        assert counts == {'needs_you': 2, 'running': 2, 'done': 2}
 
         again = await rpc(env.viewer, 'home.attention', if_none_match=result['revision'])
         assert again['not_modified'] and again['groups'] == []

@@ -27,6 +27,7 @@ import logging
 import time
 from pathlib import Path
 
+from gateway import asks
 from gateway.agent_identity import agents_for
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import require_serving
@@ -124,6 +125,16 @@ def missed_ask(sid, entry):
                                    'prompt_id': entry['prompt_id'], 'command': _line(entry.get('command'), 160)}
 
 
+def person_ask(ask):
+    """An agent's ask that reached the person (``gateway.asks``), in a question's shape: each answer is one
+    tap, or he writes his own. A task he does himself is answered with Done."""
+    labels = [choice['label'] for choice in ask['choices']] or ['Done']
+    return _line(ask['message'] or ask['text']), {
+        'kind': 'clarify', 'session_id': ask['session_id'], 'prompt_id': 'ask:' + ask['id'],
+        'execution_generation': 0, 'command': '', 'multi_select': False, 'free_text': True,
+        'choices': [{'id': label, 'label': label} for label in labels]}
+
+
 def checks_state(pr):
     """``passing``, ``failing``, ``pending``, ``none`` or ``unknown`` from a stored PR's detail."""
     detail = str(pr.get('detail') or '').lower()
@@ -187,6 +198,7 @@ class _Reader:
             self.ledger = _active(self.store)
         except (ValueError, TypeError):
             self.ledger = {}
+        self.asks = {ask['session_id']: ask for ask in asks.listed(self.store, 'person')}
         since = authority.__dict__.setdefault('_attention_since', {})
         self.since, self.seen = since, set()
 
@@ -279,6 +291,10 @@ def _card_row(reader, card):
         text, ask = missed_ask(sid, lapsed)
         return _row(key, sid, title, 'task', 'needs_you', text, lapsed['at'], line_kind='ask', ask=ask,
                     waiting='approval_timeout', **common)
+    if held := reader.asks.get(sid):
+        text, ask = person_ask(held)
+        return _row(key, sid, title, 'task', 'needs_you', text, held['level_at'], line_kind='ask', ask=ask,
+                    waiting='clarify', **common)
     pr = card.get('pr') or None
     if status == 'pr_open' and pr:
         ask = {'kind': 'merge', 'session_id': sid, 'choices': [{'id': 'merge', 'label': 'Merge'}],
@@ -287,11 +303,16 @@ def _card_row(reader, card):
                       'mergeable': bool(pr.get('mergeable')), 'checks': checks_state(pr),
                       'detail': _line(pr.get('detail'), 160)}}
         review = {'kind': 'pr', 'target': pr.get('url', ''), 'label': f"PR #{pr.get('number')}"}
-        return _row(key, sid, title, 'task', 'needs_you', pr_line(pr), moved, line_kind='ask', ask=ask,
+        # A pull request is the agents' to land: finished work once it can merge, theirs to fix until then.
+        ready = bool(pr.get('mergeable'))
+        return _row(key, sid, title, 'task', 'done' if ready else 'running', pr_line(pr), moved,
+                    line_kind='summary' if ready else 'status', ask=ask,
                     review=review if review['target'] else None, **common)
     if status == 'needs_you' or asked:
         detail = card.get('detail') or ''
-        text = _line(detail) or 'Finished, wants review'
+        text = _line(detail)
+        if not (text or asked):  # nothing to say means nothing to ask
+            return _row(key, sid, title, 'task', 'done', _done_line(card), moved, line_kind='summary', **common)
         ask = {'kind': 'answer' if asked else 'review', 'session_id': sid, 'choices': []}
         review = _written_file(reader, sid) if sid else None
         return _row(key, sid, title, 'task', 'needs_you', text, moved, line_kind='ask', ask=ask,
@@ -351,6 +372,19 @@ def _eligible(reader, sid, row):
     if row.source in INTERNAL_LISTING_SOURCES or row.source == 'cron':
         return False
     return not row.hidden or sid in reader.managers
+
+
+def _ask_rows(reader):
+    """Asks from agents without a card: a Project Manager's own, or the main agent's."""
+    for sid, held in reader.asks.items():
+        row = reader.store.sessions.get(sid)
+        if sid in reader.rows or row is None:
+            continue
+        kind, project = _kind(reader, sid, row)
+        text, ask = person_ask(held)
+        reader.add(_row(sid, sid, reader.title(sid), kind, 'needs_you', text, held['level_at'],
+                        project=project if project in reader.projects else None, line_kind='ask', ask=ask,
+                        waiting='clarify'))
 
 
 def _live_rows(reader):
@@ -450,6 +484,7 @@ def _grouped(reader, prefs):
 def snapshot(authority, principal):
     reader = _Reader(authority, principal)
     _card_rows(reader)
+    _ask_rows(reader)
     _live_rows(reader)
     _recent_rows(reader)
     for key in set(reader.since) - reader.seen:
@@ -569,6 +604,12 @@ async def answer(authority, actor, sid, generation, prompt_id, kind, response):
     capability = {'approval': 'session:approve', 'clarify': 'session:respond'}.get(kind)
     if capability is None or not isinstance(prompt_id, str) or not prompt_id or type(generation) is not int:
         raise AuthorityRefusal('invalid_params')
+    if prompt_id.startswith('ask:'):
+        from gateway import ask_flow
+        outcome, _ = await ask_flow.answer(authority, actor, prompt_id.removeprefix('ask:'),
+                                           text=response.get('answer') or '')
+        _bump(authority)
+        return {'status': 'resolved' if outcome == 'accepted' else 'already_resolved', 'prompt_id': prompt_id}
     ref = SessionRef(authority.profile_id, sid)
     authority.authorize(actor, ref, capability)
     live = authority.sessions.get(sid)
@@ -627,7 +668,9 @@ def signature(authority):
                 stats.append((name, info.st_mtime_ns, info.st_size))
     except OSError:
         pass
-    return executing, tuple(prompts), tuple(stats), getattr(authority, '_attention_prefs_revision', 0)
+    # The supervisor's last look at the asks (``ask_flow.drive``).
+    held = authority.__dict__.get('_asks_seen', ())
+    return executing, tuple(prompts), tuple(stats), held, getattr(authority, '_attention_prefs_revision', 0)
 
 
 def push(authority):
@@ -713,6 +756,7 @@ async def act_tool(authority, parent, row, generation, request):
         ask = target.get('ask') or {}
         actor = SessionActor(principal, authority.profile_id,
                              frozenset({'session:read', 'session:approve', 'session:respond', 'session:control',
+                                        'session:submit',
                                         'session:operator'}), TOOL)
         if request.action == 'answer':
             if ask.get('kind') not in {'approval', 'clarify'}:

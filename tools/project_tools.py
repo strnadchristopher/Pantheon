@@ -14,6 +14,7 @@ from typing import Callable, Optional
 
 from agent.delegation_context import is_delegated_child_context
 from gateway import project_board_sessions
+from gateway.ask_flow import act as act_on_ask
 from gateway.local_desktop_ui import project_session, project_turn
 from gateway.session_agent_message import send as send_agent_message
 from hermes_cli import project_board as board, project_places as places, projects_db as pdb
@@ -225,7 +226,21 @@ def _message_action(args, task_id):
         return json.dumps({'success': False, 'error': str(exc)})
 
 
+def _ask_action(args, task_id):
+    """State, hand up or settle something an agent cannot get past alone."""
+    turn = project_turn(task_id)
+    if turn is None or is_delegated_child_context():
+        return json.dumps({'success': False, 'error': 'Only a project thread, Project Manager or main agent can do this'})
+    try:
+        return json.dumps(act_on_ask(*turn, args))
+    except (OSError, ValueError) as exc:
+        return json.dumps({'success': False, 'error': str(exc)})
+
+
 _ACTIONS = {
+    "ask": _ask_action,
+    "escalate": _ask_action,
+    "settle": _ask_action,
     "message": _message_action,
     "complete": _complete_action,
     "configure": _repository_action,
@@ -262,15 +277,23 @@ registry.register(
             "you carry out their closing instruction (file it, send it, drop it). "
             "message: send text to another agent (a thread, a Project Manager or the main agent, in any "
             "project), only when their work needs it; "
-            "any answer arrives later as its own turn, so do not wait."
+            "any answer arrives later as its own turn, so do not wait. "
+            "ask: you are blocked on one specific question, or a task (kind) you are certain no agent can do; it goes "
+            "to your manager first, never for finished work or a review. escalate: hand up an ask you were given. "
+            "settle: an ask is already done or no longer needed."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "action": {"type": "string",
-                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "message"]},
+                           "enum": ["create", "switch", "list", "configure", "link_pr", "complete", "message",
+                                    "ask", "escalate", "settle"]},
                 "name": {"type": "string", "description": "create: human name. switch: name, slug, or id. message: agent name or session id."},
-                "text": {"type": "string"},
+                "text": {"type": "string", "description": "message, or the ask in one self-contained sentence; settle: what you found."},
+                "kind": {"type": "string", "enum": ["question", "task"]},
+                "why": {"type": "string", "description": "ask: why no agent can settle it."},
+                "choices": {"type": "array", "items": {"type": "string"}, "description": "ask: 2-4 answers; omit for Yes/No."},
+                "ask": {"type": "string", "description": "escalate, settle: ask id."},
                 "repo": {"type": "string", "description": "GitHub owner/repository"},
                 "base_branch": {"type": "string"},
                 "number": {"type": "integer"},

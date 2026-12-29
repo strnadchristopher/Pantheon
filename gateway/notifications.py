@@ -27,7 +27,7 @@ import json
 import logging
 import time
 
-from gateway import notification_wording as wording, phone_push, project_requests
+from gateway import asks, notification_wording as wording, phone_push, project_requests
 from gateway.agent_identity import agent_name
 from gateway.session_persistence import authority_persistence
 from hermes_cli import project_pull_request
@@ -318,6 +318,12 @@ async def _turn_settled(authority, sid, assigned=False):
     if turn is None:
         return
     held = gate(authority)
+    if any(card['session_id'] == sid for card in _cards(authority)):
+        # A board thread asks through its Project Manager (``_look_at_asks``), and its board says when it is done.
+        async with held.lock:
+            if held.assigned.pop(sid, None) is not None:
+                await _save(authority, held)
+        return
     title = held.assigned.get(sid)
     if not (assigned or title or '?' in turn[2]):
         return
@@ -326,13 +332,29 @@ async def _turn_settled(authority, sid, assigned=False):
     if task is None:
         task = held.judging[key] = asyncio.ensure_future(_judge(authority, sid, key, turn))
         task.add_done_callback(lambda _: held.judging.pop(key, None))
-    asks = await asyncio.shield(task)
-    if title and not asks and held.assigned.get(sid) == title:
-        if not any(card['session_id'] == sid for card in _cards(authority)):  # else the board says when it is done
-            await _open_done(authority, await asyncio.to_thread(_assignment, authority, sid), title, turn[2], sid)
+    asked = await asyncio.shield(task)
+    if title and not asked and held.assigned.get(sid) == title:
+        await _open_done(authority, await asyncio.to_thread(_assignment, authority, sid), title, turn[2], sid)
         async with held.lock:
             held.assigned.pop(sid, None)
             await _save(authority, held)
+
+
+async def _look_at_asks(authority, held):
+    """Tell him about each ask that reached him, in the main agent's words."""
+    store = authority_persistence(authority)
+    for ask in await asyncio.to_thread(asks.listed, store, 'person'):
+        key, sid = 'ask:' + ask['id'], ask['session_id']
+        row = None if key in held.seen else await asyncio.to_thread(store.sessions.get, sid)
+        if row is None:
+            continue
+        text = ask['message'] or ask['text']
+        body = wording.whole(text) or await asyncio.to_thread(wording.shorten_ask, text)
+        yes_no = [choice['id'] for choice in ask['choices']] == ['yes', 'no']
+        await open_notification(
+            authority, key, 'needs_you', await asyncio.to_thread(_name, store, sid, row), body, session_id=sid,
+            answers=yes_no, target={'type': 'ask', 'ask_id': ask['id'],
+                                    'values': {'yes': 'Yes', 'no': 'No'} if yes_no else None})
 
 
 async def _judge(authority, sid, key, turn):
@@ -418,19 +440,6 @@ def _stopped(authority, card):
         return False
     _, reported = _standing(authority, card['session_id'])
     return reported is not None and reported.status == 'terminal' and reported.outcome != 'completed'
-
-
-async def _look_at_cards(authority, held):
-    for card in _cards(authority):
-        moved = card.get('moved_at') or card.get('created_at') or 0
-        if card['status'] != 'needs_you' or moved < max(int(held.since), time.time() - KEEP['done']):
-            continue
-        looked = (card['status'], moved, card.get('revision'))
-        if held.looked.get(card['id']) == looked:
-            continue
-        held.looked[card['id']] = looked  # one look per card state; the spent keys are the durable guard
-        if card['session_id']:
-            _spawn(authority, _turn_settled(authority, card['session_id'], True))
 
 
 # --- finished requests ------------------------------------------------------------------------------
@@ -576,6 +585,10 @@ def _over(authority, record, prompts, cards):
         return 'expired'
     if target.get('type') in {'prompt', 'request'} and record['key'] not in prompts:
         return _why_closed(authority, sid, target)
+    if target.get('type') == 'ask':
+        ask = asks.get(authority_persistence(authority), target['ask_id'])
+        return None if ask and ask['state'] == 'open' else (
+            'answered' if ask and ask['state'] == 'answered' else 'resolved')
     if target.get('type') == 'turn':
         latest, reported = _standing(authority, sid)
         if latest is None or reported.admission_id != target['admission_id']:
@@ -620,7 +633,7 @@ async def look(authority):
         if ended.get(sid) == at:
             del ended[sid]
         _spawn(authority, _turn_settled(authority, sid, sid in assigned))
-    await _look_at_cards(authority, held)
+    await _look_at_asks(authority, held)
     await _look_at_requests(authority, held)
 
 
@@ -739,6 +752,12 @@ async def _answer_turn(authority, actor, record, value):
     return True
 
 
+async def _answer_ask(authority, actor, record, value):
+    from gateway import ask_flow
+    outcome, _ = await ask_flow.answer(authority, actor, record['target']['ask_id'], text=value)
+    return outcome == 'accepted'
+
+
 async def answer_rpc(connection, ref, params):
     from tui_gateway.contracts.notifications import NotificationAnswerParams
     request = _parse(NotificationAnswerParams, params)
@@ -761,7 +780,7 @@ async def answer_rpc(connection, ref, params):
             return said('already_answered', _ANSWERED, record)
         # A notice he swiped away or that a newer one replaced may still have its question open.
         target = record['target']
-        deliver = _answer_turn if target['type'] == 'turn' else _answer_prompt
+        deliver = {'turn': _answer_turn, 'ask': _answer_ask}.get(target['type'], _answer_prompt)
         if await deliver(authority, actor, record, target['values'][choice]):
             message = f"{'Yes' if choice == 'yes' else 'No'} sent to {record['wire']['session_name']}."
             record.update(request_id=request.request_id, message=message)

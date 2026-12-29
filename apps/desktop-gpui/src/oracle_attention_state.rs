@@ -53,6 +53,8 @@ pub(crate) struct Attention {
     /// What Review last opened (for the probe).
     pub reviewed: Option<String>,
     pub scroll: ScrollHandle,
+    /// The answer being written to an agent's ask, in the main agent's chat.
+    pub answer: super::ask_card_ui::AskDraft,
 }
 
 impl Attention {
@@ -160,6 +162,8 @@ impl Workspace {
             }
             Err(reason) => attention.error = Some(board_model::short(&reason)),
         }
+        self.follow_ask(cx);
+        let attention = &mut self.home.attention;
         if attention.refresh.finished() {
             self.read_attention(cx);
         }
@@ -168,7 +172,9 @@ impl Workspace {
 
     /// Something on screen is grouped by the feed: Oracle's list, or the sidebar's chats.
     fn attention_wanted(&self) -> bool {
-        self.oracle_view() || self.ui_settings.session_grouping == SessionGrouping::Status
+        self.oracle_view()
+            || self.tabs.iter().any(|tile| self.is_home(tile))
+            || self.ui_settings.session_grouping == SessionGrouping::Status
     }
 
     /// The feed may have changed: read now if anything shows it, else when it next does.

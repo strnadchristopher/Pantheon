@@ -11,6 +11,7 @@ from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
 from agent.interrupt_control import InterruptControlMixin
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.turn_empty_response import MACHINERY_NO_REPLY_ROW, REACTION_NO_REPLY_EXIT, recover_empty_response
+from gateway import ask_flow
 from gateway import project_board_sessions as sessions
 from gateway import session_home_dispatch as home
 from gateway import session_project_manager as manager
@@ -51,7 +52,7 @@ async def project_gateway(tmp_path, monkeypatch):
     runner, authority, _, owner = await _local(tmp_path, monkeypatch)
     authority.profile_id = str(tmp_path)
     owner = replace(owner, profile_id=str(tmp_path), capabilities=_PURPOSE_CAPABILITIES['interactive'])
-    for module in (manager, supervisor, tools):
+    for module in (manager, supervisor, tools, ask_flow):
         monkeypatch.setattr(module, 'host_owner_subject', lambda: owner.subject)
     # Tests control each observation without a wall-clock poll.
     monkeypatch.setattr(supervisor, 'start_supervisor', lambda authority: None)
@@ -169,7 +170,7 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         release = asyncio.Event()
         answered = asyncio.Event()
         started = asyncio.Event()
-        launches, sends, received = [], [], []
+        launches, sends, received, handed = [], [], [], []
         question = 'Which fixture should I use?'
 
         class ThreadAgent(InterruptControlMixin):
@@ -184,6 +185,8 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
                     for title in ('Check fixtures', 'Same work again'):
                         launches.append(await asyncio.to_thread(
                             tool_call, env, event, 'project_thread', {'title': title, 'brief': 'Inspect the fixture.'}))
+                elif question in event.text:
+                    handed.append(event.text)
                 else:
                     sends.append(await asyncio.to_thread(tool_call, env, event, 'project_send',
                                                          {'session_id': launches[0]['session_ref'], 'text': event.text}))
@@ -233,13 +236,12 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         release.set()
         await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='thread question settled')
         card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
-        assert (card['status'], card['detail']) == ('needs_you', question)
+        # The manager holds the question first, so the person is not asked and gets no note of it.
+        assert (card['status'], card['detail']) == ('running', f'Asked its Project Manager: {question}')
         await supervisor._observe(env.authority)
         await supervisor._observe(env.authority)
-        assert [(note['phase'], note.get('question'), note['session']) for note in notices(env)] == [
-            ('blocked', question, sid)]
-        await async_wait_until(lambda: any(row['display_metadata']['home_task'].get('question') == question
-                                           for row in task_notes(env, parent)), what='question note in the manager')
+        await async_wait_until(lambda: handed, what='question handed to the manager')
+        assert len(handed) == 1 and notices(env) == []
         await rpc(env.viewer, 'prompt.submit', session_id=parent, input_id='answer', text='Use the blue fixture.')
         await async_wait_until(lambda: len(received) == 2, what='answer submitted to the thread')
         assert received[1] == 'Use the blue fixture.'
@@ -249,11 +251,11 @@ async def test_manager_launches_one_thread_steers_and_forwards_an_answer(tmp_pat
         card, = (await rpc(env.viewer, 'projects.board.list', project_id=env.pid))['cards']
         assert card['status'] == 'running'
         await supervisor._observe(env.authority)
-        assert [note['phase'] for note in notices(env)] == ['blocked']
+        assert notices(env) == [] and len(handed) == 1
         answered.set()
         await async_wait_until(lambda: not env.store.admissions.list(session_id=sid), what='answered thread settled')
         await supervisor._observe(env.authority)
-        assert [note['phase'] for note in notices(env)] == ['blocked', 'finished']
+        assert [note['phase'] for note in notices(env)] == ['finished']
 
 
 @pytest.mark.asyncio
@@ -378,7 +380,7 @@ async def test_supervisor_notes_external_threads_once_and_batches_question_and_f
         finish({'authority': env.authority}, work[1][1], 'Checked the fixtures.')
         await supervisor._observe(env.authority)
         queued = env.store.admissions.list(session_id=parent)
-        assert len(queued) == 4  # two starts and two outcomes, all token-free
+        assert len(queued) == 4  # two starts and one result, token-free, and the question for the manager to settle
         monkeypatch.setattr(supervisor, '_WINDOW', 0)
         await supervisor._observe(env.authority)
         # Recreate the observer's in-memory state as on boot. Its durable facts still deduplicate.
@@ -389,21 +391,23 @@ async def test_supervisor_notes_external_threads_once_and_batches_question_and_f
         observed = []
 
         async def model(event):
+            if question in event.text:
+                return 'I will settle it.'
             await asyncio.to_thread(tool_call, env, event)
             assert event.turn_origin() == 'project_manager_update'
             observed.extend(json.loads(event.text.split('\n\n', 1)[1]))
-            return 'The fixtures are checked. Should the report include Appendix B?'
+            return 'The fixtures are checked.'
 
         env.runner._handle_message = model
         monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
         from gateway.session_contract import SessionRef
         env.authority._schedule(SessionRef(env.authority.profile_id, parent))
         await async_wait_until(lambda: not env.store.admissions.list(session_id=parent), what='notes and update settled')
-        assert [(fact['phase'], fact.get('question')) for fact in observed] == [('blocked', question), ('finished', None)]
+        assert [(fact['phase'], fact.get('question')) for fact in observed] == [('finished', None)]
         notes = [row['display_metadata']['home_task'] for row in transcript_rows(env.store, parent)
                  if 'home_task' in (row.get('display_metadata') or {})]
         assert [(task['phase'], task.get('question')) for task in notes] == [
-            ('started', None), ('started', None), ('blocked', question), ('finished', None)]
+            ('started', None), ('started', None), ('finished', None)]
 
 
 @pytest.mark.asyncio

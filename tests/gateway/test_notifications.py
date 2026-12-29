@@ -2,6 +2,7 @@
 authority. The model that reads a finished reply and Apple are the only stand-ins."""
 import asyncio
 import json
+import signal
 import time
 from types import SimpleNamespace
 import uuid
@@ -10,7 +11,7 @@ import pytest
 
 from approval import gate as approval_gate
 from approval.gateway_wait import _ApprovalEntry
-from gateway import notification_wording as wording, notifications, phone_push, project_board_sessions
+from gateway import asks, notification_wording as wording, notifications, phone_push, project_board_sessions
 from gateway.session_persistence import authority_persistence
 from tests.gateway import test_project_board_status as board
 from tests.gateway.test_session_assist import create, rpc, run, submit
@@ -18,6 +19,28 @@ from tests.gateway.test_session_assist import create, rpc, run, submit
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 assist_environment = board.assist_environment
 env = board.env
+
+TEST_TIMEOUT = 120  # seconds for one test, its setup excluded
+
+
+@pytest.fixture(autouse=True)
+def fails_fast(request, env):
+    """A test that spins without yielding never reaches ``run``'s own timeout, so a signal ends it."""
+    if not hasattr(signal, 'SIGALRM'):
+        yield
+        return
+
+    def expired(signum, frame):
+        raise TimeoutError(f'{request.node.name} ran longer than {TEST_TIMEOUT}s')
+    before = signal.signal(signal.SIGALRM, expired)
+    # It repeats, because the event loop swallows an exception raised inside one of its callbacks.
+    signal.setitimer(signal.ITIMER_REAL, TEST_TIMEOUT, 1)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
 
 NO_ASK = {'needs_you': False, 'ask': '', 'yes_no': False}
 
@@ -51,6 +74,7 @@ async def look(world):
         held = notifications.gate(world.authority)
         while held.tasks:
             await asyncio.gather(*held.tasks)
+            await asyncio.sleep(0)  # gathering finished tasks does not yield, and a callback empties the set
         if held.last_push:
             await held.last_push
 
@@ -208,7 +232,10 @@ def test_a_card_he_marks_done_himself_is_silent(world):
     async def go():
         await notifications.look(world.authority)
         pid, sid = await board.board_chat(world.env, repo='')
-        say(world, sid, 'Research the options', 'Option B is cheapest.')
+        say(world, sid, 'Research the options', 'Which option do you want?')
+        await board.listed(world.env, pid)  # reading the turn records its question
+        store = authority_persistence(world.authority)
+        asks.climb(store, asks.open_for(store, sid)['id'], 'person')
         await rpc(world.env, 'projects.board.act', project_id=pid, id='task', action='complete',
                   revision=(await board.listed(world.env, pid))['revision'])
         await observe(world, pid)
