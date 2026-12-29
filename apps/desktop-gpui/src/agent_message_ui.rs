@@ -27,7 +27,25 @@ pub(crate) fn tinted(sender: &Sender, palette: Palette) -> Palette {
 /// Lines of a sent message shown before a click unfolds the rest.
 const SENT_LINES: usize = 4;
 
+/// "in <project>" after an agent's name.
+fn place(project: Option<String>, palette: Palette) -> Option<Div> {
+    project.map(|name| {
+        div()
+            .text_color(palette.muted)
+            .child(SharedString::from(format!("in {name}")))
+    })
+}
+
 impl Workspace {
+    /// The other agent's project, when it is not the one this thread is in.
+    fn elsewhere(&self, key: u64, project: Option<String>) -> Option<String> {
+        let here = self
+            .tile_ref(key)
+            .and_then(|tile| self.tile_project(tile))
+            .map(|project| project.name);
+        project.filter(|name| here.as_ref() != Some(name))
+    }
+
     /// What a tool call sent another agent: "To <agent>", which opens that agent's thread, over the
     /// words. On the reply's side, since this thread's agent wrote it.
     pub(crate) fn sent_message_card(
@@ -40,9 +58,10 @@ impl Workspace {
     ) -> AnyElement {
         let open = crate::activity_rows::expanded(&id, cx);
         let ink = agent_ink(&sent.to, palette);
+        let project = self.elsewhere(key, sent.project);
         let record = self.probe.clone().map(|probe| {
             let name = format!("agent-message-sent/{}", sent.session);
-            let shown = serde_json::json!({"text": sent.text, "to": sent.to, "open": open});
+            let shown = serde_json::json!({"text": sent.text, "to": sent.to, "project": project, "open": open});
             canvas(
                 |_, _, _| (),
                 move |bounds, _, _, _| {
@@ -68,6 +87,7 @@ impl Workspace {
                     .hover(|name| name.underline())
                     .child(SharedString::from(sent.to)),
             )
+            .children(place(project, palette))
             .on_click(cx.listener(move |app, _, window, cx| {
                 cx.stop_propagation();
                 app.open_session_link(session.clone(), window, cx);
@@ -108,6 +128,7 @@ impl Workspace {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn agent_message_row(
         &self,
+        key: u64,
         msg_ix: usize,
         sender: Sender,
         text: &str,
@@ -123,8 +144,10 @@ impl Workspace {
         } else {
             PROMPT_CLEARANCE - 3.
         };
+        let project = self.elsewhere(key, sender.project);
         let record = self.probe.clone().map(|probe| {
-            let shown = serde_json::json!({"text": text, "sender": sender.name});
+            let shown =
+                serde_json::json!({"text": text, "sender": sender.name, "project": project});
             canvas(
                 |_, _, _| (),
                 move |bounds, _, _, _| {
@@ -145,15 +168,16 @@ impl Workspace {
             .relative()
             .gap(px(5.))
             .cursor_pointer()
+            .text_size(crate::theme::scaled(12.))
             .children(record)
             .children(avatar(&sender.name, INLINE))
             .child(
                 div()
-                    .text_size(crate::theme::scaled(12.))
                     .text_color(ink)
                     .hover(|name| name.underline())
                     .child(SharedString::from(sender.name.clone())),
             )
+            .children(place(project, palette))
             .on_click(cx.listener(move |app, _, window, cx| {
                 cx.stop_propagation();
                 app.open_session_link(sender.session.clone(), window, cx);

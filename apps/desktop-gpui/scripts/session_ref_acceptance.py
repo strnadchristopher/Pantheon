@@ -171,7 +171,7 @@ def agent_messages(window, out):
     require(sender(frame, 4)["sender"] == "Iris", f"wrong sender: {sender(frame, 4)}")
     require(sender(frame, 8) is None, "the person's own message was given to an agent")
     told = (frame["anchors"].get("agent-message-sent/synthetic-082") or {}).get("text")
-    require(told and told["to"] == "Iris" and told["text"].startswith("Line 12 was mine"),
+    require(told and (told["to"], told["project"]) == ("Iris", "Elsewhere") and told["text"].startswith("Line 12 was mine"),
             f"the message this agent sent does not name its recipient: {told}")
     shot(window, out, "agent-messages")
     window.click("agent-message-sent/synthetic-082")

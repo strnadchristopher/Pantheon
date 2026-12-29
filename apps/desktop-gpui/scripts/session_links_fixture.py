@@ -76,6 +76,7 @@ def seed_session_links(sessions):
             "name": "desktop_project", "arguments": json.dumps({"action": "message", "name": "Iris", "text": TOLD})}}]},
         {"role": "tool", "name": "desktop_project", "tool_call_id": "tell-iris", "content": "",
          "display_metadata": {"agent_messages_sent": [
-             {"call": 0, "agent_name": "Iris", "session_id": "synthetic-082", "status": "queued"}]}},
+             {"call": 0, "agent_name": "Iris", "session_id": "synthetic-082", "status": "queued",
+              "role": "thread", "project": "Elsewhere"}]}},
         {"role": "assistant", "content": "It is mine. I fixed the line and told Iris."},
         {"role": "user", "content": "Good. Open the pull request."}]

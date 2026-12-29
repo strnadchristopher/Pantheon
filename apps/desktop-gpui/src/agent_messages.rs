@@ -11,10 +11,12 @@ pub struct Sender {
     pub name: String,
     /// The sender's thread.
     pub session: String,
+    /// The project they work in; absent for the main agent and on an older gateway.
+    pub project: Option<String>,
 }
 
 impl Sender {
-    /// `{agent_name, session_id}`, as the stored row and the live echo carry it.
+    /// `{agent_name, session_id, project?}`, as the stored row and the live echo carry it.
     pub fn of(value: &Value) -> Option<Self> {
         let field = |key: &str| {
             let text = value.get(key)?.as_str()?.trim();
@@ -23,6 +25,7 @@ impl Sender {
         Some(Self {
             name: field("agent_name")?,
             session: field("session_id")?,
+            project: field("project"),
         })
     }
 }
@@ -63,6 +66,7 @@ pub struct Sent {
     pub to: String,
     /// The recipient's thread.
     pub session: String,
+    pub project: Option<String>,
     pub text: String,
 }
 
@@ -104,6 +108,7 @@ pub fn sent(messages: &[Message], index: usize) -> Vec<Sent> {
             Some(Sent {
                 to: to.name,
                 session: to.session,
+                project: to.project,
                 text,
             })
         })
@@ -129,7 +134,7 @@ mod tests {
             (sender.name.as_str(), sender.session.as_str()),
             ("Ada", "s1")
         );
-        assert_eq!(words, "Which port?");
+        assert_eq!((words.as_str(), sender.project), ("Which port?", None));
         // The same words typed by the person, and rows without a sender, stay ordinary messages.
         assert_eq!(agent_message(&row(Value::Null, metadata)), None);
         assert_eq!(agent_message(&row(json!(KIND), Value::Null)), None);
