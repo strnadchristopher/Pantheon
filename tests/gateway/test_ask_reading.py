@@ -30,6 +30,7 @@ def test_a_question_is_read_whole_wherever_it_sits(reply, ask):
     'Nothing of mine is running, so **please message me when Ernest posts his result**.',
     'Why did it fail? The cache was stale.\n\nIt is fixed and merged.',
     'A background check will tell me what changed once the build ends.',
+    'Opened the pull request; it needs your review.',
     '## What changed?\n\nThe limit is gone.\n\n```\nReady?\n```', '', None,
 ])
 def test_a_report_or_a_word_to_another_agent_asks_nothing(reply):
