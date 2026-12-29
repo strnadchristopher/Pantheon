@@ -15,6 +15,7 @@ from gateway.ask_reading import UNWORDED, closing_ask
 from gateway.response_filters import is_intentional_silence_response
 from gateway.session_pending_work import will_wake
 from gateway.session_persistence import authority_persistence
+from gateway.session_restart_resume import latest_attempt
 from gateway.session_waiting import attach, missed, subject
 from hermes_cli import project_board as board, project_pull_request, projects_db
 from hermes_cli.github_pr_preview import PrPreviewError
@@ -274,10 +275,16 @@ def complete_from_agent(authority, sid):
     """``desktop_project complete``: the running turn declares its board task finished.
 
     The declaration covers the turn that made it; a later user turn clears it (see
-    ``_declared``). A machinery turn (a background notification) does not."""
+    ``_declared``). A machinery turn (a background notification) does not. Work that still waits on an
+    answer is not finished: the ask is settled first, with what was found."""
     store = authority_persistence(authority)
     running = next((a for a in store.admissions.list(session_id=sid) if a.status == 'started'), None)
     turn = running or store.admissions.latest_admission(session_id=sid, payload_marker='text')
+    ask = asks.open_for(store, sid)
+    if ask and turn and (ask['seq'] >= turn.seq or _machinery(turn)):
+        raise ValueError(f'This task still has an open ask ({ask["id"]}): {ask["message"] or ask["text"]} '
+                         'If it was answered or done, call settle with that id and what you checked, then complete. '
+                         'If not, end your turn; the answer arrives as its own turn.')
     with database(authority) as db, write_txn(db):
         row = db.execute("SELECT * FROM project_cards WHERE session_id=? AND status!='todo'", (sid,)).fetchone()
         if row is None:
@@ -304,8 +311,9 @@ def _machinery(admission):
 def _silent(admission, result):
     """A completed turn that said nothing (housekeeping, or ``[SILENT]`` after a background
     notification). A failed, interrupted or unsettled turn always counts. A ``cancelled`` input never
-    ran: it was withdrawn while queued, replaced, or folded into a later notification batch."""
-    if admission.status == 'terminal' and admission.outcome == 'cancelled':
+    ran: it was withdrawn while queued, replaced, or folded into a later notification batch. A
+    ``steered`` one ran inside the turn before it, whose reply answers both."""
+    if admission.status == 'terminal' and admission.outcome in {'cancelled', 'steered'}:
         return True
     if admission.status != 'terminal' or admission.outcome != 'completed' or result.get('failed') or result.get('error'):
         return False
@@ -526,6 +534,18 @@ def _held(store, row, sid, seq, found, why, *, old):
     return dict(status='running', detail=f"Asked {holder}: {ask['text']}"[:240])
 
 
+def _broke(store, sid, admission, summary):
+    """What a turn that did not finish leaves to ask, as ``_held`` takes it. A stop someone asked for is
+    not a blocker, but what the thread was waiting on before it is still wanted. A crash or a restart is
+    one, for the manager to pick up: he hears of it only in an agent's words, as he cannot act on an error."""
+    if admission.outcome != 'interrupted':
+        return 'task', f'Get this thread going again: {summary}', '', False
+    lost = asks.cleared_for(store, sid, admission.seq)
+    if lost and latest_attempt(store, admission) == (admission, False):  # no continuation will deal with it
+        asks.reopen(store, lost['id'], admission.seq)
+    return None
+
+
 def session_projection(authority, row, link=None):
     """Read current state without attaching a viewer or scheduling execution.
 
@@ -588,8 +608,10 @@ def session_projection(authority, row, link=None):
     old = row['status'] == 'done' and admission.seq <= read.setdefault(sid, admission.seq)
     read[sid] = admission.seq
     if declared and asks.open_for(store, sid):
-        asks.clear(store, session_id=sid, before_seq=(row['completed_seq'] or 0) + 1, reason='the work was finished')
-    if declared and admission.seq <= (row['completed_seq'] or 0):
+        # An agent that asked in the turn it completed still waits; a person who marks a card done has read it.
+        asks.clear(store, session_id=sid, before_seq=(row['completed_seq'] or 0) + (row['completed_by'] != 'agent'),
+                   reason='the work was finished')
+    if declared and admission.seq <= (row['completed_seq'] or 0) and not asks.open_for(store, sid):
         if successful and not finished and will_wake(authority, sid):
             return dict(status='running', detail=None)  # it lands its own pull request next
         return dict(status='done', detail=summary)
@@ -597,10 +619,7 @@ def session_projection(authority, row, link=None):
         held = _held(store, row, sid, admission.seq, _waiting_ask(authority, sid, admission.seq),
                      'The thread ended its turn waiting on this.', old=old)
     else:
-        # A stop someone asked for is not a blocker. A crash or a restart is, for the manager to pick up.
-        # He hears of one only in an agent's words: an error is not something he can act on.
-        broke = None if admission.outcome == 'interrupted' else (
-            'task', f'Get this thread going again: {summary}', '', False)
+        broke = _broke(store, sid, admission, summary)
         held = _held(store, row, sid, admission.seq, broke, 'The thread stopped before it finished.', old=old)
     if held:
         return dict(held, **cleared)
