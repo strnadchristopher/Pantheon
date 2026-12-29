@@ -159,6 +159,13 @@ impl Workspace {
             editor.set_text(saved.text, cx);
         });
         Self::watch_draft(&tile.draft, cx);
+        if !saved.conclave_text.is_empty() {
+            let state = tile.home_views(cx);
+            state
+                .draft
+                .update(cx, |editor, cx| editor.set_text(saved.conclave_text, cx));
+            Self::watch_draft(&state.draft, cx);
+        }
         tile
     }
 
@@ -251,7 +258,7 @@ impl Workspace {
     }
 
     pub(super) fn draft_values(tile: &Tile, cx: &gpui::App) -> TileDraft {
-        let editor = tile.draft.read(cx);
+        let editor = tile.main_draft().read(cx);
         let unsettled = tile
             .submission
             .pending()
@@ -275,6 +282,10 @@ impl Workspace {
             title: tile.title.clone(),
             text: editor.text.clone(),
             expanded: editor.expanded,
+            conclave_text: tile
+                .conclave_draft()
+                .map(|draft| draft.read(cx).text.clone())
+                .unwrap_or_default(),
             reasoning: tile.draft_effort,
             model: tile
                 .model_rollback

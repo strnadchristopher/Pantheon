@@ -155,6 +155,7 @@ impl Tile {
             },
         );
         Self {
+            conclave: None,
             artifacts: Vec::new(),
             preview: false,
             key,
@@ -265,7 +266,7 @@ impl Tile {
             mut snapshot,
             mut messages,
             mut parsed_tail,
-            artifacts,
+            mut artifacts,
             older,
         } = hydrated;
         let same_session = self.stored.as_ref() == Some(&snapshot.stored_session_id);
@@ -361,9 +362,14 @@ impl Tile {
                 busy_input::retain_busy_inputs(&self.messages, &mut messages);
             }
             if home {
-                self.steps
-                    .read(&messages, snapshot.running, snapshot.execution_generation);
-                hermes_desktop_gpui::transcript::quiet_home(&mut messages);
+                self.read_home_steps(&messages, snapshot.running, snapshot.execution_generation);
+                self.project_home_messages(&mut messages);
+                if same_session {
+                    self.merge_steered_main_rows(&mut messages);
+                }
+                if self.transcript_view().is_some() {
+                    artifacts = hermes_desktop_gpui::chat_files::collect_artifacts(&messages);
+                }
                 parsed_tail.clear(); // The projected row indices may have changed.
             }
             // Only the newest page came: the older rows already read stay above it.
@@ -380,7 +386,9 @@ impl Tile {
                 if older.is_some() && first(&self.messages) != first(&messages) {
                     // Another stretch of the chat: a place counted in the old rows means nothing.
                     scroll_position = None;
-                    if let Some(send) = &mut self.optimistic {
+                    if self.shows_submission()
+                        && let Some(send) = &mut self.optimistic
+                    {
                         send.rebase(messages.iter().map(|row| row.row_id));
                     }
                 }
@@ -434,7 +442,9 @@ impl Tile {
         {
             self.push_message(message);
         }
-        if let Some(send) = &mut self.optimistic {
+        if self.shows_submission()
+            && let Some(send) = &mut self.optimistic
+        {
             if send.reconcile(
                 self.messages
                     .iter()
@@ -450,6 +460,7 @@ impl Tile {
         self.turn_clock = TurnClock::default();
         self.completing = None;
         self.resume_after_reveal = false;
+        self.fence_home_stream(&mut snapshot, same_session);
         if let Some(text) = snapshot.stream_text.take() {
             self.set_stream(text);
         } else if !same_session
@@ -564,21 +575,23 @@ impl Tile {
     }
 
     pub(super) fn has_pending_submission(&self) -> bool {
-        self.optimistic.as_ref().map_or(
-            self.submission.pending().is_some() && !self.submission_completed(),
-            |send| send.visible(),
-        )
+        self.shows_submission()
+            && self.optimistic.as_ref().map_or(
+                self.submission.pending().is_some() && !self.submission_completed(),
+                |send| send.visible(),
+            )
     }
 
-    pub(super) fn has_stream_item(&self) -> bool {
-        !self.stream.is_empty()
+    pub(crate) fn has_stream_item(&self) -> bool {
+        self.shows_turn() && !self.shown_stream(&self.stream).is_empty()
     }
 
     pub(super) fn has_working_item(&self) -> bool {
         // A lost connection leaves the row where it was until the chat is read again.
         let held = self.session.is_none() && self.held_running;
-        (self.running || held)
-            && (self.stream.is_empty()
+        self.shows_turn()
+            && (self.running || held)
+            && (self.shown_stream(&self.stream).is_empty()
                 || self.tool.is_some()
                 || !self.steps.of(self.generation).is_empty())
     }
@@ -596,6 +609,10 @@ impl Tile {
             outbox: self
                 .outbox
                 .iter()
+                .filter(|entry| {
+                    self.transcript_view()
+                        .is_none_or(|view| entry.audience == view)
+                })
                 .map(|entry| match entry.delivery {
                     OutboxDelivery::Queued => 0,
                     OutboxDelivery::Sending => 1,
@@ -611,6 +628,9 @@ impl Tile {
     /// Lay a live call's display-only spoken lines into the transcript: earlier caption rows go,
     /// each line lands at its anchor. The reader's scroll position is kept.
     pub(crate) fn place_spoken(&mut self, lines: &[hermes_desktop_gpui::voice::SpokenLine]) {
+        if self.showing_conclave() {
+            return;
+        }
         use hermes_desktop_gpui::voice::{ROLE, placements};
         let had = self.messages.iter().any(|message| message.role == ROLE);
         if lines.is_empty() && !had {
@@ -772,10 +792,14 @@ impl Tile {
             }
             ix -= 1;
         }
-        if ix < self.outbox.len() {
-            return Some(ThreadItem::Outbox(ix));
+        let mut outbox = self.outbox.iter().enumerate().filter(|(_, entry)| {
+            self.transcript_view()
+                .is_none_or(|view| entry.audience == view)
+        });
+        if let Some((index, _)) = outbox.nth(ix) {
+            return Some(ThreadItem::Outbox(index));
         }
-        ix -= self.outbox.len();
+        ix = ix.saturating_sub(self.list_tail.outbox.len());
         if self.has_working_item() && ix == 0 {
             return Some(ThreadItem::Working);
         }
@@ -804,7 +828,7 @@ impl Tile {
 
     pub(crate) fn flush_completing(&mut self) {
         if let Some(message) = self.completing.take() {
-            self.push_message(message);
+            self.push_view_message(message.audience, message);
             self.clear_stream();
         }
     }

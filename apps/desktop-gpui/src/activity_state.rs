@@ -707,6 +707,10 @@ pub fn visible_indices(messages: &[Message], running: bool) -> Vec<usize> {
             if scaffolding(message) {
                 return None;
             }
+            if message.role == "tool" && message.audience == crate::conclave::View::Conclave {
+                in_tools = false;
+                return Some(index);
+            }
             let sibling = in_tools && message.role == "tool";
             in_tools = message.role == "tool";
             (!sibling || !group_tools(messages, index, running)).then_some(index)

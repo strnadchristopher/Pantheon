@@ -48,6 +48,8 @@ pub struct Notification {
     #[serde(default)]
     pub kind: Kind,
     #[serde(default)]
+    pub audience: crate::conclave::View,
+    #[serde(default)]
     pub session_id: Option<String>,
     #[serde(default)]
     pub routine_id: Option<String>,

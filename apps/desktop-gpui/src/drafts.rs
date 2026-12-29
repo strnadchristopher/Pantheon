@@ -33,6 +33,8 @@ pub struct TileDraft {
     pub title: String,
     pub text: String,
     pub expanded: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub conclave_text: String,
     #[serde(default)]
     pub reasoning: Option<crate::wire::Effort>,
     #[serde(default)]
@@ -57,6 +59,7 @@ impl TileDraft {
     /// Text worth saving, or a send that has not settled.
     pub fn worth_saving(&self) -> bool {
         text_worth_saving(&self.text, self.attachments)
+            || text_worth_saving(&self.conclave_text, false)
             || self.unsettled.is_some()
             || self.optimistic.is_some()
             || !self.outbox.is_empty()
@@ -70,11 +73,20 @@ impl TileDraft {
             .partition(|entry| !entry.files.is_empty());
         self.outbox = kept;
         let found = !lost.is_empty();
-        let mut texts: Vec<_> = lost.into_iter().map(|entry| entry.text).collect();
-        if !self.text.is_empty() {
-            texts.push(std::mem::take(&mut self.text));
+        for (view, draft) in [
+            (crate::conclave::View::Main, &mut self.text),
+            (crate::conclave::View::Conclave, &mut self.conclave_text),
+        ] {
+            let mut texts: Vec<_> = lost
+                .iter()
+                .filter(|entry| entry.audience == view)
+                .map(|entry| entry.text.as_str())
+                .collect();
+            if !draft.is_empty() {
+                texts.push(draft);
+            }
+            *draft = texts.join("\n\n");
         }
-        self.text = texts.join("\n\n");
         found
     }
 
@@ -98,6 +110,8 @@ pub struct OutboxPrompt {
     /// Sent while a turn ran, so it does not wait for that turn to end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub busy: Option<BusySend>,
+    #[serde(default, skip_serializing_if = "crate::conclave::View::is_main")]
+    pub audience: crate::conclave::View,
     /// Composer files (`PastedImage::id`) this message waits for; it goes once they are uploaded.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<u64>,
@@ -444,6 +458,7 @@ mod tests {
             typed: false,
             attachments: Vec::new(),
             busy: Some(BusySend::Steer),
+            audience: Default::default(),
             files,
             delivery: OutboxDelivery::Queued,
         };
@@ -467,6 +482,7 @@ mod tests {
             typed: true,
             attachments: Vec::new(),
             busy: None,
+            audience: Default::default(),
             files: Vec::new(),
             delivery: OutboxDelivery::Queued
                 .transition(OutboxDelivery::Sending)

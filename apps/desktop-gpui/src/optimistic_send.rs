@@ -7,6 +7,8 @@ pub struct OptimisticSend {
     pub id: String,
     pub text: String,
     pub typed: bool,
+    #[serde(default, skip_serializing_if = "crate::conclave::View::is_main")]
+    pub audience: crate::conclave::View,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
     #[serde(default)]
@@ -33,6 +35,7 @@ impl OptimisticSend {
             id,
             text,
             typed,
+            audience: Default::default(),
             message_floor,
             after_row: None,
             attachments: Vec::new(),

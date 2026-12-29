@@ -538,7 +538,11 @@ impl Workspace {
                                 .text_size(crate::theme::scaled(15.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(palette.ink)
-                                .child(self.home_name().to_owned()),
+                                .child(if tile.showing_conclave() {
+                                    "Conclave".to_owned()
+                                } else {
+                                    self.home_name().to_owned()
+                                }),
                         )
                         .when(!covers, |identity| {
                             identity.child(div().ml(px(5.)).w(px(34.)).h(px(1.)).bg(
@@ -558,7 +562,7 @@ impl Workspace {
             })
             // Oracle's overview pane (`home-overview-v1`), with a dot while it is away and
             // something needs the person.
-            .when(covers, |header| {
+            .when(covers && !tile.showing_conclave(), |header| {
                 header.child(self.pane_toggle(
                     crate::workspace::manager::Pane::Oracle,
                     self.oracle_needs_you(),

@@ -37,6 +37,40 @@ fn place(project: Option<String>, palette: Palette) -> Option<Div> {
 }
 
 impl Workspace {
+    /// The shared session-link action, with the same keyboard affordances as other buttons.
+    pub(crate) fn agent_session_link(
+        &self,
+        tile: &crate::workspace::Tile,
+        id: SharedString,
+        name: String,
+        session: String,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let focus = tile.conclave_link_focus(id.clone(), cx);
+        let marker = focus.as_ref().map(|focus| crate::probe::Control {
+            role: "link",
+            name: name.clone(),
+            focus: focus.clone(),
+            disabled: false,
+        });
+        crate::ui::button(id.clone(), "", palette)
+            .relative()
+            .when_some(focus, |button, focus| button.track_focus(&focus))
+            .children(crate::probe::region(&self.probe, id.to_string(), marker))
+            .h(px(21.))
+            .px(px(4.))
+            .min_w_0()
+            .text_color(palette.muted)
+            .text_size(crate::theme::scaled(12.))
+            .active(move |style| style.bg(palette.selected))
+            .child(div().min_w_0().truncate().child(name))
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.open_session_link(session.clone(), window, cx);
+            }))
+    }
+
     /// The other agent's project, when it is not the one this thread is in.
     fn elsewhere(&self, key: u64, project: Option<String>) -> Option<String> {
         let here = self

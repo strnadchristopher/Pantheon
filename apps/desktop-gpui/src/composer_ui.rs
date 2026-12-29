@@ -251,7 +251,7 @@ impl Workspace {
                 },
             )
             .children(
-                Self::queued_previews(&tile.pending)
+                Self::queued_previews(&tile.pending, tile.transcript_view())
                     .into_iter()
                     .enumerate()
                     .map(|(index, preview)| {

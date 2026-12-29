@@ -2,6 +2,7 @@ pub mod agent_avatar;
 pub mod agent_mentions;
 pub mod agent_messages;
 pub mod backend_update;
+pub mod conclave;
 pub mod frontend_switch;
 pub mod gateway;
 mod local_attach;

@@ -516,6 +516,8 @@ method!(ReadTranscript, "session.transcript", TranscriptPage, {
     pub limit: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<crate::conclave::View>,
 });
 method!(Resume, "session.resume", Snapshot, {
     pub session_id: String,
@@ -1470,6 +1472,11 @@ pub struct SessionInfo {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Message {
+    #[serde(default)]
+    pub audience: crate::conclave::View,
+    pub header: Option<crate::conclave::Header>,
+    #[serde(default, deserialize_with = "nullable_recipients")]
+    pub recipients: Vec<crate::conclave::Header>,
     pub row_id: Option<u64>,
     #[serde(default)]
     pub archived: bool,
@@ -1515,6 +1522,12 @@ pub struct Message {
     /// When a live `message.reaction` put a new reaction here (client only): it pops in once.
     #[serde(skip)]
     pub reacted_at: Option<std::time::Instant>,
+}
+
+fn nullable_recipients<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<crate::conclave::Header>, D::Error> {
+    Ok(Option::deserialize(de)?.unwrap_or_default())
 }
 
 fn nullable_tool_calls<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Value>, D::Error> {
@@ -1604,6 +1617,9 @@ impl Message {
 
     pub fn plain(role: &str, text: String) -> Self {
         Self {
+            audience: Default::default(),
+            header: None,
+            recipients: Vec::new(),
             row_id: None,
             archived: false,
             duration_s: None,
@@ -1642,6 +1658,8 @@ impl Message {
 #[derive(Clone, Debug, Deserialize)]
 pub struct PendingAdmission {
     pub input_id: String,
+    #[serde(default)]
+    pub audience: crate::conclave::View,
     pub text: String,
     pub status: String,
     /// Gateway admission provenance. None leaves legacy provenance unknown.

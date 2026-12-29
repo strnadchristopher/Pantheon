@@ -71,7 +71,7 @@ pub struct Sent {
 }
 
 /// The arguments of call `at` in a tool row: its own, or one of a bridged `tool_call` batch.
-fn call_args(args: &Value, at: usize) -> Option<Value> {
+pub fn call_args(args: &Value, at: usize) -> Option<Value> {
     let object = |value: &Value| match value {
         Value::String(text) => serde_json::from_str(text).ok(),
         value => Some(value.clone()),

@@ -7,6 +7,7 @@ use super::{Operation, Tile, Workspace};
 use gpui::{Context, ListOffset, px};
 use hermes_desktop_gpui::{
     chat_files,
+    conclave::View,
     gateway::{HydratedSnapshot, Reply},
     transcript,
     wire::{Message, ReadTranscript, TRANSCRIPT_PAGES_CAPABILITY},
@@ -39,6 +40,10 @@ pub(crate) struct Older {
 }
 
 impl Older {
+    fn matches(&self, current: Option<View>, requested: Option<View>, cursor: &str) -> bool {
+        current == requested && self.cursor.as_deref() == Some(cursor)
+    }
+
     pub(super) fn from(cursor: Option<String>) -> Self {
         Self {
             cursor,
@@ -51,6 +56,7 @@ impl Older {
 pub(super) struct Opening {
     key: u64,
     created: bool,
+    view: Option<View>,
     hydrated: HydratedSnapshot,
 }
 
@@ -71,10 +77,15 @@ impl Tile {
 
     /// Puts `rows` above the held ones without moving what is on screen. Returns how many joined.
     fn prepend(&mut self, mut rows: Vec<Message>) -> usize {
+        if self.transcript_view().is_some() {
+            self.project_home_messages(&mut rows);
+        }
         let mut artifacts = chat_files::collect_artifacts(&rows);
         chat_files::merge_artifacts(&mut artifacts, std::mem::take(&mut self.artifacts));
         self.artifacts = artifacts;
-        transcript::quiet_home(&mut rows);
+        if self.transcript_view().is_none() {
+            self.project_home_messages(&mut rows);
+        }
         let count = rows.len();
         if count == 0 {
             return 0;
@@ -84,7 +95,9 @@ impl Tile {
             .splice(0..0, (0..count).map(|_| OnceCell::new()));
         self.animated_from += count;
         self.older.prepended += count;
-        if let Some(send) = &mut self.optimistic {
+        if self.shows_submission()
+            && let Some(send) = &mut self.optimistic
+        {
             send.message_floor += count;
         }
         let top = self.list.logical_scroll_top();
@@ -140,7 +153,19 @@ impl Workspace {
             Ok(hydrated) if paged && hydrated.messages.is_empty() => hydrated,
             result => return self.snapshot(key, result, created, cx),
         };
+        self.read_home_page(key, created, hydrated, cx);
+    }
+
+    fn read_home_page(
+        &mut self,
+        key: u64,
+        created: bool,
+        hydrated: HydratedSnapshot,
+        cx: &mut Context<Self>,
+    ) {
+        let view = self.tile_ref(key).and_then(Tile::transcript_view);
         let read = ReadTranscript {
+            view,
             session_id: hydrated.snapshot.session_id.clone(),
             order: "latest",
             limit: NEWEST_PAGE,
@@ -150,6 +175,7 @@ impl Workspace {
             self.home.opening = Some(Opening {
                 key,
                 created,
+                view,
                 hydrated,
             });
         } else {
@@ -161,6 +187,10 @@ impl Workspace {
         let Some(opening) = self.home.opening.take_if(|opening| opening.key == key) else {
             return;
         };
+        if opening.view != self.tile_ref(key).and_then(Tile::transcript_view) {
+            self.read_home_page(key, opening.created, opening.hydrated, cx);
+            return;
+        }
         match reply.decode::<ReadTranscript>() {
             Ok(page) => {
                 // The page was read after the attach. A message stored in between is in the page
@@ -195,7 +225,9 @@ impl Workspace {
         let (Some(cursor), Some(session)) = (tile.older.cursor.clone(), &tile.session) else {
             return;
         };
+        let view = tile.transcript_view();
         let read = ReadTranscript {
+            view,
             session_id: session.session_id.clone(),
             order: "latest",
             limit: if tile.older.to_start {
@@ -205,7 +237,7 @@ impl Workspace {
             },
             cursor: Some(cursor.clone()),
         };
-        let accepted = self.call(Operation::OlderMessages(key, cursor), read, cx);
+        let accepted = self.call(Operation::OlderMessages(key, cursor, view), read, cx);
         if let Some(tile) = self.tile_mut(key) {
             tile.older.loading = accepted;
             tile.older.failed = !accepted;
@@ -228,6 +260,7 @@ impl Workspace {
         &mut self,
         key: u64,
         cursor: &str,
+        view: Option<View>,
         reply: Reply,
         cx: &mut Context<Self>,
     ) {
@@ -236,10 +269,18 @@ impl Workspace {
             .and_then(|tile| tile.stored.as_deref())
             .map(|stored| self.voice.spoken_lines(stored).to_vec())
             .unwrap_or_default();
+        if self.tile_ref(key).and_then(Tile::transcript_view) != view {
+            if let Some(view) = view
+                && let Some(tile) = self.tile_mut(key)
+            {
+                tile.in_transcript(view, |tile| tile.older.loading = false);
+            }
+            return;
+        }
         // A resume that replaced the held rows since has its own cursor.
         let Some(tile) = self
             .tile_mut(key)
-            .filter(|tile| tile.older.cursor.as_deref() == Some(cursor))
+            .filter(|tile| tile.older.matches(tile.transcript_view(), view, cursor))
         else {
             return;
         };
@@ -277,5 +318,23 @@ impl Workspace {
             .map(|(tile, row)| (tile, if tile == key { row + count } else { row }))
             .collect();
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conclave_cursors_are_scoped_even_when_opaque_tokens_match() {
+        let main = Older::from(Some("opaque".into()));
+        let mut conclave = Older::from(Some("opaque".into()));
+        assert!(!main.matches(Some(View::Main), Some(View::Conclave), "opaque"));
+        assert!(!conclave.matches(Some(View::Conclave), Some(View::Main), "opaque"));
+        assert!(!main.matches(Some(View::Main), None, "opaque"));
+        conclave.cursor = Some("next".into());
+        assert!(main.matches(Some(View::Main), Some(View::Main), "opaque"));
+        assert!(!conclave.matches(Some(View::Conclave), Some(View::Conclave), "opaque"));
+        assert!(conclave.matches(Some(View::Conclave), Some(View::Conclave), "next"));
     }
 }

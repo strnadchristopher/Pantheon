@@ -167,11 +167,44 @@ impl Workspace {
         else {
             return div().into_any_element();
         };
-        if ix == 0 {
+        let author = self
+            .tile_ref(key)
+            .filter(|tile| tile.showing_conclave())
+            .and_then(|tile| {
+                let fallback = || tile.stored.as_deref().map(|id| self.home_header(id));
+                let header = match entry {
+                    crate::workspace::ThreadItem::Message(index) => {
+                        let message = &tile.messages[index];
+                        message
+                            .header
+                            .clone()
+                            .or_else(|| (message.role != "user").then(fallback).flatten())
+                            .map(|header| ("conclave-author", index, header))
+                    }
+                    crate::workspace::ThreadItem::Stream => {
+                        fallback().map(|header| ("conclave-reply", 0, header))
+                    }
+                    _ => None,
+                }?;
+                Some(self.thread_row_tight(self.conclave_author(
+                    tile,
+                    header.0,
+                    header.1,
+                    &header.2,
+                    self.palette_for(window.appearance()),
+                    cx,
+                )))
+            });
+        if ix == 0 || author.is_some() {
             // The first item keeps clear of the stage's top edge (and its
             // scroll fade), so the transcript's top reads in full.
             let inner = self.render_thread_entry(key, entry, window, cx);
-            return div().w_full().pt(px(14.)).child(inner).into_any_element();
+            return column()
+                .w_full()
+                .when(ix == 0, |item| item.pt(px(14.)))
+                .children(author)
+                .child(inner)
+                .into_any_element();
         }
         self.render_thread_entry(key, entry, window, cx)
     }
@@ -194,6 +227,9 @@ impl Workspace {
             crate::workspace::ThreadItem::Updates => self.upstream_briefing(key, palette, cx),
             crate::workspace::ThreadItem::Message(msg_ix) => {
                 let item = &tile.messages[msg_ix];
+                if tile.showing_conclave() && item.role == "tool" {
+                    return self.thread_row(self.conclave_sent(tile, msg_ix, palette, cx));
+                }
                 if item.role == hermes_desktop_gpui::voice::ROLE {
                     // Display-only: what a live call said that is not the agent's answer.
                     let line = self.spoken_row(msg_ix, item, palette, probe);
@@ -228,7 +264,17 @@ impl Workspace {
                 } else {
                     None
                 };
-                let item = worded.as_ref().unwrap_or(item);
+                let conclave_words = (tile.showing_conclave())
+                    .then(|| {
+                        let (_, text) = hermes_desktop_gpui::agent_messages::agent_message(item)?;
+                        let mut row = item.clone();
+                        row.content = None;
+                        row.original_text = None;
+                        row.text = Some(text);
+                        Some(row)
+                    })
+                    .flatten();
+                let item = conclave_words.as_ref().or(worded.as_ref()).unwrap_or(item);
                 // The message with its words replaced, rendered plain.
                 let plain = |text: String, palette: Palette, cx: &App| {
                     let mut shown = item.clone();
@@ -260,6 +306,7 @@ impl Workspace {
                 // What another project agent sent this thread: in that agent's colour, linked to it.
                 if let Some((sender, text)) =
                     hermes_desktop_gpui::agent_messages::agent_message(item)
+                    && !tile.showing_conclave()
                 {
                     let tinted = crate::agent_message_ui::tinted(&sender, palette);
                     let bubble = plain(text.clone(), tinted, cx);
@@ -687,7 +734,8 @@ impl Workspace {
             }
 
             crate::workspace::ThreadItem::Stream => {
-                let visible = tile.revealed_stream().to_owned();
+                let revealed = tile.revealed_stream();
+                let visible = tile.shown_stream(revealed).to_owned();
                 let live = self.turn_shown(tile) || !tile.reveal.done(&tile.stream);
                 // A reference still arriving would paint its raw id, then jump to a title.
                 let visible = if live {
@@ -970,6 +1018,7 @@ impl Render for ThreadView {
         let mut probe = None;
         let returning = self.return_started;
         let mut content = (0, 0);
+        let mut quiet = false;
         let element = self.workspace.clone().update(cx, |app, cx| {
             let mut deferred_resume = false;
             let mut wants_older = false;
@@ -985,9 +1034,14 @@ impl Render for ThreadView {
                         }
                     }
                     scroll_up = tile.is_scrolled_up();
+                    quiet = tile.showing_conclave();
                     content = (
                         tile.messages.len().saturating_sub(tile.older.prepended),
-                        tile.stream.len(),
+                        if tile.has_stream_item() {
+                            tile.stream.len()
+                        } else {
+                            0
+                        },
                     );
                     need_frame = tile.advance_reveal(std::time::Instant::now());
                     deferred_resume = tile.take_deferred_resume();
@@ -1011,7 +1065,7 @@ impl Render for ThreadView {
             }
             element
         });
-        if scroll_up && content != self.last_content && self.last_content != (0, 0) {
+        if !quiet && scroll_up && content != self.last_content && self.last_content != (0, 0) {
             self.unseen = true;
         }
         if !scroll_up {

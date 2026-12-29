@@ -300,6 +300,7 @@ impl Workspace {
                     if let Some(tile) = self.tile_mut(key) {
                         tile.editing_message = None;
                         tile.notice = None;
+                        tile.reset_home_transcripts();
                         // The old transcript's fences describe a history that is gone.
                         tile.transcript_etag = None;
                         tile.prefix_etag = None;

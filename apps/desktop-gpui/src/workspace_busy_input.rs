@@ -4,15 +4,25 @@ use hermes_desktop_gpui::{busy_attachments, drafts::BusySend, gateway::Reply, wi
 
 impl Workspace {
     /// A fixed composer budget, independent of queue length and model-facing payload size.
-    pub(crate) fn queued_previews(pending: &[PendingAdmission]) -> Vec<String> {
+    pub(crate) fn queued_previews(
+        pending: &[PendingAdmission],
+        view: Option<hermes_desktop_gpui::conclave::View>,
+    ) -> Vec<String> {
         const ROWS: usize = 2;
         const CHARS: usize = 160;
         let mut previews = Vec::new();
         let mut count = 0;
-        for item in pending
-            .iter()
-            .filter(|item| item.status == "queued" && item.is_human_input())
-        {
+        for item in pending.iter().filter(|item| {
+            let agent = hermes_desktop_gpui::agent_messages::queued(item).is_some();
+            let audience = if agent {
+                hermes_desktop_gpui::conclave::View::Conclave
+            } else {
+                item.audience
+            };
+            item.status == "queued"
+                && item.is_human_input()
+                && view.is_none_or(|view| view == audience)
+        }) {
             count += 1;
             if previews.len() < ROWS {
                 let agent = hermes_desktop_gpui::agent_messages::queued(item);
@@ -62,6 +72,8 @@ impl Workspace {
         if draft.is_composing() || draft.text.trim().is_empty() {
             return;
         }
+        let audience = tile.transcript_view().unwrap_or_default();
+        let queued = queued || !audience.is_main();
         let steer_attachments = self.has_capability(STEER_ATTACHMENTS_CAPABILITY);
         let durable = queued || self.has_capability(DURABLE_STEER_CAPABILITY);
         let chips = busy_chips(tile.own_images());
@@ -125,6 +137,7 @@ impl Workspace {
                         BusySend::Steer
                     }),
                     delivery: OutboxDelivery::Queued,
+                    audience,
                     files,
                 });
             }
@@ -134,7 +147,7 @@ impl Workspace {
             });
             let mut message = Message::plain("user", text);
             message.display_kind = Some("composer_sending".into());
-            tile.push_message(message);
+            tile.push_view_message(audience, message);
             tile.sync_list_tail();
             tile.scroll_to_bottom();
             tile.notice = None;
@@ -174,7 +187,8 @@ impl Workspace {
         let chips = busy_chips(tile.images.iter().filter(|image| files.contains(&image.id)));
         match busy_attachments::busy_payload(&entry.text, &chips, false, true) {
             Ok(Some((text, attachments))) => {
-                tile.fill_outbox(text, attachments);
+                let audience = entry.audience;
+                tile.in_transcript(audience, |tile| tile.fill_outbox(text, attachments));
                 self.persist_workspace(cx);
                 true
             }
@@ -223,15 +237,18 @@ impl Workspace {
         } else {
             self.call(
                 operation,
-                Submit {
-                    session_id,
-                    input_id: entry.id,
-                    text: entry.text,
-                    typed_style: None,
-                    queued: Some(true),
-                    attachments: entry.attachments,
-                    enhance: self.enhance_flag(),
-                    voice: None,
+                hermes_desktop_gpui::conclave::SubmitInView {
+                    audience: entry.audience,
+                    submit: Submit {
+                        session_id,
+                        input_id: entry.id,
+                        text: entry.text,
+                        typed_style: None,
+                        queued: Some(true),
+                        attachments: entry.attachments,
+                        enhance: self.enhance_flag(),
+                        voice: None,
+                    },
                 },
                 cx,
             )
@@ -262,6 +279,7 @@ impl Workspace {
         let (session, epoch) = (snapshot.session_id.clone(), snapshot.authority_epoch);
         // Only an admission receipt names its chat; a steer receipt answers for the running turn.
         let admission = matches!(&reply, Reply::Result(value) if value.get("ref").is_some());
+        let mut steer_landed_here = false;
         let result = if admission {
             reply.decode::<Submit>().and_then(|receipt| match receipt {
                 SubmitReply::Admission(ack)
@@ -284,6 +302,7 @@ impl Workspace {
                     Ok(if steer.disposition.as_deref() == Some("next_turn") {
                         Landed::NextTurn
                     } else {
+                        steer_landed_here = steer.execution_generation == tile.generation;
                         Landed::Turn {
                             attachments_wait: steer.attachments_queued,
                         }
@@ -294,13 +313,19 @@ impl Workspace {
         };
         let entry = tile.outbox.remove(0);
         tile.send_attempts = 0;
-        if result.is_ok() && !tile.shows_recent(&entry.text) {
-            // Sent before this app restarted, so no bubble was waiting for it.
-            let mut message = Message::plain("user", entry.text.clone());
-            message.display_kind = Some("composer_sending".into());
-            tile.push_message(message);
+        if steer_landed_here {
+            tile.main_steer(entry.audience);
         }
-        tile.settle_busy(entry.text, &entry.attachments, result, cx);
+        tile.in_home_view(entry.audience, |tile| {
+            if result.is_ok() && !tile.shows_recent(&entry.text) {
+                // Sent before this app restarted, so no bubble was waiting for it.
+                let mut message = Message::plain("user", entry.text.clone());
+                message.display_kind = Some("composer_sending".into());
+                message.audience = entry.audience;
+                tile.push_message(message);
+            }
+            tile.settle_busy(entry.text, &entry.attachments, result, cx);
+        });
         tile.sync_list_tail();
         self.persist_workspace(cx);
         self.drain_outbox(key, false, cx);
@@ -341,7 +366,13 @@ impl Workspace {
                 Err("The turn no longer accepts steering. Send the message again.".into())
             }
         });
-        tile.settle_busy(text, &attachments, result, cx);
+        let view = hermes_desktop_gpui::conclave::View::Main;
+        if result.is_ok() {
+            tile.main_steer(view);
+        }
+        tile.in_home_view(view, |tile| {
+            tile.settle_busy(text, &attachments, result, cx)
+        });
         self.schedule_save(cx);
         cx.notify();
     }
@@ -434,6 +465,7 @@ impl Tile {
         {
             let mut message = Message::plain("user", text);
             message.display_kind = Some("composer_sending".into());
+            message.audience = self.transcript_view().unwrap_or_default();
             self.messages[index] = message;
             self.parsed_messages[index] = Default::default();
             self.reset_list();
@@ -544,7 +576,7 @@ mod tests {
     fn composer_queue_budget_bounds_many_long_multiline_human_entries_without_mutating_them() {
         let text = format!("first\r\n\tsecond\u{2028}{}\nlast", "🦀".repeat(1000));
         let items = vec![pending(&text, "queued", Some(false)); 1000];
-        let previews = Workspace::queued_previews(&items);
+        let previews = Workspace::queued_previews(&items, None);
         assert_eq!(previews.len(), 3);
         assert_eq!(previews[2], "+998 more queued");
         for preview in &previews[..2] {
@@ -571,15 +603,18 @@ mod tests {
             pending("finished", "terminal", Some(false)),
             pending("[IMPORTANT: Background process proc-1 exited (exit code 0).\nCommand: synthetic\nOutput:\ndone]", "queued", None),
         ]);
-        assert!(Workspace::queued_previews(&items).is_empty());
+        assert!(Workspace::queued_previews(&items, None).is_empty());
         items.push(pending("human one\nsecond line", "queued", None));
         items.push(pending("human two", "queued", Some(false)));
         assert_eq!(
-            Workspace::queued_previews(&items),
+            Workspace::queued_previews(&items, None),
             ["Queued · human one second line", "Queued · human two"]
         );
         items.push(pending("human three", "queued", Some(false)));
-        assert_eq!(Workspace::queued_previews(&items)[2], "+1 more queued");
+        assert_eq!(
+            Workspace::queued_previews(&items, None)[2],
+            "+1 more queued"
+        );
     }
 
     #[test]
@@ -591,7 +626,7 @@ mod tests {
         );
         item.display_kind = Some("agent_message".into());
         assert_eq!(
-            Workspace::queued_previews(&[item]),
+            Workspace::queued_previews(&[item], None),
             ["Queued · From Ana · Which port?"]
         );
     }
@@ -603,7 +638,7 @@ mod tests {
             pending(text, "queued", Some(false)),
             pending(&"é".repeat(160), "queued", None),
         ];
-        let previews = Workspace::queued_previews(&items);
+        let previews = Workspace::queued_previews(&items, None);
         assert_eq!(previews[0], format!("Queued · {}", text.replace('\n', " ")));
         assert_eq!(previews[1], format!("Queued · {}", "é".repeat(160)));
     }

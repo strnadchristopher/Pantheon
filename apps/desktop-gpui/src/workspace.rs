@@ -41,6 +41,10 @@ mod chrome;
 mod cleanup;
 #[path = "composer_effort.rs"]
 mod composer_effort;
+#[path = "workspace_conclave.rs"]
+mod conclave;
+#[path = "conclave_ui.rs"]
+mod conclave_ui;
 #[path = "workspace_connection.rs"]
 mod connection;
 #[path = "context_ui.rs"]
@@ -337,6 +341,7 @@ pub(crate) enum ThreadItem {
 }
 
 pub struct Tile {
+    conclave: Option<Box<conclave::HomeViews>>,
     pub artifacts: Vec<hermes_desktop_gpui::chat_files::Artifact>,
     pub key: u64,
     /// `messages` are a closed chat's last transcript shown while its resume runs.
@@ -484,7 +489,7 @@ enum Operation {
     /// The newest page of a Home that resumed without its transcript.
     NewestMessages(u64),
     /// The page of older messages at this cursor.
-    OlderMessages(u64, String),
+    OlderMessages(u64, String, Option<hermes_desktop_gpui::conclave::View>),
     StatusStack(status_stack_state::Request),
     /// Resolves one session id behind `@session:` transcript references to a title.
     SessionLink(String),
@@ -1138,6 +1143,9 @@ The quick brown fox jumps over the lazy dog.
             self.refresh_upstream(cx);
             return;
         }
+        if self.quiet_conclave_event(&event) {
+            return;
+        }
         if self.notice_event(&event, cx)
             || self.attention_event(&event, cx)
             || self.shared_row_event(&event, cx)
@@ -1166,6 +1174,7 @@ The quick brown fox jumps over the lazy dog.
         let voice_active = self.voice.has_call(key);
         let home = self.home.saved.owns(key);
         let manager = self.boards.open && self.is_manager_tile(key);
+        let main_header = (home && self.conclave_supported()).then(|| self.home_header(sid));
         let tile = self.tile_mut(key).expect("located tile");
         if tile.refreshing {
             self.hold(event);
@@ -1199,7 +1208,7 @@ The quick brown fox jumps over the lazy dog.
             let generation = event.generation().unwrap_or(tile.generation);
             if matches!(event.kind.as_str(), "tool.start" | "tool.complete")
                 && generation >= tile.generation
-                && tile.steps.record(generation, &event.kind, &event.payload)
+                && tile.record_home_tool(&event, generation, main_header)
             {
                 cx.notify();
             }
@@ -1318,9 +1327,20 @@ The quick brown fox jumps over the lazy dog.
             self.schedule_save(cx);
         }
         let tile = self.tile_mut(key).expect("located tile");
-        let voice_text =
-            (event.kind == "message.complete" && voice_active).then(|| tile.stream.clone());
-        self.voice_event(key, &event, voice_text);
+        if event.kind == "message.start" {
+            tile.flush_completing();
+            tile.home_turn_started(&event);
+        }
+        let suggest =
+            tile.knows_turn_view() && tile.turn_view().is_main() && !tile.showing_conclave();
+        let voice_text = (event.kind == "message.complete"
+            && voice_active
+            && tile.turn_view().is_main()
+            && tile.knows_turn_view())
+        .then(|| tile.shown_stream(&tile.stream).to_owned());
+        if tile.turn_view().is_main() {
+            self.voice_event(key, &event, voice_text);
+        }
         // Another client's prompt started this turn: its bubble goes in before the reply (user-echo-v1).
         let echoed = if event.kind == "message.start" {
             let awaiting_own = self.tile_ref(key).is_some_and(|tile| {
@@ -1337,7 +1357,9 @@ The quick brown fox jumps over the lazy dog.
         };
         if matches!(event.kind.as_str(), "message.start" | "message.complete") {
             self.observe_turn_edge(key, &event);
-            self.next_prompt_turn_edge(key, &event, cx);
+            if suggest {
+                self.next_prompt_turn_edge(key, &event, cx);
+            }
         }
         let can_retry_turn = self.gateway_features.contains("retry_with");
         let tile = self.tile_mut(key).expect("located tile");
@@ -1347,7 +1369,7 @@ The quick brown fox jumps over the lazy dog.
             tile.finish_reasoning();
         }
         if event.kind == "message.complete" {
-            tile.steps.settle();
+            tile.in_transcript(tile.turn_view(), |tile| tile.steps.settle());
         }
         tile.activity_event(&event.kind, &event.payload);
         if matches!(
@@ -1376,7 +1398,7 @@ The quick brown fox jumps over the lazy dog.
                 tile.flush_completing();
                 tile.reveal.reset();
                 if let Some(message) = echoed {
-                    tile.push_message(message);
+                    tile.push_turn_message(message);
                 }
                 if let Some(kind) = event.text("display_kind").filter(|kind| *kind != "hidden") {
                     let mut notice = Message::plain(
@@ -1395,7 +1417,7 @@ The quick brown fox jumps over the lazy dog.
                             && (kind == "auto_continue"
                                 || event.text("notification_category") == Some("diagnostic")))
                     {
-                        tile.push_message(notice);
+                        tile.push_turn_message(notice);
                     }
                 }
                 tile.running = true;
@@ -1417,7 +1439,7 @@ The quick brown fox jumps over the lazy dog.
                     }
                 }
             }
-            "message.delta" => {
+            "message.delta" if tile.knows_turn_view() => {
                 tile.finish_reasoning();
                 if let Some(text) = event.text("text") {
                     if push_stream_delta(
@@ -1439,11 +1461,14 @@ The quick brown fox jumps over the lazy dog.
                     tile.clear_stream();
                 }
             }
-            "message.interim" => {
+            "message.interim" if tile.knows_turn_view() => {
                 tile.finish_reasoning();
                 tile.flush_completing();
                 if let Some(text) = event.text("text") {
-                    tile.push_message(Message::plain("assistant", text.to_owned()));
+                    tile.push_turn_message(Message::plain(
+                        "assistant",
+                        tile.shown_stream(text).to_owned(),
+                    ));
                 }
                 tile.clear_stream();
             }
@@ -1460,6 +1485,7 @@ The quick brown fox jumps over the lazy dog.
                 tile.interrupting = false;
                 // Keep the user row ahead of a completion that arrived before admission receipt.
                 if let Submission::AwaitingReceipt(sent) = &tile.submission
+                    && tile.submit_view() == tile.turn_view()
                     && sent.voice_input.as_deref().is_none_or(|id| {
                         sent.voice_generation
                             .zip(event_generation)
@@ -1468,14 +1494,15 @@ The quick brown fox jumps over the lazy dog.
                     })
                 {
                     let sent = sent.clone();
-                    tile.push_message(Message::plain("user", sent.text.clone()));
+                    let audience = tile.submit_view();
+                    tile.push_view_message(audience, Message::plain("user", sent.text.clone()));
                     let spoken = sent.voice_input.is_some();
                     tile.transition_submission(Submission::CompletedBeforeReceipt(sent));
                     if let Some(send) = &mut tile.optimistic {
                         send.acknowledge();
                     }
                     if !spoken {
-                        tile.images.clear();
+                        tile.in_home_view(audience, |tile| tile.images.clear());
                     }
                     tile.animated_from = tile.messages.len();
                     tile.flush_transcript_activity();
@@ -1489,11 +1516,18 @@ The quick brown fox jumps over the lazy dog.
                             Some(ThreadItem::Stream)
                         )
                     });
-                let text = event
+                let full_text = event
                     .text("text")
                     .filter(|text| !text.is_empty())
-                    .unwrap_or(&tile.stream)
-                    .to_owned();
+                    .unwrap_or(&tile.stream);
+                let text = tile.shown_stream(full_text).to_owned();
+                let uncut = text == full_text;
+                if let Some(id) = event.payload["persisted_turn"]["final_assistant_row_id"]
+                    .as_u64()
+                    .filter(|&id| id > 0)
+                {
+                    tile.remember_main_steer(id, &text);
+                }
                 let thinking_duration_s = tile
                     .messages
                     .iter()
@@ -1502,19 +1536,26 @@ The quick brown fox jumps over the lazy dog.
                     .filter_map(|message| message.thinking_duration_s)
                     .sum::<u64>();
                 let failure = tile.turn_failure(&event, can_retry_turn);
-                let final_message = (failure.is_none() && !text.is_empty())
-                    .then(|| {
-                        let mut message = Message::plain("assistant", text.clone());
-                        message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
-                            .as_u64()
-                            .filter(|&id| id > 0);
-                        message.duration_s = duration;
-                        message.thinking_duration_s =
-                            (thinking_duration_s > 0).then_some(thinking_duration_s);
-                        message
-                    })
-                    .or(failure);
-                let should_drain = !tile_hidden
+                let mut final_message = (tile.knows_turn_view()
+                    && failure.is_none()
+                    && !text.is_empty())
+                .then(|| {
+                    let mut message = Message::plain("assistant", text.clone());
+                    message.row_id = event.payload["persisted_turn"]["final_assistant_row_id"]
+                        .as_u64()
+                        .filter(|&id| id > 0);
+                    message.duration_s = duration;
+                    message.thinking_duration_s =
+                        (thinking_duration_s > 0).then_some(thinking_duration_s);
+                    message
+                })
+                .or(failure.filter(|_| tile.knows_turn_view()));
+                if let Some(message) = &mut final_message {
+                    tile.tag_turn_row(message);
+                }
+                let should_drain = tile.shows_turn()
+                    && uncut
+                    && !tile_hidden
                     && !tile.is_scrolled_up()
                     && !tile.stream.is_empty()
                     && !tile.reveal.done(&tile.stream)
@@ -1532,7 +1573,7 @@ The quick brown fox jumps over the lazy dog.
                 } else {
                     let settled_index = final_message.as_ref().map(|_| tile.list_tail.prefix_len());
                     if let Some(message) = final_message {
-                        tile.push_message(message);
+                        tile.push_view_message(message.audience, message);
                     }
                     tile.clear_stream();
                     // The durable row replaces the stream at the same reading offset.
@@ -2671,12 +2712,19 @@ The quick brown fox jumps over the lazy dog.
             return false;
         };
         let sequence = tile.sequence;
+        let audience = tile.submit_view();
         let session_id = session.session_id.clone();
         if tile
-            .images
+            .composer_images(audience)
             .iter()
             .any(|image| image.staged.is_none() && image.reference.is_none())
         {
+            // The staging machinery is tied to the visible editor. Do not upload a different
+            // draft's chips on an automatic retry; opening the owning view drains it again.
+            if tile.transcript_view().is_some_and(|view| view != audience) {
+                self.hold_optimistic_send(key, cx);
+                return true;
+            }
             if self.wait_for_files(key, &text, typed) {
                 return true;
             }
@@ -2697,22 +2745,23 @@ The quick brown fox jumps over the lazy dog.
             .find(|tile| tile.key == key)
             .expect("submitting tile");
         let references = tile
-            .images
+            .composer_images(audience)
             .iter()
             .filter_map(|image| image.reference.as_deref())
             .collect::<Vec<_>>();
         let shown_text = hermes_desktop_gpui::session_ref::append(&text, &references);
         // A retried message is back on the composer as its words and chips.
-        let on_composer =
-            hermes_desktop_gpui::session_ref::append(&tile.draft.read(cx).text, &references)
-                == shown_text;
+        let on_composer = hermes_desktop_gpui::session_ref::append(
+            &tile.composer_draft(audience).read(cx).text,
+            &references,
+        ) == shown_text;
         let submitted_text = hermes_desktop_gpui::session_ref::append(
             expanded.as_deref().unwrap_or(&text),
             &references,
         );
         let typed = typed && expanded.is_none();
         let mut attachments: Vec<Attachment> = tile
-            .images
+            .composer_images(audience)
             .iter()
             .filter_map(|image| image.staged.clone())
             .collect();
@@ -2723,7 +2772,7 @@ The quick brown fox jumps over the lazy dog.
                 .map(|send| send.attachments.clone())
                 .unwrap_or_default();
         }
-        let typed = typed && tile.images.is_empty() && attachments.is_empty();
+        let typed = typed && tile.composer_images(audience).is_empty() && attachments.is_empty();
         let input_id = tile
             .optimistic
             .as_ref()
@@ -2739,26 +2788,32 @@ The quick brown fox jumps over the lazy dog.
         }
         if self.call(
             Operation::Submit(key),
-            Submit {
-                session_id,
-                input_id,
-                text: submitted_text.clone(),
-                typed_style: (typed && self.has_capability(WRITING_STYLE_CAPABILITY))
-                    .then_some(true),
-                attachments,
-                queued: None,
-                enhance: self.enhance_flag(),
-                voice: None,
+            hermes_desktop_gpui::conclave::SubmitInView {
+                audience,
+                submit: Submit {
+                    session_id,
+                    input_id,
+                    text: submitted_text.clone(),
+                    typed_style: (typed && self.has_capability(WRITING_STYLE_CAPABILITY))
+                        .then_some(true),
+                    attachments,
+                    queued: None,
+                    enhance: self.enhance_flag(),
+                    voice: None,
+                },
             },
             cx,
         ) && let Some(tile) = self.tile_mut(key)
         {
-            tile.images.clear();
-            tile.draft.update(cx, |editor, cx| {
-                if on_composer && !editor.is_composing() {
-                    editor.last_sent = editor.text.clone();
-                    editor.set_text(String::new(), cx);
-                }
+            tile.in_home_view(audience, |tile| {
+                tile.images.clear();
+                tile.draft.update(cx, |editor, cx| {
+                    if on_composer && !editor.is_composing() {
+                        editor.last_sent = editor.text.clone();
+                        editor.set_text(String::new(), cx);
+                    }
+                });
+                tile.scroll_to_bottom();
             });
             tile.transition_submission(Submission::AwaitingReceipt(Sent {
                 text: shown_text,
@@ -2767,7 +2822,6 @@ The quick brown fox jumps over the lazy dog.
                 voice_generation: None,
             }));
             tile.notice = None;
-            tile.scroll_to_bottom();
             true
         } else {
             self.hold_optimistic_send(key, cx);
@@ -2778,9 +2832,13 @@ The quick brown fox jumps over the lazy dog.
     pub fn restore_text(&mut self, cx: &mut Context<Self>) {
         let key = self.active;
         let tile = self.tile_mut(key).expect("active tile");
+        let audience = tile
+            .optimistic
+            .as_ref()
+            .map_or(tile.submit_view(), |send| send.audience);
         tile.optimistic = None;
         if let Some(recovery) = tile.take_recovery() {
-            tile.restore_message(&recovery.text, cx);
+            tile.in_home_view(audience, |tile| tile.restore_message(&recovery.text, cx));
         }
         cx.notify();
     }

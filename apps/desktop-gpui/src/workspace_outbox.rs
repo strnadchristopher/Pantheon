@@ -31,7 +31,12 @@ impl Workspace {
             typed: editor.has_typed_provenance() && tile.own_images().next().is_none(),
             attachments: Vec::new(),
             busy: None,
-            files: Vec::new(),
+            audience: tile.transcript_view().unwrap_or_default(),
+            files: if tile.transcript_view().is_some() {
+                tile.own_images().map(|image| image.id).collect()
+            } else {
+                Vec::new()
+            },
             delivery: OutboxDelivery::Queued,
         });
         tile.draft
@@ -66,6 +71,9 @@ impl Workspace {
         let Some(entry) = tile.outbox.first() else {
             return;
         };
+        if !entry.audience.is_main() && tile.transcript_view().is_none() {
+            return;
+        }
         let due = match entry.delivery {
             OutboxDelivery::Queued => true,
             OutboxDelivery::Failed { retry_on_attach } => retry_on_attach || manual,
@@ -148,24 +156,23 @@ impl Workspace {
             }
             return;
         };
-        if tile
-            .images
-            .iter()
-            .any(|image| image.staged.is_none() && image.reference.is_none())
-        {
+        let split = tile.transcript_view().is_some();
+        let images = || {
+            tile.images
+                .iter()
+                .filter(|image| !split || entry.files.contains(&image.id))
+        };
+        if images().any(|image| image.staged.is_none() && image.reference.is_none()) {
             self.stage_attachment(key, None, cx);
             return;
         }
-        let references = tile
-            .images
-            .iter()
+        let references = images()
             .filter_map(|image| image.reference.clone())
             .collect::<Vec<_>>();
-        let staged = tile
-            .images
-            .iter()
+        let staged = images()
             .filter_map(|image| image.staged.clone())
             .collect::<Vec<_>>();
+        let audience = entry.audience;
         let id = entry.id.clone();
         let typed = entry.typed && self.has_capability(WRITING_STYLE_CAPABILITY);
         let mut text = entry.text.clone();
@@ -184,8 +191,13 @@ impl Workspace {
             if let Some(entry) = tile.outbox.first_mut() {
                 entry.text = text.clone();
                 entry.attachments = attachments.clone();
+                if split {
+                    let files = std::mem::take(&mut entry.files);
+                    tile.images.retain(|image| !files.contains(&image.id));
+                } else {
+                    tile.images.clear();
+                }
             }
-            tile.images.clear();
         }
         let session_id = self
             .tabs
@@ -209,8 +221,14 @@ impl Workspace {
             submit,
             outbox_replay,
         };
-        if self.call(Operation::DeliverOutbox(key, id), request, cx)
-            && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())
+        if self.call(
+            Operation::DeliverOutbox(key, id),
+            hermes_desktop_gpui::conclave::SubmitInView {
+                submit: request,
+                audience,
+            },
+            cx,
+        ) && let Some(entry) = self.tile_mut(key).and_then(|tile| tile.outbox.first_mut())
             && let Some(next) = entry.delivery.transition(OutboxDelivery::Sending)
         {
             entry.delivery = next;
@@ -272,18 +290,14 @@ impl Workspace {
                 tile.send_attempts = 0;
                 let entry = tile.outbox.remove(0);
                 // Keep the local user row present while the authoritative snapshot catches up.
-                if !tile
-                    .messages
-                    .iter()
-                    .rev()
-                    .take(2)
-                    .any(|message| message.role == "user" && message.text() == entry.text)
-                {
-                    tile.push_message(hermes_desktop_gpui::wire::Message::plain(
-                        "user", entry.text,
-                    ));
-                    tile.animated_from = tile.messages.len();
-                }
+                tile.in_transcript(entry.audience, |tile| {
+                    if !tile.shows_recent(&entry.text) {
+                        let mut row = hermes_desktop_gpui::wire::Message::plain("user", entry.text);
+                        row.audience = entry.audience;
+                        tile.push_message(row);
+                        tile.animated_from = tile.messages.len();
+                    }
+                });
                 self.persist_workspace(cx);
                 // Use the owner's snapshot to display the admitted user row, including
                 // when the acknowledgement is a replay of an earlier admission.
@@ -301,7 +315,7 @@ impl Workspace {
         {
             let entry = tile.outbox.remove(index);
             tile.images.retain(|image| !entry.files.contains(&image.id));
-            tile.drop_sending_bubble(&entry);
+            tile.in_transcript(entry.audience, |tile| tile.drop_sending_bubble(&entry));
             self.persist_workspace(cx);
             self.drain_outbox(key, false, cx);
             cx.notify();
@@ -324,7 +338,9 @@ impl Workspace {
                 typed,
                 tile.messages.len(),
             ));
+            let audience = tile.transcript_view().unwrap_or_default();
             if let Some(send) = &mut tile.optimistic {
+                send.audience = audience;
                 send.after_row = tile.messages.iter().rev().find_map(|row| row.row_id);
                 send.attachment_names =
                     tile.images.iter().map(|image| image.name.clone()).collect();
@@ -367,9 +383,13 @@ impl Workspace {
         if tile.refreshing || tile.creating.is_some() || tile.staging {
             return;
         }
+        let scoped = tile.transcript_view().is_some();
         let Some(send) = &mut tile.optimistic else {
             return;
         };
+        if !send.audience.is_main() && !scoped {
+            return;
+        }
         // The running turn may be this message's own: the same id gets its receipt, not a second turn.
         if tile.running && !send.waiting() {
             return;
@@ -378,12 +398,15 @@ impl Workspace {
             return;
         }
 
-        for image in &mut tile.images {
-            // A file that could not be read has nothing to upload: its chip reads it again.
-            if !image.uploading && !(image.bytes.is_empty() && image.source.is_some()) {
-                image.error = None;
+        let audience = send.audience;
+        tile.in_home_view(audience, |tile| {
+            for image in &mut tile.images {
+                // A file that could not be read has nothing to upload: its chip reads it again.
+                if !image.uploading && !(image.bytes.is_empty() && image.source.is_some()) {
+                    image.error = None;
+                }
             }
-        }
+        });
         tile.take_recovery();
         tile.notice = None;
         tile.sync_list_tail();
@@ -439,9 +462,11 @@ impl Workspace {
             return;
         }
         let entry = tile.outbox.remove(index);
-        tile.drop_sending_bubble(&entry);
-        restore_images(tile, &entry.attachments);
-        tile.restore_message(&entry.text, cx);
+        tile.in_home_view(entry.audience, |tile| {
+            tile.drop_sending_bubble(&entry);
+            restore_images(tile, &entry.attachments);
+            tile.restore_message(&entry.text, cx);
+        });
         tile.draft.read(cx).focus.focus(window);
         tile.sync_list_tail();
         self.schedule_save(cx);
