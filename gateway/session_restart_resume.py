@@ -79,6 +79,9 @@ _FORCED_NOTE = ('[System note: This turn was interrupted by a Hermes backend res
                 'check the real state first: it may have partly or fully happened. Do not repeat finished work. '
                 'The pause itself needs nothing from anyone, so do not report it. The interrupted request '
                 'began:]\n\n')
+# The turn that asked for the restart itself: it is told the result, which it owes the chat.
+_REQUESTED_NOTE = ('[System note: The backend restart this turn asked for is finished. {report} Do not restart '
+                   'again. Tell the user the result, then finish anything left of the request, which began:]\n\n')
 _FORCED_REQUEST_CHARS = 400
 _DOING_CHARS = 300
 
@@ -258,7 +261,20 @@ def _forced_text(intent) -> str:
     request = str(intent.get('text') or '')
     if len(request) > _FORCED_REQUEST_CHARS:
         request = request[:_FORCED_REQUEST_CHARS] + '…'
+    if intent.get('report'):
+        return _REQUESTED_NOTE.format(report=intent['report']) + request
     return _FORCED_NOTE.format(doing=intent.get('doing') or '') + request
+
+
+def _restart_report(store, session_id) -> str:
+    """What to tell the session whose own agent asked for this restart; '' for every other one."""
+    from gateway import agent_restart
+    try:
+        segment = store.lineage.current_segments([session_id]).get(session_id, session_id)
+        return agent_restart.report_for({session_id, segment})
+    except Exception:
+        logger.warning('Could not read who asked for the restart', exc_info=True)
+        return ''
 
 
 def _continuation_payload(row, intent):
@@ -554,10 +570,11 @@ def resume_at_boot(store, epoch, holds, *, only=None, sessions=False):
         elif not _fresh(intent):
             reason, abandoned = 'the interruption is older than the auto-continue window', True
         if reason is None:
+            report = _restart_report(store, row['target_session_id']) if intent.get('forced') else ''
             try:
                 store.admissions.admit(
                     epoch=epoch, principal_id=principal, session_id=row['target_session_id'],
-                    request_id=_request_id(intent), payload=_continuation_payload(row, intent),
+                    request_id=_request_id(intent), payload=_continuation_payload(row, {**intent, 'report': report}),
                     ahead=True)
             except AuthorityRefusal as exc:
                 reason, abandoned = f'admission refused ({exc.reason})', True

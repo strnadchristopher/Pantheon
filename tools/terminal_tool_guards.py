@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
+from gateway.agent_restart import HOW_TO_RESTART, is_restart_request
 from tools.process_registry_wait_policy import completion_can_replace_a_wait
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -589,6 +590,8 @@ def gateway_lifecycle_block(
     # scan below would read the scripts it names on this host.
     if hosted_scope() is not None or not _is_supervised_gateway_process():
         return None
+    if env_type == "local" and is_restart_request(command):
+        return None  # terminal_tool hands it to gateway.agent_restart; it never reaches a shell
     from cron.lifecycle_guard import (
         _MAX_REFERENCED_SCRIPT_BYTES,
         HOST_INTERPRETER_KILL_REJECTION,
@@ -646,8 +649,7 @@ def gateway_lifecycle_block(
             "Blocked: command or referenced script cannot restart, stop, or "
             "uninstall the gateway from inside the gateway process. The gateway would "
             "kill this command before it could complete (SIGTERM propagates "
-            "to child processes). Run `hermes gateway restart` from a "
-            "separate shell outside the running gateway.",
+            f"to child processes). {HOW_TO_RESTART}",
             "error",
         )
     return None

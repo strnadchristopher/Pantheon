@@ -23,6 +23,8 @@ from __future__ import annotations
 import ast
 from typing import Optional
 
+from gateway.agent_restart import HOW_TO_RESTART
+
 # Modules with no way to spawn, signal or exec anything. Everything else (os, sys, subprocess,
 # importlib, ctypes, asyncio, multiprocessing, shutil, pty, hermes_tools, ...) keeps the scan.
 _INERT_IMPORTS = frozenset({
@@ -148,7 +150,7 @@ def lifecycle_guard_rejection(code: str) -> Optional[str]:
         "Blocked: cannot restart or stop the gateway from inside the "
         "gateway process. The gateway would kill this script before "
         "it could complete (SIGTERM propagates to child processes)."
-        f"{trigger} Run the lifecycle command from a shell outside the gateway. "
+        f"{trigger} {HOW_TO_RESTART} "
         "If the script only prints or writes that text as documentation, write it as "
         "straight-line top-level code (no def, lambda, class, loop, if, try or "
         "comprehension) that imports only pure stdlib modules (json, pathlib, re, "
