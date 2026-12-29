@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 INTENT_KEY = 'gateway.restart_resume.v1'
 PAYLOAD_KEY = 'restart_resume_v1'
+DROPPED_PREFIX = 'gateway.restart_resume.dropped.v1.'
 REQUEST_PREFIX = 'restart-resume:'
 MAX_ATTEMPTS = 2
 
@@ -122,6 +123,46 @@ def resumable(captured, outcome, row) -> bool:
     return _continues(row, forced) and (forced or _attempt(row) < MAX_ATTEMPTS)
 
 
+def gave_up(captured, outcome, row) -> bool:
+    """Whether a restart cut ``row`` once more than a continuation may be cut, so nothing continues it."""
+    from gateway.run import _INTERRUPT_REASON_GATEWAY_RESTART
+    cause = ((captured or {}).get('result') or {}).get('interrupt_message')
+    return (outcome == 'interrupted' and cause == _INTERRUPT_REASON_GATEWAY_RESTART
+            and not _forced() and _attempt(row) >= MAX_ATTEMPTS)
+
+
+def note_dropped(store, admission_id, reason):
+    """Record that nothing will continue this interrupted turn, so its board card reads as broken rather
+    than as a turn a person stopped."""
+    try:
+        store.state_meta.set(DROPPED_PREFIX + admission_id, reason)
+    except Exception:
+        logger.warning('Could not record that %s will not continue', admission_id, exc_info=True)
+
+
+def dropped(store, record) -> bool:
+    return store.state_meta.get(DROPPED_PREFIX + record.admission_id) is not None
+
+
+def is_waiting(store, record) -> bool:
+    """Whether the ended turn ``record`` still has a continuation to come: the next gateway has not admitted
+    it yet, or ``record`` is a continuation that waits for a backend able to run it."""
+    if record.status != 'terminal' or record.outcome not in ('interrupted', 'failed'):
+        return False
+    intents = _read(store)[1]
+    return record.admission_id in intents or marker(record.payload).get('of') in intents
+
+
+def marker(payload) -> dict:
+    """What a continuation says about the turn it continues; empty for any other turn."""
+    return payload.get(PAYLOAD_KEY) or {}
+
+
+def input_seq(record) -> int:
+    """The place in the queue of the input ``record`` works on: a continuation brings no new input."""
+    return int(marker(record.payload).get('seq') or record.seq)
+
+
 def input_saved(store, row) -> bool:
     """Whether the killed turn of ``row`` saved its input. The user row carries the admission's
     ``submission_id``; an unstamped newest row holding the same text counts as saved."""
@@ -149,7 +190,7 @@ def mark(store, row, *, unsaved=False) -> bool:
               'principal_id': row['principal_id'], 'at': time.time(),
               'attempt': _attempt(row) + (0 if (forced := _forced()) else 1),
               # Read now: settling the row closes its transcript with a notice, which hides the last call.
-              'text': original, **({'forced': True, 'doing': _doing(store, row['target_session_id'])} if forced else {}),
+              'text': original, **_origin(row), **({'forced': True, 'doing': _doing(store, row['target_session_id'])} if forced else {}),
               **({'submission_id': submission_id(row)} if unsaved else {})}
     try:
         _update(store, lambda intents: {**intents, row['admission_id']: intent})
@@ -157,6 +198,14 @@ def mark(store, row, *, unsaved=False) -> bool:
         logger.warning('Could not record the restart resume intent for %s', row['admission_id'], exc_info=True)
         return False
     return True
+
+
+def _origin(row) -> dict:
+    """What every continuation of ``row`` keeps from the first turn: its place in the queue, and whether a
+    wake-up started it (nobody typed it, so it is not new input from a person)."""
+    kept = marker(row.get('payload') or {})
+    return {'seq': kept.get('seq') or row['seq'],
+            **({'wake': True} if kept.get('wake') or is_chat_wake(row) else {})}
 
 
 def _read(store):
@@ -208,14 +257,14 @@ def _continuation_payload(row, intent):
     if is_chat_wake(row):
         # The wake itself is spent and its envelope names that one delivery: go on as the chat's owner.
         return {'text': _forced_text(intent), 'display_v1': {'kind': 'hidden'},
-                PAYLOAD_KEY: {'of': intent['admission_id'], 'attempt': intent['attempt'],
+                PAYLOAD_KEY: {**_origin(row), 'of': intent['admission_id'], 'attempt': intent['attempt'],
                               'text': intent.get('text') or '', 'at': intent.get('at'), 'wait': 0}}
     dropped = (PAYLOAD_KEY,) if unsaved else _DROPPED_KEYS
     payload = {key: value for key, value in (row.get('payload') or {}).items() if key not in dropped}
     if not unsaved:
         note = _forced_text(intent) if intent.get('forced') else _NOTE + str(intent.get('text') or '')
         payload.update(text=note, display_v1={'kind': 'hidden'})
-    payload[PAYLOAD_KEY] = {'of': intent['admission_id'], 'attempt': intent['attempt'],
+    payload[PAYLOAD_KEY] = {**_origin(row), 'of': intent['admission_id'], 'attempt': intent['attempt'],
                             'text': intent.get('text') or '', 'at': intent.get('at'),
                             'wait': int(intent.get('wait') or 0), **({'submission_id': unsaved} if unsaved else {})}
     return payload
@@ -487,14 +536,14 @@ def resume_at_boot(store, epoch, holds, *, only=None, sessions=False):
             continue
         record = store.admissions.get(admission_id=admission_id)
         row = admission_row(record)
-        reason = None
+        reason, abandoned = None, False
         principal = row and (host_owner_subject() if is_chat_wake(row) else row['principal_id'])
         if row is None or row['status'] != 'terminal' or row['outcome'] != 'interrupted':
             reason = 'its admission did not settle interrupted'
         elif intent.get('session_id') in holds:
             reason = "a person's Stop holds the session's queue"
         elif not _fresh(intent):
-            reason = 'the interruption is older than the auto-continue window'
+            reason, abandoned = 'the interruption is older than the auto-continue window', True
         if reason is None:
             try:
                 store.admissions.admit(
@@ -502,7 +551,7 @@ def resume_at_boot(store, epoch, holds, *, only=None, sessions=False):
                     request_id=_request_id(intent), payload=_continuation_payload(row, intent),
                     ahead=True)
             except AuthorityRefusal as exc:
-                reason = f'admission refused ({exc.reason})'
+                reason, abandoned = f'admission refused ({exc.reason})', True
             except Exception:
                 # Leave the intent for the next boot rather than lose it; nothing ran.
                 logger.warning('Restart resume of %s failed; kept for the next boot', admission_id, exc_info=True)
@@ -513,6 +562,8 @@ def resume_at_boot(store, epoch, holds, *, only=None, sessions=False):
                             admission_id, row['target_session_id'], intent['attempt'], int(intent.get('wait') or 0))
         if reason is not None:
             logger.info('Not resuming restart-interrupted turn %s: %s', admission_id, reason)
+            if abandoned:
+                note_dropped(store, admission_id, reason)
         done.add((admission_id, json.dumps(intent, sort_keys=True)))
     if done:
         # Clear only the intents as read: a settlement that rewrote one meanwhile keeps its new state.
