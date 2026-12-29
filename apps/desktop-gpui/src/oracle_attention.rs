@@ -213,6 +213,16 @@ pub struct Row {
 }
 
 impl Row {
+    /// An agent's own ask (`ask:<id>`), not a prompt open in a chat: the main agent's chat has a card for it.
+    pub fn is_person_ask(&self) -> bool {
+        self.state == "needs_you"
+            && self
+                .ask
+                .as_ref()
+                .and_then(|ask| ask.prompt_id.as_deref())
+                .is_some_and(|id| id.starts_with("ask:"))
+    }
+
     /// The command an approval would run, when the row's line only describes it: it can be
     /// approved from the row, so it is never out of sight there.
     pub fn unseen_command(&self) -> Option<&str> {

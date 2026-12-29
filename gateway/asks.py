@@ -74,6 +74,12 @@ def open_for(store, session_id):
     return next((ask for ask in listed(store) if ask['session_id'] == session_id), None)
 
 
+def raised_since(store, session_id, seq):
+    """Whether *session_id* already stated an ask in turn *seq* or later, settled or not."""
+    return any(ask['session_id'] == session_id and ask['seq'] >= seq
+               for ask in _load(store.state_meta.get(KEY)).values())
+
+
 def create(store, *, session_id, seq, kind, text, why, level, project_id=None, choices=None, now=None):
     """Record what *session_id* needs, replacing its previous open ask. Repeating the same ask keeps the
     first record and the level it reached. *seq* is the turn that asked."""
@@ -100,6 +106,7 @@ def create(store, *, session_id, seq, kind, text, why, level, project_id=None, c
         for ask in asks.values():
             if ask['session_id'] == session_id and ask['state'] == 'open':
                 if (ask['kind'], ask['text']) == (kind, text):
+                    ask['seq'] = max(ask['seq'], seq)
                     return dict(ask)
                 _settle(ask, 'cleared', now, reason='replaced')
         asks[ask_id] = {
@@ -144,9 +151,17 @@ def above(level):
     return LEVELS[min(LEVELS.index(level) + 1, len(LEVELS) - 1)]
 
 
+def words(ask, choice='', text=''):
+    """The answer as the thread reads it: the choice's label, or what the person wrote."""
+    text = text.strip()
+    label = next((item['label'] for item in ask['choices'] if item['id'] == choice), '')
+    if bool(choice) == bool(text) or (choice and not label):
+        _refuse('Pick one of the choices or write an answer.')
+    return text or label
+
+
 def answer(store, ask_id, *, choice='', text='', now=None):
     """``(outcome, ask)``: ``accepted`` once, then ``already_answered``, or ``expired`` for a cleared ask."""
-    text = text.strip()
     now = time.time() if now is None else now
 
     def edit(asks):
@@ -155,10 +170,7 @@ def answer(store, ask_id, *, choice='', text='', now=None):
             return 'expired', dict(ask) if ask else None
         if ask['state'] == 'answered':
             return 'already_answered', dict(ask)
-        label = next((item['label'] for item in ask['choices'] if item['id'] == choice), '')
-        if bool(choice) == bool(text) or (choice and not label):
-            _refuse('Pick one of the choices or write an answer.')
-        _settle(ask, 'answered', now, answer=text or label)
+        _settle(ask, 'answered', now, answer=words(ask, choice, text))
         return 'accepted', dict(ask)
 
     return _change(store, edit)

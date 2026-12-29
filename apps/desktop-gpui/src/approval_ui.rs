@@ -267,6 +267,9 @@ impl Workspace {
                 .take(SHOWN)
                 .map(|prompt| self.prompt_card(tile, prompt, palette, cx)),
         );
+        if self.is_home(tile) {
+            cards.extend(self.ask_card(palette, cx));
+        }
         // Clear of the tile's edges, in line with the composer's own controls.
         cards
             .into_iter()
@@ -567,7 +570,7 @@ impl Workspace {
     }
 }
 
-fn shell(palette: Palette) -> Div {
+pub(super) fn shell(palette: Palette) -> Div {
     column()
         .relative()
         .w_full()
@@ -581,7 +584,7 @@ fn shell(palette: Palette) -> Div {
         .bg(palette.elevated)
 }
 
-fn heading(kind: WaitKind, title: String, tone: Hsla, palette: Palette) -> Div {
+pub(super) fn heading(kind: WaitKind, title: String, tone: Hsla, palette: Palette) -> Div {
     row()
         .items_start()
         .gap(px(8.))
@@ -618,7 +621,7 @@ fn body(id: &str, lines: &[String], palette: Palette) -> Scrollbar {
         .scrollbar(palette)
 }
 
-fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
+pub(super) fn note(text: impl Into<SharedString>, palette: Palette) -> Div {
     div()
         .text_size(scaled(12.5))
         .line_height(scaled(19.))

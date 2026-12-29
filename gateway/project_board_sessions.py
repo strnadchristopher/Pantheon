@@ -497,7 +497,8 @@ def _held(store, row, sid, seq, kind, text, why):
     """The projection of a turn that ended needing something: Needs You once its ask reached the person,
     In Progress while an agent holds it, None when it is settled. A card already Done raises nothing."""
     ask = asks.open_for(store, sid)
-    if ask is None and text and row['status'] != 'done':
+    # A turn that stated its ask through the tool is not read for a second one, even once that is settled.
+    if ask is None and text and row['status'] != 'done' and not asks.raised_since(store, sid, seq):
         ask = asks.create(store, session_id=sid, seq=seq, project_id=row['project_id'], kind=kind,
                           text=text, why=why, level='manager')
     if ask is None or ask['state'] != 'open':
@@ -557,6 +558,9 @@ def session_projection(authority, row, link=None):
     admission, result = judged
     if row['attempt'] and admission.seq <= row['prior_seq']:
         return cleared
+    if not _machinery(admission) and asks.open_for(store, sid):
+        # A quick turn may start and end between two reads of the board.
+        asks.clear(store, session_id=sid, before_seq=admission.seq, reason='the thread was given new input')
     successful = admission.status == 'terminal' and admission.outcome == 'completed' and not result.get('failed')
     summary = card_detail(result.get('error') or result.get('final_response')) or _UNFINISHED.get(
         admission.outcome or admission.status, str(admission.outcome or admission.status)[:240])

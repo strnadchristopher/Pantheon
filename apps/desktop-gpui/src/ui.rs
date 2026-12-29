@@ -3197,6 +3197,9 @@ impl Workspace {
                 .unwrap_or("Hermes")
         )
         .into();
+        if let Some(answer) = &self.home.attention.answer.editor {
+            tint_editor(answer, palette, cx);
+        }
         for tile in &self.tabs {
             tint_editor(&tile.draft, palette, cx);
             tint_editor(&tile.clarify, palette, cx);

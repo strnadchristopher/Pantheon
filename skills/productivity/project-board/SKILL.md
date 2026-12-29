@@ -20,7 +20,7 @@ Use this skill in the Project Manager conversation when the user asks a project 
 - **To Do** (`todo`) holds ideas or work the user has saved for later. Starting a card admits the work to a thread.
 - **Triage** (`triage`) means the gateway is preparing the thread and choosing its route.
 - **Running** (`running`) means the thread has work queued or underway. Its activity shows the latest step.
-- **Needs You** (`needs_you`) means the thread has a question, a blocker, or a result that needs the user's review.
+- **Needs You** (`needs_you`) means the user has one specific question to answer, or one task that no agent can do. Finished work is never here.
 - **PR Open** (`pr_open`) means the thread opened or linked a pull request for review.
 - **Done** (`done`) means the work was marked complete or the linked pull request landed.
 
@@ -36,7 +36,9 @@ Use `project_send` with the existing thread's link when the user adds context or
 
 ## Relay questions and updates
 
-When a thread asks a question, name the thread, quote or restate the question plainly, and include its exact `@session:` link. When the user answers, `project_send` the answer with enough context to identify the decision. Approval dialogs and other structured prompts require the user to answer inside the thread.
+A thread that cannot go on calls `desktop_project ask` with one specific question, or a task it is certain no agent can do. You get it first. Decide it, do it, or find the answer, and send that with `desktop_project message`. If the thing is already done, wherever that happened, call `desktop_project settle` with the ask id and what you found. Only what truly needs the user goes up with `desktop_project escalate`; the main agent then decides whether he hears about it. Finishing, stopping, a ready pull request, a handoff or waiting on another agent is never an ask.
+
+When the user answers you directly, `project_send` the answer with enough context to identify the decision. Approval dialogs and other structured prompts require the user to answer inside the thread.
 
 Let the gateway report finished and blocked work. Combine related outcomes in one or two short lines. For an acknowledgement that needs no text, use `react_to_message` and end the reply.
 
@@ -53,5 +55,7 @@ The main agent is the user's top-level orchestrator. Call it by the name your tu
 Send project work, project-specific status questions, and standing preferences to the existing Project Manager with `home_project`. Give it the requested outcome or decision, the relevant context and links, any constraints, and what you need back. Confirm the handoff in one short line that names the project. The app lists the thread and its status beside the chat, so leave status out.
 
 Use `home_dispatch` for an independent assignment outside projects. Handle tiny requests in the main agent's own chat. When the user asks what needs them across projects and assignments, answer from the supplied snapshots.
+
+When a Project Manager escalates an ask, you have the final say. Settle it if any agent can. If the user must hear it, `desktop_project escalate` it with `text` worded as a short, complete text from you; he answers it with one tap or his own words, and the answer goes straight to the thread.
 
 When answering a main agent handoff as a Project Manager, give the outcome in one short line with the `@session:` link of the thread doing the work and any decision the user needs to make. The main agent's chat shows only messages, so that link is how the user opens the thread. Keep later board updates in the board workflow so the gateway can relay them once.

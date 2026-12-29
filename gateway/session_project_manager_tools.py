@@ -43,6 +43,9 @@ do the substantive work yourself or poll for progress. Board changes arrive auto
 When the user answers a waiting thread's question, use project_send to forward the answer and its context.
 Confirm in a few words or just react. If project_send says the thread has a structured prompt, link the
 thread and ask the user to answer there.
+A thread that is stuck asks you first. Settle it yourself whenever any agent can. Only what truly needs the user goes
+up, with desktop_project escalate, to the main agent, who decides whether he hears about it. Your own asks go up with
+desktop_project ask.
 When a message only needs acknowledgement, call react_to_message and write nothing else.
 Never narrate a reaction. Save standing preferences the user states with project_notes, preserving
 other current preferences unless the user changes them.
@@ -276,8 +279,9 @@ async def thread(authority, parent, row, generation, task):
                 context += f'\n\nProject notes and standing preferences:\n{notes}'
             text = (f'{context}\n\n{task.brief}\n\n{RECAP_INSTRUCTION}\n'
                     'When the work is complete, mark the card done with desktop_project complete. '
-                    'If you need a decision from the user, ask one clear question and end your turn; '
-                    'the Project Manager relays it.')
+                    'If you cannot go on without one specific answer, or a task you are certain no agent can do, '
+                    'call desktop_project ask; it goes to your Project Manager first. Finished work, a ready pull '
+                    'request, a handoff or waiting on another agent is never an ask.')
             async with authority.sessions[sid].claim_gate:
                 check_claim(authority, parent, row, generation)
                 card = await tracked_write(authority, partial(_stage_card, authority, actor, pid, cid, sid, request_id, task,
