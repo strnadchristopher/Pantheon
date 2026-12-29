@@ -136,7 +136,7 @@ def missed_ask(sid, entry):
 def person_ask(ask):
     """An agent's ask that reached the person (``gateway.asks``), in a question's shape: each answer is one
     tap, or he writes his own. A task he does himself is answered with Done."""
-    labels = [choice['label'] for choice in ask['choices']] or ['Done']
+    labels = [choice['label'] for choice in ask['choices']] or (['Done'] if ask['kind'] == 'task' else [])
     return _ask(ask['message'] or ask['text']), {
         'kind': 'clarify', 'session_id': ask['session_id'], 'prompt_id': 'ask:' + ask['id'],
         'execution_generation': 0, 'command': '', 'multi_select': False, 'free_text': True,

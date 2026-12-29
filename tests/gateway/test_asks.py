@@ -108,3 +108,20 @@ def test_new_input_clears_older_asks_only(store):
     _ask(store, seq=4)
     assert asks.clear(store, session_id='thread', before_seq=4) == []
     assert len(asks.clear(store, session_id='thread', before_seq=5)) == 1
+
+
+@pytest.mark.parametrize('asked, reworded, offered', [
+    ('May I restart the server?', '', ['Yes', 'No']),
+    ('Ship it now?', '', ['Yes', 'No']),
+    ('Which branch should I use?', '', []),
+    ('Should I use red or blue?', '', []),
+    ('May I restart the server?', 'When may Sam restart the server?', []),
+    ('When may I restart the server?', 'May Sam restart the server now?', ['Yes', 'No']),
+])
+def test_yes_and_no_are_offered_only_when_they_answer_the_question(store, asked, reworded, offered):
+    from gateway.session_home_attention import person_ask
+    ask = asks.create(store, session_id='s', seq=1, kind='question', text=asked, why='It is live.', level='main')
+    ask = asks.climb(store, ask['id'], 'person', reworded)
+    assert [choice['label'] for choice in ask['choices']] == offered
+    _, prompt = person_ask(ask)
+    assert [choice['label'] for choice in prompt['choices']] == offered and prompt['free_text']
