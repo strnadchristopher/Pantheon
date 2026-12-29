@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
+import json
 from time import time as wall_time
 from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
@@ -95,6 +96,31 @@ def stamp_data_use(message: MutableMapping[str, Any], requires: list[str]) -> No
         return
     message[DATA_USE] = list(requires)
     _set_display_metadata_key(message, DATA_USE, list(requires))
+
+
+# Agent messages a ``desktop_project`` call delivered, inside its tool row's ``display_metadata``: the display
+# history drops tool results, so this is how the sender's transcript still links the recipient after a reload.
+AGENT_MESSAGES_SENT = "agent_messages_sent"
+
+
+def agent_messages_sent(tool_name: str, result: Any) -> list[dict[str, Any]]:
+    """``[{call, agent_name, session_id, status, role?, project?}]`` for a delivered agent message, else ``[]``.
+    ``call`` is the position in a bridged batch; each entry runs as its own call, so it is 0."""
+    if tool_name != "desktop_project" or not isinstance(result, str):
+        return []
+    try:
+        sent, _ = json.JSONDecoder().raw_decode(result.lstrip())
+    except ValueError:
+        return []
+    if not (isinstance(sent, dict) and sent.get("success") and sent.get("session_id") and sent.get("to") and sent.get("status")):
+        return []
+    return [{"call": 0, "agent_name": sent["to"], "session_id": sent["session_id"], "status": sent["status"],
+             **{key: sent[key] for key in ("role", "project") if sent.get(key)}}]
+
+
+def stamp_agent_messages_sent(message: MutableMapping[str, Any], tool_name: str, result: Any) -> None:
+    if sent := agent_messages_sent(tool_name, result):
+        _set_display_metadata_key(message, AGENT_MESSAGES_SENT, sent)
 
 
 # What the user typed on a turn a ``pre_llm_call`` hook vetoed, kept inside ``display_metadata``. The row's

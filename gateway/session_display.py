@@ -51,7 +51,7 @@ def restore_display(committed):
     if isinstance(committed, dict) and committed.get('kind') == AGENT_MESSAGE:
         sender = committed.get('sender')
         if (set(committed) != {'kind', 'sender'} or not isinstance(sender, dict)
-                or set(sender) != {'agent_name', 'session_id'} or not all(isinstance(v, str) and v for v in sender.values())):
+                or not {'agent_name', 'session_id'} <= set(sender) <= {'agent_name', 'session_id', 'role', 'project'} or not all(isinstance(v, str) and v for v in sender.values())):
             raise AuthorityRefusal('invalid_params')
         return committed
     if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview'}:

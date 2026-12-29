@@ -5306,6 +5306,60 @@
         "title": "AdmissionStatus",
         "type": "object"
       },
+      "AgentMessageSent": {
+        "additionalProperties": false,
+        "description": "An agent message this call delivered (``agent.message_metadata.agent_messages_sent``). The stored tool\nrow carries the same list as ``display_metadata.agent_messages_sent``.",
+        "properties": {
+          "call": {
+            "title": "Call",
+            "type": "integer"
+          },
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project"
+          }
+        },
+        "required": [
+          "call",
+          "agent_name",
+          "session_id",
+          "status"
+        ],
+        "title": "AgentMessageSent",
+        "type": "object"
+      },
       "AgentPluginRow": {
         "additionalProperties": false,
         "description": "``methods_tools._plugin_rows`` + ``plugins_cmd_catalog.catalog_row_fields`` provenance.",
@@ -5553,6 +5607,30 @@
           "session_id": {
             "title": "Session Id",
             "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Role"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project"
           }
         },
         "required": [
@@ -53269,6 +53347,21 @@
             ],
             "default": null,
             "title": "Image Path"
+          },
+          "agent_messages_sent": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/AgentMessageSent"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Agent Messages Sent"
           }
         },
         "required": [

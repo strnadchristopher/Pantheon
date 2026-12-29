@@ -153,6 +153,8 @@ class AgentSender(Payload):
 
     agent_name: str
     session_id: str
+    role: str | None = None  # main | manager | thread
+    project: str | None = None
 
 
 class UserEcho(Payload):
@@ -512,6 +514,18 @@ class ToolStartPayload(Payload):
 event("tool.start", ToolStartPayload, doc="A tool call began (stable id + full args).")
 
 
+class AgentMessageSent(Payload):
+    """An agent message this call delivered (``agent.message_metadata.agent_messages_sent``). The stored tool
+    row carries the same list as ``display_metadata.agent_messages_sent``."""
+
+    call: int
+    agent_name: str
+    session_id: str
+    status: str
+    role: str | None = None
+    project: str | None = None
+
+
 class ToolCompletePayload(Payload):
     """``tool_progress._on_tool_complete``; ``todos``/``revision`` merged in for the todo tools."""
 
@@ -527,6 +541,7 @@ class ToolCompletePayload(Payload):
     revision: int | None = None
     labels: list[ToolLabel] | None = None
     image_path: str | None = None  # local image the call produced or looked at (agent.terminal_image.tool_image_path)
+    agent_messages_sent: list[AgentMessageSent] | None = None
 
 
 event("tool.complete", ToolCompletePayload, doc="A tool call finished: parsed result, summary, optional diff / todo snapshot.")

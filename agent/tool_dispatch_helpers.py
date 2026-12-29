@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
-from agent.message_metadata import stamp_message_timestamp
+from agent.message_metadata import stamp_agent_messages_sent, stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.patch_parser import PatchShape, patch_shape
 from tools.context import acting_for_tid
@@ -590,6 +590,7 @@ def make_tool_result_message(
             message["_tool_output_risk"] = risk_metadata
     if effect_disposition is not None:
         message["effect_disposition"] = effect_disposition
+    stamp_agent_messages_sent(message, name, content)
     return message
 
 

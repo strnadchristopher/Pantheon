@@ -7,12 +7,14 @@ import pytest
 
 from gateway import project_board_sessions as sessions
 from gateway import session_agent_message as messages, session_home_dispatch as dispatch
-from gateway.agent_identity import agent_name, assign_agent
+from agent.tool_dispatch_helpers import make_tool_result_message
+from gateway.agent_identity import MESSAGING_NOTE, agent_name, assign_agent
 from gateway.response_filters import display_kind_for_event, persisted_user_metadata_for_event
 from gateway.session_authority import SessionAuthority
 from gateway.session_cli_turn import cli_turn
 from gateway.session_local import create_local_session
 from gateway.session_operator import is_viewer_input
+from gateway.run_turn_progress import _tool_complete_payload
 from gateway.session_results import execution_result
 from hermes_cli import project_board, projects_db
 from hermes_cli.sqlite_util import write_txn
@@ -21,6 +23,7 @@ from tests.gateway.test_project_manager import board_thread, project_gateway, re
 from tests.gateway.test_shared_home import _resume, synthetic_owner
 from tests.waiting import async_wait_until
 from tools import project_tools
+from tui_gateway.server import _history_to_messages
 from tui_gateway.user_echo import admission_user_echo
 
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
@@ -79,7 +82,7 @@ async def test_two_threads_exchange_messages_signed_by_the_gateway(tmp_path, mon
 
         asked, answered = seen[1], seen[2]
         assert (asked.kind, asked.metadata['agent_message']) == (
-            'agent_message', {'agent_name': ada, 'session_id': first})
+            'agent_message', {'agent_name': ada, 'session_id': first, 'role': 'thread', 'project': 'Sample project'})
         assert asked.text == f'From {ada}, another project agent:\n\nWhich port? @file:secret'
         assert 'not from the user' in asked.api and asked.api.endswith('Which port? @file:secret')
         assert asked.author['is_bot'] is True and asked.author['name'] == ada
@@ -89,7 +92,8 @@ async def test_two_threads_exchange_messages_signed_by_the_gateway(tmp_path, mon
         payload = {'payload': dict(row.payload), 'request_id': row.request_id}
         assert not is_viewer_input(payload), 'another agent never holds the person\'s own-input permissions'
         assert sessions._machinery_payload(row.payload)
-        assert admission_user_echo(payload)['agent_sender'] == {'agent_name': ada, 'session_id': first}
+        assert admission_user_echo(payload)['agent_sender'] == {
+            'agent_name': ada, 'session_id': first, 'role': 'thread', 'project': 'Sample project'}
 
 
 @pytest.mark.asyncio
@@ -268,3 +272,68 @@ async def test_the_main_agent_steers_a_project_thread_it_did_not_start(tmp_path,
         assert 'project thread' in results[1]['error'], 'an ordinary chat is not an assignment'
         (sid, text), = seen
         assert sid == thread and text.startswith('From ') and text.endswith('Use port 9')
+
+
+@pytest.mark.asyncio
+async def test_agents_find_each_other_and_an_assignment_outside_projects_takes_part(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        use_owner(env, monkeypatch)
+        home = (await _resume(env.viewer))['session_id']
+        near, ada = agent_thread(env, 'voice')
+        _, done = agent_thread(env, 'screen')
+        with sessions.database(env.authority) as db, write_txn(db):
+            project_board.update(db, project_board.get(db, env.pid, 'screen'), status='done')
+        loose = (await sessions.create_task_chat(env.authority, env.owner, 'loose', None)).session_id
+        name = agent_name(env.authority, loose)
+        env.store.state_meta.set(dispatch._ACTIVE, json.dumps({loose: {
+            'principal': env.owner.subject, 'request_id': 'loose', 'title': 'Loose', 'phase': 'new'}}))
+        assert MESSAGING_NOTE in sessions.project_guidance(env.authority, loose)
+        assert MESSAGING_NOTE in sessions.project_guidance(env.authority, near)
+        found, sent, heard = {}, [], []
+
+        async def model(event):
+            sid = event.source.chat_id
+            if event.text == 'Start':
+                for key, project in (('all', ''), ('one', 'sample project'), ('none', 'Nowhere')):
+                    found[key] = json.loads(await asyncio.to_thread(
+                        project_tools._message_action, {'action': 'agents', 'name': project}, sid))
+                sent.append(await message(sid, name, 'Which file?'))
+            else:
+                heard.append((sid, cli_turn(event.message_id)['api_text']))
+                if sid == loose:
+                    sent.append(await message(sid, near, 'That one'))
+            execution_result.get()['result'] = {'final_response': 'Done.', 'failed': False}
+            return 'Done.'
+
+        env.runner._handle_message = model
+        await rpc(env.viewer, 'prompt.submit', session_id=near, input_id='go', text='Start')
+        await async_wait_until(lambda: len(heard) == 2, what='the assignment answered')
+        assert found['all']['you'] == {'agent_name': ada, 'session_id': near, 'role': 'thread', 'project': 'Sample project'}
+        listed = {item['agent_name']: item for item in found['all']['agents']}
+        assert listed[name]['session_id'] == loose and listed[name]['state'] == 'idle'
+        assert {item['role'] for item in listed.values()} == {'main', 'manager', 'thread'}
+        assert home in {item['session_id'] for item in listed.values()}
+        assert not {ada, done} & set(listed)
+        assert [item['role'] for item in found['one']['agents']] == ['manager', 'thread']  # finished ones, when named
+        assert found['one']['agents'][1]['agent_name'] == done and found['none']['agents'] == []
+        assert [item['success'] for item in sent] == [True, True], sent
+        assert (sent[0]['session_id'], sent[0]['role']) == (loose, 'thread') and 'project' not in sent[0]
+        assert [sid for sid, _ in heard] == [loose, near]
+        assert "main agent's assignments" in heard[1][1]
+
+
+def test_the_sender_keeps_a_typed_record_live_and_after_a_reload():
+    result = json.dumps({'success': True, 'to': 'Bo', 'session_ref': '@session:s2', 'session_id': 's2', 'role': 'thread',
+                         'project': 'Other', 'status': 'queued'})
+    sent = [{'call': 0, 'agent_name': 'Bo', 'session_id': 's2', 'status': 'queued', 'role': 'thread', 'project': 'Other'}]
+    assert _tool_complete_payload('c1', 'desktop_project', {}, result)['agent_messages_sent'] == sent
+    # A bridged call: the transcript keeps ``tool_call``, the row knows the tool that ran.
+    call = {'id': 'c1', 'type': 'function', 'function': {'name': 'tool_call', 'arguments': '{}'}}
+    row, = [item for item in _history_to_messages([
+        {'role': 'assistant', 'content': '', 'tool_calls': [call]},
+        make_tool_result_message('desktop_project', result, 'c1')]) if item['role'] == 'tool']
+    assert row['display_metadata']['agent_messages_sent'] == sent
+    for name, text in (('desktop_project', '{"success": false, "error": "No agent"}'), ('desktop_project', 'broken'),
+                       ('desktop_project', '{"success": true, "id": "p"}'), ('terminal', result)):
+        assert 'agent_messages_sent' not in _tool_complete_payload('c1', name, {}, text)
+        assert 'display_metadata' not in make_tool_result_message(name, text, 'c1')
