@@ -15,6 +15,10 @@ semantics are preserved, while other BaseExceptions stay contained.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import threading
+
 import pytest
 
 from agent.i18n import t
@@ -143,3 +147,59 @@ async def test_turn_exception_text_stays_in_log_not_chat(tmp_path, monkeypatch, 
     assert secret not in reply
     assert "Incorrect API key" not in reply and "PermissionError" not in reply
     assert "Incorrect API key provided" in caplog.text
+
+
+_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("turn_scope", default="")
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_turn_closed_by_another_thread_only_unwinds(monkeypatch, scoped):
+    """Garbage collection closes a turn its loop left behind, on any thread and under any lock. Sending
+    the error notice or authorizing the sender from there looked the platform up in the plugin registry
+    and deadlocked plugin discovery. ``scoped``: resetting a context variable outside the turn's context
+    turns the close into a ``ValueError``, which must not read as a failed turn either."""
+    unwound: list[bool] = []
+
+    async def handler(event):
+        token = _SCOPE.set("turn")
+        try:
+            await asyncio.Event().wait()
+        finally:
+            unwound.append(True)
+            if scoped:
+                _SCOPE.reset(token)
+
+    adapter = _make_adapter(handler)
+    event = _event()
+    turn = adapter._process_message_in_task(event, build_session_key(event.source))
+    calls: list[str] = []
+
+    async def start_and_leave():
+        task = asyncio.create_task(turn)
+        while turn.cr_await is None or not adapter._active_sessions:
+            await asyncio.sleep(0)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        for name in ("warning_text", "_release_turn_marker", "_run_processing_hook", "_stop_typing_refresh"):
+            monkeypatch.setattr(adapter, name, lambda *a, _name=name, **k: calls.append(_name))
+        return task
+
+    loop = asyncio.new_event_loop()
+    task = loop.run_until_complete(start_and_leave())
+    errors: list[BaseException] = []
+
+    def close():
+        try:
+            turn.close()
+        except BaseException as exc:
+            errors.append(exc)
+
+    closer = threading.Thread(target=close)
+    closer.start()
+    closer.join(10)
+    assert not closer.is_alive()
+    assert unwound == [True], "the turn must have been waiting in its handler"
+    assert calls == [] and adapter.sent == []
+    assert [type(e) for e in errors] == ([ValueError] if scoped else [])
+    task._log_destroy_pending = False
+    loop.close()
