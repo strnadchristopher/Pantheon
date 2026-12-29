@@ -29,6 +29,63 @@ impl Tile {
         }
     }
 
+    /// The words of a sent message; the references that closed it become named chips again.
+    pub(super) fn take_references(&mut self, text: &str, cx: &mut Context<Workspace>) -> String {
+        let (body, references) = hermes_desktop_gpui::session_ref::detach(text, |last| {
+            self.images
+                .iter()
+                .any(|image| image.reference.as_deref() == Some(last))
+        });
+        let chips =
+            !references.is_empty() || self.images.iter().any(|image| image.reference.is_some());
+        let body = if chips && body == ATTACHED_ONLY {
+            ""
+        } else {
+            body
+        };
+        for reference in references {
+            if self
+                .images
+                .iter()
+                .any(|image| image.reference.as_deref() == Some(reference))
+            {
+                continue;
+            }
+            let name = session_links::SessionLinks::chip_name(reference, cx);
+            self.push_reference(name, reference.to_owned());
+        }
+        body.to_owned()
+    }
+
+    /// Puts a message that was not delivered back on the composer, above what is there.
+    pub(super) fn restore_message(&mut self, text: &str, cx: &mut Context<Workspace>) {
+        let mut text = self.take_references(text, cx);
+        self.draft.update(cx, |editor, cx| {
+            if !text.is_empty() && !editor.text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&editor.text);
+            editor.set_text(text, cx);
+        });
+    }
+
+    pub(super) fn push_reference(&mut self, name: String, reference: String) {
+        self.next_image += 1;
+        self.images.push(PastedImage {
+            id: self.next_image,
+            name,
+            ext: "",
+            bytes: Vec::new(),
+            staged: None,
+            reference: Some(reference),
+            error: None,
+            uploading: false,
+            source: None,
+            preview: None,
+            duration_s: None,
+        });
+    }
+
     /// A normal send is on its way to the gateway but not submitted yet.
     pub(super) fn is_preparing_send(&self) -> bool {
         self.optimistic.as_ref().is_some_and(|send| {

@@ -81,6 +81,34 @@ impl SessionLinks {
         true
     }
 
+    /// What a chip for `token` is called. An unseen reference is asked for, and its chip is
+    /// renamed by `resolve_session_links` when the answer lands.
+    pub(crate) fn chip_name(token: &str, cx: &mut App) -> String {
+        if let Some(id) = token.strip_prefix(hermes_desktop_gpui::card_ref::PREFIX) {
+            return format!("Card {id}");
+        }
+        if let Some(name) = Self::shown_name(token, cx) {
+            return name;
+        }
+        cx.default_global::<Self>().wanted.insert(token.to_owned());
+        session_ref::PENDING_LABEL.to_owned()
+    }
+
+    fn shown_name(token: &str, cx: &App) -> Option<String> {
+        match cx.try_global::<Self>()?.shown.get(token)? {
+            Shown::Open(title) => {
+                let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+                Some(if title.is_empty() {
+                    "Untitled chat".into()
+                } else {
+                    title
+                })
+            }
+            Shown::Unavailable(label) => Some(label.clone()),
+            Shown::Pending => None,
+        }
+    }
+
     /// The title a resolved reference to `id` showed, for opening its tile.
     pub(crate) fn title(id: &str, cx: &App) -> Option<String> {
         cx.try_global::<Self>()?
@@ -260,9 +288,24 @@ pub(crate) fn open(id: String, window: &mut Window, cx: &mut App) {
 }
 
 impl Workspace {
+    fn name_pending_chips(&mut self, cx: &mut Context<Self>) {
+        for image in self.tabs.iter_mut().flat_map(|tile| &mut tile.images) {
+            if image.name == session_ref::PENDING_LABEL
+                && let Some(name) = image
+                    .reference
+                    .as_deref()
+                    .and_then(|token| SessionLinks::shown_name(token, cx))
+            {
+                image.name = name;
+                cx.notify();
+            }
+        }
+    }
+
     /// Answers newly seen references: other profiles and chats the window
     /// already lists resolve at once; the rest ask the stored listing by id.
     pub(super) fn resolve_session_links(&mut self, cx: &mut Context<Self>) {
+        self.name_pending_chips(cx);
         let wanted = SessionLinks::take_wanted(cx);
         let mut answers = Vec::new();
         for token in wanted {

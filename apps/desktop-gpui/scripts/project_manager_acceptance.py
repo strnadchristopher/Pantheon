@@ -12,6 +12,7 @@ import json
 import time
 
 from parity_driver import apply_rect, require
+from session_ref_acceptance import drop_sidebar_row
 
 PROJECT = "Gimme"
 SESSION = "pm-p_gimme"
@@ -403,6 +404,7 @@ def journey(window, out, log):
     check_thread(window, out, log)
     check_pane(window, out)
     check_drag(window, log)
+    drop_sidebar_row(window, out, "project-manager")
     check_reaction(window, out, log)
     check_states(window, out, log)
     check_narrow(window, out)
