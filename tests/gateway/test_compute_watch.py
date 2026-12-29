@@ -5,6 +5,7 @@ import json
 import pytest
 
 from gateway import compute_watch as watch
+from gateway.project_board_sessions import _machinery_payload
 from gateway.session_pending_work import will_wake
 from gateway.session_authority import SessionAuthority
 from gateway.session_contract import SessionRef, Submission
@@ -205,3 +206,18 @@ async def test_the_watcher_waits_until_the_gateway_has_started(tmp_path, monkeyp
             await async_wait_until(lambda: passes, what='first watcher pass')
         finally:
             env.authority._compute_watch.cancel()
+
+
+@pytest.mark.asyncio
+async def test_a_notice_is_never_read_as_the_users_words_at_any_level(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(watch, 'host_owner_subject', lambda: env.owner.subject)
+        sid, main, lead = board_thread(env, 'voice'), board_thread(env, 'main'), (await resolve(env))['session_id']
+        env.store.state_meta.set(watch.HOME_SESSION_KEY, main)
+        failed_job(sid)
+        for step in range(3):
+            await watch.deliver(env.authority, 1 + step * (watch.CLIMB_SECONDS + 1))
+        for chat, does in ((sid, 'queue it again'), (lead, 'get that agent to'), (main, 'get one of them to')):
+            [payload] = received(env, chat)
+            assert _machinery_payload(payload), 'the board would close an open ask and reopen a finished card'
+            assert does in payload['text'] and 'not the user' in payload['text']
