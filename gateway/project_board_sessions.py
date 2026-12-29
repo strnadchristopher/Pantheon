@@ -360,13 +360,6 @@ def reported_turn(store, sid, latest, *, asked=False):
     return judged[0] if judged else latest
 
 
-def restated(authority, sid):
-    """Whether the chat's latest turn ended silently, leaving its card on what it said before."""
-    store = authority_persistence(authority)
-    latest = store.admissions.latest_admission(session_id=sid, payload_marker='text') if sid else None
-    return bool(latest and latest.status == 'terminal' and _silent(latest, _settled(store, latest)))
-
-
 def _declared(store, sid, row, latest):
     """Whether a declared completion still holds: no user turn was admitted after it."""
     if not row['completed_by']:

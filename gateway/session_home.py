@@ -147,6 +147,20 @@ async def admit_completion(authority, batch_id, text):
         return await _admit_home(authority, batch_id, text, {'home_result': True}, COMPLETION_PRODUCER)
 
 
+async def completion_admission(authority, batch_id):
+    """The turn :func:`admit_completion` queued for *batch_id*, or None."""
+    from gateway.session_automation import route_wake_identity
+    store = authority_persistence(authority)
+    sid = await asyncio.to_thread(store.state_meta.get, HOME_SESSION_KEY)
+    live = authority.sessions.get(sid)
+    if live is None:
+        return None
+    identity = route_wake_identity(authority.runner, live.source, COMPLETION_PRODUCER, batch_id)
+    rows = await asyncio.to_thread(store.admissions.match, session_id=sid,
+                                   principal_id='automation:' + live.route, request_id=identity)
+    return rows[-1] if rows else None
+
+
 async def admit_project_note(authority, identity, note):
     return await _admit_home(authority, identity, f"{note['name']}: {note['line']}",
                              {'home_result': True, 'home_project': note}, PROJECT_NOTE_PRODUCER)

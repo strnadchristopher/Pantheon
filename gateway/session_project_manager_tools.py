@@ -9,7 +9,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from gateway import project_board_rpc as rpc, project_board_sessions as sessions
+from gateway import project_board_rpc as rpc, project_board_sessions as sessions, project_requests
 from gateway.agent_identity import agent_name, main_agent_name, manager_name
 from gateway.owner_identity import host_owner_subject, same_owner
 from gateway.session_authorities import async_owner_scope
@@ -229,13 +229,13 @@ async def _authorize(authority, parent, row, generation):
     return pid, SessionActor(principal, authority.profile_id, _CAPABILITIES, _TOOLSET)
 
 
-def _stage_card(authority, actor, pid, cid, sid, request_id, task):
+def _stage_card(authority, actor, pid, cid, sid, request_id, task, turn):
     with sessions.database(authority) as db, write_txn(db):
         db.execute("""INSERT INTO project_cards
-                      (project_id,id,owner,session_id,title,body,status,attempt,created_at,moved_at)
-                      VALUES(?,?,?,?,?,?,'triage',?,?,?) ON CONFLICT(project_id,id) DO NOTHING""",
+                      (project_id,id,owner,session_id,title,body,status,attempt,created_at,moved_at,request)
+                      VALUES(?,?,?,?,?,?,'triage',?,?,?,?) ON CONFLICT(project_id,id) DO NOTHING""",
                    (pid, cid, actor.subject, sid, ' '.join(task.title.split()), task.brief,
-                    request_id, board.now(), board.now()))
+                    request_id, board.now(), board.now(), turn))
         row = board.get(db, pid, cid)
         if row['session_id'] != sid or row['attempt'] != request_id or not rpc._own(actor, row):
             raise AuthorityRefusal('admission_conflict')
@@ -280,7 +280,8 @@ async def thread(authority, parent, row, generation, task):
                     'the Project Manager relays it.')
             async with authority.sessions[sid].claim_gate:
                 check_claim(authority, parent, row, generation)
-                card = await tracked_write(authority, partial(_stage_card, authority, actor, pid, cid, sid, request_id, task))
+                card = await tracked_write(authority, partial(_stage_card, authority, actor, pid, cid, sid, request_id, task,
+                                                              row['admission_id']))
                 try:
                     receipt = await authority.submit(actor, Submission(request_id, child, {'text': text}, 'queue'))
                 except (AuthorityRefusal, *STORE_FAILURES):
@@ -292,6 +293,13 @@ async def thread(authority, parent, row, generation, task):
                 await tracked_write(authority, partial(rpc._read, authority, rpc._change, card,
                                                        dict(status='running', model=model, detail=None)))
         return _started(sid, cid, receipt, await asyncio.to_thread(agent_name, authority, sid))
+
+
+def _join_request(db, pid, cid, turn):
+    with write_txn(db):
+        card = board.get(db, pid, cid)
+        db.execute('UPDATE project_cards SET request=? WHERE project_id=? AND id=?',
+                   (project_requests.for_send(db, card, turn), pid, cid))
 
 
 def _thread_card(db, pid, sid):
@@ -326,6 +334,7 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
             if existing:
                 return {'session_id': sid, 'status': existing.status}
             check_claim(authority, parent, row, generation)
+            join = partial(rpc._read, authority, _join_request, pid, current['id'], row['admission_id'])
             target_generation = authority.executing.get(sid)
             if target_generation is not None:
                 if authority.sessions[sid].controls.first_waiting(target_generation):
@@ -337,9 +346,11 @@ async def send_to_thread(authority, parent, row, generation, actor, pid, sid, te
                         raise
                 else:
                     if result.get('delivered') is not False:
+                        await tracked_write(authority, join)
                         return result
             if current['status'] in {'todo', 'triage'}:
                 raise AuthorityRefusal('session_busy', detail='Start the card before sending a follow-up.')
+            await tracked_write(authority, join)  # before the turn: a finished request must not swallow it
             receipt = await authority.submit(actor, Submission(request_id, ref, {'text': text}, 'queue'),
                                              resumes_hold=True)
             if receipt.status in {'queued', 'started'}:

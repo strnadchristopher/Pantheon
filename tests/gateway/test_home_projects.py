@@ -1,6 +1,7 @@
 """Oracle handoffs, reporting, and overview through canonical gateway admissions."""
 import asyncio
 import json
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -8,7 +9,7 @@ import pytest
 
 from agent.model_metadata import estimate_messages_tokens_rough
 from gateway import session_home_dispatch as dispatch, session_home_overview as overview
-from gateway import notifications, session_home_projects as reports
+from gateway import notifications, phone_push, session_home_projects as reports
 from gateway import session_project_manager_supervisor as supervisor, session_project_manager_tools as manager_tools
 from gateway.response_filters import display_kind_for_event
 from gateway.run import _build_gateway_agent_history
@@ -218,7 +219,7 @@ async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, 
         facts = json.loads(update.payload['text'].partition('\n\n')[2])
         assert {fact['name'] for fact in facts} == {'Other', 'Another'}
         assert all(fact['kind'] == 'needs_you' for fact in facts)
-        assert len(env.store.admissions.list(session_id=home)) == 6  # five notes, one model turn
+        assert len(env.store.admissions.list(session_id=home)) == 4  # three notes, one model turn
 
         with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
             _card(db, env, other, 'New decision', 'needs_you')
@@ -239,12 +240,9 @@ async def test_oracle_batches_board_reports_and_holds_one_update_turn(tmp_path, 
         assert len(ran) == 1
         notes = _home_notes(env, home)
         assert sorted((n['name'], n['kind']) for n in notes) == [
-            ('Another', 'needs_you'), ('Other', 'finished'), ('Other', 'finished'), ('Other', 'needs_you'),
-            ('Other', 'needs_you'), ('Sample project', 'needs_you'),
+            ('Another', 'needs_you'), ('Other', 'needs_you'), ('Other', 'needs_you'), ('Sample project', 'needs_you'),
         ]
         assert sum('(+1 more)' in n['line'] for n in notes) == 1
-        # Each finished thread keeps its own card.
-        assert {n.get('session') for n in notes if n['kind'] == 'finished'} == {'finished-0', 'finished-1'}
         await supervisor._observe(env.authority)
         second, = _updates(env, home)
         assert 'New decision' in second.payload['text']
@@ -513,3 +511,47 @@ async def test_project_notes_never_roll_oracle_over_until_its_next_turn_starts(t
         # The display transcript keeps every row.
         shown = transcript_rows(env.store, home, TranscriptRead(view=TranscriptView.DISPLAY))
         assert sum('home_project' in (row.get('display_metadata') or {}) for row in shown) == 200
+
+
+@pytest.mark.asyncio
+async def test_a_whole_request_reaches_the_person_once_in_the_main_agents_words(tmp_path, monkeypatch):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        home = (await _resume(env.viewer))['session_id']
+        manager_sid = (await resolve(env))['session_id']
+        pushed, asked = [], []
+        monkeypatch.setattr(phone_push, '_send', lambda home, payload, collapse=None: pushed.append(payload) or 1)
+        monkeypatch.setattr(notifications, 'EVERY', 0.01)
+        monkeypatch.setattr(supervisor, '_WINDOW', 0)
+        await notifications.look(env.authority)
+        at = int(time.time()) + 1
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+            for cid, status in (('one', 'done'), ('two', 'running')):
+                _card(db, env, env.pid, cid, status, session=seed_session(env.store, cid, 'gui'), at=at)
+            db.execute("UPDATE project_cards SET request='turn-1',completed_by='agent'")
+
+        async def model(event):
+            asked.append(event.text)
+            return 'Both fixes are in and tested.'
+        env.runner._handle_message = model
+
+        async def settle():
+            await supervisor._observe(env.authority)
+            await notifications.look(env.authority)
+            held = notifications.gate(env.authority)
+            for _ in range(500):
+                if not held.tasks:
+                    break
+                await env.authority._drain(SessionRef(env.authority.profile_id, home))
+                await asyncio.sleep(0.02)
+            assert not held.tasks
+
+        await settle()
+        assert asked == [] and notifications.gate(env.authority).records == {}
+        with projects_db.connect_closing(tmp_path / 'projects.db') as db, write_txn(db):
+            db.execute("UPDATE project_cards SET status='done' WHERE id='two'")
+        await settle()
+        await settle()
+        record, = notifications.gate(env.authority).records.values()
+        assert (record['wire']['kind'], record['wire']['body'], record['wire']['session_id']) == (
+            'done', 'Both fixes are in and tested.', manager_sid)
+        assert len(asked) == 1 and 'one' in asked[0] and 'two' in asked[0]

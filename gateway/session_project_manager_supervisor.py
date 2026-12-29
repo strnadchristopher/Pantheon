@@ -8,7 +8,7 @@ import sqlite3
 import time
 
 from gateway import notifications, project_board_closeout, project_board_rpc as rpc, project_board_sessions as sessions
-from gateway import session_home_projects as home_projects
+from gateway import project_requests, session_home_projects as home_projects
 from gateway.owner_identity import host_owner_subject
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor
@@ -133,11 +133,17 @@ def _mark_noted(db, pid, identity):
         db.execute('UPDATE project_manager_notices SET noted=1 WHERE project_id=? AND id=?', (pid, identity))
 
 
+def _held(db, pid, task):
+    """A finished thread waits for the rest of its request; a question or a failure never waits."""
+    return task.get('outcome') == 'completed' and project_requests.others_working(db, pid, task.get('card'))
+
+
 def _batch(db, pid):
     with write_txn(db):
         pending = db.execute("""SELECT * FROM project_manager_notices WHERE project_id=? AND noted=1 AND announce=1
                                 AND home_kind IS NULL
                                 ORDER BY batch IS NULL,rowid""", (pid,)).fetchall()
+        pending = [row for row in pending if row['batch'] or not _held(db, pid, json.loads(row['facts']))]
         if not pending:
             return None, []
         saved = pending[0]['batch']
@@ -238,7 +244,7 @@ async def _observe(authority):
         for row in rows:
             if card := await rpc._listed_card(authority, row, config):
                 cards.append(await asyncio.to_thread(sessions.named_card, authority, card))
-        notifications.cards_seen(authority, pid, cards, rows)
+        notifications.cards_seen(authority, project, cards, rows)
         current = {card['id']: _digest(card) for card in cards}
         old_config, old_cards, old_version, old_sid = previous.get(pid, (None, {}, None, None))
         if current != old_cards or config != old_config or version != old_version or sid != old_sid:
@@ -256,9 +262,7 @@ async def _observe(authority):
             if home is not None and changed:
                 record_board = partial(home_projects.record_board, home_started=home.started_at or 0,
                                        viewing_manager=bool(live and live.subscribers))
-                quiet = await asyncio.to_thread(
-                    lambda: {card['id'] for card in changed if sessions.restated(authority, card['session_id'])})
-                await tracked_write(authority, partial(read, partial(record_board, quiet=quiet), project, changed))
+                await tracked_write(authority, partial(read, record_board, project, changed))
             previous[pid] = (config, current, version, sid)
         if sid:
             await _flush(authority, pid, sid)
