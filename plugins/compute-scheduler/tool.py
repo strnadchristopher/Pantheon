@@ -13,6 +13,7 @@ SCHEMA = {
         "Queue work that needs one of the user's computers (Archie: GPU, heavy builds, its desktop). Use it instead of "
         'running heavy work over ssh. The job runs unattended when that computer is free, is watched, retried on failure, '
         'and you are messaged in this chat when it finishes or needs you, so do not poll. '
+        'Work that waits for a job is not finished: call desktop_project complete only after its result is in. '
         'actions: submit, list, status, cancel, hours (show when each host is free).'),
     'parameters': {
         'type': 'object',
@@ -162,6 +163,9 @@ def compute_queue(args, task_id=None, session_id=None, **_ids):
             raise ValueError(f'action is one of {", ".join(_ACTIONS)}')
         with store.opened() as db:
             result = run(db, args, turn, turn[1] if turn else session_id, time.time())
+        if turn and args['action'] == 'submit':
+            from gateway.compute_watch import hold
+            hold(*turn)  # this turn may end before the watcher's next pass
     except ValueError as exc:
         return json.dumps({'success': False, 'error': str(exc)})
     return json.dumps({'success': True, **result})

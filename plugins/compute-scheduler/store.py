@@ -52,6 +52,15 @@ def opened():
         db.close()
 
 
+def awaited(db):
+    """The chats a job will still message: it is open, or its result has not been delivered to them. A result that went
+    to someone above them instead holds them no longer."""
+    return frozenset(row['owner'] for row in db.execute(
+        f'SELECT owner FROM jobs WHERE state IN ({",".join("?" * len(OPEN))}) UNION '
+        'SELECT jobs.owner FROM notices JOIN jobs ON jobs.id=notices.job WHERE notices.settled=0 AND notices.level=0',
+        OPEN) if row['owner'])
+
+
 def host(db, name):
     row = db.execute('SELECT * FROM hosts WHERE name=? OR ssh=?', (name, name)).fetchone()
     if row is None:

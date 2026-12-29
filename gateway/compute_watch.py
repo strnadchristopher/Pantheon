@@ -6,6 +6,7 @@ here, and it is never a Needs You."""
 import asyncio
 from importlib import import_module
 import logging
+from threading import Lock
 import time
 
 from gateway.owner_identity import host_owner_subject
@@ -13,7 +14,7 @@ from gateway.project_board_sessions import database
 from gateway.session_agent_message import REQUEST_PREFIX as AGENT_PREFIX
 from gateway.session_authorities import async_owner_scope
 from gateway.session_contract import SessionActor
-from gateway.session_cron import _admit_local_delivery
+from gateway.session_cron import _admit_local_delivery, owner_for_home
 from gateway.session_home import is_home
 from gateway.session_operator import is_viewer_input
 from gateway.session_persistence import authority_persistence
@@ -34,8 +35,24 @@ _TRANSIENT = frozenset({'runtime_draining', 'stale_epoch', 'session_busy', 'queu
 _AGENT_REQUESTS = (AGENT_PREFIX, THREAD_REQUEST_PREFIX, SEND_REQUEST_PREFIX, 'home-project:', 'home-task:')
 
 
+_holding = Lock()
+
+
 def _plugin(name):
     return import_module(f'plugins.compute-scheduler.{name}')
+
+
+def hold(authority, session_id):
+    """A job was just queued by this chat: its card stays In Progress (``session_pending_work.will_wake``)."""
+    with _holding:
+        authority.compute_owners = getattr(authority, 'compute_owners', frozenset()) | {session_id}
+
+
+def refresh(authority):
+    """Read again which chats a job will still message. The board asks every second, so it reads this copy."""
+    store = _plugin('store')
+    with _holding, store.opened() as db:
+        authority.compute_owners = store.awaited(db)
 
 
 def person_said(authority, session_id, words):
@@ -142,21 +159,35 @@ def _tick(now):
         _plugin('watcher').tick(db, now)
 
 
+def _queue(authority):
+    return authority_persistence(authority).scope.profile_dir / 'plugin-data' / 'compute-scheduler' / 'queue.db'
+
+
 async def _watch(authority):
-    path = authority_persistence(authority).scope.profile_dir / 'plugin-data' / 'compute-scheduler' / 'queue.db'
+    path = _queue(authority)
     while True:
         await asyncio.sleep(TICK_SECONDS)
         if authority.retiring or getattr(authority, 'retired', False):
             return
+        if owner_for_home(authority_persistence(authority).scope.profile_dir) is None:  # still starting
+            continue
         if not path.is_file():  # nobody has queued anything in this profile
             continue
         try:
             async with async_owner_scope(authority):
                 await asyncio.to_thread(_tick, time.time())
                 await deliver(authority, time.time())
+                await asyncio.to_thread(refresh, authority)
         except Exception:  # health: allow BLE001 -- the next pass reads the same rows again
             logger.warning('Compute scheduler pass failed', exc_info=True)
 
 
-def start(authority):
+async def start(authority):
+    """Runs before the board is first read, so a card that waits for a job never looks finished after a restart."""
+    if _queue(authority).is_file():
+        try:
+            async with async_owner_scope(authority):
+                await asyncio.to_thread(refresh, authority)
+        except Exception:  # health: allow BLE001 -- a broken queue file must not stop the gateway; the watcher retries
+            logger.warning('Compute queue could not be read at start', exc_info=True)
     authority._compute_watch = asyncio.create_task(_watch(authority), name='compute-watch')
