@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import logging
 import sys
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 
 logger = logging.getLogger(__name__)
 
 # The gateway's verb handler may take 5s to answer from a busy event loop.
 _ACK_TIMEOUT_S = 8.0
+# How long to wait for the relaunched gateway to say which build it runs.
+_BUILD_TIMEOUT_S = 60.0
 
 
 def request_restart_now(pid: int) -> bool:
@@ -64,6 +67,75 @@ def stop_for_restart(pid: int, *, now: str, drain: str) -> tuple[bool, float]:
     print(drain.format(budget=f"{budget:.0f}"))
     return gw._graceful_restart_via_sigusr1(
         pid, budget, on_progress=drain_progress_reporter(budget_s=budget)), budget
+
+
+def _short(build: str | None) -> str:
+    return "unknown" if not build else build[:12] if len(build) == 40 else build
+
+
+def restart_command(args, restart: Callable) -> None:
+    """``gateway restart``: the same build again, or with ``--latest`` the newest staged one. Names both builds."""
+    with clean_interrupt():
+        if getattr(args, "latest", False):
+            _switch(args)
+            return
+        from gateway.status import get_running_pid
+        from hermes_cli.fork_runtime_update import running_commit
+
+        pid = get_running_pid()
+        before = running_commit() if pid else None
+        restart(args)
+        if pid:
+            _report_restart(pid, before)
+
+
+def _report_restart(old_pid: int, before: str | None) -> None:
+    from gateway.status import get_running_pid
+    from hermes_cli import fork_runtime_release as release
+    from hermes_cli.fork_runtime_update import newest_staged
+
+    deadline = time.monotonic() + _BUILD_TIMEOUT_S
+    while not (after := release._running_gateway_identity().get("sha")) or get_running_pid() in (None, old_pid):
+        if time.monotonic() >= deadline:
+            print(f"Build before: {_short(before)}. The new process has not reported its build yet.\n"
+                  "  Check it with: pantheon gateway status")
+            return
+        time.sleep(0.5)
+    print(f"Build before: {_short(before)}. Build now: {_short(after)}.")
+    staged = newest_staged(release.release_root().resolve())
+    if staged and staged.commit != after:
+        print(f"Build {_short(staged.build)} is staged. Switch to it with: pantheon gateway restart --latest")
+
+
+def _switch(args) -> None:
+    from hermes_cli import fork_runtime_release as release
+    from hermes_cli.fork_runtime_update import read_job, start_switch
+    from hermes_cli.gateway import _refuse_from_inside_gateway, print_error
+    from hermes_cli.gateway_lifecycle_guards import refuse_while_sessions_live
+
+    _refuse_from_inside_gateway("restart", "restart loops")
+    refuse_while_sessions_live("restart", args)
+    started = start_switch()
+    before = _short(started["before"])
+    if started.get("current"):
+        print(f"Build {before} is running, and nothing newer is staged. Nothing was restarted.")
+        return
+    if not started["ok"]:
+        print_error(f"{started['message']} Build {before} is still running.")
+        sys.exit(1)
+    print(f"Switching from build {before} to {_short(started['build'])}. Interrupted chats continue afterwards...")
+    root = release.release_root().resolve()
+    while (job := read_job(root) or {}).get("state") == "running":
+        time.sleep(1)
+    result = job.get("result") or {}
+    now = _short(release._running_gateway_identity().get("sha"))
+    if job.get("state") != "done":
+        print_error(f"{job.get('error') or 'The switch did not finish.'} Build before: {before}. Build now: {now}.")
+        sys.exit(1)
+    print(f"Build before: {before}. Build now: {now}.")
+    print(f"{len(result.get('continued') or [])} chat(s) continued.")
+    for name in result.get("not_continued") or []:
+        print(f"  Did not continue: {name}")
 
 
 @contextmanager

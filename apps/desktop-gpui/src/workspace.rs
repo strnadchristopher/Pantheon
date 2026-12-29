@@ -550,6 +550,7 @@ enum Operation {
     OpenUpdates(u64),
     BackendCheck,
     BackendApply,
+    BackendRestart,
     BackendStage,
     PluginCatalog,
     PluginInstallCreate(String),

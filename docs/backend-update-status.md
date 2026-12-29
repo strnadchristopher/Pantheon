@@ -146,6 +146,32 @@ the update, while it waits) and `result` (`previous`, `rolled_back`, `continued`
 
 Clients reconnect exactly as for any other update.
 
+## Restart, or switch to the newest staged build
+
+One action covers both. Signed in, like the rest of the API.
+
+`POST /api/hermes/fork-runtime/restart` with `{"latest": true}`
+
+| Field | Meaning |
+|---|---|
+| `ok` | `false`: nothing was stopped; show `message` |
+| `action` | `switch`: it moves to a newer staged build. `restart`: the same build again |
+| `before` | the commit running now |
+| `build` | the build it comes back on |
+| `message` | why it was refused, when `ok` is `false` |
+
+`{"latest": false}` always restarts the same build. Both restart at once: running threads are cut and continued.
+
+- Offer it only when `GET /api/hermes/fork-runtime/check` has `can_restart: true`. Older backends lack the route.
+- That check's `staged` is the newest staged build, or `null` when it is the one running. Use it with
+  `running_commit` to name both builds in the question: "Restart and switch from 84cd0d2 to ec4ceed?"
+- After `switch`, follow the payload above. The check's `job.result` names the threads that continued.
+- After `restart` there is no update payload. Wait for the reconnect, read the check again, and show `before` and
+  the new `running_commit`.
+
+In a terminal the same action is `pantheon gateway restart` (same build) and `pantheon gateway restart --latest`.
+Both print the build before and after. An agent may run only the first form, on its own, in its own chat.
+
 ## Client rules
 
 Keep the last payload and when it arrived on the device's monotonic clock.

@@ -818,6 +818,7 @@ pub(crate) fn workflow_route(
             | "/api/audio/transcribe"
             | "/api/hermes/fork-runtime/update"
             | "/api/hermes/fork-runtime/stage"
+            | "/api/hermes/fork-runtime/restart"
             | "/api/git/review/stage"
             | "/api/git/review/revert"
             | "/api/git/review/commit",

@@ -5289,9 +5289,8 @@ def _restart_all_as_host(owner, system: bool, detach: bool = False, owe_online_n
 
 
 def _cmd_restart(args):
-    from hermes_cli.gateway_restart_now import clean_interrupt
-    with clean_interrupt():
-        _restart_gateway(args)
+    from hermes_cli.gateway_restart_now import restart_command
+    restart_command(args, _restart_gateway)
 
 
 def _restart_gateway(args):

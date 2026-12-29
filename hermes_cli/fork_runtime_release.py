@@ -507,7 +507,7 @@ def _checkout_update_status(root, running):
 
 
 def runtime_update_status(name, stage=True):
-    from hermes_cli.fork_runtime_update import auto_stage, read_job
+    from hermes_cli.fork_runtime_update import auto_stage, newest_staged, read_job
     from hermes_cli.version_info import get_code_identity
 
     # This HTTP handler runs on the backend serving the client. Its cached startup
@@ -526,6 +526,9 @@ def runtime_update_status(name, stage=True):
         # Older desktops expect a detected release to download at once. Current ones pass
         # stage=False and download only when Update backend is pressed (start_stage).
         status["job"] = auto_stage(root, name, status) if stage else read_job(root)
+        staged = newest_staged(root)
+        status["staged"] = staged.build if staged and staged.commit != running.get("sha") else None
+        status["can_restart"] = True  # this backend has POST .../fork-runtime/restart
         return status
     except (OSError, ValueError, KeyError, TypeError, httpx.HTTPError) as exc:
         return {"running_commit": running.get("sha"), "running_version": running.get("version"),

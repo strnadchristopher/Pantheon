@@ -61,6 +61,38 @@ impl Method for ForkRuntimeStage {
     type Reply = UpdateStarted;
 }
 
+/// Restarts the backend now, on its newest staged build when it has one.
+#[derive(serde::Serialize)]
+struct BackendRestart {
+    latest: bool,
+}
+
+impl Method for BackendRestart {
+    const NAME: &'static str = "/api/hermes/fork-runtime/restart";
+    const HTTP_POST: bool = true;
+    type Reply = RestartStarted;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RestartAction {
+    Restart,
+    Switch,
+}
+
+#[derive(serde::Deserialize)]
+struct RestartStarted {
+    ok: bool,
+    action: RestartAction,
+    #[serde(default)]
+    before: Option<String>,
+    /// The build it comes back on.
+    #[serde(default)]
+    build: Option<String>,
+    #[serde(default)]
+    message: Option<String>,
+}
+
 #[derive(serde::Deserialize)]
 struct UpdateStarted {
     ok: bool,
@@ -79,6 +111,17 @@ struct UpdateStarted {
     moved: bool,
     #[serde(default)]
     message: Option<String>,
+}
+
+/// A card action that stops running threads, so it asks before it goes ahead.
+struct Interrupt {
+    id: &'static str,
+    label: &'static str,
+    question: String,
+    consequence: &'static str,
+    confirm: &'static str,
+    open: fn(&mut State) -> &mut bool,
+    go: fn(&mut Workspace, &mut Context<Workspace>),
 }
 
 fn channel_arg(channel: Channel) -> &'static str {
@@ -167,6 +210,12 @@ struct ForkRuntimeStatus {
     check_failed: bool,
     #[serde(default)]
     job: Option<Job>,
+    /// The newest staged build, when it isn't the one running.
+    #[serde(default)]
+    staged: Option<String>,
+    /// The backend has the restart action; older ones don't.
+    #[serde(default)]
+    can_restart: bool,
 }
 
 impl ForkRuntimeStatus {
@@ -307,6 +356,10 @@ pub(crate) struct State {
     active: Vec<String>,
     /// Force update was pressed once; the card asks before it stops anything.
     confirm_force: bool,
+    /// Restart backend… was pressed once; the card asks before it restarts.
+    confirm_restart: bool,
+    /// The build a plain restart replaced, and the connection it was asked on.
+    restarted: Option<(Option<String>, u64)>,
     /// The cutover request is in flight.
     starting: bool,
     /// The cutover runs; checks poll until the backend reports its result.
@@ -493,6 +546,40 @@ fn force_offered(view: &View) -> bool {
     matches!(
         view,
         View::Ready(_) | View::Waiting | View::Failed { retry: true, .. }
+    )
+}
+
+/// Restart is offered wherever no staged update already has its own restart button.
+fn restart_offered(view: &View, status: &ForkRuntimeStatus) -> bool {
+    status.can_restart
+        && matches!(
+            view,
+            View::UpToDate(_)
+                | View::Current(_)
+                | View::Available(_)
+                | View::Failed { retry: false, .. }
+        )
+}
+
+/// What the restart question promises: which build runs now and which one comes back.
+fn restart_question(status: &ForkRuntimeStatus) -> String {
+    let running = status
+        .running_commit
+        .as_deref()
+        .map_or_else(|| "the current build".to_owned(), short_build);
+    match status.staged.as_deref().map(short_build) {
+        Some(staged) => format!("Restart and switch from {running} to {staged}?"),
+        None => format!("Restart the backend on {running}?"),
+    }
+}
+
+/// How a plain restart went: the build before, and the one a new connection reports.
+fn restarted_line(before: Option<&str>, now: Option<&str>) -> String {
+    let name = |build: Option<&str>| build.map_or_else(|| "unknown".to_owned(), short_build);
+    format!(
+        "Restarted. Build before: {}. Build now: {}.",
+        name(before),
+        name(now)
     )
 }
 
@@ -1084,6 +1171,53 @@ impl Workspace {
         cx.notify();
     }
 
+    fn restart_backend(&mut self, cx: &mut Context<Self>) {
+        self.backend_update.confirm_restart = false;
+        cx.notify();
+        if self.backend_update.starting || self.backend_update.updating.is_some() {
+            return;
+        }
+        self.backend_update.error = None;
+        self.backend_update.restarted = None;
+        self.backend_update.starting = self.call(
+            Operation::BackendRestart,
+            BackendRestart { latest: true },
+            cx,
+        );
+        if !self.backend_update.starting {
+            self.backend_update.error = Some("Gateway connection cannot accept the restart".into());
+        }
+    }
+
+    pub(super) fn finish_backend_restart(&mut self, reply: Reply, cx: &mut Context<Self>) {
+        let connection = self.connection;
+        let state = &mut self.backend_update;
+        state.starting = false;
+        match reply.decode::<BackendRestart>() {
+            Ok(started) if started.ok => match (started.action, started.build) {
+                (RestartAction::Switch, Some(build)) => {
+                    state.epoch += 1;
+                    state.updating = Some(build);
+                    state.deadline = Some(Instant::now() + GIVE_UP);
+                    self.check_backend_update(true, cx);
+                    self.tick_backend_updates(cx);
+                }
+                (RestartAction::Restart | RestartAction::Switch, _) => {
+                    state.restarted = Some((started.before, connection));
+                }
+            },
+            Ok(started) => {
+                state.error = Some(
+                    started
+                        .message
+                        .unwrap_or_else(|| "The backend refused the restart.".into()),
+                );
+            }
+            Err(error) => state.error = Some(error),
+        }
+        cx.notify();
+    }
+
     fn tick_backend_updates(&mut self, cx: &mut Context<Self>) {
         if self.backend_update.ticking {
             return;
@@ -1152,7 +1286,7 @@ impl Workspace {
             self.backend_update.details,
             |app, cx| app.backend_action(cx),
             |app| &mut app.backend_update.details,
-            self.force_update_controls(&backend, palette, cx),
+            self.interrupt_controls(&backend, palette, cx),
             palette,
             cx,
         ));
@@ -1229,24 +1363,54 @@ impl Workspace {
         rows
     }
 
-    /// Force update beside the card's button, and below it the question it asks first.
-    fn force_update_controls(
+    /// Force update or Restart backend beside the card's button, and below it the question it asks first.
+    fn interrupt_controls(
         &self,
         view: &View,
         palette: Palette,
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>) {
-        if !force_offered(view) {
+        let status = self
+            .backend_status()
+            .and_then(|status| status.as_ref().ok());
+        let ask = if force_offered(view) {
+            Interrupt {
+                id: "force-update",
+                label: "Force update…",
+                question: "Stop running threads and update now?".into(),
+                consequence: "Every running thread stops, the backend updates and restarts, and those threads \
+                              continue on their own afterwards. A release, migration or install that is under \
+                              way finishes first.",
+                confirm: "Stop threads and update",
+                open: |state| &mut state.confirm_force,
+                go: |app, cx| app.request_backend_update(true, cx),
+            }
+        } else if let Some(status) = status.filter(|status| restart_offered(view, status)) {
+            Interrupt {
+                id: "restart-backend",
+                label: "Restart backend…",
+                question: restart_question(status),
+                consequence: "Every running thread stops now and continues on its own once the backend is back.",
+                confirm: "Restart now",
+                open: |state| &mut state.confirm_restart,
+                go: |app, cx| app.restart_backend(cx),
+            }
+        } else {
             return (None, None);
-        }
-        let region = |id: &'static str| crate::probe::region(&self.probe, id, None);
-        if !self.backend_update.confirm_force {
-            let ask = button("force-update", "Force update…", palette)
+        };
+        let Interrupt { id, open, go, .. } = ask;
+        let region = |part: &str| crate::probe::region(&self.probe, format!("{id}{part}"), None);
+        let asking = match id {
+            "force-update" => self.backend_update.confirm_force,
+            _ => self.backend_update.confirm_restart,
+        };
+        if !asking {
+            let ask = button(id, ask.label, palette)
                 .flex_none()
                 .relative()
-                .children(region("force-update"))
-                .on_click(cx.listener(|app, _, _, cx| {
-                    app.backend_update.confirm_force = true;
+                .children(region(""))
+                .on_click(cx.listener(move |app, _, _, cx| {
+                    *open(&mut app.backend_update) = true;
                     cx.notify();
                 }));
             return (Some(ask.into_any_element()), None);
@@ -1257,43 +1421,37 @@ impl Workspace {
             .rounded(px(6.))
             .bg(palette.error.opacity(0.08))
             .relative()
-            .children(region("force-update-confirm"))
+            .children(region("-confirm"))
             .child(
                 div()
                     .text_size(crate::theme::scaled(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .child("Stop running threads and update now?"),
+                    .child(ask.question),
             )
-            .child(
-                muted(
-                    "Every running thread stops, the backend updates and restarts, and those threads \
-                     continue on their own afterwards. A release, migration or install that is under \
-                     way finishes first.",
-                    palette,
-                )
-                .text_size(crate::theme::scaled(12.)),
-            )
+            .child(muted(ask.consequence, palette).text_size(crate::theme::scaled(12.)))
             .child(
                 row()
                     .gap(px(8.))
                     .child(
-                        button("force-update-go", "Stop threads and update", palette)
+                        button(SharedString::from(format!("{id}-go")), ask.confirm, palette)
                             .relative()
                             .bg(palette.error.opacity(0.14))
                             .text_color(palette.error)
-                            .children(region("force-update-go"))
-                            .on_click(
-                                cx.listener(|app, _, _, cx| app.request_backend_update(true, cx)),
-                            ),
+                            .children(region("-go"))
+                            .on_click(cx.listener(move |app, _, _, cx| go(app, cx))),
                     )
                     .child(
-                        button("force-update-cancel", "Cancel", palette)
-                            .relative()
-                            .children(region("force-update-cancel"))
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.backend_update.confirm_force = false;
-                                cx.notify();
-                            })),
+                        button(
+                            SharedString::from(format!("{id}-cancel")),
+                            "Cancel",
+                            palette,
+                        )
+                        .relative()
+                        .children(region("-cancel"))
+                        .on_click(cx.listener(move |app, _, _, cx| {
+                            *open(&mut app.backend_update) = false;
+                            cx.notify();
+                        })),
                     ),
             );
         (None, Some(question.into_any_element()))
@@ -1314,6 +1472,17 @@ impl Workspace {
                     .map(|line| format!("• {line}")),
             );
             return lines;
+        }
+        if let Some((before, asked_on)) = &self.backend_update.restarted
+            && !matches!(view, View::Waiting | View::Updating)
+        {
+            return match self.backend_status() {
+                Some(Ok(status)) if self.connection != *asked_on => vec![restarted_line(
+                    before.as_deref(),
+                    status.running_commit.as_deref(),
+                )],
+                _ => vec!["Restarting the backend…".into()],
+            };
         }
         if *view != View::Waiting {
             return if *view == View::Updating {
@@ -1798,6 +1967,34 @@ mod tests {
             "0123456 didn't start properly, so fffffff is back."
         );
         assert!(lines(&job(serde_json::json!({"state": "done"}))).is_empty());
+    }
+
+    #[test]
+    fn restart_is_one_action_that_names_both_builds() {
+        let parse = |json| serde_json::from_value::<ForkRuntimeStatus>(json).unwrap();
+        let same = parse(serde_json::json!({"running_commit": COMMIT, "can_restart": true}));
+        let newer = parse(serde_json::json!({
+            "running_commit": COMMIT, "can_restart": true, "staged": "f".repeat(40)}));
+        assert_eq!(restart_question(&same), "Restart the backend on 0123456?");
+        assert_eq!(
+            restart_question(&newer),
+            "Restart and switch from 0123456 to fffffff?"
+        );
+        assert!(restart_offered(&View::UpToDate(None), &same));
+        assert!(restart_offered(&View::Available("f".into()), &newer));
+        // A selected update has its own restart, and an older backend has no such action.
+        assert!(!restart_offered(&View::Ready("f".into()), &newer));
+        assert!(!restart_offered(&View::Updating, &newer));
+        let older = parse(serde_json::json!({"running_commit": COMMIT}));
+        assert!(!restart_offered(&View::UpToDate(None), &older));
+        assert_eq!(
+            restarted_line(Some(COMMIT), Some(COMMIT)),
+            "Restarted. Build before: 0123456. Build now: 0123456."
+        );
+        let reply: RestartStarted = serde_json::from_value(serde_json::json!({
+            "ok": true, "action": "switch", "before": COMMIT, "build": "f".repeat(40)}))
+        .unwrap();
+        assert_eq!(reply.action, RestartAction::Switch);
     }
 
     #[test]

@@ -70,6 +70,9 @@ _GATEWAY_LIFECYCLE_PATTERN = re.compile(
     r"|(?:\b(?:p?kill|taskkill|stop-process)\b[^\n]*\bgateway\b[^\n]*\b(?:pantheon|hermes))"
     # Branch F: a forced backend update (Settings, Force update) cuts every running thread. Only a person
     # presses it: refuse a request that asks the endpoint for ``force`` and a direct call of its worker.
+    # The app's restart-or-switch route needs no ``force``; an agent has its own restart command.
+    r"|(?:\b(?:curl|wget|httpx?|requests|urlopen|post)\b[\s\S]{0,400}?fork-runtime/restart\b)"
+    r"|(?:-c\s[\s\S]{0,400}?\bstart_switch\()"
     r"|(?:fork-runtime/update\b[\s\S]{0,400}?\bforce\b)"
     r"|(?:\bforce\b[\s\S]{0,400}?fork-runtime/update\b)"
     r"|(?:-m\s+hermes_cli\.fork_runtime_update\b)"

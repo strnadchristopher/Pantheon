@@ -300,6 +300,51 @@ def start_update(name, build, force=False):
         return {"ok": False, "message": f"Could not start the backend update: {exc}"}
 
 
+def newest_staged(root):
+    """The most recently staged release that is ready to run, or None. Staging does not select it."""
+    found = []
+    for receipt in (root / "releases").glob("*/verified.json"):
+        with contextlib.suppress(*_FAILURES):
+            record = json.loads(receipt.read_text(encoding="utf-8-sig"))
+            candidate = release.Release.parse(record["build"], record["commit"])
+            if candidate.build == receipt.parent.name:
+                found.append((receipt.stat().st_mtime, candidate))
+    return max(found, key=lambda entry: entry[0])[1] if found else None
+
+
+def running_commit():
+    """The commit the gateway runs. This process may be another install's command line."""
+    from hermes_cli.version_info import get_code_identity
+
+    return release._running_gateway_identity().get("sha") or get_code_identity().get("sha")
+
+
+def start_switch():
+    """Switch to the newest staged release now: running threads are cut and continued afterwards.
+
+    ``{"ok", "before", "build", "message"}``; ``current`` when there is nothing newer to switch to.
+    """
+    root, before = release.release_root().resolve(), running_commit()
+    answer = {"ok": False, "before": before, "build": None}
+    try:
+        job = read_job(root)
+        if job is not None and job["state"] == "running":
+            return {**answer, "message": "Another backend update is in progress."}
+        candidate = newest_staged(root)
+        if candidate is None or candidate.commit == before:
+            return {**answer, "current": True, "message": "The backend already runs the newest staged build."}
+        answer["build"] = candidate.build
+        if reason := cutover_problem():
+            return {**answer, "message": reason}
+        # The cutover only switches to the selected release.
+        release.activate(root, candidate.build)
+        name = "beta" if candidate.is_beta else "stable"
+        started = _started(_start(root, "cutover", name, candidate, force=True), "cutover", name, candidate.build)
+        return {**answer, **started}
+    except _FAILURES as exc:
+        return {**answer, "message": f"Could not start the switch: {exc}"}
+
+
 def _superseded(selected, newest):
     """True when the feed now offers a release that should replace the staged one."""
     if newest == selected:
@@ -534,9 +579,8 @@ class _Forced:
         """Write down what is running, then cut it."""
         from gateway import force_update
         from hermes_cli import force_update_record as record
-        from hermes_cli.version_info import get_code_identity
 
-        self.record = record.collect(self.homes, previous=get_code_identity().get("sha"), target=self.build,
+        self.record = record.collect(self.homes, previous=running_commit(), target=self.build,
                                      work=_active_work())
         path = record.save(self.root, self.run_id, self.record)
         print(f"Recorded {len(self.record['threads'])} running threads in {path}", flush=True)
@@ -573,12 +617,10 @@ class _Forced:
 
 def _cutover(root, build):
     from hermes_cli import fork_runtime_services as services
-    from hermes_cli.version_info import get_code_identity
 
-    # This worker still runs the release being replaced.
     job = read_job(root) or {}
     force = bool(job.get("force"))
-    report = update_status.Run(root).begin(build, get_code_identity().get("sha"), forced=force)
+    report = update_status.Run(root).begin(build, running_commit(), forced=force)
     try:
         _switch_services(root, build, report, _Forced(root, build, job["run_id"], report) if force else None)
     except BaseException as exc:
