@@ -1,4 +1,5 @@
-//! The row for a message another project agent sent this thread (`hermes_desktop_gpui::agent_messages`).
+//! Messages between agents (`hermes_desktop_gpui::agent_messages`): the row for one another agent sent
+//! this thread, and the card for one this thread's agent sent.
 use crate::{
     agent_avatar_ui::{INLINE, agent_ink, avatar},
     theme::Palette,
@@ -6,7 +7,10 @@ use crate::{
     workspace::Workspace,
 };
 use gpui::{prelude::*, *};
-use hermes_desktop_gpui::{agent_messages::Sender, landing::PROMPT_CLEARANCE};
+use hermes_desktop_gpui::{
+    agent_messages::{Sender, Sent},
+    landing::PROMPT_CLEARANCE,
+};
 
 /// How strong the agent's colour is in its bubble: told apart at a glance, its text still reads.
 const TINT: f32 = 0.18;
@@ -20,7 +24,86 @@ pub(crate) fn tinted(sender: &Sender, palette: Palette) -> Palette {
     }
 }
 
+/// Lines of a sent message shown before a click unfolds the rest.
+const SENT_LINES: usize = 4;
+
 impl Workspace {
+    /// What a tool call sent another agent: "To <agent>", which opens that agent's thread, over the
+    /// words. On the reply's side, since this thread's agent wrote it.
+    pub(crate) fn sent_message_card(
+        &self,
+        key: u64,
+        id: String,
+        sent: Sent,
+        palette: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let open = crate::activity_rows::expanded(&id, cx);
+        let ink = agent_ink(&sent.to, palette);
+        let record = self.probe.clone().map(|probe| {
+            let name = format!("agent-message-sent/{}", sent.session);
+            let shown = serde_json::json!({"text": sent.text, "to": sent.to, "open": open});
+            canvas(
+                |_, _, _| (),
+                move |bounds, _, _, _| {
+                    probe.record(name.clone(), bounds, None, Some(shown.clone()))
+                },
+            )
+            .absolute()
+            .inset_0()
+        });
+        let session = sent.session;
+        let label = row()
+            .id(SharedString::from(format!("{id}-to")))
+            .relative()
+            .gap(px(5.))
+            .cursor_pointer()
+            .text_size(crate::theme::scaled(12.))
+            .children(record)
+            .child(div().text_color(palette.muted).child("To"))
+            .children(avatar(&sent.to, INLINE))
+            .child(
+                div()
+                    .text_color(ink)
+                    .hover(|name| name.underline())
+                    .child(SharedString::from(sent.to)),
+            )
+            .on_click(cx.listener(move |app, _, window, cx| {
+                cx.stop_propagation();
+                app.open_session_link(session.clone(), window, cx);
+            }));
+        let words = div()
+            .id(SharedString::from(id.clone()))
+            .w_full()
+            .min_w_0()
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .bg(ink.opacity(TINT))
+            .cursor_pointer()
+            .text_size(crate::theme::scaled(13.))
+            .line_height(crate::theme::scaled(20.))
+            .text_color(palette.ink)
+            .child(
+                div()
+                    .w_full()
+                    .when(!open, |text| text.line_clamp(SENT_LINES))
+                    .child(SharedString::from(sent.text)),
+            )
+            .on_click(cx.listener(move |app, _, _, cx| {
+                cx.stop_propagation();
+                app.toggle_row_in_place(Some(key), id.clone(), px(0.), cx);
+            }));
+        column()
+            .w_full()
+            .min_w_0()
+            .py(px(4.))
+            .gap(px(4.))
+            .child(row().w_full().child(label))
+            .child(words)
+            .into_any_element()
+    }
+
     /// The bubble under its sender's avatar and name; the name opens the sender's thread.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn agent_message_row(

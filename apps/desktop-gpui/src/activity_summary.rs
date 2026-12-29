@@ -118,6 +118,7 @@ const VERBS: &[(&str, &str, &str)] = &[
     ("Looking at", "Looked at", "Look at"),
     ("Generating", "Generated", "Generate"),
     ("Sending", "Sent", "Send"),
+    ("Messaging", "Messaged", "Message"),
     ("Connecting to", "Connected to", "Connect to"),
     ("Committing", "Committed", "Commit"),
     ("Pushing", "Pushed", "Push"),
@@ -294,6 +295,9 @@ pub fn tool(name: &str, args: &Value) -> Summary {
         "gui_tour" => Summary::new("Showing", "you around"),
         "desktop_preview" | "drive_preview" | "annotate_preview" | "open_preview" => {
             Summary::new("Opening", "a preview")
+        }
+        "desktop_project" if args["action"] == "message" => {
+            Summary::new("Messaging", "another agent")
         }
         "desktop_project" => Summary::new("Updating", "the project"),
         "manage_connections" => Summary::new("Checking", "connections"),
@@ -1358,6 +1362,12 @@ mod tests {
                 "tool_call",
                 json!({"name": "read_file", "arguments": {"path": "src/lib.rs"}}),
                 "Reading lib.rs",
+            ),
+            (
+                "tool_call",
+                json!({"calls": [{"name": "desktop_project",
+                    "arguments": {"action": "message", "name": "Ben", "text": "private"}}]}),
+                "Messaging another agent",
             ),
             (
                 "tool_call",

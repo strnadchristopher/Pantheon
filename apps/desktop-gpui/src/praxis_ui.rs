@@ -194,6 +194,7 @@ impl Workspace {
         let active = step.state == State::Active;
         let failed = step.state == State::Failed;
         let details_id = crate::activity_rows::tool_details_id(key, messages, message);
+        let sent_id = details_id.clone();
         let open = crate::activity_rows::expanded(&details_id, cx);
         let glyph = div().size(px(5.)).rounded_full().bg(if failed {
             palette.error
@@ -300,11 +301,20 @@ impl Workspace {
                 cx.stop_propagation();
                 app.toggle_row_in_place(Some(key), details_id.clone(), px(0.), cx);
             }));
+        let sent: Vec<_> = hermes_desktop_gpui::agent_messages::sent(messages, message)
+            .into_iter()
+            .enumerate()
+            .map(|(at, sent)| {
+                let id = format!("{sent_id}-sent-{at}");
+                self.sent_message_card(key, id, sent, palette, cx)
+            })
+            .collect();
         column()
             .w_full()
             .min_w_0()
             .child(line)
             .children(details)
+            .children(sent)
             .into_any_element()
     }
 

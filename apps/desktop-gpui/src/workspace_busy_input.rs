@@ -15,8 +15,10 @@ impl Workspace {
         {
             count += 1;
             if previews.len() < ROWS {
-                let mut chars = item
-                    .text
+                let agent = hermes_desktop_gpui::agent_messages::queued(item);
+                let words = agent.map_or(item.text.as_str(), |(_, words)| words);
+                let from = agent.map_or(String::new(), |(name, _)| format!("From {name} · "));
+                let mut chars = words
                     .split_whitespace()
                     .flat_map(|word| std::iter::once(' ').chain(word.chars()))
                     .skip(1);
@@ -24,7 +26,7 @@ impl Workspace {
                 if chars.next().is_some() {
                     text.push('…');
                 }
-                previews.push(format!("Queued · {text}"));
+                previews.push(format!("Queued · {from}{text}"));
             }
         }
         if count > ROWS {
@@ -585,6 +587,20 @@ mod tests {
         );
         items.push(pending("human three", "queued", Some(false)));
         assert_eq!(Workspace::queued_previews(&items)[2], "+1 more queued");
+    }
+
+    #[test]
+    fn a_message_from_another_agent_waits_under_that_agents_name() {
+        let mut item = pending(
+            "From Ana, another project agent:\n\nWhich port?",
+            "queued",
+            None,
+        );
+        item.display_kind = Some("agent_message".into());
+        assert_eq!(
+            Workspace::queued_previews(&[item]),
+            ["Queued · From Ana · Which port?"]
+        );
     }
 
     #[test]
