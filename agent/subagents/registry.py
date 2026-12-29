@@ -184,6 +184,19 @@ def _subagent_transport_matches(record, transport) -> bool:
     return bound is transport or (isinstance(bound, FanoutTransport) and bound.contains(transport))
 
 
+def messaging_children(chat_id: Optional[str] = None) -> list[dict[str, Any]]:
+    """The live children that can exchange agent messages: ``{subagent_id, goal, chat}``, ``chat`` being the gateway
+    chat that commissioned them (*chat_id*: only its)."""
+    with _active_subagents_lock:
+        return [{"subagent_id": sid, "goal": record.get("goal") or "", "chat": record["owner_chat_id"]}
+                for sid, record in _active_subagents.items()
+                if record.get("owner_chat_id") and chat_id in (None, record["owner_chat_id"])]
+
+
+def messaging_child(subagent_id: str) -> Optional[dict[str, Any]]:
+    return next((child for child in messaging_children() if child["subagent_id"] == subagent_id), None)
+
+
 def steer_subagent(
     subagent_id: str, text: str, *, owner_session_id: Optional[str] = None, owner_transport: Any = None,
     owner_session_record: Any = None,

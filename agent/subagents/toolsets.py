@@ -116,6 +116,9 @@ def _resolve_child_toolsets(
     else:
         child_toolsets = sorted(parent_toolsets) or DEFAULT_TOOLSETS
     child_toolsets = _strip_blocked_tools(child_toolsets)
+    # An agent that can message the others passes that on, whatever toolsets the task named.
+    if parent_toolsets & {"project", "agent_messages"} and "agent_messages" not in child_toolsets:
+        child_toolsets.append("agent_messages")
 
     raw_parent_disabled = getattr(parent_agent, "disabled_toolsets", None)
     inherited_disabled = (
