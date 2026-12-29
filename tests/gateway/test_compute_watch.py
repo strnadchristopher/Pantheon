@@ -6,8 +6,10 @@ import pytest
 from gateway import compute_watch as watch
 from gateway.session_authority import SessionAuthority
 from gateway.session_contract import SessionRef, Submission
+from persistence.core.errors import AuthorityRefusal
 from tests.gateway.test_project_manager import board_thread, project_gateway, resolve
 from tests.gateway.test_shared_home import synthetic_owner
+from tests.waiting import async_wait_until
 
 store = import_module('plugins.compute-scheduler.store')
 pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp', 'synthetic_owner')
@@ -70,3 +72,67 @@ async def test_his_words_count_only_when_he_typed_them(tmp_path, monkeypatch, qu
         await env.authority.submit(env.owner, Submission('typed', ref, {'text': 'Please run it on my computer  now.'}, 'queue'))
         assert watch.person_said(env.authority, sid, 'run it on my Computer now')
         assert not watch.person_said(env.authority, sid, 'now')
+
+
+@pytest.mark.asyncio
+async def test_a_notice_runs_a_turn_in_a_closed_chat_nobody_is_viewing(tmp_path, monkeypatch):
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(SessionAuthority, '_schedule', env.schedule)
+        sid, turns = board_thread(env, 'voice'), []
+
+        async def model(event):
+            turns.append(event.text)
+            return 'Looking at it.'
+        env.runner._handle_message = model
+        await env.viewer.close()
+        del env.authority.sessions[sid]  # as a restart leaves a closed chat
+        job = failed_job(sid)
+        await watch.deliver(env.authority, 1)
+        await async_wait_until(lambda: turns and not env.store.admissions.list(session_id=sid), what='notice turn settled')
+        assert len(turns) == 1 and job in turns[0]
+
+
+@pytest.mark.asyncio
+async def test_a_draining_gateway_holds_a_notice_at_its_level(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(watch, 'host_owner_subject', lambda: env.owner.subject)
+        sid, lead = board_thread(env, 'voice'), (await resolve(env))['session_id']
+        failed_job(sid)
+        admit = watch._admit_local_delivery
+
+        async def draining(authority, chat, *args, **kwargs):
+            if chat == sid:
+                raise AuthorityRefusal('runtime_draining')
+            return await admit(authority, chat, *args, **kwargs)
+        monkeypatch.setattr(watch, '_admit_local_delivery', draining)
+        await watch.deliver(env.authority, 1)
+        assert not received(env, lead)
+        monkeypatch.setattr(watch, '_admit_local_delivery', admit)
+        await watch.deliver(env.authority, 2)
+        assert (len(received(env, sid)), len(received(env, lead))) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_notice_sent_but_not_recorded_is_not_sent_up_as_well(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        monkeypatch.setattr(watch, 'host_owner_subject', lambda: env.owner.subject)
+        sid, lead = board_thread(env, 'voice'), (await resolve(env))['session_id']
+        failed_job(sid)
+        await watch.deliver(env.authority, 1)
+        with store.opened() as db:  # stopped before the row was written; the job has printed more since
+            db.execute('UPDATE notices SET level=0, due=0')
+            db.execute("UPDATE jobs SET tail='more output'")
+        await watch.deliver(env.authority, 2)
+        assert (len(received(env, sid)), len(received(env, lead))) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_problem_nobody_could_be_told_is_tried_again(tmp_path, monkeypatch, quiet):
+    async with project_gateway(tmp_path, monkeypatch) as env:
+        failed_job('local-deleted')
+        await watch.deliver(env.authority, 1)
+        main = board_thread(env, 'main')
+        env.store.state_meta.set(watch.HOME_SESSION_KEY, main)
+        await watch.deliver(env.authority, 1 + watch.CLIMB_SECONDS)
+        assert len(received(env, main)) == 1
