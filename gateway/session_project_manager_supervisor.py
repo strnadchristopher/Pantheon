@@ -97,7 +97,7 @@ def _card_transitions(authority, row, card):
         question = None
     facts = {'phase': 'blocked', 'recap': summary or 'Review the thread.'}
     if question:
-        facts['question'] = short_line(question, 280)
+        facts['question'] = question
     # An ask that reached the person passed through this manager, and he answers it from the main agent's chat.
     yield facts, asks.open_for(store, sid) is None, turn
 

@@ -1,0 +1,43 @@
+"""The ask a finished reply leaves open, read whole from its prose. The replies keep the shape of real ones
+that reached the person as "Needs You" with the ask cut off, or with no ask in them at all."""
+import pytest
+
+from gateway.ask_reading import UNWORDED, closing_ask
+
+LONG = 'The packages were rebuilt and every check on the list passed on both systems. ' * 30
+BLOCKS = '\n\n::blocks{id="14300cee"}\n\n'
+
+
+@pytest.mark.parametrize('reply, ask', [
+    (LONG + BLOCKS + '**Can Paula take v0.0.1 down now?** I recommend yes. It can be undone.', 'Can Paula take v0.0.1 down now?'),
+    (LONG + '\n\n**Question for Sam:** may I rent a machine for two hours, at about $0.53 an hour? Without it, '
+     'that card stays untested.', 'Question for Sam: may I rent a machine for two hours, at about $0.53 an hour?'),
+    ('**Want me to apply to the program for you?** It pays 15%.\n\n' + LONG, 'Want me to apply to the program for you?'),
+    ('Both are built.\n\nWhich colour should it be?' + BLOCKS, 'Which colour should it be?'),
+])
+def test_a_question_is_read_whole_wherever_it_sits(reply, ask):
+    kind, text, _, worded = closing_ask(reply)
+    assert (kind, text, worded) == ('question', ask, True)
+
+
+@pytest.mark.parametrize('reply', [
+    'Flora, the picture-size limit is done. **Paula can merge `f484780`** from `windows`.' + BLOCKS + '**Next: Paula**, to merge it.',
+    "Flora, **I haven't published 0.0.13, because Anthony hasn't written his GO yet**.\n\n> GO for `5d2decc`?\n\n"
+    'If he has already decided, send me his exact words and I will start publishing.',
+    "It waits for Maggie's server move. **You don't need to do anything for this.** She will message me.",
+    'Nothing of mine is running, so **please message me when Ernest posts his result**.',
+    'Why did it fail? The cache was stale.\n\nIt is fixed and merged.',
+    '## What changed?\n\nThe limit is gone.\n\n```\nReady?\n```', '', None,
+])
+def test_a_report_or_a_word_to_another_agent_asks_nothing(reply):
+    assert closing_ask(reply) is None
+
+
+@pytest.mark.parametrize('reply', [
+    LONG + '\n\n**One thing I still need from you:** sign in to the mail account in Chrome.',
+    "The emails are sent, so I'm leaving the card in Needs You for the password.",
+    'Run the installer on the laptop. Tell me when it is done and I will check it.',
+    'Should I ' + 'really ' * 120 + 'do it?',
+])
+def test_a_need_it_cannot_quote_whole_is_left_for_an_agent_to_word(reply):
+    assert closing_ask(reply) == ('task', UNWORDED, '', False)

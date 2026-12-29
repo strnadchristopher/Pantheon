@@ -9,7 +9,7 @@ import uuid
 import pytest
 
 from agent.subagents import background as async_delegation
-from gateway import project_board_archive, project_board_sessions, session_home_attention, session_home_projects
+from gateway import asks, project_board_archive, project_board_sessions, session_home_attention, session_home_projects
 from gateway import session_project_manager_supervisor as supervisor
 from gateway.session_authority import admission_row
 from gateway.session_contract import SessionRef
@@ -119,6 +119,22 @@ def turn(env, sid, user, reply, *tools, automation=False):
     finish(env, claimed, reply)
 
 
+def climb(env, sid, message=''):
+    """The Project Manager and the main agent both agree the open ask needs the person."""
+    store = authority_persistence(env['authority'])
+    return asks.climb(store, asks.open_for(store, sid)['id'], 'person', message)
+
+
+async def needs(env, pid, sid, question):
+    """The question is held by an agent first, and reaches the card whole once it climbs."""
+    held = await listed(env, pid)
+    assert held['status'] == 'running' and question in held['detail'], held
+    climb(env, sid)
+    card = await listed(env, pid)
+    assert (card['status'], card['detail']) == ('needs_you', question), card
+    return card
+
+
 def opened(call_id, command, output, exit_code=0):
     return (call(call_id, 'terminal', command=command),
             result(call_id, 'terminal', {'output': output, 'exit_code': exit_code}))
@@ -167,7 +183,7 @@ def test_a_pull_request_merged_before_the_board_looked_settles_the_card(env, mon
 
 def test_a_merge_reported_after_a_background_notification_stays_done(env, monkeypatch):
     """A thread merges its pull request, then a process notice (a publish watch) wakes it and it
-    reports the shipped build: Done. A new request it answers with a question waits for the user."""
+    reports the shipped build: Done. A new request it answers with a question asks."""
     monkeypatch.setattr(project_pull_request, 'inspect',
                         lambda repo, number, base: (pull_request(number, 'merged, clean, checks: success'), 'MERGED'))
 
@@ -181,12 +197,11 @@ def test_a_merge_reported_after_a_background_notification_stays_done(env, monkey
         card = await listed(env, pid)
         assert (card['status'], card['pr']['number']) == ('done', 14), card
         turn(env, sid, 'Backport it to main too', 'main has diverged here.\nShould I rebase or cherry-pick?')
-        card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'Should I rebase or cherry-pick?'), card
+        await needs(env, pid, sid, 'Should I rebase or cherry-pick?')
     run(go(), env)
 
 
-def test_a_closed_pull_request_the_chat_opened_still_needs_the_user(env, monkeypatch):
+def test_a_closed_pull_request_the_chat_opened_asks_nothing_and_unlinks(env, monkeypatch):
     monkeypatch.setattr(project_pull_request, 'inspect',
                         lambda repo, number, base: (pull_request(number, 'closed, clean, checks: success'), 'CLOSED'))
 
@@ -195,7 +210,7 @@ def test_a_closed_pull_request_the_chat_opened_still_needs_the_user(env, monkeyp
         turn(env, sid, 'Ship it', 'Opened the pull request.',
              *opened('create', 'gh pr create --fill', f'https://github.com/{REPO}/pull/15'))
         card = await listed(env, pid)
-        assert card['status'] == 'needs_you' and card['pr'] is None, card
+        assert card['status'] == 'done' and card['pr'] is None, card
     run(go(), env)
 
 
@@ -218,7 +233,7 @@ def test_an_input_cancelled_before_it_ran_does_not_decide_the_card(env, automati
     async def go():
         pid, sid = await board_chat(env)
         turn(env, sid, 'Review the change', 'Review findings: two issues. Approve the fix?')
-        before = await listed(env, pid)
+        before = await needs(env, pid, sid, 'Approve the fix?')
         withdraw(env, sid, 'Background process proc_1 finished', automation)
         after = await listed(env, pid)
         assert (after['status'], after['detail']) == ('needs_you', before['detail']), after
@@ -228,13 +243,13 @@ def test_an_input_cancelled_before_it_ran_does_not_decide_the_card(env, automati
     run(go(), env)
 
 
-def test_an_interrupted_turn_says_what_to_do_next(env):
+def test_an_interrupted_turn_says_so_and_asks_nothing(env):
     async def go():
         pid, sid = await board_chat(env, repo='')
         claimed = start(env, sid, 'Do the thing')
         finish(env, claimed, '', outcome='interrupted')
         card = await listed(env, pid)
-        assert card['status'] == 'needs_you' and card['detail'].startswith('Interrupted before it finished'), card
+        assert card['status'] == 'done' and card['detail'].startswith('Interrupted before it finished'), card
     run(go(), env)
 
 
@@ -275,7 +290,7 @@ def test_only_a_pull_request_the_chat_opened_in_the_project_repo_links(env, gith
         reply = f'Looked at {url}; it needs work.' if case == 'prose' else 'Review findings are ready.'
         turn(env, sid, user, reply, *tools)
         card = await listed(env, pid)
-        assert card['pr'] is None and card['status'] == 'needs_you', card
+        assert card['pr'] is None and card['status'] == 'done', card
         assert github == []
         assert stored(env, pid)['scan_mark'], 'the rows were read once'
     run(go(), env)
@@ -365,8 +380,7 @@ def test_a_silent_background_turn_does_not_move_the_card(env):
     async def go():
         pid, sid = await board_chat(env)
         turn(env, sid, 'Review the change', 'Review findings: two issues. Approve the fix?')
-        before = await listed(env, pid)
-        assert (before['status'], before['detail']) == ('needs_you', 'Review findings: two issues. Approve the fix?')
+        before = await needs(env, pid, sid, 'Approve the fix?')
         for reply in ('[SILENT]', ''):
             claimed = start(env, sid, 'Background process proc_1 finished', automation=True)
             during = await listed(env, pid)
@@ -389,8 +403,7 @@ def test_a_timed_out_clarify_waits_for_the_user_with_its_question(env):
              result('ask', 'clarify', {'responses': [{'question': question, 'choices_offered': ['Postgres', 'SQLite'],
                                                       'status': 'unanswered', 'user_response': None}],
                                        'outcome': 'timed_out', 'notice': 'No answer arrived'}))
-        card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', question)
+        await needs(env, pid, sid, question)
         # A question answered mid-turn is not what the turn ended on.
         turn(env, sid, 'Go on', 'Migration plan written.',
              call('ask2', 'clarify', questions=[{'question': question}]),
@@ -413,15 +426,20 @@ def test_a_timed_out_approval_waits_for_the_user(env):
     run(go(), env)
 
 
-def test_a_clean_finish_without_a_declaration_needs_the_user(env):
+def test_a_clean_finish_is_done_and_a_failure_is_the_managers_first(env):
     async def go():
         pid, sid = await board_chat(env, repo='')
         turn(env, sid, 'Research the options', 'Report: option B is cheapest.')
         card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'Report: option B is cheapest.')
+        assert (card['status'], card['detail']) == ('done', 'Report: option B is cheapest.')
         failed = start(env, sid, 'Try again')
         finish(env, failed, 'Provider error', outcome='failed')
-        assert (await listed(env, pid))['detail'] == 'Provider error'
+        card = await listed(env, pid)
+        assert card['status'] == 'running' and 'Project Manager' in card['detail'], card
+        assert climb(env, sid)['level'] == 'manager', 'an error is not something he can act on'
+        climb(env, sid, 'Top up the synthetic provider, please.')
+        card = await listed(env, pid)
+        assert (card['status'], card['detail']) == ('needs_you', 'Top up the synthetic provider, please.')
     run(go(), env)
 
 
@@ -447,15 +465,15 @@ def test_agent_completion_is_done_survives_refresh_and_a_new_user_turn_clears_it
         assert (await listed(env, pid))['status'] == 'running'
         assert stored(env, pid)['completed_by'] is None
         finish(env, claimed, 'Renamed the test too.')
-        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert (await listed(env, pid))['status'] == 'done'
     run(go(), env)
 
 
 def test_mark_done_is_done_until_the_user_writes_again(env):
     async def go():
         pid, sid = await board_chat(env, repo='')
-        turn(env, sid, 'Research the options', 'Report: option B is cheapest.')
-        card = await listed(env, pid)
+        turn(env, sid, 'Research the options', 'Option B is cheapest. Should I order it?')
+        card = await needs(env, pid, sid, 'Should I order it?')
         params = dict(project_id=pid, id='task', action='complete')
         done = (await rpc(env, 'projects.board.act', **params, revision=card['revision']))['card']
         assert done['status'] == 'done'
@@ -468,7 +486,7 @@ def test_mark_done_is_done_until_the_user_writes_again(env):
         assert (await listed(env, pid))['status'] == 'done'
         turn(env, sid, 'Now compare option C', 'Option C costs more.')
         card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'Option C costs more.')
+        assert (card['status'], card['detail'], stored(env, pid)['completed_by']) == ('done', 'Option C costs more.', None)
     run(go(), env)
 
 
@@ -504,8 +522,8 @@ def test_done_work_moves_to_the_archive_after_its_turn_and_its_card_stays(env):
         assert (await rpc(env, 'session.resume', session_id=sid))['session_id'] == sid
         # Mark done takes the same path.
         pid, sid = await board_chat(env, repo='')
-        turn(env, sid, 'Research the options', 'Report: option B is cheapest.')
-        card = await listed(env, pid)
+        turn(env, sid, 'Research the options', 'Option B is cheapest. Should I order it?')
+        card = await needs(env, pid, sid, 'Should I order it?')
         assert not archived(env, sid)
         await rpc(env, 'projects.board.act', project_id=pid, id='task', action='complete', revision=card['revision'])
         assert archived(env, sid)
@@ -521,7 +539,7 @@ def test_a_new_message_brings_a_done_chat_back(env):
         assert archived(env, sid), 'a notification is not new work'
         await submit(env, sid, 'Also rename the test', 'again')
         assert not archived(env, sid)
-        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert (await listed(env, pid))['status'] == 'done'
         assert not archived(env, sid)
     run(go(), env)
 
@@ -605,7 +623,13 @@ def test_mark_done_holds_for_a_turn_that_ended_badly(env, ending):
         else:
             finish(env, claimed, 'HTTP 429: usage credits exhausted', outcome=ending)
         card = await listed(env, pid)
-        assert card['status'] == 'needs_you', card
+        assert card['status'] == ('done' if ending == 'interrupted' else 'running'), card
+        if ending != 'interrupted':
+            climb(env, sid, 'Top up the synthetic provider, please.')
+            card = await listed(env, pid)
+            assert card['status'] == 'needs_you', card
+        else:
+            return
         done = (await rpc(env, 'projects.board.act', project_id=pid, id='task', action='complete',
                           revision=card['revision']))['card']
         assert done['status'] == 'done'
@@ -623,7 +647,7 @@ def test_mark_done_holds_for_a_turn_that_ended_badly(env, ending):
         failed = start(env, sid, 'Try once more')
         assert (await listed(env, pid))['status'] == 'running'
         finish(env, failed, 'Provider error', outcome='failed')
-        assert ((await listed(env, pid))['status'], stored(env, pid)['completed_by']) == ('needs_you', None)
+        assert ((await listed(env, pid))['status'], stored(env, pid)['completed_by']) == ('running', None)
     run(go(), env)
 
 
@@ -634,17 +658,14 @@ def test_a_linked_pull_request_still_decides(env, monkeypatch):
         with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
             project_board.update(db, project_board.get(db, pid, 'task'), pr=json.dumps(pull_request(30, 'merged')))
         assert (await listed(env, pid))['status'] == 'done'
-        # A user's Mark done outlasts a closed pull request; an open one is reviewed first.
+        # A closed pull request leaves nothing to ask.
         pid, sid = await board_chat(env)
         turn(env, sid, 'Try the approach', 'Closed it; the approach was wrong.')
         with projects_db.connect_closing(env['home'] / 'projects.db') as db, write_txn(db):
             project_board.update(db, project_board.get(db, pid, 'task'), pr=json.dumps(pull_request(31, 'closed')))
         monkeypatch.setattr(project_pull_request, 'inspect', lambda *args: (pull_request(31, 'closed'), 'CLOSED'))
         card = await listed(env, pid)
-        assert card['status'] == 'needs_you'
-        done = (await rpc(env, 'projects.board.act', project_id=pid, id='task', action='complete',
-                          revision=card['revision']))['card']
-        assert done['status'] == 'done' and (await listed(env, pid))['status'] == 'done'
+        assert card['status'] == 'done', card
     run(go(), env)
 
 
@@ -739,11 +760,11 @@ def test_a_turn_that_ends_with_background_work_out_is_in_progress(env, backgroun
         turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 tests. The build is still compiling; I will message you.')
         assert (await listed(env, pid))['status'] == 'running'
         assert oracle(env, sid) == ('running', 'Waiting on background work')
-        # Nothing left running: the result waits for the user.
+        # Nothing left running: a report asks for nothing.
         end()
         card = await listed(env, pid)
-        assert card['status'] == 'needs_you' and card['detail'].startswith('Plain 0.9.0'), card
-        assert oracle(env, sid)[0] == 'needs_you'
+        assert card['status'] == 'done' and card['detail'].startswith('Plain 0.9.0'), card
+        assert oracle(env, sid)[0] == 'done'
     run(go(), env)
 
 
@@ -753,8 +774,8 @@ def test_background_work_that_wakes_nobody_does_not_hold_a_result(env, backgroun
         background(sid, notify=False)
         background('another-chat')
         turn(env, sid, 'Start the dev server', 'The server is up. Please review the page.')
-        assert (await listed(env, pid))['status'] == 'needs_you'
-        assert oracle(env, sid)[0] == 'needs_you'
+        assert (await listed(env, pid))['status'] == 'done'
+        assert oracle(env, sid)[0] == 'done'
     run(go(), env)
 
 
@@ -781,7 +802,7 @@ def test_a_ready_pull_request_waits_until_the_session_stops_working(env, github,
         assert (await listed(env, pid))['status'] == 'running'
         finish(env, waking, 'The journeys passed. PR #9 is yours to merge.')
         assert (await listed(env, pid))['status'] == 'pr_open'
-        assert oracle(env, sid) == ('needs_you', 'PR #9 is ready to merge')
+        assert oracle(env, sid)[0] == 'done', 'a ready pull request is the agents to land'
     run(go(), env)
 
 
@@ -790,8 +811,7 @@ def test_a_question_reaches_the_user_while_background_work_runs(env, background)
         pid, sid = await board_chat(env, repo='')
         background(sid)
         turn(env, sid, 'Ship it', 'The build is running.\nShould I publish it to beta or main?')
-        card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'Should I publish it to beta or main?')
+        await needs(env, pid, sid, 'Should I publish it to beta or main?')
         # A wake turn that is already writing does not answer it, even with nothing memoized.
         waking = start(env, sid, 'Background process proc_1 finished', automation=True)
         write(env, sid, {'role': 'user', 'content': 'Background process proc_1 finished',
@@ -803,28 +823,31 @@ def test_a_question_reaches_the_user_while_background_work_runs(env, background)
     run(go(), env)
 
 
-def test_a_failed_turn_needs_the_user_even_with_background_work_out(env, background):
+def test_a_failed_turn_goes_to_its_manager_even_with_background_work_out(env, background):
     async def go():
         pid, sid = await board_chat(env, repo='')
         background(sid)
         claimed = start(env, sid, 'Ship it')
         finish(env, claimed, 'The provider refused the request', outcome='failed')
-        assert (await listed(env, pid))['status'] == 'needs_you'
+        assert (await listed(env, pid))['status'] == 'running'
+        assert asks.open_for(authority_persistence(env['authority']), sid)['level'] == 'manager'
     run(go(), env)
 
 
-def test_a_waiting_session_that_a_notification_resumes_leaves_needs_you(env):
+def test_a_notification_keeps_an_open_question_and_a_report_after_it_asks_nothing(env):
     async def go():
         pid, sid = await board_chat(env, repo='')
-        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 of its own tests.')
-        assert (await listed(env, pid))['status'] == 'needs_you'
-        assert oracle(env, sid) == ('needs_you', 'Plain 0.9.0 fails 20 of its own tests.')
+        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 tests. Should I ship it?')
+        await needs(env, pid, sid, 'Should I ship it?')
+        assert oracle(env, sid) == ('needs_you', 'Should I ship it?')
         waking = start(env, sid, 'Background process proc_1 finished', automation=True)
-        assert (await listed(env, pid))['status'] == 'running'
-        assert oracle(env, sid)[0] == 'running'
-        finish(env, waking, 'The build passed. Please review it.')
+        assert (await listed(env, pid))['status'] == 'needs_you'
+        finish(env, waking, 'The build passed.')
         card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'The build passed. Please review it.')
+        assert (card['status'], card['detail']) == ('needs_you', 'Should I ship it?')
+        turn(env, sid, 'Yes, ship it', 'Shipped.')
+        assert (await listed(env, pid))['status'] == 'done'
+        assert oracle(env, sid)[0] == 'done'
     run(go(), env)
 
 
@@ -842,7 +865,8 @@ def test_a_chat_outside_projects_waiting_on_background_work_is_not_done(env, bac
 def test_a_silent_notification_puts_a_waiting_card_back_and_tells_home_once(env, monkeypatch):
     async def go():
         pid, sid = await board_chat(env, repo='')
-        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 of its own tests.')
+        turn(env, sid, 'Merge the update', 'Plain 0.9.0 fails 20 tests. Should I ship it?')
+        await needs(env, pid, sid, 'Should I ship it?')
 
         def report(card):
             project = SimpleNamespace(id=pid)
@@ -855,15 +879,15 @@ def test_a_silent_notification_puts_a_waiting_card_back_and_tells_home_once(env,
         assert report(card) == 1
         told = turns(card)
         waking = start(env, sid, 'Background process proc_1 finished', automation=True)
-        assert (await listed(env, pid))['status'] == 'running'
+        assert (await listed(env, pid))['status'] == 'needs_you'
         monkeypatch.setattr(project_board, 'now', lambda: int(time.time()) + 60)  # moved_at has whole seconds
         finish(env, waking, '[SILENT]')
         card = await listed(env, pid)
-        assert (card['status'], card['detail']) == ('needs_you', 'Plain 0.9.0 fails 20 of its own tests.')
+        assert (card['status'], card['detail']) == ('needs_you', 'Should I ship it?')
         assert report(card) == 1 and turns(card) == told
-        # A new result is news.
-        turn(env, sid, 'Try again', 'Only 3 tests fail now.')
-        assert report(await listed(env, pid)) == 2
+        # A new question is news.
+        turn(env, sid, 'Try again', 'Only 3 tests fail now. Is that good enough?')
+        assert report(await needs(env, pid, sid, 'Is that good enough?')) == 2
     run(go(), env)
 
 
@@ -880,7 +904,7 @@ def test_an_unchanged_board_poll_takes_no_write_lock_and_decodes_no_result_again
         monkeypatch.setattr(ledger, 'settled_result',
                             lambda self, **given: decoded.append(given) or settled_result(self, **given))
         for _ in range(3):
-            assert (await listed(env, pid))['status'] == 'needs_you'
+            assert (await listed(env, pid))['status'] == 'done'
         assert (writes, decoded) == ([], [])
         # A new turn is still read, and still lands on the card.
         turn(env, sid, 'And again', 'Did it twice.')

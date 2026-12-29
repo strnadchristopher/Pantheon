@@ -80,9 +80,10 @@ def raised_since(store, session_id, seq):
                for ask in _load(store.state_meta.get(KEY)).values())
 
 
-def create(store, *, session_id, seq, kind, text, why, level, project_id=None, choices=None, now=None):
+def create(store, *, session_id, seq, kind, text, why, level, project_id=None, choices=None, worded=True, now=None):
     """Record what *session_id* needs, replacing its previous open ask. Repeating the same ask keeps the
-    first record and the level it reached. *seq* is the turn that asked."""
+    first record and the level it reached. *seq* is the turn that asked. An ask that is not *worded* only says
+    that something is missing: it stays with the agents until one of them states it (:func:`climb`)."""
     text, why = _line(text), _line(why)
     if kind not in KINDS or level not in LEVELS:
         _refuse('An ask is a question or a task.')
@@ -111,7 +112,7 @@ def create(store, *, session_id, seq, kind, text, why, level, project_id=None, c
                 _settle(ask, 'cleared', now, reason='replaced')
         asks[ask_id] = {
             'id': ask_id, 'session_id': session_id, 'project_id': project_id, 'seq': seq, 'kind': kind,
-            'text': text, 'why': why, 'message': '', 'level': level, 'level_at': now, 'created_at': now,
+            'text': text, 'why': why, 'worded': worded, 'message': '', 'level': level, 'level_at': now, 'created_at': now,
             'choices': options or ([dict(item) for item in YES_NO] if kind == 'question' else []),
             'state': 'open', 'settled_at': 0, 'answer': '', 'reason': ''}
         return dict(asks[ask_id])
@@ -124,7 +125,8 @@ def _settle(ask, state, now, *, answer='', reason=''):
 
 
 def climb(store, ask_id, level, message='', now=None):
-    """Hand an open ask up to *level*. *message* is how the main agent words it for the person."""
+    """Hand an open ask up to *level*. *message* is how the main agent words it for the person, who never
+    gets one that says nothing specific."""
     message = _line(message)
     now = time.time() if now is None else now
 
@@ -132,10 +134,11 @@ def climb(store, ask_id, level, message='', now=None):
         ask = asks.get(ask_id)
         if ask is None or ask['state'] != 'open':
             return None
-        if LEVELS.index(level) > LEVELS.index(ask['level']):
-            ask.update(level=level, level_at=now)
         if message:
             ask['message'] = message
+        if LEVELS.index(level) > LEVELS.index(ask['level']) and (
+                level != 'person' or ask['message'] or ask['worded']):
+            ask.update(level=level, level_at=now)
         return dict(ask)
 
     return _change(store, edit)

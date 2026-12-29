@@ -26,6 +26,7 @@ from persistence.core.errors import AuthorityRefusal
 logger = logging.getLogger(__name__)
 
 CHECK_PRODUCER = 'ask-check'
+STATE_PRODUCER = 'ask-state'
 #: When a task waiting on the person is checked again, in seconds since it reached him.
 CHECKS = (3600, 6 * 3600, 24 * 3600)
 _LEVEL = {'thread': 'manager', 'manager': 'main', 'main': 'person'}
@@ -49,6 +50,12 @@ _CHECK = (
 
 def _refuse(detail):
     raise AuthorityRefusal('invalid_params', detail=detail)
+
+
+_STATE = (
+    '[Automatic check. Your last turn left something open, and nobody has settled it. If it is still open, call '
+    'desktop_project ask with the one exact question, or the one task no agent can do. If it is not, carry on, and '
+    'call desktop_project settle with ask id {ask_id} and what changed. Do not address the user in this reply.]')
 
 
 # --- the agents' tool -------------------------------------------------------------------------------
@@ -145,6 +152,14 @@ async def _check_again(authority, ask, wake, now):
             checked[ask['id']] = due
 
 
+async def _state_it(authority, ask, wake):
+    """Nobody could say what the thread needs, so the thread is asked, once. The person never gets it unsaid."""
+    stated = authority.__dict__.setdefault('_asks_stated', set())
+    if ask['id'] not in stated and ask['session_id'] not in authority.executing:
+        if await wake(authority, ask['session_id'], _STATE.format(ask_id=ask['id']), {}, ask['id'], STATE_PRODUCER):
+            stated.add(ask['id'])
+
+
 async def drive(authority, wake, now=None):
     """One pass: hand each open ask to its holder, climb what nobody took, drop what nobody wants any more."""
     store = authority_persistence(authority)
@@ -165,6 +180,8 @@ async def drive(authority, wake, now=None):
                                                        reason='its thread left the board'))
             elif ask['level'] == 'person':
                 await _check_again(authority, ask, wake, now)
+            elif ask['level'] == 'main' and ask['id'] in overdue and not (ask['message'] or ask['worded']):
+                await _state_it(authority, ask, wake)
             elif ask['id'] in overdue or not await _hand(authority, store, actor, agents, asker, ask):
                 await tracked_write(authority, partial(asks.climb, store, ask['id'], asks.above(ask['level']), now=now))
         except AuthorityRefusal:

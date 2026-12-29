@@ -330,7 +330,7 @@ def _merge(authority, row, request):
     merged = project_pull_request.merge(json.loads(row['pr']), config, request.expected_head_sha,
                                         request.expected_base, before_write=before_write)
     verifying = merged['detail'] == project_pull_request.PENDING_VERIFICATION
-    current = _read(authority, _change, row, dict(status='needs_you' if verifying else 'done',
+    current = _read(authority, _change, row, dict(status='pr_open' if verifying else 'done',
                                                   detail=merged['detail'], pr=json.dumps(merged)))
     if verifying:
         raise AuthorityRefusal('github_unavailable', detail=merged['detail'])
@@ -361,7 +361,7 @@ async def _shelve(connection, ref, row):
                 await connection.interrupt(ref, {'execution_generation': handle.execution_generation, 'hold_queue': True})
             except AuthorityRefusal:
                 if authority._handle(ref).execution_state == 'running':
-                    await asyncio.to_thread(_read, authority, _change, row, dict(status='needs_you', detail='Stop failed'))
+                    await asyncio.to_thread(_read, authority, _change, row, dict(status='running', detail='Stop failed'))
                     raise
         # A queued board submission can be replaced by the edited draft. Preserve ordinary
         # queued follow-ups in the FIFO behind the durable Stop.
@@ -441,5 +441,7 @@ async def _launch(connection, pid, cid, attempt, pick=None):
             with sessions.database(authority) as db, write_txn(db):
                 row = db.execute('SELECT * FROM project_cards WHERE project_id=? AND id=?', key).fetchone()
                 if row and (row['attempt'], row['status']) == (attempt, 'triage'):
-                    detail = (exc.detail or exc.reason) if isinstance(exc, AuthorityRefusal) else 'Routing failed. Retry to continue.'
+                    # He pressed start, so starting it again is his: say so, with the cause when there is one.
+                    cause = f' ({exc.detail.rstrip(".")})' if isinstance(exc, AuthorityRefusal) and exc.detail else ''
+                    detail = f'This task could not start{cause}. Retry it, or move it back to To Do.'
                     board.update(db, row, status='needs_you', detail=detail)

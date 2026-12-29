@@ -22,6 +22,10 @@ pub(crate) struct AskDraft {
 }
 
 impl Workspace {
+    pub(crate) fn ask_answer_editor(&self) -> Option<&Entity<Editor>> {
+        self.home.attention.answer.editor.as_ref()
+    }
+
     /// The ask on show and how many wait, itself included.
     fn open_ask(&self) -> Option<(Shown, usize)> {
         let mut asks: Vec<Shown> = self

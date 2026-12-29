@@ -310,7 +310,9 @@ def _card_row(reader, card):
                     review=review if review['target'] else None, **common)
     if status == 'needs_you' or asked:
         detail = card.get('detail') or ''
-        text = _line(detail) or 'Finished, wants review'
+        text = _line(detail)
+        if not (text or asked):  # nothing to say means nothing to ask
+            return _row(key, sid, title, 'task', 'done', _done_line(card), moved, line_kind='summary', **common)
         ask = {'kind': 'answer' if asked else 'review', 'session_id': sid, 'choices': []}
         review = _written_file(reader, sid) if sid else None
         return _row(key, sid, title, 'task', 'needs_you', text, moved, line_kind='ask', ask=ask,

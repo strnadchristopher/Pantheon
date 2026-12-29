@@ -57,6 +57,14 @@ def test_an_unhandled_ask_climbs_instead_of_being_dropped(store):
     assert asks.overdue(store, now=2001.) == []
 
 
+def test_an_ask_nobody_worded_never_reaches_the_person(store):
+    ask = _ask(store, kind='task', text='Something is missing here.', worded=False)
+    asks.climb(store, ask['id'], 'main', now=200.)
+    assert asks.climb(store, ask['id'], 'person', now=9999.)['level'] == 'main'
+    said = asks.climb(store, ask['id'], 'person', 'Sign in to the mail account in Chrome on Noah.', now=9999.)
+    assert (said['level'], said['message']) == ('person', 'Sign in to the mail account in Chrome on Noah.')
+
+
 def test_repeating_an_ask_keeps_its_level_and_a_new_one_replaces_it(store):
     first = _ask(store)
     asks.climb(store, first['id'], 'person')

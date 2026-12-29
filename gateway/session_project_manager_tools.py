@@ -289,9 +289,9 @@ async def thread(authority, parent, row, generation, task):
                 try:
                     receipt = await authority.submit(actor, Submission(request_id, child, {'text': text}, 'queue'))
                 except (AuthorityRefusal, *STORE_FAILURES):
-                    # A refused launch leaves an actionable card, including after a client disconnect.
+                    # The manager hears of the refusal and can start the card again; it is nothing to ask the user.
                     await tracked_write(authority, partial(rpc._read, authority, rpc._change, card, dict(
-                        status='needs_you', detail='The thread could not start. Retry to continue.')))
+                        status='todo', detail='The thread could not start.')))
                     raise
                 _, model, _ = await asyncio.to_thread(_frozen_route, authority, sid)
                 await tracked_write(authority, partial(rpc._read, authority, rpc._change, card,
