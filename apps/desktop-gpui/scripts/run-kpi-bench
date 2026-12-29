@@ -7,8 +7,8 @@
 #
 # Each client runs against the gateway and embedded bridge of its TREE (default: this tree), so a
 # before/after pair measures both sides of the wire.
-# The clients need the `kpi` marks (src/kpi.rs). Sealed exactly like run-real-pair: a user+network
-# namespace with loopback only, a disposable home under the artifact directory, a headless Gamescope
+# The clients need the `kpi` marks (src/kpi.rs). Sealed exactly like run-real-pair: private-x gives
+# it loopback only and an empty /tmp, with a disposable home under the artifact directory, a headless Gamescope
 # display. Never the live desktop or ~/.hermes. See kpi_bench.py for what is measured and how.
 #
 # Environment: KPI_RUNS           runs per client (default 3; 0 with KPI_SHOTS=1 captures only)
@@ -23,7 +23,7 @@ umask 077
 scripts=$(dirname "$(realpath "$0")")
 tree=$(realpath "$scripts/../../..")
 (($#)) || { echo "usage: run-kpi-bench LABEL=CLIENT_BINARY [...]" >&2; exit 2; }
-pairs=()
+pairs=() keep=()
 for pair in "$@"; do
   label=${pair%%=*}; spec=${pair#*=}; binary=${spec%%:*}; source=$tree
   [[ $spec == *:* ]] && source=$(realpath "${spec#*:}")
@@ -31,13 +31,13 @@ for pair in "$@"; do
   [[ -x $binary ]] || { echo "no client binary at $binary" >&2; exit 2; }
   [[ -d $source/apps/desktop-gpui/scripts ]] || { echo "no source tree at $source" >&2; exit 2; }
   pairs+=("$label=$binary:$source")
+  keep+=(--keep "$binary" --keep "$source")
 done
 python=${REAL_PAIR_PYTHON:-$HOME/.cache/pantheon-ship-venv/bin/python}
 [[ -x $python ]] || python=$(command -v python3)
 parent=${REAL_PAIR_OUT:-${LANE_DIR:-/tmp}}
 out=$(mktemp -d "$parent/kpi-bench.XXXXXXXX")
-mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp,x11}
-chmod 1777 "$out/x11"
+mkdir -m 700 "$out"/{runtime,home,config,cache,data,state,tmp}
 printf 'KPI artifacts: %s\n' "$out"
 for pair in "${pairs[@]}"; do  # the bridge exactly as each client embeds it (src/gateway.rs: BRIDGE)
   label=${pair%%=*}; source=${pair##*:}; s=$source/apps/desktop-gpui/scripts
@@ -60,10 +60,9 @@ exit $rc
 EOF
 )
 rc=0
-unshare --user --map-root-user --net --mount -- sh -c \
-  'ip link set lo up && mount --bind "$1/x11" /tmp/.X11-unix || exit 1; o=$1 s=$2 u=$3 g=$4; shift 4
-   exec unshare --user --map-user="$u" --map-group="$g" -- bash -c "$0" kpi-bench "$o" "$s" "$@"' \
-  "$inner" "$out" "$scripts" "$(id -u)" "$(id -g)" "${pairs[@]}" || rc=$?
+"$scripts/private-x" --keep "$out" --keep "$tree" --keep "$scripts" --keep "$(dirname "$(dirname "$python")")" \
+  ${REAL_PAIR_TOOLS:+--keep "$REAL_PAIR_TOOLS"} "${keep[@]}" -- \
+  bash -c "$inner" kpi-bench "$out" "$scripts" "${pairs[@]}" || rc=$?
 grep -a -E '^(STEP|RUN|SHOTS|SUMMARY)' "$out/runner.log" || tail -30 "$out/runner.log"
 printf 'KPI artifacts: %s\n' "$out"
 exit $rc
