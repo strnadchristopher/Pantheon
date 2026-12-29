@@ -325,6 +325,12 @@ impl Tile {
             let base = snapshot.base_display_count.unwrap_or(self.messages.len());
             let live_tail = self.messages.split_off(base);
             self.parsed_messages.truncate(base);
+            let unstored = hermes_desktop_gpui::user_echo::keep_opening_prompts(
+                &self.messages,
+                &mut messages,
+                &snapshot.pending,
+                self.submission.pending().map(|sent| sent.text.as_str()),
+            );
             retain_elapsed(&live_tail, &mut messages);
             busy_input::retain_busy_inputs(&live_tail, &mut messages);
             hermes_desktop_gpui::chat_files::merge_artifacts(&mut self.artifacts, artifacts);
@@ -342,8 +348,14 @@ impl Tile {
             self.transcript_etag = snapshot.transcript_etag.clone();
             self.prefix_etag = snapshot.prefix_etag.clone();
             self.stored_message_count = snapshot.message_count.unwrap_or(self.stored_message_count);
-            self.stored_display_count = self.messages.len();
+            self.stored_display_count = self.messages.len() - unstored;
         } else {
+            let unstored = hermes_desktop_gpui::user_echo::keep_opening_prompts(
+                &[],
+                &mut messages,
+                &snapshot.pending,
+                self.submission.pending().map(|sent| sent.text.as_str()),
+            );
             if same_session {
                 retain_elapsed(&self.messages, &mut messages);
                 busy_input::retain_busy_inputs(&self.messages, &mut messages);
@@ -409,7 +421,7 @@ impl Tile {
             self.transcript_etag = snapshot.transcript_etag.clone();
             self.prefix_etag = snapshot.prefix_etag.clone();
             self.stored_message_count = snapshot.message_count.unwrap_or(0);
-            self.stored_display_count = self.messages.len();
+            self.stored_display_count = self.messages.len() - unstored;
         }
         if !not_modified
             && let Some(message) = live_failure

@@ -1649,9 +1649,21 @@ pub struct PendingAdmission {
     pub automation: Option<bool>,
     #[serde(default)]
     pub display_kind: Option<String>,
+    /// Listed `started` while the running turn may still hand it back to the queue.
+    #[serde(default)]
+    pub steering: bool,
 }
 
 impl PendingAdmission {
+    /// The person's prompt of a turn that has begun. Until that turn stores it, it is only here.
+    pub fn is_opening_prompt(&self) -> bool {
+        self.status == "started"
+            && !self.steering
+            && self.display_kind.is_none()
+            && self.is_human_input()
+            && !self.text.trim().is_empty()
+    }
+
     /// Presentation only: keep the full admission for execution and recovery.
     /// Both attach snapshots and live session.info updates deserialize this type.
     pub fn is_human_input(&self) -> bool {
