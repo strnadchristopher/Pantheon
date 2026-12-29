@@ -204,6 +204,7 @@ async def test_gui_and_acp_list_under_the_policy_label_and_the_agent_surface(
         created = await _call(owner, 'session.create', request_id=surface, source=surface,
                               cwd=str(tmp_path), toolsets=[], model='m')
         sid = created['session_id']
+        seed_messages(authority.persistence, sid, {'role': 'user', 'content': 'hi'})
         for label in labels:
             assert sid in _listed(authority.persistence, label, capsys), (surface, label, 'before peer')
         live = authority.sessions[sid]

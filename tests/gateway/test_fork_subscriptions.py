@@ -70,7 +70,7 @@ def test_auto_threshold_and_unknown(a, b, winner):
     if winner == subscriptions.OPENAI_ROUTE:
         assert pick[1:] == ("gpt-6.2-sol", "high")
     else:
-        assert pick[1:] == ("claude-opus-5-5", "medium")
+        assert pick[1:] == ("claude-opus-5-6", "medium")
 
 
 def test_claude_max_is_the_default_whenever_it_has_headroom():
@@ -111,7 +111,7 @@ def test_one_seat_out_for_the_week_uses_the_other():
 
 def test_spent_openai_prefers_an_unread_claude_seat():
     pick = rank_quota(quota_snapshot(None, 97, openai=100))
-    assert pick == ("claude-1", "claude-opus-5-5", "medium")
+    assert pick == ("claude-1", "claude-opus-5-6", "medium")
 
 
 def test_everything_spent_still_opens_on_openai():
@@ -184,8 +184,8 @@ def test_manual_catalog_uses_verified_seat_and_oauth_discovery(fork_config, monk
     accounts = fork_config["fork_subscriptions"]["accounts"]
     accounts["openai"] = {"identity_sha256": subscriptions.identity_hash("codex:fixture-account:fixture-member")}
     claude_models = {
-        "claude-max": ["claude-opus-5-5"],
-        "claude-1": ["claude-sonnet-5", "claude-opus-5-5[1m]"],
+        "claude-max": ["claude-opus-5-6"],
+        "claude-1": ["claude-sonnet-5", "claude-opus-5-6[1m]"],
         "claude-2": ["claude-sonnet-5", "claude-haiku-4-5"],
     }
 

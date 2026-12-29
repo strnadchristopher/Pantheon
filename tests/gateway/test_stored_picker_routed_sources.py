@@ -40,6 +40,7 @@ async def _finished_cron_run(authority, db, tmp_path):
         receipt = await session_cron.operation(authority, 'submit', {'job_id': job['id'], 'request_id': 'fire',
                                                                      'extra_prompt': None})
     db.admissions.cancel(epoch=authority.epoch, admission_id=receipt['admission_id'])
+    seed_messages(db, receipt['session_id'], {'role': 'user', 'content': 'report'})
     db.sessions.end(receipt['session_id'], 'cron_complete')
     return receipt['session_id']
 

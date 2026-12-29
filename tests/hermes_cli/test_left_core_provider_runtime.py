@@ -43,6 +43,8 @@ def installs(monkeypatch):
 def _copilot_home(tmp_path: Path, monkeypatch, config: str = "model:\n  provider: copilot\n") -> Path:
     home = tmp_path / "home"
     home.mkdir()
+    if "allow_lazy_installs" not in config:
+        config += "security:\n  allow_lazy_installs: true\n"
     (home / "config.yaml").write_text(config, encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     return home
@@ -311,6 +313,7 @@ def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, mo
         monkeypatch.delenv(var, raising=False)
     auto_home = tmp_path / "auto-env"
     auto_home.mkdir()
+    (auto_home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     (auto_home / ".env").write_text("GOOGLE_API_KEY=AIzaSyTestKey1234567890\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(auto_home))
     lcm.recover_for_provider("auto")
@@ -321,7 +324,7 @@ def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, mo
     native_home = tmp_path / "native-url"
     native_home.mkdir()
     (native_home / "config.yaml").write_text(
-        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta\n",
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta\nsecurity:\n  allow_lazy_installs: true\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("HERMES_HOME", str(native_home))
@@ -333,7 +336,7 @@ def test_auto_and_native_url_google_routes_recover_before_resolving(tmp_path, mo
     compat_home = tmp_path / "compat-url"
     compat_home.mkdir()
     (compat_home / "config.yaml").write_text(
-        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta/openai\n",
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta/openai\nsecurity:\n  allow_lazy_installs: true\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("HERMES_HOME", str(compat_home))

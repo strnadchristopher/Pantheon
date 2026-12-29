@@ -13,6 +13,9 @@ import traceback
 from tests.waiting import async_wait_until
 import time
 
+# Profile-wide pushes: no replay sequence or execution stamp.
+PUSH = ('session.latest', 'active_chats.changed')
+
 
 class ModelPeer(BaseHTTPRequestHandler):
     def log_message(self, *args):
@@ -73,7 +76,8 @@ class Observer:
             frame = json.loads(raw)
             if frame.get('id') in self.waiters:
                 self.waiters.pop(frame['id']).set_result(frame)
-            elif frame.get('params', {}).get('session_id') == self.sid:
+            elif (frame.get('params', {}).get('session_id') == self.sid
+                  and frame['params']['type'] not in PUSH):
                 self.events.append(frame['params'])
                 text = frame['params'].get('payload', {}).get('text') or ''
                 if self.healthy and frame['params']['type'] == 'message.delta' and text.startswith('CHUNK_'):

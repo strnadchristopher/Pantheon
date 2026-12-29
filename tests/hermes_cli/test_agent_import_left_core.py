@@ -68,7 +68,7 @@ def test_a_scheduled_sync_on_a_home_nothing_migrated_installs_the_plugin_and_run
     installs the plugin and parses as the plugin's own command."""
     home = tmp_path / ".hermes"
     home.mkdir()
-    (home / "config.yaml").write_text("model: test\n", encoding="utf-8")
+    (home / "config.yaml").write_text("model: test\nsecurity:\n  allow_lazy_installs: true\n", encoding="utf-8")
     (home / "import-sync.json").write_text('{"version": 1, "agents": {}}', encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
@@ -86,7 +86,7 @@ def test_a_scheduled_sync_on_a_home_nothing_migrated_installs_the_plugin_and_run
                 "    ctx.register_cli_command('import-agent', 'import', "
                 "lambda p: p.add_argument('--sync', action='store_true'), lambda args: 'synced')\n",
                 encoding="utf-8")
-            (target / "config.yaml").write_text(f"model: test\nplugins:\n  enabled: [{name}]\n", encoding="utf-8")
+            (target / "config.yaml").write_text(f"model: test\nplugins:\n  enabled: [{name}]\nsecurity:\n  allow_lazy_installs: true\n", encoding="utf-8")
             return {"ok": True}
         return install
     monkeypatch.setattr(lcm_migrate, "_install_into", install_into)

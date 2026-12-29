@@ -40,6 +40,7 @@ def _fresh(monkeypatch, tmp_path):
         monkeypatch.delenv(name, raising=False)
     managed = tmp_path / "managed"
     managed.mkdir()
+    (managed / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     from hermes_cli import plugin_catalog
     catalog = tmp_path / "catalog"

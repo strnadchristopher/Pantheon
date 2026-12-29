@@ -105,7 +105,7 @@ def test_a_gateway_start_beside_the_default_pass_installs_once_and_reports_no_fa
     home, signals = tmp_path / "home", tmp_path / "signals"
     home.mkdir()
     signals.mkdir()
-    (home / "config.yaml").write_text("_config_version: 1\n", encoding="utf-8")
+    (home / "config.yaml").write_text("_config_version: 1\nsecurity:\n  allow_lazy_installs: true\n", encoding="utf-8")
     repo = _plugin_repo(tmp_path)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("HERMES_", "PYTHONPATH"))}
     env.update(HOME=str(tmp_path), HERMES_HOME=str(home), PYTHONPATH=str(Path(lcm.__file__).parents[2]),
@@ -134,6 +134,7 @@ def standin(tmp_path, monkeypatch):
     import hermes_cli.plugin_catalog as catalog
     home = tmp_path / "home"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
     monkeypatch.delenv("STANDIN_TOKEN", raising=False)
@@ -225,6 +226,7 @@ def test_catalog_platform_credentials_install_a_default_entry_and_point_to_any_o
                entry("chatthree", "community", False)]
     home = tmp_path / "home"
     home.mkdir()
+    (home / "config.yaml").write_text("security:\n  allow_lazy_installs: true\n", encoding="utf-8")
     (home / ".env").write_text("CHATONE_TOKEN=a\nCHATTWO_TOKEN=b\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)

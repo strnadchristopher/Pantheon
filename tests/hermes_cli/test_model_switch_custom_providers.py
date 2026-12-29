@@ -136,8 +136,7 @@ def _age_cached_rows(seconds):
     cache = models_mod._load_provider_models_cache()
     for row in cache.values():
         row["at"] -= seconds
-    for key, row in cache.items():
-        models_mod._store_cache_entry(key, row)
+    models_mod._save_provider_models_cache(cache)
 
 
 def test_picker_native_catalog_uses_the_short_native_ttl(monkeypatch):

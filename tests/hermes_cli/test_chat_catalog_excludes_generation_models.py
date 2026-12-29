@@ -4,6 +4,7 @@ Name shape and capability type are the catalog's own signals — not one model i
 """
 
 import json
+import time
 from unittest.mock import MagicMock, patch
 
 from providers.base import ProviderProfile
@@ -49,7 +50,7 @@ def test_shared_chat_catalog_drops_cached_generation_ids():
 
     entry = {
         "fp": "fp",
-        "at": 10**10,
+        "at": time.time(),
         "models": ["qwen3.7-plus", "wan2.7-image-pro", "acme/text-to-video", "qwen-vl-max"],
     }
     with (

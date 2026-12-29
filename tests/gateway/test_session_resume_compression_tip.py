@@ -9,6 +9,7 @@ import pytest
 from gateway.session_contract import SessionRef
 from gateway.session_events import SessionEvents
 from gateway.session_controls import AuthorityConnection
+from hermes_constants import get_hermes_home
 
 
 def _attach_snapshot(owner_ref):
@@ -45,7 +46,10 @@ async def test_session_resume_still_remaps_legacy_cli_source(monkeypatch):
         profile_id='fixture',
         instance_id='one',
         events={},
+        physical_target=lambda ref: ref.session_id,
         persistence=SimpleNamespace(
+            scope=SimpleNamespace(profile_dir=get_hermes_home()),
+            state_meta=SimpleNamespace(get=lambda k: None, list_prefix=lambda p: []),
             sessions=SimpleNamespace(get=lambda sid: SimpleNamespace(
                 id=tip_id, source='cli', chat_id=owner_id,
             ) if sid == tip_id else None),

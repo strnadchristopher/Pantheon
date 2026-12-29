@@ -7,6 +7,9 @@ import pytest
 
 from tests.fixtures.storage_seed import seed_session
 
+# Profile-wide pushes: no replay sequence or execution stamp.
+PUSH = ('session.latest', 'active_chats.changed')
+
 
 def _drain(peer):
     frames = []
@@ -53,14 +56,14 @@ async def test_resume_after_replay_delivers_the_frames_published_in_between(tmp_
 
     attached = await old.resume(ref, {})
     await turn('one')
-    seen = _drain(dropped)[-1]['seq']
+    seen = [f for f in _drain(dropped) if f['type'] not in PUSH][-1]['seq']
     # The reconnect: the replay is answered on the new socket before its resume rebinds it.
     replay = (await new.dispatch({'id': 1, 'method': 'session.events.since', 'params': {
         'session_id': 'chat', 'replay_epoch': attached['replay_epoch'], 'last_sequence': seen}}))['result']
     assert replay['events'] == []
     await turn('two')  # commits in the gap: only the dead socket is subscribed
     await new.resume(ref, {})
-    caught_up = _drain(reconnected)
+    caught_up = [f for f in _drain(reconnected) if f['type'] not in PUSH]
     assert caught_up and caught_up[0]['seq'] == seen + 1
     assert [f['seq'] for f in caught_up] == list(range(seen + 1, seen + 1 + len(caught_up)))
     complete = [f for f in caught_up if f['type'] == 'message.complete']

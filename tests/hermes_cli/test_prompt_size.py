@@ -105,7 +105,7 @@ def test_skills_breakdown_attributes_demoted_category_shared_line(isolated_home)
         line for line in skills_block.splitlines() if "demo [names only]" in line
     )
 
-    entries = _compute_skills_breakdown(skills_block)
+    entries = [e for e in _compute_skills_breakdown(skills_block) if ":" not in e["name"]]  # skip bundled plugin skills
     by_name = {entry["name"]: entry for entry in entries}
     assert set(by_name) == {"alpha-skill", "beta-skill"}
 

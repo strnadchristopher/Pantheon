@@ -110,7 +110,8 @@ async def test_identity_fields_cannot_grant_operator_or_first_claim(tmp_path, mo
     resumed = await trusted.dispatch({'id': 1, 'method': 'session.resume',
                                       'params': {'session_id': ref.session_id}})
     assert resumed['result']['session_id'] == ref.session_id
-    listing = await trusted.dispatch({'id': 2, 'method': 'session.list', 'params': {}})
+    listing = await trusted.dispatch({'id': 2, 'method': 'session.list',
+                                      'params': {'include_hidden': True}})
     assert ref.session_id in {s['id'] for s in listing['result']['sessions']}
     denied = await trusted.dispatch({'id': 3, 'method': 'prompt.submit', 'params': {
         'session_id': ref.session_id, 'input_id': 'forged', 'text': 'no',

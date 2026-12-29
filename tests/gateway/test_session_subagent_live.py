@@ -64,5 +64,6 @@ def test_parent_viewers_get_subagent_frames_and_another_session_gets_none(receip
     assert {f['child_session_id'] for f in receipt['frames'] if f['subagent_id'] == leaf['subagent_id']} == {
         leaf['child_session_id']}
     assert next(f for f in receipt['frames'] if f['subagent_id'] == leaf['subagent_id'])['parent_id'] == child['subagent_id']
-    assert receipt['foreign_frames'] == []
+    # session.latest is the profile-wide row line, not the other chat's subagent stream.
+    assert [f for f in receipt['foreign_frames'] if f['type'] != 'session.latest'] == []
     assert receipt['foreign_read']['available'] is False and receipt['foreign_read']['rows'] == []

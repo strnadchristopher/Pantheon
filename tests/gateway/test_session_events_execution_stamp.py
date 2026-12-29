@@ -7,11 +7,14 @@ import pytest
 # The frames the shipped Electron Desktop's execution-authority fence tests replay, frozen at its last Pantheon
 # release (upstream apps/desktop/src/lib/execution-authority.frames.json at 08997eec179).
 FIXTURE = Path(__file__).resolve().parents[2] / 'tests' / 'fixtures' / 'legacy_desktop' / 'execution-authority.frames-08997eec.json'
+# Profile-wide pushes: no replay sequence or execution stamp.
+PUSH = ('session.latest', 'active_chats.changed')
 
 
 def _projection(frames):
     return [(f['params']['type'], f['params'].get('authority_epoch'), f['params'].get('execution_generation'),
-             f['params']['payload'].get('running'), f['params']['seq']) for f in frames]
+             f['params']['payload'].get('running'), f['params']['seq']) for f in frames
+            if f['params']['type'] not in PUSH]
 
 
 @pytest.mark.asyncio
@@ -21,7 +24,7 @@ async def test_settled_execution_stops_stamping_idle_mutations_and_desktop_fixtu
     captured = await capture(tmp_path)
     for label in ('epoch1', 'epoch2'):
         epoch = captured[label]['authority_epoch']
-        frames = captured[label]['frames']
+        frames = [f for f in captured[label]['frames'] if f['params']['type'] not in PUSH]
         assert frames[0]['params']['type'] == 'session.info' and 'authority_epoch' not in frames[0]['params'], \
             'queued pending was stamped before any claim'
         claimed = frames[1:]
@@ -30,7 +33,7 @@ async def test_settled_execution_stops_stamping_idle_mutations_and_desktop_fixtu
             ('message.complete', None), ('session.info', False)], 'the idle snapshot preceded the completion'
         assert all(f['params']['authority_epoch'] == epoch for f in claimed)
         assert len({f['params']['execution_generation'] for f in claimed}) == 1
-    idle = captured['epoch2']['idle_mutation_frames']
+    idle = [f for f in captured['epoch2']['idle_mutation_frames'] if f['params']['type'] not in PUSH]
     assert [f['params']['type'] for f in idle] == ['session.updated']
     assert not {'authority_epoch', 'execution_generation', 'admission_id'} & set(idle[0]['params']), \
         'a settled execution kept stamping later idle mutations'

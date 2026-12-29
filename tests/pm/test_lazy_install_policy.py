@@ -9,7 +9,7 @@ from hermes_cli.config import get_config_path
 
 
 @pytest.mark.parametrize("content,expected", [
-    ("{}\n", True),
+    ("{}\n", False),
     ("security:\n  allow_lazy_installs: true\n", True),
     ("security:\n  allow_lazy_installs: false\n", False),
     ("security:\n  allow_lazy_installs: 'false'\n", False),

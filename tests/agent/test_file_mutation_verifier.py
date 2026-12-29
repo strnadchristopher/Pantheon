@@ -312,7 +312,7 @@ class TestVerifierEnabled:
 
         import hermes_cli.config as _cfg_mod
         monkeypatch.setattr(
-            _cfg_mod, "load_config", lambda: {"display": {"file_mutation_verifier": False}}
+            _cfg_mod, "load_config_readonly", lambda: {"display": {"file_mutation_verifier": False}}
         )
         assert agent._file_mutation_verifier_enabled() is False
 

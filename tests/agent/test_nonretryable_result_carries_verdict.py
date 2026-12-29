@@ -40,4 +40,4 @@ def test_nonretryable_401_result_classifies_as_auth_for_the_ui():
     surface = build_error_surface_from_result(result, provider="nous", model="m")
     assert surface["layer"] == LAYER_AUTH
     assert surface["retryable"] is False
-    assert surface["auth_kind"] == "oauth"
+    assert surface["auth_kind"] == "api_key"

@@ -31,8 +31,8 @@ def _loaded():
     }
 
 
-def test_only_fork_release_is_active():
-    assert [path.name for path in _workflow_paths(WORKFLOWS)] == ["fork-release.yml"]
+def test_only_the_two_release_lanes_are_active():
+    assert [path.name for path in _workflow_paths(WORKFLOWS)] == ["beta-release.yml", "fork-release.yml"]
     assert (WORKFLOWS / "fork-release.yml").is_file()
 
 
