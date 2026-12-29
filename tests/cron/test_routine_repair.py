@@ -177,6 +177,39 @@ def test_an_unusable_verdict_becomes_a_plain_ask_and_an_agent_routine_is_paused(
     assert "Paused until this is sorted" in need["note"]
 
 
+def _never_starts(job):
+    raise RuntimeError("cron external worker exited before ownership acknowledgement (exit -15)")
+
+
+def test_a_run_that_never_started_is_quiet_until_it_happens_again(home, monkeypatch):
+    job = _routine(home)
+    monkeypatch.setattr(scheduler, "_launch_external_cron_worker", _never_starts)
+    _run(home, job)
+    assert _row(home, job)[0]["state"] == "error" and _row(home, job)[0]["needs_you"] is None
+    assert _repairs() == []
+    _run(home, job)
+    assert len(_repairs()) == 1 and _state(home, job)["status"] == "investigating"
+    assert _row(home, job)[0]["needs_you"] is None
+
+
+def test_a_missed_start_is_repaired_at_once_when_the_next_run_is_far_off(home, monkeypatch):
+    job = _routine(home)
+    jobs.update_job(job["id"], {"schedule": "every 24h"})
+    monkeypatch.setattr(scheduler, "_launch_external_cron_worker", _never_starts)
+    _run(home, job)
+    assert len(_repairs()) == 1
+
+
+def test_a_run_that_keeps_not_starting_is_told_when_self_repair_is_off(home, monkeypatch):
+    _config(home, enabled=False)
+    job = _routine(home)
+    monkeypatch.setattr(scheduler, "_launch_external_cron_worker", _never_starts)
+    _run(home, job)
+    assert _row(home, job)[0]["needs_you"] is None
+    _run(home, job)
+    assert _row(home, job)[0]["needs_you"]["kind"] == "failed"
+
+
 def test_self_repair_turns_off_per_routine_and_globally(home):
     job = _routine(home, BOOKMARKS_FAILS, )
     jobs.update_job(job["id"], {"routine_repair": False})

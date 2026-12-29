@@ -133,11 +133,11 @@ def _routine(conn, job, event, now):
     row["asks"] = routine_asks.open_asks(conn, routine_id)
     if not event:
         row["repair"] = routine_repair.snapshot(conn, job)
-    row["needs_you"] = needs_you(row, now=now)
+    row["needs_you"] = needs_you(row, now=now, retries_soon=not event and routine_repair.retries_soon(job))
     return row
 
 
-def needs_you(row: dict, *, now: str | None = None) -> dict | None:
+def needs_you(row: dict, *, now: str | None = None, retries_soon: bool = False) -> dict | None:
     """Why this routine needs the person now, or None: an open ask (``ask``: a plain subject, what to
     do, and buttons), a failed run nobody is fixing (``failed``) or a decision it raised (``review``).
     The gateway adds ``question`` and ``approval`` while a run waits on them. ``reason`` is always
@@ -150,7 +150,8 @@ def needs_you(row: dict, *, now: str | None = None) -> dict | None:
                 "note": ask.get("note"), "at": ask["opened_at"],
                 "reminder": routine_asks.reminder(ask["opened_at"], now or outcomes.utc_now(), hours)}
     repair = row.get("repair") or {}
-    if row["state"] == "error" and repair.get("status") not in ("investigating", "verifying"):
+    if (row["state"] == "error" and not retries_soon
+            and repair.get("status") not in ("investigating", "verifying")):
         title = row.get("name") or "This routine"
         return {"kind": "failed", "subject": f"“{title}” stopped working",
                 "body": "Open it to see what happened, then run it again.",

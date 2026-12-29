@@ -2701,6 +2701,10 @@ def run_one_job(
                     # A ladder re-run's occurrence already counted toward repeat.
                     **({"ladder_rung": True} if is_retry_run(job) else {}),
                 )
+                if not post_handoff:
+                    from cron import routine_repair
+                    routine_repair.observe(job, success=False, error=error, delivery_error=None,
+                                           execution_id=execution_id)
             finally:
                 finish_execution(
                     execution_id, success=False, error=error,
