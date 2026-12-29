@@ -13739,6 +13739,22 @@
             "default": null,
             "title": "Title Preview"
           },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
           "turn_author": {
             "anyOf": [
               {
@@ -28835,6 +28851,55 @@
         "title": "MessageDeltaPayload",
         "type": "object"
       },
+      "MessageHeader": {
+        "additionalProperties": true,
+        "description": "Who wrote a Home row, for the linked header above it (``conclave-v1``, ``gateway/conclave.py``).\n``session_id`` opens that agent's thread.",
+        "properties": {
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "agent_name": {
+            "title": "Agent Name",
+            "type": "string"
+          },
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project"
+          },
+          "thread_title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Thread Title"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "agent_name",
+          "session_id"
+        ],
+        "title": "MessageHeader",
+        "type": "object"
+      },
       "MessageInterimPayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._interim_assistant_cb`` / ``agent_callbacks`` interim_assistant_callback.",
@@ -29115,6 +29180,29 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/UserEcho"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageHeader"
               },
               {
                 "type": "null"
@@ -51685,6 +51773,22 @@
             "default": false,
             "title": "Inline Images",
             "type": "boolean"
+          },
+          "view": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "View"
           }
         },
         "required": [
@@ -51931,6 +52035,48 @@
             ],
             "default": null,
             "title": "Reasoning"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageHeader"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "recipients": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageHeader"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recipients"
           },
           "row_kind": {
             "enum": [
@@ -54279,6 +54425,48 @@
             ],
             "default": null,
             "title": "Reasoning"
+          },
+          "audience": {
+            "anyOf": [
+              {
+                "enum": [
+                  "main",
+                  "conclave"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Audience"
+          },
+          "header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MessageHeader"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "recipients": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/MessageHeader"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recipients"
           }
         },
         "required": [

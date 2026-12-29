@@ -466,6 +466,18 @@ def admission_display(payload):
     return card
 
 
+def start_card(store, session_id, row):
+    """What a claimed admission *row* adds to its ``message.start``: an automation's card, else the person's
+    prompt, whose bubble every subscriber paints before the reply (user-echo-v1), and Home's view of it."""
+    from gateway.conclave import start_fields
+    from tui_gateway.user_echo import admission_user_echo
+    payload = row.get('payload') or {}
+    card = admission_display(payload)
+    if not card and (echo := admission_user_echo(row)):
+        card = {'user_message': echo}
+    return {**card, **start_fields(store, session_id, payload)}
+
+
 def committed_route_envelope(authority, entry, *, human_only=False, user_id=None):
     """The route's last committed native envelope with connector provenance (what a producer turn
     borrows), or ``None`` while no matching message was admitted there. ``human_only`` skips an

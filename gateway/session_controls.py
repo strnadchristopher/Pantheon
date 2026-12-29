@@ -834,6 +834,7 @@ class AuthorityConnection:
         with contextlib.suppress(AttributeError, TypeError):
             self.transport.canonical_attachments = True
         from gateway.session_policy import CREATE_FIELDS, SURFACES
+        from gateway.conclave import CAPABILITY as CONCLAVE
         from gateway.session_home_overview import CAPABILITY as HOME_OVERVIEW
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
@@ -844,7 +845,7 @@ class AuthorityConnection:
                                  'pantheon-r5-v1', 'project-board-v1', 'project-board-delete-v1', 'project-decisions-v1', 'session-list-open-v1', 'compact-wire-v1', 'compact-wire-v2', 'quota-hold-v1',
                                  'native-live-voice-v1', 'native-live-voice-engines-v1', 'user-echo-v1',
                                  'steer-attachments-v1', 'durable-steer-v1', 'native-live-voice-accounts-v1',
-                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW],
+                                 'outbox-replay-v1', 'project-manager-v1', HOME_OVERVIEW, CONCLAVE],
                 'session_create': {'sources': sorted(SURFACES.keys() - {'updates'}),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -1325,13 +1326,19 @@ class AuthorityConnection:
         from tui_gateway import server
         return await asyncio.to_thread(server._consume_typed_stop_phrase, text, ref.session_id, emit=False)
 
+    def _require_home(self, ref, params):
+        """Only the main agent's chat has a Conclave view to write in."""
+        from gateway.session_home import is_home
+        if params['audience'] != 'main' and not is_home(authority_persistence(self.authority), ref.session_id):
+            raise AuthorityRefusal('invalid_params', field='audience')
+
     def submission(self, ref, params, *, use_staged_images=True):
         """The admission a ``prompt.submit``-shaped request asks for (``prompt.replace_queued`` too)."""
         if ref.session_id not in self.subscriptions:
             raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
                                    'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'voice_aside',
-                                   'display_kind', 'title_preview',
+                                   'display_kind', 'title_preview', 'audience',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch', 'typed_style',
                                    'outbox_replay'}
         typed_style = params.get("typed_style", False)
@@ -1352,6 +1359,9 @@ class AuthorityConnection:
         from gateway.session_cli_turn import submit_cli_turn_fields
         payload = {'text': params.get('text'), **admit_finite(params, submitter=(self, ref)), **submit_surface_fields(params),
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
+        if 'audience' in params:
+            self._require_home(ref, params)
+            payload['audience'] = params['audience']
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
         elif use_staged_images and not self.explicit_attachments_client():

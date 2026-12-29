@@ -148,7 +148,10 @@ def project_resume_cached(
     """Return ``(annotated_history, shown_or_None, todo_state, slim_messages_or_None)``,
     reusing the projection cached on *prepared* while its storage fingerprint holds."""
     from gateway.session_assist import _apply_annotations, _lineage, _load_submissions
+    from gateway.conclave import annotate
     from gateway.session_controls import _artifact_scan_row, display_projection, model_only
+    from gateway.session_home import is_home
+    from gateway.session_persistence import authority_persistence
     from tui_gateway.tool_progress import _todo_state_from_history
 
     if prepared is None:
@@ -178,8 +181,10 @@ def project_resume_cached(
 
     annotated = _apply_annotations(history_list, saved)
     if display_projection_wanted:
+        stored = [row for row in annotated if not model_only(row)]
+        store = authority_persistence(authority)
         projected = display_projection(
-            [row for row in annotated if not model_only(row)], authority.profile_id
+            annotate(store, stored) if is_home(store, session_id) else stored, authority.profile_id
         )
         shown_lineage = _lineage(session_id, projected)
         shown: Optional[list] = _apply_annotations(

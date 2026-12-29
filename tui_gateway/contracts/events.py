@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import MessageHeader, MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_control import SessionControlSnapshot
 from .registry import event
 
@@ -192,6 +192,9 @@ class MessageStartPayload(Payload):
     #: looking at a re-sent frame of the turn it already has, not a new turn.
     turn_id: str | None = None
     user_message: UserEcho | None = None
+    #: Home only (``conclave-v1``): the view this turn belongs to (absent: main) and the agent that opened it.
+    audience: str | None = None
+    header: MessageHeader | None = None
 
 
 event("message.start", MessageStartPayload,

@@ -56,7 +56,11 @@ def agent_name(authority, session_id):
 
 
 def manager_name(authority, project_id):
-    path = _path(authority)
+    return stored_manager_name(authority_persistence(authority), project_id)
+
+
+def stored_manager_name(store, project_id):
+    path = Path(store.scope.profile_dir) / 'projects.db'
     if not project_id or not path.is_file():
         return None
     with projects_db.connect_closing(path) as db:

@@ -983,12 +983,13 @@ class SessionAuthority:
         if (request.intent != 'queue' or not {'text'} <= set(request.payload) <= {
                 'text', 'attachments', 'finite', 'unattended', 'hermes_launched', 'surface', 'voice_context', 'interrupted',
                 'voice_turn', 'voice_aside', 'display_kind', 'title_preview', 'turn_author', 'api_text', 'model_override',
-                'clarify_batch', 'client'}
+                'clarify_batch', 'client', 'audience'}
                 or not isinstance(request.payload['text'], str)):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_ingress_media import admit_attachments
         from gateway.session_finite import admit_finite
         from gateway.session_surface import admit_surface
+        from gateway.conclave import admit_audience
         from gateway.session_display import admit_display
         from gateway.session_cli_turn import admit_cli_turn
         finite = admit_finite(request.payload)
@@ -999,7 +1000,7 @@ class SessionAuthority:
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
         payload = {'text': request.payload['text'], **finite, **admit_surface(request.payload),
-                   **admit_display(request.payload), **admit_cli_turn(request.payload),
+                   **admit_display(request.payload), **admit_cli_turn(request.payload), **admit_audience(request.payload),
                    **admit_attachments(request.payload.get('attachments'), admitted=prior_admission), **(_agent_message or {})}
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
@@ -1657,21 +1658,16 @@ class SessionAuthority:
         """The claim's execution stamp, in the same tracked task as its commit: no observer (or
         retirement's join) ever sees a committed claim that no execution stamp names."""
         if row:  # None or False (the head changed under the write) claimed nothing
+            from gateway.session_automation import start_card
+            card = start_card(authority_persistence(self), ref.session_id, row)  # reads storage: before the lock
             with live.event_stream.lock:
                 live.event_stream.execution = {
                     'authority_epoch': self.epoch, 'execution_generation': row['generation'],
                     'admission_id': row['admission_id']}
                 self.executing[ref.session_id] = row['generation']
-                from gateway.session_automation import admission_display
                 from tui_gateway.stream_segments import TurnSegments, stamp_reply_frame
                 segments = TurnSegments()
                 live.event_stream.turn_segments = (row['generation'], segments)
-                card = admission_display(row.get('payload') or {})
-                if not card:
-                    # A person's prompt: every subscriber paints its bubble before the reply (user-echo-v1).
-                    from tui_gateway.user_echo import admission_user_echo
-                    if echo := admission_user_echo(row):
-                        card = {'user_message': echo}
                 start_payload = stamp_reply_frame(segments, 'message.start', card)
                 live.event_stream.publish(ref.session_id, start_payload, event_type='message.start')
             self._publish_pending(ref)  # reads storage: after the lock (persistence.core.io_guard)
