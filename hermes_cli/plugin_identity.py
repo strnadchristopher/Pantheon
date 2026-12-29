@@ -163,7 +163,7 @@ BUNDLED_OWN_DISCOVERY = frozenset({
 })
 
 
-_FORK_DEFAULT_ON = frozenset({"hermes-genui", "hermes-reports"})
+_FORK_DEFAULT_ON = frozenset({"hermes-genui", "hermes-reports", "compute-scheduler"})
 
 
 def fork_bundled_default(path: Path, source: str) -> bool:
